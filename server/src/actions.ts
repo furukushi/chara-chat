@@ -6361,7 +6361,18 @@ export const Actions = {
             (m) => !targetIds.has(m.id) && !(m.kind === "user" && m.seq > req.uptoSeq),
           );
           const history = historyRange(g.useHistory === 1, g.historyBoundarySeq, historyCandidates);
-          const nameList = present.map((m) => m.character!.displayName);
+          // 提示順のシャッフル: 設定ブロックと表示名一覧（spokenNames）を
+          // 並べる順序が登録順で固定されると、先頭のキャラが会話の最初に
+          // 出やすい偏りが生じるため、生成リクエストごとにコピーを
+          // シャッフルしてから並べる。保存順・履歴・画面表示には影響しない。
+          const presentShuffled = [...present];
+          for (let i = presentShuffled.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            const tmp = presentShuffled[i]!;
+            presentShuffled[i] = presentShuffled[j]!;
+            presentShuffled[j] = tmp;
+          }
+          const nameList = presentShuffled.map((m) => m.character!.displayName);
           // ゲスト・モブ（v1.24）: グループ設定で許可されている時だけ、生成材料に
           // ゲスト候補の設定抜粋と、ゲスト／モブのルールを加える。許可されていない
           // グループのプロンプトは従来と完全に同一にする。
@@ -6442,7 +6453,7 @@ export const Actions = {
               ? "あなたは、複数のキャラクター同士の掛け合い（会話劇）の続きを書きます。参加キャラクターそれぞれの設定が絶対の基準です。口調・一人称・性格をキャラクター間で混同しないでください。"
               : "あなたは、複数のキャラクター同士の掛け合い（会話劇）を書きます。参加キャラクターそれぞれの設定が絶対の基準です。口調・一人称・性格をキャラクター間で混同しないでください。",
             "",
-            ...present.flatMap((m) => [`--- キャラクター設定: ${m.character!.displayName} ---`, m.character!.settingsText, ""]),
+            ...presentShuffled.flatMap((m) => [`--- キャラクター設定: ${m.character!.displayName} ---`, m.character!.settingsText, ""]),
             "--- 掛け合いのルール ---",
             ...rpRules,
             `- 各行は「表示名：セリフ」の形式で出す。表示名は次の表記と完全一致させる: ${spokenNames.join(" / ")}`,
