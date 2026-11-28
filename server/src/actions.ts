@@ -4057,6 +4057,9 @@ export const Actions = {
           request_status: z.string(),
           // 自動レビュー実行中かどうか（characters 側と同じ意味）。
           reviewing: z.boolean(),
+          // 「自動の設定」（自動投稿）が有効かどうか。一覧で有効なグループの
+          // 行の枠色を変えて見分けるために使う（characters 側と同じ意味）。
+          auto_topic_enabled: z.boolean(),
           first_unread_seq: z.number().nullable(),
           // 一覧の更新順ソート用（設計書 v2.0 / A）: 最終発言時刻（自動生成分も
           // 含む）。発言が無い場合はグループ作成時刻で代用する。
@@ -4109,6 +4112,7 @@ export const Actions = {
           unread_count: stats.unreadCount,
           request_status: info.status,
           reviewing: info.reviewing,
+          auto_topic_enabled: g.autoTopicEnabled === 1,
           first_unread_seq: stats.firstUnreadSeq,
           last_activity_at: stats.lastActivityAt ?? g.createdAt.toISOString(),
         });

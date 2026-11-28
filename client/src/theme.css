@@ -37,6 +37,9 @@
   --info: #1d6fd1;
   --info-soft: #e1eefb;
   --gold: #b07d2b;
+  /* グループ一覧で「自動の設定」が有効なグループの行に付ける枠色。
+     通常の枠色（--border）へアクセントを混ぜた、少しだけ違う色にする。 */
+  --auto-frame: color-mix(in srgb, var(--accent) 55%, var(--border));
   --danger: #c24343;
   --radius: 16px;
   /* 区間フレーム（履歴の区切り）: 区間の地は通常の背景色（--bg）と同一にし、
