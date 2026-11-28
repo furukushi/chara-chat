@@ -759,6 +759,11 @@ export const TEXTS = {
     autoPostToggleAria: "自動の自動投稿をオンにする",
     autoPostLabel: "自動投稿",
     autoPostDesc: "入力待ちが30分続いたら、議題を自動で投稿します（既定はオフ）。",
+    // 関係ない話題の頻度（2026-11-29）: スライダーの見出しと4段階のラベル。
+    // 説明文は付けない（利用者の指定）。
+    unrelatedLabel: "関係ない話題",
+    unrelatedAria: "関係ない話題の頻度",
+    unrelatedLevels: ["無し", "時々", "多い", "常に"],
     postFailed: "議題の投下に失敗しました",
     pendingBanner: "議題を準備中です…少し待つと議題が投稿されます。",
     buttonAria: "自動で議題を投下する",

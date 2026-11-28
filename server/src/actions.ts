@@ -1913,6 +1913,14 @@ async function kickImport(ctx: Ctx, db: Db): Promise<boolean> {
 // 履歴がある会話では文脈に沿った議題を基本とし、約2割の確率であえて
 // 無関係な議題（文脈以外の出所）を出す。履歴が無い会話では文脈以外の
 // 全出所からランダムに選ぶ。
+// 関係ない話題の頻度（2026-11-29）: 「自動の設定」で会話ごとに
+// none / sometimes / often / always を保存する（characters / groups の
+// auto_topic_unrelated、既定 sometimes）。getTopicContext が
+// unrelated_frequency として材料へ渡し、TOPIC_MESSAGE の手順2がそれに
+// 従って無関係な議題の回にするかどうかを決める。sometimes が従来の
+// 約2割と同等。none は常に関連議題、often は約半分、always は常に
+// 無関係な議題にする。履歴が無い会話では従来どおり全出所から選ぶ
+// （頻度設定は効かない）。
 // 投稿は postTopic が「自動」の議題として分かる形（is_topic=1）で保存する。
 // 自動投稿の判定は runSignalAll（signalAll の定期実行）に相乗りし、
 // 利用者の発言が無いままの自動投稿は連続3回で止まる（利用者が発言すると
@@ -1977,8 +1985,12 @@ const TOPIC_MESSAGE = [
 "1. artifact.invoke_action で slug=kiyaratiyatuto の getTopicContext を、末尾に指定された target_kind と target_id で呼ぶ。ok=false なら、failTopic({target_kind, target_id, reason: getTopicContext が返した reason}) を呼んでから終了する（reason が \"not_pending\" の場合は failTopic を呼ばず、そのまま終了する）。",
 "1.5. getTopicContext が ok=true を返したら、生成を始める前に必ず beginTopic({target_kind, target_id}) を呼ぶ。ok=false なら、別の仲介が既にこの議題を処理中なので、生成も投稿もせず、そのまま終了する（failTopic も呼ばない）。",
 "2. 議題の出所を決める（シェルの乱数で選ぶ。自分で偏らせない）:",
-" - 会話の履歴がある場合（getTopicContext の history が空でない場合）: まず echo $((RANDOM % 5)) を実行する。0 が出たら「無関係な議題」の回として、下の『履歴が無い場合』の手順で文脈以外の出所から1つ選ぶ（会話の流れとは無関係な話題でよい）。1〜4 が出たら「会話の流れ」（source=\"context\"）とし、これまでの会話の流れ・内容・雰囲気を踏まえ、その続きや派生、関連する話題になる議題を作る。",
-" - 履歴が無い新規の会話の場合: echo $((RANDOM % 7)) を実行し、0=時事ネタ、1=参加キャラの興味、2=プロフィール由来、3=Muse上での出来事、4=季節・今日は何の日、5=もしも・二択、6=キャラ同士の対比 とする。",
+" - 会話の履歴がある場合（getTopicContext の history が空でない場合）: まず getTopicContext の unrelated_frequency（関係ない話題の頻度設定）に従って「無関係な議題」の回にするかどうかを決める:",
+"   - unrelated_frequency が \"none\" の場合: 無関係な議題は出さない。必ず「会話の流れ」（source=\"context\"）とし、これまでの会話の流れ・内容・雰囲気を踏まえ、その続きや派生、関連する話題になる議題を作る。",
+"   - unrelated_frequency が \"sometimes\" の場合: echo $((RANDOM % 5)) を実行する。0 が出たら「無関係な議題」の回として、下の『履歴が無い場合』の手順で文脈以外の出所から1つ選ぶ（会話の流れとは無関係な話題でよい）。1〜4 が出たら「会話の流れ」（source=\"context\"）とし、これまでの会話の流れ・内容・雰囲気を踏まえ、その続きや派生、関連する話題になる議題を作る。",
+"   - unrelated_frequency が \"often\" の場合: echo $((RANDOM % 2)) を実行する。0 が出たら「無関係な議題」の回として、下の『履歴が無い場合』の手順で文脈以外の出所から1つ選ぶ（会話の流れとは無関係な話題でよい）。1 が出たら「会話の流れ」（source=\"context\"）とし、これまでの会話の流れ・内容・雰囲気を踏まえ、その続きや派生、関連する話題になる議題を作る。",
+"   - unrelated_frequency が \"always\" の場合: 必ず「無関係な議題」の回とし、下の『履歴が無い場合』の手順で文脈以外の出所から1つ選ぶ（会話の流れとは無関係な話題にする）。「会話の流れ」（source=\"context\"）は選ばない。",
+" - 履歴が無い新規の会話の場合（unrelated_frequency に関わらず従来どおり）: echo $((RANDOM % 7)) を実行し、0=時事ネタ、1=参加キャラの興味、2=プロフィール由来、3=Muse上での出来事、4=季節・今日は何の日、5=もしも・二択、6=キャラ同士の対比 とする。",
 "3. 出所ごとの作り方:",
 "   - 時事ネタ（news）: 大手ニュースサイト（Yahoo!ニュース、NHKニュース、朝日新聞デジタル、日本経済新聞、読売新聞オンライン等のうちアクセスできるもの）の人気記事ランキング／アクセスランキングの上位20件の見出しを取得し、echo $((RANDOM % 20)) で1件をランダムに選んで、その見出し・内容を具体的に含めた議題を作る。ランキングを取得できない場合は、ウェブ検索で最近（ここ数日）のニュースから同様に選ぶ。どうしても見つからない場合は「参加キャラの興味」に切り替える。",
 "   - 参加キャラの興味（interest）: getTopicContext の参加キャラの設定抜粋を読み、そのキャラ（グループなら参加者）が興味を持ちそうな話題・問いかけを作る。設定に無い経歴や出来事は捏造しない。",
@@ -4337,6 +4349,8 @@ export const Actions = {
       draft: draftOut,
       // 自動議題（ローカル改善）: 自動投稿の設定と、議題の準備中かどうか。
       auto_topic_enabled: z.boolean(),
+      // 関係ない話題の頻度（2026-11-29）: 「自動の設定」の現在値。
+      auto_topic_unrelated: z.enum(["none", "sometimes", "often", "always"]),
       topic_pending: z.boolean(),
       // 自動レビュー（2026-11-27）: この会話で走った自動レビューの結果。
       // 発言の request_id と突き合わせて、その回のバッチの後に結果ボタンを出す。
@@ -4390,6 +4404,7 @@ export const Actions = {
         request: info,
         draft,
         auto_topic_enabled: c.autoTopicEnabled === 1,
+        auto_topic_unrelated: c.autoTopicUnrelated,
         topic_pending: await isTopicPending(db, "chat", c.id),
         auto_reviews: await autoReviewsForTarget(db, "chat", c.id),
       };
@@ -5205,6 +5220,8 @@ export const Actions = {
       draft: draftOut,
       // 自動議題（ローカル改善）: 自動投稿の設定と、議題の準備中かどうか。
       auto_topic_enabled: z.boolean(),
+      // 関係ない話題の頻度（2026-11-29）: 「自動の設定」の現在値。
+      auto_topic_unrelated: z.enum(["none", "sometimes", "often", "always"]),
       topic_pending: z.boolean(),
       // 自動レビュー（2026-11-27）: このグループで走った自動レビューの結果。
       // 発言の request_id と突き合わせて、その回のバッチの後に結果ボタンを出す。
@@ -5298,6 +5315,7 @@ export const Actions = {
         request: info,
         draft,
         auto_topic_enabled: g.autoTopicEnabled === 1,
+        auto_topic_unrelated: g.autoTopicUnrelated,
         topic_pending: await isTopicPending(db, "group", g.id),
         auto_reviews: await autoReviewsForTarget(db, "group", g.id),
       };
@@ -5970,11 +5988,12 @@ export const Actions = {
   }),
 
   setAutoTopic: defineAction({
-    description: "「自動」の自動投稿設定を保存します。オンにした会話では、キャラの返信を最後に入力待ちのまま30分動きが無いと、議題が1つ自動で投稿されます（利用者の発言が無いままの自動投稿は連続3回まで）。参加者・会話履歴には影響しません。",
+    description: "「自動」の自動投稿設定を保存します。オンにした会話では、キャラの返信を最後に入力待ちのまま30分動きが無いと、議題が1つ自動で投稿されます（利用者の発言が無いままの自動投稿は連続3回まで）。あわせて、関係ない話題の頻度（unrelated_frequency: none=出さない / sometimes=時々（従来の約2割と同等）/ often=多め / always=常に）も会話ごとに保存し、議題生成の出所選択に反映されます。参加者・会話履歴には影響しません。",
     request: z.object({
       target_kind: z.enum(["chat", "group"]),
       target_id: z.number().int().positive(),
       enabled: z.boolean(),
+      unrelated_frequency: z.enum(["none", "sometimes", "often", "always"]),
     }),
     response: okResponse,
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
@@ -5982,7 +6001,7 @@ export const Actions = {
       const t = await getTargetOrThrow(db, args.target_kind, args.target_id, "解散したグループの設定は変更できません");
       await db
         .update(t.table)
-        .set({ autoTopicEnabled: args.enabled ? 1 : 0 })
+        .set({ autoTopicEnabled: args.enabled ? 1 : 0, autoTopicUnrelated: args.unrelated_frequency })
         .where(eq(t.idCol, t.row.id));
       ctx.invalidateQueries();
       return { ok: true };
@@ -6022,7 +6041,7 @@ export const Actions = {
   }),
 
   getTopicContext: defineAction({
-    description: "「自動」の仲介用: 議題を作るための材料（参加キャラの設定抜粋・プロフィール項目の抜き出し・関係の抜粋・直近の会話履歴・今日の日付・このアプリで最近起きた出来事・その会話のフレーバー）と投下可否を返します。議題の準備中でない対象や、返信待ち・生成中の対象には ok=false を返します。",
+    description: "「自動」の仲介用: 議題を作るための材料（参加キャラの設定抜粋・プロフィール項目の抜き出し・関係の抜粋・直近の会話履歴・今日の日付・このアプリで最近起きた出来事・その会話のフレーバー・その会話の関係ない話題の頻度 unrelated_frequency）と投下可否を返します。議題の準備中でない対象や、返信待ち・生成中の対象には ok=false を返します。",
     request: z.object({
       target_kind: z.enum(["chat", "group"]),
       target_id: z.number().int().positive(),
@@ -6032,6 +6051,10 @@ export const Actions = {
       reason: z.string(),
       auto: z.boolean(),
       target_name: z.string(),
+      // 関係ない話題の頻度（2026-11-29）: その会話の「自動の設定」の値。
+      // 仲介は TOPIC_MESSAGE の手順2でこれに従い、無関係な議題の回に
+      // するかどうかを決める。ok=false の時は既定の "sometimes"。
+      unrelated_frequency: z.enum(["none", "sometimes", "often", "always"]),
       today: z.string(),
       participants: z.array(
         z.object({
@@ -6053,6 +6076,7 @@ export const Actions = {
         reason,
         auto: false,
         target_name: "",
+        unrelated_frequency: "sometimes" as const,
         today: todayJstLabel(),
         participants: [] as { name: string; settings_excerpt: string; relation_excerpt: string; profile_items: string[] }[],
         history: [] as string[],
@@ -6063,6 +6087,8 @@ export const Actions = {
       const auto = (await getMeta(db, topicAutoKey(args.target_kind, args.target_id))) === "1";
       if (await activeRequest(db, args.target_kind, args.target_id)) return ng("reply_in_progress");
       let targetName = "";
+      // 関係ない話題の頻度（2026-11-29）: 対象の会話の設定値を読む。
+      let unrelatedFrequency: "none" | "sometimes" | "often" | "always" = "sometimes";
       const participants: { name: string; settings_excerpt: string; relation_excerpt: string; profile_items: string[] }[] = [];
       const history: string[] = [];
       // フレーバー（PR #6 取り込み、2026-11-27）: その会話に指定された
@@ -6073,6 +6099,7 @@ export const Actions = {
         const c = await findCharacter(db, args.target_id);
         if (!c) return ng("not_found");
         targetName = c.displayName;
+        unrelatedFrequency = c.autoTopicUnrelated;
         flavors = parseFlavors(c.flavors);
         participants.push({
           name: c.displayName,
@@ -6093,6 +6120,7 @@ export const Actions = {
         const g = rows[0];
         if (!g || g.status !== "active") return ng("not_found");
         targetName = g.name;
+        unrelatedFrequency = g.autoTopicUnrelated;
         flavors = parseFlavors(g.flavors);
         const memberRows = await groupMemberRows(db, g.id);
         for (const m of memberRows) {
@@ -6135,7 +6163,7 @@ export const Actions = {
       if (impState === "done" && impFinished > 0 && now - impFinished < 14 * 24 * 3600 * 1000 && impNote) {
         events.push(`最近、アバター管理からの一括取り込みが行われた（${impNote.slice(0, 120)}）`);
       }
-      return { ok: true, reason: "", auto, target_name: targetName, today: todayJstLabel(), participants, history, events, flavors };
+      return { ok: true, reason: "", auto, target_name: targetName, unrelated_frequency: unrelatedFrequency, today: todayJstLabel(), participants, history, events, flavors };
     },
   }),
 

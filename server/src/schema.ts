@@ -29,6 +29,14 @@ const historyBoundarySeqCol = () => integer("history_boundary_seq").notNull().de
 const currentSegmentNoCol = () => integer("current_segment_no").notNull().default(1);
 const autoTopicEnabledCol = () => integer("auto_topic_enabled").notNull().default(0);
 const autoTopicCountCol = () => integer("auto_topic_count").notNull().default(0);
+// 関係ない話題の頻度（2026-11-29）: 「自動」の議題生成で、会話の流れと
+// 無関係な議題を出す頻度。none = 出さない / sometimes = 時々（従来の
+// 約2割と同等）/ often = 多め / always = 常に無関係な議題にする。
+// 既定は sometimes（従来の挙動）。characters / groups で共用する。
+const autoTopicUnrelatedCol = () =>
+  text("auto_topic_unrelated", { enum: ["none", "sometimes", "often", "always"] })
+    .notNull()
+    .default("sometimes");
 const noHistoryCol = () => integer("no_history").notNull().default(0);
 const segmentNoCol = () => integer("segment_no").notNull().default(1);
 const failReasonCol = () => text("fail_reason").notNull().default("");
@@ -89,6 +97,8 @@ export const characters = sqliteTable("characters", {
   // （上限3回で停止し、利用者が発言すると0に戻る）。
   autoTopicEnabled: autoTopicEnabledCol(),
   autoTopicCount: autoTopicCountCol(),
+  // 関係ない話題の頻度（2026-11-29）: 「自動の設定」でチャットごとに保存する。
+  autoTopicUnrelated: autoTopicUnrelatedCol(),
   // 自動レビュー（2026-11-27）: 旧・キャラごとの ON/OFF。2026-11-28 の
   // 起動方式変更で起動判定には使われなくなった（カラムのみ残置）。自動
   // レビューの詳細は reviews.review_kind = "auto" の行を参照。
@@ -179,6 +189,8 @@ export const groups = sqliteTable("groups", {
   // 連続自動投稿は上限3回で停止し、利用者が発言すると0に戻る。
   autoTopicEnabled: autoTopicEnabledCol(),
   autoTopicCount: autoTopicCountCol(),
+  // 関係ない話題の頻度（2026-11-29）: characters 側と同じ意味。
+  autoTopicUnrelated: autoTopicUnrelatedCol(),
   // ナレーション（設計書 v3.1）: 1 の時、生成で会話の背景説明・場面転換・
   // 時間経過の説明（ナレーション）が入ることがある。誰かの台詞ではなく、
   // 次の会話までに起きた事をただ記載する。既定は 0（従来通り入れない）。
