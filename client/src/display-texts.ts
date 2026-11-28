@@ -753,9 +753,6 @@ export const TEXTS = {
     autoPostToggleAria: "自動の自動投稿をオンにする",
     autoPostLabel: "自動投稿",
     autoPostDesc: "入力待ちが30分続いたら、議題を自動で投稿します（既定はオフ）。",
-    menuLabel: AUTO_TOPIC_SETTINGS,
-    menuDescChat:
-      "トークの前ならランダム、トーク中なら会話にちなんだ議題を自動で出します。入力待ちが30分続いた時の自動投稿もここで設定します（このキャラとの会話だけの設定です）",
     postFailed: "議題の投下に失敗しました",
     pendingBanner: "議題を準備中です…少し待つと議題が投稿されます。",
     buttonAria: "自動で議題を投下する",
@@ -799,6 +796,9 @@ export const TEXTS = {
   chatMenu: {
     menuAria: "チャット設定メニュー",
     title: (name: string) => `${name}の設定`,
+    autoTopic: AUTO_TOPIC_SETTINGS,
+    autoTopicDesc:
+      "トークの前ならランダム、トーク中なら会話にちなんだ議題を自動で出します。入力待ちが30分続いた時の自動投稿もここで設定します（このキャラとの会話だけの設定です）",
     clearHistory: "チャット履歴を削除",
     clearHistoryDesc: "このキャラクターとの会話ログを全て消します（元には戻せません）",
   },
