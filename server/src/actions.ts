@@ -4060,6 +4060,10 @@ export const Actions = {
           // 「自動の設定」（自動投稿）が有効かどうか。一覧で有効なグループの
           // 行の枠色を変えて見分けるために使う（characters 側と同じ意味）。
           auto_topic_enabled: z.boolean(),
+          // このグループを対象にするスケジュール（既存グループ型）が1個以上
+          // あるかどうか。一覧で自動設定と同じ枠色と「スケジュールON」の
+          // バッジを付けて見分けるために使う。
+          scheduled: z.boolean(),
           first_unread_seq: z.number().nullable(),
           // 一覧の更新順ソート用（設計書 v2.0 / A）: 最終発言時刻（自動生成分も
           // 含む）。発言が無い場合はグループ作成時刻で代用する。
@@ -4096,6 +4100,14 @@ export const Actions = {
         });
       }
       const groupRows = await db.select().from(schema.groups).orderBy(asc(schema.groups.id));
+      // 既存グループ型スケジュールの対象になっているグループIDの集合。
+      // スケジュールが1個でもあれば、そのグループは一覧で枠色＋バッジ表示する。
+      const schedRows = await db.select().from(schema.schedules);
+      const scheduledGroupIds = new Set(
+        schedRows
+          .filter((s) => s.targetType === "existing" && s.targetGroupId != null)
+          .map((s) => s.targetGroupId as number),
+      );
       const groupList = [];
       for (const g of groupRows) {
         const members = await groupMemberRows(db, g.id);
@@ -4113,6 +4125,7 @@ export const Actions = {
           request_status: info.status,
           reviewing: info.reviewing,
           auto_topic_enabled: g.autoTopicEnabled === 1,
+          scheduled: scheduledGroupIds.has(g.id),
           first_unread_seq: stats.firstUnreadSeq,
           last_activity_at: stats.lastActivityAt ?? g.createdAt.toISOString(),
         });

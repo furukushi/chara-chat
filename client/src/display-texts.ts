@@ -492,6 +492,12 @@ export const TEXTS = {
     groupDeleteDesc: GROUP_DELETE_DESC,
     groupDeleteFailed: "グループの削除に失敗しました",
     groupDissolved: "解散済み（ログの閲覧のみ）",
+    // グループ一覧で「自動の設定」が有効なグループの行に付ける表示。
+    // 無効なグループには何も表示しない。
+    autoOnBadge: "自動ON",
+    // グループ一覧で、そのグループを対象にするスケジュールが1個以上ある
+    // グループの行に付ける表示。自動ONのバッジと併記できる。
+    scheduleOnBadge: "スケジュールON",
     prevPage: "前のページ",
     nextPage: "次のページ",
     pageIndicator: (page: number, count: number, total: number) =>
