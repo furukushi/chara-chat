@@ -713,8 +713,6 @@ export const TEXTS = {
     namePlaceholder: "空欄なら参加キャラ名から自動で付けます",
     autoTitleLabel: "グループ名はおまかせ",
     membersHeading: "参加キャラクター（1〜8人）",
-    membersNote:
-      "1人だけでも作れます。作成後に「なりきり」を設定すると、自分がそのキャラとして参加できます。",
     joinAria: (name: string) => `${name}を参加させる`,
     maxMembersError: "グループは最大8人までです。",
     selectRequired: "キャラクターを1人以上選んでください。",
