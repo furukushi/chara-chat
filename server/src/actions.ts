@@ -7470,7 +7470,7 @@ export const Actions = {
   // ----------------------------------------------------- scheduling (v2.0 / B)
 
   listSchedules: defineAction({
-    description: "スケジューリング（自動生成）の一覧を返します。各スケジュールの設定値と対象グループ名に加え、対象に選べるグループ（解散しておらず、なりきり設定が有効でないグループ）の一覧も返します。",
+    description: "スケジューリング（自動生成）の一覧を返します。各スケジュールの設定値と対象グループ名に加え、対象に選べるグループ（解散しておらず、なりきり設定が有効でないグループ）の一覧も、グループ一覧と同じ最終活動の新しい順で返します。",
     request: z.object({}),
     response: z.object({
       schedules: z.array(scheduleOutSchema),
@@ -7481,9 +7481,28 @@ export const Actions = {
       const rows = await db.select().from(schema.schedules).orderBy(asc(schema.schedules.id));
       const groupRows = await db.select().from(schema.groups).orderBy(asc(schema.groups.id));
       const groupNameById = new Map(groupRows.map((g) => [g.id, g.name]));
+      // 対象グループの選択肢は、グループ一覧と同じく最終活動の新しい順
+      // （最終発言時刻の降順、同点はID昇順）に並べる。最終活動の定義も
+      // 一覧側（groupHomeStats）と同一: 全発言の最新 createdAt、発言が
+      // 無ければグループ作成時刻。
+      const msgTimes = await db
+        .select({ groupId: schema.groupMessages.groupId, createdAt: schema.groupMessages.createdAt })
+        .from(schema.groupMessages);
+      const lastActivityByGroup = new Map<number, number>();
+      for (const m of msgTimes) {
+        const t = m.createdAt.getTime();
+        const cur = lastActivityByGroup.get(m.groupId);
+        if (cur === undefined || t > cur) lastActivityByGroup.set(m.groupId, t);
+      }
       const eligible = groupRows
         .filter((g) => g.status === "active" && g.roleplayCharacterId == null)
-        .map((g) => ({ id: g.id, name: g.name }));
+        .map((g) => ({
+          id: g.id,
+          name: g.name,
+          lastActivity: lastActivityByGroup.get(g.id) ?? g.createdAt.getTime(),
+        }))
+        .sort((a, b) => b.lastActivity - a.lastActivity || a.id - b.id)
+        .map(({ id, name }) => ({ id, name }));
       return {
         schedules: rows.map((s) => scheduleToOut(s, s.targetGroupId != null ? (groupNameById.get(s.targetGroupId) ?? null) : null)),
         eligible_groups: eligible,
