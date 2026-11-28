@@ -1197,7 +1197,11 @@ async function fireExistingSchedule(ctx: Ctx, db: Db, s: ScheduleRow, slotKey: s
     if (await isTopicPending(db, "group", g.id)) {
       return skip(`グループ「${g.name}」で議題を準備中のため、この回は生成しませんでした。`);
     }
-    await kickTopic(ctx, db, "group", g.id, false);
+    await kickTopic(ctx, db, "group", g.id, false, {
+      scheduleId: s.id,
+      unrelatedFrequency: s.autoTopicUnrelated,
+      requestText: s.autoTopicRequest,
+    });
     await addAppLog(
       db,
       "auto",
@@ -1342,7 +1346,11 @@ async function fireNewSchedule(ctx: Ctx, db: Db, s: ScheduleRow, slotKey: string
       .update(schema.schedules)
       .set({ lastGroupId: gid, updatedAt: new Date() })
       .where(eq(schema.schedules.id, s.id));
-    await kickTopic(ctx, db, "group", gid, false);
+    await kickTopic(ctx, db, "group", gid, false, {
+      scheduleId: s.id,
+      unrelatedFrequency: s.autoTopicUnrelated,
+      requestText: s.autoTopicRequest,
+    });
     await addAppLog(
       db,
       "auto",
@@ -2000,6 +2008,7 @@ const TOPIC_MESSAGE = [
 "   - もしも・二択（hypothetical）: 仮定の質問（「もし○○だったら？」）か究極の二択（「○○と○○、どちらを選ぶ？」）の形の議題を作る。参加キャラの性格や設定に軽く絡められるとなお良いが、無理に絡めなくてよい。答えが分かれてキャラ同士の違いが出るような問いにすること。",
 "   - キャラ同士の対比（contrast）: 参加キャラから2人を選び（シェルの乱数で選ぶ）、2人の profile_items や設定抜粋を読み比べて、出身地・好きなもの・価値観などの違いや意外な共通点を突く議題を作る（例:「○○と○○は出身地がまるで違うけど、どちらの暮らしが自分に合っていると思う？」）。参加キャラが1人しかいない場合（1対1）は成立しないので「プロフィール由来」に切り替える。設定に書かれていない違いは捏造しない。",
 "   - フレーバー（flavors）: getTopicContext の flavors が空でない場合、そのフレーバーが示す状況（場所・関係性・前提）を前提として議題を作ること。フレーバーと矛盾する議題にはしないこと。履歴ありで「無関係な議題」の回になった場合も、話題の題材自体は会話と無関係でよいが、議題文はフレーバーの状況の枠内で作ること。フレーバーの文面を議題文に直接引用しないこと（フレーバーは前提として静かに反映し、その文面そのものを話題にしない）。flavors が空の場合は、この条項は適用せず従来どおりに作ること。",
+"   - リクエスト（auto_topic_request）: getTopicContext の auto_topic_request が空でない場合、その内容は利用者が「自動で生成する文章について、どういう物を生成してほしいか」を指定した要望である。議題の内容・方向性・題材はその要望を最優先に反映すること。要望と出所の作り方が矛盾する場合は要望を優先し、出所の形式は可能な範囲で合わせること。要望の文面を議題文に直接引用しないこと（要望は前提として反映する）。auto_topic_request が空の場合は、この条項は適用せず従来どおりに作ること。",
 "4. 議題ができたら postTopic({target_kind, target_id, body: 議題文, source}) を呼ぶ。source は \"context\"（会話の流れ）/ \"news\"（時事ネタ）/ \"interest\"（キャラの興味）/ \"profile\"（プロフィール由来）/ \"muse\"（Muse上での出来事）/ \"season\"（季節・今日は何の日）/ \"hypothetical\"（もしも・二択）/ \"contrast\"（キャラ同士の対比）のどれかで、実際に使った出所に合わせる（切り替えた場合は切り替え先）。議題文は見出しや「議題：」といった前置きを付けず、話題そのものだけを1〜2文で書く（表示側で「自動」の議題と分かる形になる）。参加キャラが話し返したくなる、開かれた問いかけや話題の提示にすること。",
 "5. postTopic がエラーになった場合や、手順の途中で続行できなくなった場合は、必ず failTopic({target_kind, target_id, reason, detail}) を呼んでから終了する（呼ばないと「議題を準備中」の表示が残り続ける）。reason は諦めた理由が分かる短い語（例: \"generation_error\" / \"no_source\" / \"post_error\"）、detail にはエラーの内容など経緯を原文で入れること（理由は全体ログに記録され、後から追えるようにするため）。",
 ].join("\n");
@@ -2060,6 +2069,13 @@ const topicClaimedKey = (kind: "chat" | "group", id: number) => `topic_claimed:$
 const topicKicksKey = (kind: "chat" | "group", id: number) => `topic_kicks:${kind}:${id}`;
 const topicLastKickKey = (kind: "chat" | "group", id: number) => `topic_last_kick:${kind}:${id}`;
 const topicFailedAtKey = (kind: "chat" | "group", id: number) => `topic_failed_at:${kind}:${id}`;
+// スケジュール経由の議題で使う上書き（2026-11-29）: スケジュールが議題を
+// 生成する時は、そのスケジュールに保存された頻度とリクエストを使う。
+// kickTopic がスケジュール情報を渡された時だけこれらを記録し、
+// getTopicContext が対象側の設定より優先して返す。手動・自動投稿では空。
+const topicScheduleIdKey = (kind: "chat" | "group", id: number) => `topic_schedule_id:${kind}:${id}`;
+const topicScheduleUnrelatedKey = (kind: "chat" | "group", id: number) => `topic_schedule_unrelated:${kind}:${id}`;
+const topicScheduleRequestKey = (kind: "chat" | "group", id: number) => `topic_schedule_request:${kind}:${id}`;
 
 function metaMs(v: string | undefined): number {
   const n = Number(v || "0");
@@ -2084,6 +2100,9 @@ async function clearTopicState(db: Db, kind: "chat" | "group", targetId: number)
   await setMeta(db, topicClaimedKey(kind, targetId), "");
   await setMeta(db, topicKicksKey(kind, targetId), "");
   await setMeta(db, topicLastKickKey(kind, targetId), "");
+  await setMeta(db, topicScheduleIdKey(kind, targetId), "");
+  await setMeta(db, topicScheduleUnrelatedKey(kind, targetId), "");
+  await setMeta(db, topicScheduleRequestKey(kind, targetId), "");
 }
 
 /** 議題の対象表示名（全体ログの見出し用）。対象が消えていれば汎用の名を返す。 */
@@ -2108,13 +2127,38 @@ async function failTopicPending(db: Db, kind: "chat" | "group", targetId: number
   await addAppLog(db, "auto", `議題の生成に失敗: ${name}`, reasonText, kind === "chat" ? "character" : "group", targetId);
 }
 
-/** 議題の仲介を起動する。手動（auto=false）と自動投稿（auto=true）で共用。 */
-async function kickTopic(ctx: Ctx, db: Db, kind: "chat" | "group", targetId: number, auto: boolean) {
+type TopicScheduleOverride = {
+  scheduleId: number;
+  unrelatedFrequency: "none" | "sometimes" | "often" | "always";
+  requestText: string;
+};
+
+/** 議題の仲介を起動する。手動（auto=false）と自動投稿（auto=true）で共用。
+ * scheduleOverride が渡された時（スケジュールの議題自動投稿）は、その
+ * スケジュールの頻度・リクエストを meta へ記録し、getTopicContext が
+ * 対象側の設定より優先して返す。渡されない時は上書きを消す。 */
+async function kickTopic(
+  ctx: Ctx,
+  db: Db,
+  kind: "chat" | "group",
+  targetId: number,
+  auto: boolean,
+  scheduleOverride?: TopicScheduleOverride,
+) {
   await setMeta(db, topicPendingKey(kind, targetId), String(Date.now()));
   await setMeta(db, topicAutoKey(kind, targetId), auto ? "1" : "0");
   await setMeta(db, topicClaimedKey(kind, targetId), "");
   await setMeta(db, topicKicksKey(kind, targetId), "0");
   await setMeta(db, topicLastKickKey(kind, targetId), "");
+  if (scheduleOverride) {
+    await setMeta(db, topicScheduleIdKey(kind, targetId), String(scheduleOverride.scheduleId));
+    await setMeta(db, topicScheduleUnrelatedKey(kind, targetId), scheduleOverride.unrelatedFrequency);
+    await setMeta(db, topicScheduleRequestKey(kind, targetId), scheduleOverride.requestText);
+  } else {
+    await setMeta(db, topicScheduleIdKey(kind, targetId), "");
+    await setMeta(db, topicScheduleUnrelatedKey(kind, targetId), "");
+    await setMeta(db, topicScheduleRequestKey(kind, targetId), "");
+  }
   try {
     await ctx.agent.spawnTask(topicTaskMessage(kind, targetId), {
       dedupeKey: `chara-topic-${kind}-${targetId}`,
@@ -3669,6 +3713,8 @@ const scheduleOutSchema = z.object({
   allow_mobs: z.boolean(),
   allow_narration: z.boolean(),
   auto_topic_start: z.boolean(),
+  auto_topic_unrelated: z.enum(["none", "sometimes", "often", "always"]),
+  auto_topic_request: z.string(),
   flavors: z.array(z.string()),
   last_fired_slot: z.string().nullable(),
   last_group_id: z.number().nullable(),
@@ -3692,6 +3738,8 @@ function scheduleToOut(s: ScheduleRow, targetGroupName: string | null): z.infer<
     allow_mobs: s.allowMobs === 1,
     allow_narration: s.allowNarration === 1,
     auto_topic_start: s.autoTopicStart === 1,
+    auto_topic_unrelated: s.autoTopicUnrelated,
+    auto_topic_request: s.autoTopicRequest,
     flavors: parseFlavors(s.flavors),
     last_fired_slot: s.lastFiredSlot,
     last_group_id: s.lastGroupId,
@@ -3716,6 +3764,8 @@ const scheduleInputSchema = z.object({
   allow_mobs: z.boolean(),
   allow_narration: z.boolean(),
   auto_topic_start: z.boolean(),
+  auto_topic_unrelated: z.enum(["none", "sometimes", "often", "always"]),
+  auto_topic_request: z.string().trim().max(2000),
   flavors: z.array(z.string().trim().min(1).max(FLAVOR_TEXT_MAX)).max(FLAVOR_MAX_PER_TARGET),
 });
 
@@ -3764,6 +3814,8 @@ function scheduleInputToValues(input: ScheduleInput) {
     allowMobs: input.allow_mobs ? 1 : 0,
     allowNarration: input.allow_narration ? 1 : 0,
     autoTopicStart: input.auto_topic_start ? 1 : 0,
+    autoTopicUnrelated: input.auto_topic_unrelated,
+    autoTopicRequest: input.auto_topic_request,
     flavors: JSON.stringify(input.target_type === "new" ? input.flavors : []),
   };
 }
@@ -3785,6 +3837,8 @@ function scheduleRowToInput(s: ScheduleRow): ScheduleInput {
     allow_mobs: s.allowMobs === 1,
     allow_narration: s.allowNarration === 1,
     auto_topic_start: s.autoTopicStart === 1,
+    auto_topic_unrelated: s.autoTopicUnrelated,
+    auto_topic_request: s.autoTopicRequest,
     flavors: parseFlavors(s.flavors),
   };
 }
@@ -4351,6 +4405,8 @@ export const Actions = {
       auto_topic_enabled: z.boolean(),
       // 関係ない話題の頻度（2026-11-29）: 「自動の設定」の現在値。
       auto_topic_unrelated: z.enum(["none", "sometimes", "often", "always"]),
+      // リクエスト（2026-11-29）: 「自動の設定」の自由文の現在値。
+      auto_topic_request: z.string(),
       topic_pending: z.boolean(),
       // 自動レビュー（2026-11-27）: この会話で走った自動レビューの結果。
       // 発言の request_id と突き合わせて、その回のバッチの後に結果ボタンを出す。
@@ -4405,6 +4461,7 @@ export const Actions = {
         draft,
         auto_topic_enabled: c.autoTopicEnabled === 1,
         auto_topic_unrelated: c.autoTopicUnrelated,
+        auto_topic_request: c.autoTopicRequest,
         topic_pending: await isTopicPending(db, "chat", c.id),
         auto_reviews: await autoReviewsForTarget(db, "chat", c.id),
       };
@@ -5222,6 +5279,7 @@ export const Actions = {
       auto_topic_enabled: z.boolean(),
       // 関係ない話題の頻度（2026-11-29）: 「自動の設定」の現在値。
       auto_topic_unrelated: z.enum(["none", "sometimes", "often", "always"]),
+      auto_topic_request: z.string(),
       topic_pending: z.boolean(),
       // 自動レビュー（2026-11-27）: このグループで走った自動レビューの結果。
       // 発言の request_id と突き合わせて、その回のバッチの後に結果ボタンを出す。
@@ -5316,6 +5374,7 @@ export const Actions = {
         draft,
         auto_topic_enabled: g.autoTopicEnabled === 1,
         auto_topic_unrelated: g.autoTopicUnrelated,
+        auto_topic_request: g.autoTopicRequest,
         topic_pending: await isTopicPending(db, "group", g.id),
         auto_reviews: await autoReviewsForTarget(db, "group", g.id),
       };
@@ -5988,12 +6047,13 @@ export const Actions = {
   }),
 
   setAutoTopic: defineAction({
-    description: "「自動」の自動投稿設定を保存します。オンにした会話では、キャラの返信を最後に入力待ちのまま30分動きが無いと、議題が1つ自動で投稿されます（利用者の発言が無いままの自動投稿は連続3回まで）。あわせて、関係ない話題の頻度（unrelated_frequency: none=出さない / sometimes=時々（従来の約2割と同等）/ often=多め / always=常に）も会話ごとに保存し、議題生成の出所選択に反映されます。参加者・会話履歴には影響しません。",
+    description: "「自動」の自動投稿設定を保存します。オンにした会話では、キャラの返信を最後に入力待ちのまま30分動きが無いと、議題が1つ自動で投稿されます（利用者の発言が無いままの自動投稿は連続3回まで）。あわせて、関係ない話題の頻度（unrelated_frequency: none=出さない / sometimes=時々（従来の約2割と同等）/ often=多め / always=常に）と、リクエスト（auto_topic_request: 自動で生成する文章についてどういう物を生成してほしいかを書く自由文。空は指定なし）も会話ごとに保存し、議題生成に反映されます。参加者・会話履歴には影響しません。",
     request: z.object({
       target_kind: z.enum(["chat", "group"]),
       target_id: z.number().int().positive(),
       enabled: z.boolean(),
       unrelated_frequency: z.enum(["none", "sometimes", "often", "always"]),
+      auto_topic_request: z.string().trim().max(2000),
     }),
     response: okResponse,
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
@@ -6001,7 +6061,11 @@ export const Actions = {
       const t = await getTargetOrThrow(db, args.target_kind, args.target_id, "解散したグループの設定は変更できません");
       await db
         .update(t.table)
-        .set({ autoTopicEnabled: args.enabled ? 1 : 0, autoTopicUnrelated: args.unrelated_frequency })
+        .set({
+          autoTopicEnabled: args.enabled ? 1 : 0,
+          autoTopicUnrelated: args.unrelated_frequency,
+          autoTopicRequest: args.auto_topic_request,
+        })
         .where(eq(t.idCol, t.row.id));
       ctx.invalidateQueries();
       return { ok: true };
@@ -6041,7 +6105,7 @@ export const Actions = {
   }),
 
   getTopicContext: defineAction({
-    description: "「自動」の仲介用: 議題を作るための材料（参加キャラの設定抜粋・プロフィール項目の抜き出し・関係の抜粋・直近の会話履歴・今日の日付・このアプリで最近起きた出来事・その会話のフレーバー・その会話の関係ない話題の頻度 unrelated_frequency）と投下可否を返します。議題の準備中でない対象や、返信待ち・生成中の対象には ok=false を返します。",
+    description: "「自動」の仲介用: 議題を作るための材料（参加キャラの設定抜粋・プロフィール項目の抜き出し・関係の抜粋・直近の会話履歴・今日の日付・このアプリで最近起きた出来事・その会話のフレーバー・その会話の関係ない話題の頻度 unrelated_frequency・その会話のリクエスト auto_topic_request）と投下可否を返します。スケジュール経由の議題では、対象側の設定ではなくそのスケジュールに保存された頻度・リクエストを返します。議題の準備中でない対象や、返信待ち・生成中の対象には ok=false を返します。",
     request: z.object({
       target_kind: z.enum(["chat", "group"]),
       target_id: z.number().int().positive(),
@@ -6055,6 +6119,9 @@ export const Actions = {
       // 仲介は TOPIC_MESSAGE の手順2でこれに従い、無関係な議題の回に
       // するかどうかを決める。ok=false の時は既定の "sometimes"。
       unrelated_frequency: z.enum(["none", "sometimes", "often", "always"]),
+      // リクエスト（2026-11-29）: その会話の「自動の設定」の自由文。
+      // スケジュール経由ではスケジュール側の値を返す。ok=false の時は空。
+      auto_topic_request: z.string(),
       today: z.string(),
       participants: z.array(
         z.object({
@@ -6077,6 +6144,7 @@ export const Actions = {
         auto: false,
         target_name: "",
         unrelated_frequency: "sometimes" as const,
+        auto_topic_request: "",
         today: todayJstLabel(),
         participants: [] as { name: string; settings_excerpt: string; relation_excerpt: string; profile_items: string[] }[],
         history: [] as string[],
@@ -6089,6 +6157,8 @@ export const Actions = {
       let targetName = "";
       // 関係ない話題の頻度（2026-11-29）: 対象の会話の設定値を読む。
       let unrelatedFrequency: "none" | "sometimes" | "often" | "always" = "sometimes";
+      // リクエスト（2026-11-29）: 対象の会話の設定値を読む。
+      let autoTopicRequest = "";
       const participants: { name: string; settings_excerpt: string; relation_excerpt: string; profile_items: string[] }[] = [];
       const history: string[] = [];
       // フレーバー（PR #6 取り込み、2026-11-27）: その会話に指定された
@@ -6100,6 +6170,7 @@ export const Actions = {
         if (!c) return ng("not_found");
         targetName = c.displayName;
         unrelatedFrequency = c.autoTopicUnrelated;
+        autoTopicRequest = c.autoTopicRequest;
         flavors = parseFlavors(c.flavors);
         participants.push({
           name: c.displayName,
@@ -6121,6 +6192,7 @@ export const Actions = {
         if (!g || g.status !== "active") return ng("not_found");
         targetName = g.name;
         unrelatedFrequency = g.autoTopicUnrelated;
+        autoTopicRequest = g.autoTopicRequest;
         flavors = parseFlavors(g.flavors);
         const memberRows = await groupMemberRows(db, g.id);
         for (const m of memberRows) {
@@ -6163,7 +6235,34 @@ export const Actions = {
       if (impState === "done" && impFinished > 0 && now - impFinished < 14 * 24 * 3600 * 1000 && impNote) {
         events.push(`最近、アバター管理からの一括取り込みが行われた（${impNote.slice(0, 120)}）`);
       }
-      return { ok: true, reason: "", auto, target_name: targetName, unrelated_frequency: unrelatedFrequency, today: todayJstLabel(), participants, history, events, flavors };
+      // スケジュール経由の上書き（2026-11-29）: kickTopic が記録した
+      // スケジュールIDがある時は、そのスケジュールの頻度・リクエストを
+      // 対象側の設定より優先する。
+      const schedOverride = await getMetaMany(db, [
+        topicScheduleIdKey(args.target_kind, args.target_id),
+        topicScheduleUnrelatedKey(args.target_kind, args.target_id),
+        topicScheduleRequestKey(args.target_kind, args.target_id),
+      ]);
+      if ((schedOverride.get(topicScheduleIdKey(args.target_kind, args.target_id)) ?? "") !== "") {
+        const su = schedOverride.get(topicScheduleUnrelatedKey(args.target_kind, args.target_id)) ?? "";
+        if (su === "none" || su === "sometimes" || su === "often" || su === "always") {
+          unrelatedFrequency = su;
+        }
+        autoTopicRequest = schedOverride.get(topicScheduleRequestKey(args.target_kind, args.target_id)) ?? "";
+      }
+      return {
+        ok: true,
+        reason: "",
+        auto,
+        target_name: targetName,
+        unrelated_frequency: unrelatedFrequency,
+        auto_topic_request: autoTopicRequest,
+        today: todayJstLabel(),
+        participants,
+        history,
+        events,
+        flavors,
+      };
     },
   }),
 
