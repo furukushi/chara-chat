@@ -430,6 +430,33 @@ export const TEXTS = {
     revertDo: "取り消す",
     revertButton: "この改訂を取り消す",
     revertedNote: (date: string) => `${date} に取り消され、変更前の設定に戻っています。`,
+    rereviewBadge: "再レビュー",
+    // ------------------------------------------------ 再レビュー欄
+    rereviewFeedbackHeading: "再レビューの要望",
+    rereviewOpen: "再レビューする",
+    rereviewHeading: "再レビュー",
+    rereviewDesc:
+      "前回の結果が意図通りでなかった時に、前回のレスポンス・改訂の意図・変更内容と対象の発言だけを材料に、もう一度見直しを求めます。その他のチャット履歴は渡しません。",
+    rereviewFeedbackLabel: "どう直してほしいか",
+    rereviewPlaceholder: "例: 一人称は直ったが、語尾まで変わってしまった。語尾は元のままにしてほしい",
+    rereviewRequired: "どう直してほしいかを書いてください",
+    rereviewSubmit: "再レビューを送る",
+    rereviewSending: REVIEW_SENDING,
+    rereviewRegistered: "再レビューを登録しました。見直しが終わると、この履歴に結果が追加されます。",
+    rereviewFailed: "再レビューの登録に失敗しました",
+    revertBeforeButton: "変更前に戻す",
+    revertBeforeConfirm:
+      "このレビューの変更前に戻しますか？（このレビューより後の見直しも上書きされます）",
+  },
+
+  // ------------------------------------------------------------ 発言ごとのレビュー履歴シート
+  conversationReviews: {
+    messageTitle: "この発言のレビュー履歴",
+    messageCloseAria: "この発言のレビュー履歴を閉じる",
+    messageDescription:
+      "この発言に対して行ったレビューと、その結果です。再レビューや変更前に戻す操作もここから行えます。",
+    messageEmpty: "この発言に対するレビューはまだありません。",
+    messageButtonAria: "この発言のレビュー履歴を見る",
   },
 
   // ------------------------------------------------------------ 自動レビューの結果（会話画面）
@@ -809,6 +836,7 @@ export const TEXTS = {
     closeNoticeAria: "通知を閉じる",
     inputLabel: "メッセージ",
     waitingPlaceholder: "返信待ちです（返信が来るまで送信できません）",
+    reviewModePlaceholder: "※返信前にレビューが行われます",
     inputPlaceholder: "メッセージを書く",
     send: "送信",
     cancelDoneNotice: "送信を取り消しました。文章を入力欄に戻しました。",
@@ -851,6 +879,16 @@ export const TEXTS = {
     selfOnlyLabel: "自分だけが演じる",
     selfOnlyDesc:
       "AIは他のキャラだけで返信して続けます。なりきりキャラの台詞はAIは書きません。",
+    selfJoinLabel: "自分も会話に入る",
+    selfJoinAria: "自分も会話に入る",
+    selfJoinDesc: "あなた自身が参加者の一人として会話に入ります",
+    selfJoinDisabledNote:
+      "なりきるキャラクターを選んでいる間は使えません（なりきりが優先されます）。",
+    selfNameLabel: "あなたの名前",
+    selfNamePlaceholder: "名前（空欄なら名前なしで参加）",
+    selfContinuationLabel: "自分の続きの返事をAIが考える",
+    selfContinuationAria: "自分の続きの返事をAIが考える",
+    selfContinuationDesc: "オンにすると、あなたの発言の続きをAIが考えます",
     apply: "設定する",
   },
 
@@ -961,8 +999,11 @@ export const TEXTS = {
     rawHeading: "分割できなかった出力",
     historyOffNote: "履歴がオフのため、生成では過去の会話を参照しません。",
     inputLabel: "話題・指示",
+    choicesLabel: "次の返事の候補（タップでそのまま送信）",
     waitingPlaceholder: "掛け合い待ちです（届くまで投稿できません）",
+    reviewModePlaceholder: "※返信前にレビューが行われます",
     roleplayPlaceholder: (name: string) => `${name}として発言する`,
+    selfJoinPlaceholder: "参加者として発言する",
     inputPlaceholder: "話題や指示を書く（例: 初めて会った時の話をして）",
     post: "投稿",
     speak: "発言",

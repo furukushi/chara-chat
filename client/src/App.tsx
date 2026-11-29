@@ -77,6 +77,15 @@ function formatClock(iso: string): string {
   return d.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
 }
 
+// 大声の発言の表示判定（2026-11-30）: サーバが付けた大声フラグ（is_loud）が
+// あっても、本文が10文字を超える発言は通常表示にする（生成側の目安を
+// 超えたら通常表示、という利用者指定）。文字数はコードポイント単位で数える。
+// 吹き出しの文字サイズ系クラスを返す（通常は text-base、大声は太字・大きめ）。
+// text-base と text-xl を併記すると競合するため、ここで一本化して出し分ける。
+function loudBubbleClass(isLoud: boolean, body: string): string {
+  return isLoud && [...body].length <= 10 ? "text-xl font-black" : "text-base";
+}
+
 // ひらがなとカタカナを区別しない検索用に、ひらがなをカタカナへ寄せて
 // 小文字化した文字列を返す。検索語とキャラ名の両方に適用して照合すると、
 // ひらがなの検索語でもカタカナの名前が一致し、その逆も一致する。
@@ -1442,6 +1451,22 @@ function AutoReviewResultSheet({ reviews, onClose }: { reviews: AutoReviewItem[]
         <p className="mt-3 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.autoReview.historyHint}</p>
       </div>
     </div>
+  );
+}
+
+/** レビュー対象になった発言の吹き出しの下に置く「レビュー履歴」ボタン。
+ * その発言に対するレビューだけを絞り込んだ履歴シートを開く。 */
+function MessageReviewHistoryButton({ onOpen }: { onOpen: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      aria-label={T.conversationReviews.messageButtonAria}
+      className="mt-1 self-start rounded-full px-3 py-1 text-xs font-bold"
+      style={{ background: "var(--surface)", color: "var(--dim)", border: "1px solid var(--border)" }}
+    >
+      {T.review.historyButton}
+    </button>
   );
 }
 
@@ -2835,37 +2860,253 @@ function RevisionJsonDetails({
   );
 }
 
-/** キャラごとのレビュー履歴シート。差分・再出力JSON・取り消しを含む。 */
-function ReviewHistorySheet({ characterId, characterName, onClose }: { characterId: number; characterName: string; onClose: () => void }) {
+type ReviewHistoryEntryData = ReviewHistoryData["reviews"][number];
+
+/** 再レビュー・取り消し後に、履歴・会話・全体ログの表示をまとめて更新する。 */
+function invalidateReviewQueries(queryClient: ReturnType<typeof useQueryClient>) {
+  queryClient.invalidateQueries({ queryKey: ["reviewHistory"] });
+  queryClient.invalidateQueries({ queryKey: ["conversationReviews"] });
+  queryClient.invalidateQueries({ queryKey: ["home"] });
+  queryClient.invalidateQueries({ queryKey: ["chat"] });
+  queryClient.invalidateQueries({ queryKey: ["group"] });
+  queryClient.invalidateQueries({ queryKey: ["app-log"] });
+  queryClient.invalidateQueries({ queryKey: ["app-logs"] });
+}
+
+/** 再レビュー欄: 終了したレビューに対して、要望を書いて再見直しを求める欄。
+ * 欄内には「変更前に戻す」ボタンも置き、そのレビューの改訂が未取り消しなら
+ * レビュー前の設定へ戻せる（確認つき）。レビュー履歴の各エントリと、
+ * 全体ログのレビューエントリで共用する（動作・材料は同一で、材料の
+ * 組み立てはサーバ側の submitReReview / getReviewWorkItems が担う）。 */
+function RereviewPanel({ reviewId, revision }: { reviewId: number; revision: { id: number; reverted_at: string | null } | null }) {
   const queryClient = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const [error, setError] = useState("");
+  const [done, setDone] = useState(false);
+  const [confirmRevert, setConfirmRevert] = useState(false);
+  const [revertError, setRevertError] = useState("");
+  const revert = useMutation({
+    mutationFn: async (revisionId: number) => await api.revertRevision({ revision_id: revisionId }),
+    onSuccess: () => {
+      setConfirmRevert(false);
+      setRevertError("");
+      invalidateReviewQueries(queryClient);
+    },
+    onError: (e) => setRevertError(errMsg(e, T.reviewHistory.revertFailed)),
+  });
+  const submit = useMutation({
+    mutationFn: async (feedback: string) => await api.submitReReview({ review_id: reviewId, feedback }),
+    onSuccess: () => {
+      setText("");
+      setError("");
+      setDone(true);
+      invalidateReviewQueries(queryClient);
+    },
+    onError: (e) => {
+      setDone(false);
+      setError(errMsg(e, T.reviewHistory.rereviewFailed));
+    },
+  });
+  const canRevert = !!revision && !revision.reverted_at;
+  return (
+    <div className="mt-3 border-t pt-3" style={{ borderColor: "var(--border)" }}>
+      {!open ? (
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          aria-expanded={false}
+          className="rounded-full px-3 py-1.5 text-xs font-bold"
+          style={{ background: "var(--surface)", color: "var(--accent)" }}
+        >
+          {T.reviewHistory.rereviewOpen}
+        </button>
+      ) : (
+        <div role="form" aria-label={T.reviewHistory.rereviewHeading}>
+          <p className="text-xs font-bold" style={{ color: "var(--dim)" }}>{T.reviewHistory.rereviewHeading}</p>
+          <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.reviewHistory.rereviewDesc}</p>
+          <label className="mt-2 block text-sm font-bold" style={{ color: "var(--text)" }} htmlFor={`rereview-feedback-${reviewId}`}>
+            {T.reviewHistory.rereviewFeedbackLabel}
+          </label>
+          <textarea
+            id={`rereview-feedback-${reviewId}`}
+            {...FIELDS.submitReReview.feedback}
+            value={text}
+            onChange={(e) => { setText(e.target.value); setError(""); setDone(false); }}
+            rows={3}
+            placeholder={T.reviewHistory.rereviewPlaceholder}
+            className="mt-1 w-full rounded-2xl px-3 py-2 text-sm"
+            style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+          />
+          {error && <p className="mt-1 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
+          {done && (
+            <p className="mt-1 text-sm" style={{ color: "var(--text)" }} role="status">{T.reviewHistory.rereviewRegistered}</p>
+          )}
+          {revertError && <p className="mt-1 text-sm" style={{ color: "var(--danger)" }}>{revertError}</p>}
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={submit.isPending}
+              onClick={() => {
+                if (!text.trim()) { setError(T.reviewHistory.rereviewRequired); return; }
+                submit.mutate(text.trim());
+              }}
+              className="rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
+              style={{ background: "var(--accent)" }}
+            >
+              {submit.isPending ? T.reviewHistory.rereviewSending : T.reviewHistory.rereviewSubmit}
+            </button>
+            {canRevert && (
+              <button
+                type="button"
+                onClick={() => { setConfirmRevert(true); setRevertError(""); }}
+                className="rounded-full px-4 py-2 text-sm font-bold"
+                style={{ background: "var(--surface)", color: "var(--danger)" }}
+              >
+                {T.reviewHistory.revertBeforeButton}
+              </button>
+            )}
+          </div>
+          {confirmRevert && revision && (
+            <div className="mt-3 rounded-xl p-3" style={{ background: "var(--surface)" }}>
+              <p className="text-sm" style={{ color: "var(--text)" }}>{T.reviewHistory.revertBeforeConfirm}</p>
+              <div className="mt-2 flex gap-2">
+                <button type="button" onClick={() => setConfirmRevert(false)} className="flex-1 rounded-full px-3 py-2 text-sm font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
+                  {T.reviewHistory.revertCancel}
+                </button>
+                <button
+                  type="button"
+                  disabled={revert.isPending}
+                  onClick={() => revert.mutate(revision.id)}
+                  className="flex-1 rounded-full px-3 py-2 text-sm font-bold text-white disabled:opacity-50"
+                  style={{ background: "var(--danger)" }}
+                >
+                  {T.reviewHistory.revertDo}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** レビュー履歴の1件分。状態・対象・指摘・結果・差分・取り消しに加えて、
+ * 終了したレビューには再レビュー欄（要望の送信と「変更前に戻す」）を持つ。
+ * キャラ別履歴シートと会話別履歴シートで共用する。 */
+function ReviewHistoryEntry({ r, showCharacterName = false }: { r: ReviewHistoryEntryData; showCharacterName?: boolean }) {
+  const queryClient = useQueryClient();
+  const [confirmRevert, setConfirmRevert] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [revertError, setRevertError] = useState("");
+  const revert = useMutation({
+    mutationFn: async (revisionId: number) => await api.revertRevision({ revision_id: revisionId }),
+    onSuccess: () => {
+      setConfirmRevert(false);
+      setRevertError("");
+      invalidateReviewQueries(queryClient);
+    },
+    onError: (e) => setRevertError(errMsg(e, T.reviewHistory.revertFailed)),
+  });
+  const copyJson = async (json: string) => {
+    try {
+      await navigator.clipboard.writeText(json);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  };
+  const finished = r.status === "done" || r.status === "no_change";
+  const canRevert = !!r.revision && !r.revision.reverted_at;
+  const revertConfirmBox = (message: string) => (
+    <div className="mt-3 rounded-xl p-3" style={{ background: "var(--surface)" }}>
+      <p className="text-sm" style={{ color: "var(--text)" }}>{message}</p>
+      <div className="mt-2 flex gap-2">
+        <button type="button" onClick={() => setConfirmRevert(false)} className="flex-1 rounded-full px-3 py-2 text-sm font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
+          {T.reviewHistory.revertCancel}
+        </button>
+        <button
+          type="button"
+          disabled={revert.isPending}
+          onClick={() => revert.mutate(r.revision!.id)}
+          className="flex-1 rounded-full px-3 py-2 text-sm font-bold text-white disabled:opacity-50"
+          style={{ background: "var(--danger)" }}
+        >
+          {T.reviewHistory.revertDo}
+        </button>
+      </div>
+    </div>
+  );
+  return (
+    <article className="rounded-2xl p-3" style={{ background: "var(--surface-alt)" }} aria-label={T.reviewHistory.articleAria(formatDateTime(r.created_at))}>
+      <div className="flex flex-wrap items-center gap-2">
+        <ReviewStatusBadge status={r.status} labels={T.review.statusLabels} />
+        <span className="text-xs" style={{ color: "var(--dim)" }}>{formatDateTime(r.created_at)}・{r.target_kind === "group" ? T.reviewHistory.groupMessage : r.target_kind === "settings" ? T.reviewHistory.settingsMessage : T.reviewHistory.chatMessage}</span>
+        {showCharacterName && (
+          <span className="text-xs font-bold" style={{ color: "var(--text)" }}>{r.character_name}</span>
+        )}
+        {r.review_kind === "auto" && (
+          <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--surface)", color: "var(--gold)" }}>{T.reviewHistory.autoBadge}</span>
+        )}
+        {r.review_kind === "rereview" && (
+          <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--surface)", color: "var(--gold)" }}>{T.reviewHistory.rereviewBadge}</span>
+        )}
+        {r.revision?.reverted_at && (
+          <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--surface)", color: "var(--danger)" }}>{T.reviewHistory.revertedBadge}</span>
+        )}
+      </div>
+      <p className="mt-2 text-xs font-bold" style={{ color: "var(--dim)" }}>{r.batch_text.trim() && r.target_kind !== "settings" ? T.reviewHistory.autoTargetHeading : T.reviewHistory.targetHeading}</p>
+      <p className="mt-0.5 line-clamp-4 text-sm whitespace-pre-wrap" style={{ color: "var(--text)" }}>{r.target_kind === "settings" ? T.reviewHistory.settingsTargetBody : r.batch_text.trim() ? r.batch_text : r.message_body}</p>
+      <p className="mt-2 text-xs font-bold" style={{ color: "var(--dim)" }}>{r.review_kind === "auto" ? T.reviewHistory.autoFeedbackHeading : r.review_kind === "rereview" ? T.reviewHistory.rereviewFeedbackHeading : T.reviewHistory.feedbackHeading}</p>
+      <p className="mt-0.5 text-sm whitespace-pre-wrap" style={{ color: "var(--text)" }}>{r.feedback}</p>
+      <ReviewOutcome status={r.status} failReason={r.fail_reason} failDetail={r.fail_detail} intent={r.intent} />
+      {revertError && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{revertError}</p>}
+      {r.revision && (
+        <>
+          <DiffList diff={r.revision.diff} />
+          <RevisionJsonDetails beforeJson={r.revision.before_json} afterJson={r.revision.after_json}>
+            <button
+              type="button"
+              onClick={() => copyJson(r.revision!.after_json)}
+              className="mt-2 rounded-full px-3 py-1.5 text-xs font-bold"
+              style={{ background: "var(--surface)", color: "var(--text)" }}
+            >
+              {copied ? T.reviewHistory.copied : T.reviewHistory.copyJson}
+            </button>
+          </RevisionJsonDetails>
+          {canRevert && (
+            confirmRevert ? revertConfirmBox(T.reviewHistory.revertConfirm) : (
+              <button
+                type="button"
+                onClick={() => { setConfirmRevert(true); setRevertError(""); }}
+                className="mt-3 rounded-full px-3 py-1.5 text-xs font-bold"
+                style={{ background: "var(--surface)", color: "var(--danger)" }}
+              >
+                {T.reviewHistory.revertButton}
+              </button>
+            )
+          )}
+          {r.revision.reverted_at && (
+            <p className="mt-2 text-xs" style={{ color: "var(--dim)" }}>{T.reviewHistory.revertedNote(formatDateTime(r.revision.reverted_at))}</p>
+          )}
+        </>
+      )}
+      {(r.review_kind === "auto" || r.review_kind === "rereview") && (
+        <ReviewPromptResponse prompt={r.prompt_text} response={r.response_text} />
+      )}
+      {finished && <RereviewPanel reviewId={r.id} revision={r.revision} />}
+    </article>
+  );
+}
+
+/** キャラごとのレビュー履歴シート。差分・再出力JSON・取り消し・再レビューを含む。 */
+function ReviewHistorySheet({ characterId, characterName, onClose }: { characterId: number; characterName: string; onClose: () => void }) {
   const history = useQuery({
     queryKey: ["reviewHistory", characterId],
     queryFn: () => api.getReviewHistory({ character_id: characterId }),
     refetchInterval: 10000,
   });
-  const [confirmRevertId, setConfirmRevertId] = useState<number | null>(null);
-  const [copiedId, setCopiedId] = useState<number | null>(null);
-  const [revertError, setRevertError] = useState("");
-  const revert = useMutation({
-    mutationFn: async (revisionId: number) => await api.revertRevision({ revision_id: revisionId }),
-    onSuccess: () => {
-      setConfirmRevertId(null);
-      setRevertError("");
-      queryClient.invalidateQueries({ queryKey: ["reviewHistory", characterId] });
-      queryClient.invalidateQueries({ queryKey: ["home"] });
-      queryClient.invalidateQueries({ queryKey: ["chat"] });
-      queryClient.invalidateQueries({ queryKey: ["group"] });
-    },
-    onError: (e) => setRevertError(errMsg(e, T.reviewHistory.revertFailed)),
-  });
-  const copyJson = async (reviewId: number, json: string) => {
-    try {
-      await navigator.clipboard.writeText(json);
-      setCopiedId(reviewId);
-    } catch {
-      setCopiedId(null);
-    }
-  };
 
   const reviews: ReviewHistoryData["reviews"] = history.data?.reviews ?? [];
   return (
@@ -2880,77 +3121,9 @@ function ReviewHistorySheet({ characterId, characterName, onClose }: { character
         {history.data && reviews.length === 0 && (
           <p className="mt-4 text-sm" style={{ color: "var(--dim)" }}>{T.reviewHistory.empty}</p>
         )}
-        {revertError && <p className="mt-3 text-sm" style={{ color: "var(--danger)" }}>{revertError}</p>}
         <div className="mt-4 flex flex-col gap-4">
           {reviews.map((r) => (
-            <article key={r.id} className="rounded-2xl p-3" style={{ background: "var(--surface-alt)" }} aria-label={T.reviewHistory.articleAria(formatDateTime(r.created_at))}>
-              <div className="flex items-center gap-2">
-                <ReviewStatusBadge status={r.status} labels={T.review.statusLabels} />
-                <span className="text-xs" style={{ color: "var(--dim)" }}>{formatDateTime(r.created_at)}・{r.target_kind === "group" ? T.reviewHistory.groupMessage : r.target_kind === "settings" ? T.reviewHistory.settingsMessage : T.reviewHistory.chatMessage}</span>
-                {r.review_kind === "auto" && (
-                  <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--surface)", color: "var(--gold)" }}>{T.reviewHistory.autoBadge}</span>
-                )}
-                {r.revision?.reverted_at && (
-                  <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--surface)", color: "var(--danger)" }}>{T.reviewHistory.revertedBadge}</span>
-                )}
-              </div>
-              <p className="mt-2 text-xs font-bold" style={{ color: "var(--dim)" }}>{r.review_kind === "auto" ? T.reviewHistory.autoTargetHeading : T.reviewHistory.targetHeading}</p>
-              <p className="mt-0.5 line-clamp-4 text-sm whitespace-pre-wrap" style={{ color: "var(--text)" }}>{r.review_kind === "auto" ? r.batch_text : r.target_kind === "settings" ? T.reviewHistory.settingsTargetBody : r.message_body}</p>
-              <p className="mt-2 text-xs font-bold" style={{ color: "var(--dim)" }}>{r.review_kind === "auto" ? T.reviewHistory.autoFeedbackHeading : T.reviewHistory.feedbackHeading}</p>
-              <p className="mt-0.5 text-sm whitespace-pre-wrap" style={{ color: "var(--text)" }}>{r.feedback}</p>
-              <ReviewOutcome status={r.status} failReason={r.fail_reason} failDetail={r.fail_detail} intent={r.intent} />
-              {r.revision && (
-                <>
-                  <DiffList diff={r.revision.diff} />
-                  <RevisionJsonDetails beforeJson={r.revision.before_json} afterJson={r.revision.after_json}>
-                    <button
-                      type="button"
-                      onClick={() => copyJson(r.id, r.revision!.after_json)}
-                      className="mt-2 rounded-full px-3 py-1.5 text-xs font-bold"
-                      style={{ background: "var(--surface)", color: "var(--text)" }}
-                    >
-                      {copiedId === r.id ? T.reviewHistory.copied : T.reviewHistory.copyJson}
-                    </button>
-                  </RevisionJsonDetails>
-                  {!r.revision.reverted_at && (
-                    confirmRevertId === r.revision.id ? (
-                      <div className="mt-3 rounded-xl p-3" style={{ background: "var(--surface)" }}>
-                        <p className="text-sm" style={{ color: "var(--text)" }}>{T.reviewHistory.revertConfirm}</p>
-                        <div className="mt-2 flex gap-2">
-                          <button type="button" onClick={() => setConfirmRevertId(null)} className="flex-1 rounded-full px-3 py-2 text-sm font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
-                            {T.reviewHistory.revertCancel}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={revert.isPending}
-                            onClick={() => revert.mutate(r.revision!.id)}
-                            className="flex-1 rounded-full px-3 py-2 text-sm font-bold text-white disabled:opacity-50"
-                            style={{ background: "var(--danger)" }}
-                          >
-                            {T.reviewHistory.revertDo}
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => { setConfirmRevertId(r.revision!.id); setRevertError(""); }}
-                        className="mt-3 rounded-full px-3 py-1.5 text-xs font-bold"
-                        style={{ background: "var(--surface)", color: "var(--danger)" }}
-                      >
-                        {T.reviewHistory.revertButton}
-                      </button>
-                    )
-                  )}
-                  {r.revision.reverted_at && (
-                    <p className="mt-2 text-xs" style={{ color: "var(--dim)" }}>{T.reviewHistory.revertedNote(formatDateTime(r.revision.reverted_at))}</p>
-                  )}
-                </>
-              )}
-              {r.review_kind === "auto" && (
-                <ReviewPromptResponse prompt={r.prompt_text} response={r.response_text} />
-              )}
-            </article>
+            <ReviewHistoryEntry key={r.id} r={r} />
           ))}
         </div>
       </div>
@@ -2958,6 +3131,40 @@ function ReviewHistorySheet({ characterId, characterName, onClose }: { character
   );
 }
 
+/** 1つの発言に対するレビュー履歴シート。その発言を対象にしたレビュー
+ * （再レビューは親の対象を引き継ぐため同じ発言に付く）だけを、キャラを
+ * またいで表示する。対象の発言の吹き出しの下の「レビュー履歴」ボタンから開く。
+ * 対象の発言が無いレビュー（設定全体・自動）はここには出ず、従来通り
+ * キャラ別レビュー履歴から見る。 */
+function ConversationReviewHistorySheet({ targetKind, targetId, messageId, onClose }: { targetKind: "chat" | "group"; targetId: number; messageId: number; onClose: () => void }) {
+  const history = useQuery({
+    queryKey: ["conversationReviews", targetKind, targetId],
+    queryFn: () => api.getConversationReviewHistory({ target_kind: targetKind, target_id: targetId }),
+    refetchInterval: 10000,
+  });
+
+  const reviews = (history.data?.reviews ?? []).filter((r) => r.message_id === messageId);
+  return (
+    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.conversationReviews.messageTitle}>
+      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+        <SheetHeader title={T.conversationReviews.messageTitle} closeAria={T.conversationReviews.messageCloseAria} onClose={onClose} size="sm" />
+        <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+          {T.conversationReviews.messageDescription}
+        </p>
+        {history.isPending && <p className="mt-4 text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>}
+        {history.error && <p className="mt-4 text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>}
+        {history.data && reviews.length === 0 && (
+          <p className="mt-4 text-sm" style={{ color: "var(--dim)" }}>{T.conversationReviews.messageEmpty}</p>
+        )}
+        <div className="mt-4 flex flex-col gap-4">
+          {reviews.map((r) => (
+            <ReviewHistoryEntry key={r.id} r={r} showCharacterName />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
 // ------------------------------------------------------------------ home
 
 type CharSort = "added" | "gojuon" | "recent";
@@ -4913,6 +5120,10 @@ function LogBody({ id }: { id: number }) {
   // レビュー結果のログで生記録（自動レビュー分）が残っている場合は、
   // レビュー履歴と同じ形式でリクエスト／レスポンスも表示する。
   const record = q.data?.review_record ?? null;
+  // レビューへ紐付くログでは、対象レビューが終了していればレビュー履歴と
+  // 同じ再レビュー欄（変更前に戻す含む）も出す。
+  const target = q.data?.review_target ?? null;
+  const targetFinished = !!target && (target.status === "done" || target.status === "no_change");
   return (
     <>
       <pre className="mt-2 max-h-80 overflow-auto rounded-xl p-3 text-xs leading-relaxed whitespace-pre-wrap break-words" style={{ background: "var(--surface)", color: "var(--text)" }}>
@@ -4927,6 +5138,12 @@ function LogBody({ id }: { id: number }) {
             <p className="mt-2 text-xs" style={{ color: "var(--dim)" }}>{T.reviewHistory.revertedNote(formatDateTime(revision.reverted_at))}</p>
           )}
         </>
+      )}
+      {targetFinished && (
+        <RereviewPanel
+          reviewId={target.review_id}
+          revision={revision ? { id: revision.id, reverted_at: revision.reverted_at } : null}
+        />
       )}
     </>
   );
@@ -5483,6 +5700,8 @@ function ChatView({ characterId, unreadFromSeq, back }: { characterId: number; u
   const [reviewError, setReviewError] = useState("");
   const [reviewNotice, setReviewNotice] = useState("");
   const [showReviewHistory, setShowReviewHistory] = useState(false);
+  // 吹き出し下のボタンから開く、発言ごとのレビュー履歴シートの対象発言。
+  const [reviewMessageId, setReviewMessageId] = useState<number | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const dividerRef = useRef<HTMLDivElement | null>(null);
   const initialScrollDoneRef = useRef(false);
@@ -5634,6 +5853,9 @@ function ChatView({ characterId, unreadFromSeq, back }: { characterId: number; u
     data?.messages ?? [],
     data?.auto_reviews ?? [],
   );
+  // レビュー対象になった発言の集合。その発言の吹き出しの下にだけ
+  // 「レビュー履歴」ボタンを出す（ヘッダーには出さない）。
+  const reviewedMessageIds = new Set(data?.reviewed_message_ids ?? []);
   const selectedReviewMsg = data?.messages.find((m) => m.id === selectedReviewId && m.speaker === "character") ?? null;
 
   // 返信待ち（pending / 生成中）の間は送信できない。取り消しボタンは
@@ -5808,7 +6030,7 @@ function ChatView({ characterId, unreadFromSeq, back }: { characterId: number; u
                       onClick={() => { setSelectedReviewId(m.id); setReviewError(""); setReviewNotice(""); }}
                       aria-pressed={selectedReviewId === m.id}
                       aria-label={T.review.selectMessageAria(m.body.slice(0, 40))}
-                      className="rounded-3xl rounded-bl-md px-4 py-2.5 text-left text-base whitespace-pre-wrap"
+                      className={`rounded-3xl rounded-bl-md px-4 py-2.5 text-left whitespace-pre-wrap ${loudBubbleClass(m.is_loud, m.body)}`}
                       style={{
                         background: selectedReviewId === m.id ? "var(--accent-soft)" : "var(--surface)",
                         color: "var(--text)",
@@ -5819,11 +6041,14 @@ function ChatView({ characterId, unreadFromSeq, back }: { characterId: number; u
                       {m.body}
                     </button>
                   ) : (
-                    <div className="rounded-3xl rounded-bl-md px-4 py-2.5 text-base whitespace-pre-wrap" style={{ background: "var(--surface)", color: "var(--text)" }}>
+                    <div className={`rounded-3xl rounded-bl-md px-4 py-2.5 whitespace-pre-wrap ${loudBubbleClass(m.is_loud, m.body)}`} style={{ background: "var(--surface)", color: "var(--text)" }}>
                       {m.body}
                     </div>
                   )}
                   <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{formatClock(m.created_at)}</span>
+                  {reviewedMessageIds.has(m.id) && (
+                    <MessageReviewHistoryButton onOpen={() => setReviewMessageId(m.id)} />
+                  )}
                 </div>
               </div>
               )}
@@ -5897,7 +6122,7 @@ function ChatView({ characterId, unreadFromSeq, back }: { characterId: number; u
               }
             }}
             rows={2}
-            placeholder={waiting ? T.chat.waitingPlaceholder : T.chat.inputPlaceholder}
+            placeholder={waiting ? T.chat.waitingPlaceholder : reviewMode ? T.chat.reviewModePlaceholder : T.chat.inputPlaceholder}
             className="min-w-0 flex-1 rounded-3xl px-4 py-2.5 text-base"
             style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
           />
@@ -5938,6 +6163,15 @@ function ChatView({ characterId, unreadFromSeq, back }: { characterId: number; u
           characterId={characterId}
           characterName={data.character.display_name}
           onClose={() => setShowReviewHistory(false)}
+        />
+      )}
+
+      {reviewMessageId != null && data && (
+        <ConversationReviewHistorySheet
+          targetKind="chat"
+          targetId={characterId}
+          messageId={reviewMessageId}
+          onClose={() => setReviewMessageId(null)}
         />
       )}
 
@@ -5998,18 +6232,24 @@ function ChatView({ characterId, unreadFromSeq, back }: { characterId: number; u
 
 // ------------------------------------------------------------------ group chat
 
-/** なりきり設定シート（v1.19 / v1.20 / v1.30）: なりきるキャラの選択（未選択で解除）と、「なりきりキャラの台詞」の扱い（AIも演じる / 自分だけが演じる）を選ぶ。どちらを選んでも、発言したらAIは返信する。台詞の既定値は、なりきり未設定のグループでは「AIも演じる」。すでに保存済みのグループは保存値をそのまま初期値にし、「自分だけが演じる」を選んで保存した選択は変えない。 */
+/** なりきり設定シート（v1.19 / v1.20 / v1.30）: なりきるキャラの選択（未選択で解除）と、「なりきりキャラの台詞」の扱い（AIも演じる / 自分だけが演じる）を選ぶ。どちらを選んでも、発言したらAIは返信する。台詞の既定値は、なりきり未設定のグループでは「AIも演じる」。すでに保存済みのグループは保存値をそのまま初期値にし、「自分だけが演じる」を選んで保存した選択は変えない。「なりきらない」の下には「自分も会話に入る」（2026-11-30）: なりきりキャラ選択中は無効（なりきりが優先）で、ON の時は名前欄と「自分の続きの返事をAIが考える」も出る。3項目ともグループごとに保存される。 */
 function RoleplaySheet({
   groupId,
   members,
   currentCharacterId,
   currentContinue,
+  currentSelfJoin,
+  currentSelfName,
+  currentSelfContinuation,
   onClose,
 }: {
   groupId: number;
   members: GroupState["members"];
   currentCharacterId: number | null;
   currentContinue: boolean;
+  currentSelfJoin: boolean;
+  currentSelfName: string;
+  currentSelfContinuation: boolean;
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -6018,9 +6258,21 @@ function RoleplaySheet({
   // キャラを新たに選ぶ時は「AIも演じる」を既定にする。保存済みのグループは
   // 保存値 currentContinue をそのまま初期値にし、既存の選択を勝手に変えない。
   const [cont, setCont] = useState<boolean>(currentCharacterId == null ? true : currentContinue);
+  // 「自分も会話に入る」一式（2026-11-30）: 保存値を初期値にする。
+  const [selfJoin, setSelfJoin] = useState<boolean>(currentSelfJoin);
+  const [selfName, setSelfName] = useState<string>(currentSelfName);
+  const [selfContinuation, setSelfContinuation] = useState<boolean>(currentSelfContinuation);
   const [error, setError] = useState("");
   const save = useMutation({
-    mutationFn: async () => await api.setGroupRoleplay({ group_id: groupId, character_id: selected, continue_mode: cont }),
+    mutationFn: async () =>
+      await api.setGroupRoleplay({
+        group_id: groupId,
+        character_id: selected,
+        continue_mode: cont,
+        self_join: selfJoin,
+        self_name: selfName.trim(),
+        self_continuation: selfContinuation,
+      }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["group", groupId] });
       queryClient.invalidateQueries({ queryKey: ["home"] });
@@ -6051,6 +6303,65 @@ function RoleplaySheet({
             />
             <span className="font-bold" style={{ color: "var(--text)" }}>{T.roleplay.noneLabel}</span>
           </label>
+          {/* 「自分も会話に入る」（2026-11-30）: 「なりきらない」の直下に置く。
+              なりきりキャラを選んでいる間は無効（なりきりが優先）。ON の時
+              だけ、名前欄と「自分の続きの返事をAIが考える」を出す。 */}
+          <div
+            className="rounded-2xl px-2 py-1.5"
+            style={{
+              background: selfJoin && selected === null ? "var(--accent-soft)" : "transparent",
+              opacity: selected !== null ? 0.5 : 1,
+            }}
+          >
+            <label className="flex min-h-11 cursor-pointer items-center gap-3">
+              <input
+                type="checkbox"
+                checked={selfJoin}
+                disabled={selected !== null}
+                onChange={(e) => setSelfJoin(e.target.checked)}
+                aria-label={T.roleplay.selfJoinAria}
+                className="h-5 w-5 shrink-0"
+              />
+              <span className="font-bold" style={{ color: "var(--text)" }}>{T.roleplay.selfJoinLabel}</span>
+            </label>
+            {selected !== null ? (
+              <p className="pb-1 pl-8 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+                {T.roleplay.selfJoinDisabledNote}
+              </p>
+            ) : selfJoin ? (
+              <div className="pb-1.5 pl-8">
+                <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+                  {T.roleplay.selfJoinDesc}
+                </p>
+                <label className="mt-3 block text-sm font-bold" htmlFor="self-join-name" style={{ color: "var(--text)" }}>
+                  {T.roleplay.selfNameLabel}
+                </label>
+                <input
+                  id="self-join-name"
+                  type="text"
+                  {...FIELDS.setGroupRoleplay.self_name}
+                  value={selfName}
+                  onChange={(e) => setSelfName(e.target.value)}
+                  placeholder={T.roleplay.selfNamePlaceholder}
+                  className="mt-1.5 w-full rounded-2xl px-3 py-2 text-base"
+                  style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+                />
+                <label className="mt-3 flex cursor-pointer items-start gap-3">
+                  <input
+                    type="checkbox"
+                    checked={selfContinuation}
+                    onChange={(e) => setSelfContinuation(e.target.checked)}
+                    aria-label={T.roleplay.selfContinuationAria}
+                    className="mt-0.5 h-5 w-5 shrink-0"
+                  />
+                  <span>
+                    <span className="block font-bold" style={{ color: "var(--text)" }}>{T.roleplay.selfContinuationLabel}</span>
+                    <span className="mt-0.5 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.roleplay.selfContinuationDesc}</span>
+                  </span>
+                </label>
+              </div>
+            ) : null}
+          </div>
           {presentMembers.map((m) => (
             <label key={m.character_id} className="flex min-h-11 cursor-pointer items-center gap-3 rounded-2xl px-2 py-1.5" style={{ background: selected === m.character_id ? "var(--accent-soft)" : "transparent" }}>
               <input
@@ -6585,6 +6896,8 @@ function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; unreadFr
   const [reviewError, setReviewError] = useState("");
   const [reviewNotice, setReviewNotice] = useState("");
   const [historyChar, setHistoryChar] = useState<{ id: number; name: string } | null>(null);
+  // 吹き出し下のボタンから開く、発言ごとのレビュー履歴シートの対象発言。
+  const [reviewMessageId, setReviewMessageId] = useState<number | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const dividerRef = useRef<HTMLDivElement | null>(null);
   const initialScrollDoneRef = useRef(false);
@@ -6730,6 +7043,9 @@ function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; unreadFr
     data?.messages ?? [],
     data?.auto_reviews ?? [],
   );
+  // レビュー対象になった発言の集合。その発言の吹き出しの下にだけ
+  // 「レビュー履歴」ボタンを出す（ヘッダーには出さない）。
+  const reviewedMessageIds = new Set(data?.reviewed_message_ids ?? []);
 
   // 返信待ち（pending / 生成中）の間は投稿できない。取り消しボタンは
   // 生成が始まる前（pending の間）だけ出す。対象は、未返信の話題がある時は
@@ -6737,7 +7053,10 @@ function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; unreadFr
   const waiting = req?.status === "pending" || req?.status === "processing";
   // 自動生成（auto）の開始待ちは送信取り消しの対象外（設計書 v2.0 / B）。
   const canCancel = req?.status === "pending" && req.origin !== "auto";
-  const groupUserMsgs = (data?.messages ?? []).filter((m) => m.kind === "user");
+  // AIが書いた利用者の続き発言（ai_authored）は送信取り消しの対象に含めない
+  // （サーバ側の未返信数も続き発言を数えていないため、末尾からの切り出しが
+  // 利用者自身の発言にだけ当たるよう、ここでも除外する）。
+  const groupUserMsgs = (data?.messages ?? []).filter((m) => m.kind === "user" && !m.ai_authored);
   const unrepliedMsgs = canCancel && req.unreplied_count > 0 ? groupUserMsgs.slice(-req.unreplied_count) : [];
   const roleplayMsgs = (data?.messages ?? []).filter((m) => m.user_authored);
   const cancelTargetId =
@@ -6996,7 +7315,7 @@ function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; unreadFr
                       onClick={() => { setSelectedReviewId(m.id); setReviewError(""); setReviewNotice(""); }}
                       aria-pressed={selectedReviewId === m.id}
                       aria-label={T.review.selectMessageAria(m.body.slice(0, 40))}
-                      className="rounded-3xl rounded-bl-md px-4 py-2.5 text-left text-base whitespace-pre-wrap"
+                      className={`rounded-3xl rounded-bl-md px-4 py-2.5 text-left whitespace-pre-wrap ${loudBubbleClass(m.is_loud, m.body)}`}
                       style={{
                         background: selectedReviewId === m.id ? "var(--accent-soft)" : "var(--surface)",
                         color: "var(--text)",
@@ -7011,11 +7330,14 @@ function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; unreadFr
                       {m.body}
                     </div>
                   ) : (
-                    <div className="rounded-3xl rounded-bl-md px-4 py-2.5 text-base whitespace-pre-wrap" style={{ background: "var(--surface)", color: "var(--text)" }}>
+                    <div className={`rounded-3xl rounded-bl-md px-4 py-2.5 whitespace-pre-wrap ${loudBubbleClass(m.is_loud, m.body)}`} style={{ background: "var(--surface)", color: "var(--text)" }}>
                       {m.body}
                     </div>
                   )}
                   <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{formatClock(m.created_at)}</span>
+                  {reviewedMessageIds.has(m.id) && (
+                    <MessageReviewHistoryButton onOpen={() => setReviewMessageId(m.id)} />
+                  )}
                   {m.id === cancelTargetId && (
                     <CancelSendButton onCancel={() => cancelSend.mutate()} pending={cancelSend.isPending} selfStart />
                   )}
@@ -7064,6 +7386,29 @@ function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; unreadFr
           <p className="mb-1.5 px-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
             {T.autoTopic.buttonHint(T.autoTopic.hint)}
           </p>
+          {/* 返事の選択肢（2026-11-30）: 「自分も会話に入る」が有効なグループで、
+              直近の生成が提示した候補を入力欄の上に置く。タップするとその文が
+              そのまま返信として送信される。送信待ちの間は出さない（サーバ側でも
+              送信時に消去される）。 */}
+          {data && data.self_join && data.roleplay_character_id == null && data.pending_choices.length > 0 && !waiting && (
+            <div className="mb-2">
+              <p className="mb-1.5 px-1 text-xs" style={{ color: "var(--dim)" }}>{T.group.choicesLabel}</p>
+              <div className="flex flex-wrap gap-2">
+                {data.pending_choices.map((choice, i) => (
+                  <button
+                    key={`${i}-${choice}`}
+                    type="button"
+                    disabled={post.isPending}
+                    onClick={() => post.mutate(choice)}
+                    className="rounded-full px-4 py-2.5 text-left text-base font-bold disabled:opacity-50"
+                    style={{ background: "var(--surface)", color: "var(--accent)", border: "1.5px solid var(--accent)" }}
+                  >
+                    {choice}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="flex items-end gap-2 pb-2">
             <button
               type="button"
@@ -7094,9 +7439,13 @@ function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; unreadFr
               placeholder={
                 waiting
                   ? T.group.waitingPlaceholder
-                  : roleplayMember
-                    ? T.group.roleplayPlaceholder(roleplayMember.display_name)
-                    : T.group.inputPlaceholder
+                  : reviewMode
+                    ? T.group.reviewModePlaceholder
+                    : roleplayMember
+                      ? T.group.roleplayPlaceholder(roleplayMember.display_name)
+                      : data?.self_join
+                        ? T.group.selfJoinPlaceholder
+                        : T.group.inputPlaceholder
               }
               className="min-w-0 flex-1 rounded-3xl px-4 py-2.5 text-base"
               style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
@@ -7124,6 +7473,15 @@ function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; unreadFr
         />
       )}
 
+      {reviewMessageId != null && data && (
+        <ConversationReviewHistorySheet
+          targetKind="group"
+          targetId={groupId}
+          messageId={reviewMessageId}
+          onClose={() => setReviewMessageId(null)}
+        />
+      )}
+
       {autoReviewRequestId != null && autoReviewMap.get(autoReviewRequestId) && (
         <AutoReviewResultSheet
           reviews={autoReviewMap.get(autoReviewRequestId)!}
@@ -7137,6 +7495,9 @@ function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; unreadFr
           members={data.members}
           currentCharacterId={data.roleplay_character_id}
           currentContinue={data.roleplay_continue}
+          currentSelfJoin={data.self_join}
+          currentSelfName={data.self_name}
+          currentSelfContinuation={data.self_continuation}
           onClose={() => setShowRoleplay(false)}
         />
       )}

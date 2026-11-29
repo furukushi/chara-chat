@@ -42,6 +42,12 @@ const autoTopicUnrelatedCol = () =>
 // schedules で共用する（schedules は議題を自動投稿する時の上書き用）。
 const autoTopicRequestCol = () => text("auto_topic_request").notNull().default("");
 const noHistoryCol = () => integer("no_history").notNull().default(0);
+// 大声の発言（2026-11-30）: キャラクターが大声で叫ぶ短い発言に付く印。
+// 生成出力ではセリフ先頭の「【大声】」マーカーで示され、取り込み時に
+// マーカーを取り除いてこのフラグへ移す。表示側は、このフラグが付いていて
+// 本文が10文字以内の発言だけを太字・大きめで表示する。利用者の発言と
+// ナレーションには付かない。messages / group_messages で共用する。
+const isLoudCol = () => integer("is_loud").notNull().default(0);
 const segmentNoCol = () => integer("segment_no").notNull().default(1);
 const failReasonCol = () => text("fail_reason").notNull().default("");
 const failDetailCol = () => text("fail_detail").notNull().default("");
@@ -154,6 +160,8 @@ export const messages = sqliteTable("messages", {
   // 通常発言は ""。
   isTopic: integer("is_topic").notNull().default(0),
   topicSource: text("topic_source").notNull().default(""),
+  // 大声の発言（2026-11-30）: キャラの発言（speaker="character"）だけに付く。
+  isLoud: isLoudCol(),
   seq: integer("seq").notNull(),
   requestId: integer("request_id"),
   // 区切り線（設計書 v3.2）: 履歴を使わずに生成された返信は 1。その発言の
@@ -210,6 +218,21 @@ export const groups = sqliteTable("groups", {
   // レビューモードの保持（2026-11-28）: characters.review_mode と同じ意味。
   // グループごとに保持し、ON のまま画面を離れて戻っても維持される。
   reviewMode: integer("review_mode").notNull().default(0),
+  // 自分も会話に入る（2026-11-30）: なりきり設定シートで設定する参加方法。
+  // self_join = 1 の間（なりきりキャラ未選択の時だけ有効。なりきりが優先）、
+  // 利用者の発言は話題・指示ではなく会話の参加者の発言として扱われ、生成
+  // プロンプトでも参加者として提示される。self_name は参加者としての名前
+  // （空は名前なしの参加者で、キャラが名前で呼ぶことはしない）。
+  // self_continuation = 1 の時は、生成の中でAIが利用者の発言の続き
+  // （短い合いの手）を書くことがある。pending_choices は直近の生成で
+  // 提示された「次の返事の候補」（JSON配列文字列、最大2件）で、利用者が
+  // 何か送信した時点で消去され、次の生成で新しい候補に置き換わる。
+  // いずれも効くのは手動送信の返信生成だけで、スケジュールや「自動」の
+  // 自動生成では続き発言も選択肢も生成されない。
+  selfJoin: integer("self_join").notNull().default(0),
+  selfName: text("self_name").notNull().default(""),
+  selfContinuation: integer("self_continuation").notNull().default(0),
+  pendingChoices: text("pending_choices").notNull().default("[]"),
   // 旧「背景情報」（設計書 v2.0 / C）: フレーバー化に伴い、値は migration
   // 0021 で flavors の1件目へ移行済み。このカラムは移行時点の値を保持する
   // だけで、読み書きは一切されない（characters.category_id と同じ扱い）。
@@ -245,11 +268,20 @@ export const groupMessages = sqliteTable("group_messages", {
   // なりきり発言（v1.19）: kind="character" でも利用者本人が書いた発言は 1。
   // AI生成の発言と区別して色を変えて表示するために使う。
   userAuthored: integer("user_authored").notNull().default(0),
+  // AIが書いた利用者の続き発言（2026-11-30）: 「自分も会話に入る」＋
+  // 「自分の続きの返事をAIが考える」が ON の生成で、AIが利用者の発言の
+  // 続きとして書いた行は kind="user" のまま、この印を 1 にして保存する。
+  // 表示は利用者自身の発言と同一だが、未返信判定・返信対象の収集からは
+  // 除外する（AIの書いた行へさらに返信する対象にはしない）。
+  aiAuthored: integer("ai_authored").notNull().default(0),
   // 「自動」の議題の投稿（ローカル改善#6）: 1 の発言は「自動」の議題として表示する。
   // kind は "user" のままなので、掛け合い生成の対象判定は従来どおり。
   // topic_source の意味は messages 側と同じ。通常の話題・指示は ""。
   isTopic: integer("is_topic").notNull().default(0),
   topicSource: text("topic_source").notNull().default(""),
+  // 大声の発言（2026-11-30）: messages 側と同じ意味。kind="character" の
+  // 発言だけに付く（利用者の発言・ナレーションには付かない）。
+  isLoud: isLoudCol(),
   // 区切り線と区間（設計書 v3.2）: messages と同じ意味（履歴なし生成の
   // きっかけになった利用者発言の区間付け替えを含む）。no_history は
   // 履歴を使わずに生成された掛け合いの先頭の発言だけ 1。
@@ -316,7 +348,15 @@ export const reviews = sqliteTable("reviews", {
   // auto = 自動レビュー（返信生成の前に、その回に送られた利用者の
   // メッセージだけを材料として自動登録される。2026-11-28 に生成後方式から
   // 変更）。見直し・差分記録・自動適用・取り消しの流れは両種別で同一。
-  reviewKind: text("review_kind", { enum: ["manual", "auto"] }).notNull().default("manual"),
+  // rereview = 再レビュー（2026-11-30）: 終了したレビューの結果が意図通りで
+  // 無かった時に、そのレビューを親として登録される。材料は親レビューの
+  // レスポンス・改訂の意図・変更内容・対象の発言だけで、その他のチャット
+  // 履歴は渡さない。親は parent_review_id で指す。
+  reviewKind: text("review_kind", { enum: ["manual", "auto", "rereview"] }).notNull().default("manual"),
+  // 再レビューの親レビュー（review_kind = "rereview" の時だけ意味を持つ）:
+  // 元になったレビューのID。見直しの材料（レスポンス・意図・変更内容）は
+  // 親レビューとその改訂行から組み立て時に引く。
+  parentReviewId: integer("parent_review_id"),
   targetKind: text("target_kind", { enum: ["chat", "group", "settings"] }).notNull(),
   targetId: integer("target_id").notNull(),
   messageId: integer("message_id"),
