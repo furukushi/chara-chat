@@ -2930,12 +2930,10 @@ type SplitLine = { kind: "character" | "raw" | "narration" | "user"; characterId
  * 区別できるよう、分割処理はこの接頭辞を最優先で判定する。 */
 const NARRATION_MARKER = "【ナレーション】";
 
-/** 「自分も会話に入る」用のマーカー（2026-11-30）: 生成出力では、AIが書く
- * 利用者の続き発言は「【あなた】本文」、利用者の次の返事の候補（選択肢）は
- * 「【選択肢】文」の専用行形式で出す。ナレーションと同じく、分割処理は
- * これらの接頭辞をコロン判定より先に判定する。選択肢は発言として保存せず、
- * グループの pending_choices として返す。 */
-const SELF_LINE_MARKER = "【あなた】";
+/** 「自分も会話に入る」用のマーカー（2026-11-30）: 生成出力では、利用者の
+ * 次の返事の候補（選択肢）は「【選択肢】文」の専用行形式で出す。ナレーションと
+ * 同じく、分割処理はこの接頭辞をコロン判定より先に判定する。選択肢は発言として
+ * 保存せず、グループの pending_choices として返す。 */
 const CHOICE_MARKER = "【選択肢】";
 
 /**
@@ -2952,14 +2950,13 @@ const CHOICE_MARKER = "【選択肢】";
  * ナレーション許可時は「空行で区切られた段落の先頭に来た、コロンによる話者判定に
  * 当たらない非空行」も narration として受ける。空行を挟まず直前の行に続く行は
  * 従来通り直前の発言の続き（台詞内の改行）として扱い、誤判定を避ける。
- * 「自分も会話に入る」有効時（2026-11-30、opts.selfJoin）は「【あなた】」行を
- * 利用者の続き発言（kind="user"）としてその位置に分け、「【選択肢】」行は
+ * 「自分も会話に入る」有効時（2026-11-30、opts.selfJoin）は「【選択肢】」行を
  * 発言にせず choices として集めて返す。有効でないグループではマーカー行も
  * 通常の行として扱う（従来通り）。
  * 連続発言（2026-11-30）: 同じキャラクターの「名前：セリフ」行が連続しても、
  * 行ごとに独立した発言として分ける（話者が交互でなければならない前提は無い）。
  * 大声（2026-11-30）: キャラクター行のセリフ先頭に「【大声】」マーカーが
- * あれば、取り除いて loud=true で返す。利用者の続き発言・ナレーション・
+ * あれば、取り除いて loud=true で返す。ナレーション・
  * raw には適用しない。
  */
 function splitGroupOutput(
@@ -2987,15 +2984,8 @@ lines.push({ kind: "narration", characterId: null, speakerName: "", body, loud: 
 prevWasBlank = false;
 continue;
 }
-// 「自分も会話に入る」（2026-11-30）: マーカー行はナレーションと同じく
-// コロン判定より先に分ける。続き発言は利用者の発言（kind="user"）として
-// その位置に保存し、選択肢は発言にせず choices へ集める。
-if (opts?.selfJoin && lineStart.startsWith(SELF_LINE_MARKER)) {
-const body = lineStart.slice(SELF_LINE_MARKER.length).replace(/^[：: 　]/, "");
-lines.push({ kind: "user", characterId: null, speakerName: "", body, loud: false});
-prevWasBlank = false;
-continue;
-}
+// 「自分も会話に入る」（2026-11-30）: 選択肢のマーカー行はナレーションと
+// 同じくコロン判定より先に分け、発言にせず choices へ集める。
 if (opts?.selfJoin && lineStart.startsWith(CHOICE_MARKER)) {
 const body = lineStart.slice(CHOICE_MARKER.length).replace(/^[：: 　]/, "").trim();
 if (body) choices.push(body);
@@ -5890,10 +5880,10 @@ export const Actions = {
       roleplay_continue: z.boolean(),
       // 自分も会話に入る（2026-11-30）: なりきり未選択の時だけ効く参加設定。
       // self_join = 参加する / self_name = 参加者としての名前（空は名前なし）/
-      // self_continuation = 自分の続きの返事をAIが考える、の現在値。
+      // self_profile = 参加者としての短い設定（空は設定なし）。
       self_join: z.boolean(),
       self_name: z.string(),
-      self_continuation: z.boolean(),
+      self_profile: z.string(),
       // 直近の生成で提示された「次の返事の候補」（最大2件）。利用者が何か
       // 送信すると消え、次の生成で新しい候補に置き換わる。
       pending_choices: z.array(z.string()),
@@ -6032,7 +6022,7 @@ export const Actions = {
         roleplay_continue: g.roleplayContinue === 1,
         self_join: g.selfJoin === 1,
         self_name: g.selfName,
-        self_continuation: g.selfContinuation === 1,
+        self_profile: g.selfProfile,
         pending_choices: parseFlavors(g.pendingChoices).slice(0, 2),
         allow_guests: g.allowGuests === 1,
         allow_mobs: g.allowMobs === 1,
@@ -6072,7 +6062,7 @@ export const Actions = {
   }),
 
   setGroupRoleplay: defineAction({
-    description: "グループチャットの「なりきり」設定を保存します。なりきるキャラ（参加中のキャラから選択。null で解除）と、「なりきりキャラの台詞」の扱い（continue_mode=true: AIも演じる＝AIがなりきりキャラの台詞も書いて続ける / false: 自分だけが演じる＝AIは他のキャラだけで返信し、なりきりキャラの台詞は書かない）を設定します。どちらの場合も、利用者が発言したらAIは返信します。あわせて「自分も会話に入る」参加設定（self_join / self_name / self_continuation、任意）も保存します: self_join=true の間は、なりきりキャラが未選択の時だけ、利用者の発言が会話の参加者の発言として扱われます（なりきりが優先）。self_name は参加者としての名前（空は名前なし）、self_continuation=true の時は生成の中でAIが利用者の発言の続き（短い合いの手）を書くことがあります。",
+    description: "グループチャットの「なりきり」設定を保存します。なりきるキャラ（参加中のキャラから選択。null で解除）と、「なりきりキャラの台詞」の扱い（continue_mode=true: AIも演じる＝AIがなりきりキャラの台詞も書いて続ける / false: 自分だけが演じる＝AIは他のキャラだけで返信し、なりきりキャラの台詞は書かない）を設定します。どちらの場合も、利用者が発言したらAIは返信します。あわせて「自分も会話に入る」参加設定（self_join / self_name / self_profile、任意）も保存します: self_join=true の間は、なりきりキャラが未選択の時だけ、利用者の発言が会話の参加者の発言として扱われます（なりきりが優先）。self_name は参加者としての名前（空は名前なし）、self_profile は参加者としての短い設定（生成時に名前と一緒に提示され、キャラクターの返事に影響します）。",
     request: z.object({
       group_id: z.number().int().positive(),
       character_id: z.number().int().positive().nullable(),
@@ -6081,7 +6071,7 @@ export const Actions = {
       // 保存する。未指定の呼び出し（旧クライアント）では変更しない。
       self_join: z.boolean().optional(),
       self_name: z.string().trim().max(30).optional(),
-      self_continuation: z.boolean().optional(),
+      self_profile: z.string().trim().max(100).optional(),
     }),
     response: okResponse,
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
@@ -6118,7 +6108,7 @@ export const Actions = {
           roleplayContinue: args.continue_mode ? 1 : 0,
           ...(args.self_join !== undefined ? { selfJoin: args.self_join ? 1 : 0 } : {}),
           ...(args.self_name !== undefined ? { selfName: args.self_name } : {}),
-          ...(args.self_continuation !== undefined ? { selfContinuation: args.self_continuation ? 1 : 0 } : {}),
+          ...(args.self_profile !== undefined ? { selfProfile: args.self_profile } : {}),
         })
         .where(eq(schema.groups.id, g.id));
       ctx.invalidateQueries();
@@ -7101,7 +7091,7 @@ export const Actions = {
   // ----------------------------------------------------- mediation API
 
   getWorkItems: defineAction({
-    description: "仲介用: pending の返信リクエストと、生成に必要な材料（システムプロンプト・ユーザープロンプト）を組み立てて返します。生成前の自動レビューが紐付いているリクエストは、その自動レビューが全て終了（適用・変更なし・失敗のいずれか）するまで返しません（先に getReviewWorkItems でレビューを処理してください。完了後の取得では更新後の設定で材料が組み立てられます）。各 item の engine は全体設定「返信を考えるAI」（claude = 分離Claude Codeで生成し model を --model に渡す / muse = 仲介エージェント自身が材料に従って返信文を考えて completeRequest へ代入する）で、model は engine が claude の時に使うモデル（sonnet / opus / haiku / auto。auto の時は --model を付けず Claude Code 側の既定のモデル選択に任せる）です。auto_title=true のグループ item では、掛け合いの要約タイトルを completeRequest の title へ渡してください。「自分も会話に入る」が有効なグループの手動生成では、プロンプトに参加者としての提示・続き発言（【あなた】行）・選択肢（【選択肢】行）の指示が含まれますが、仲介側の特別な処理は不要で、生成した原文をそのまま completeRequest へ渡してください（行の切り分けと選択肢の保存はサーバ側で行います）。",
+    description: "仲介用: pending の返信リクエストと、生成に必要な材料（システムプロンプト・ユーザープロンプト）を組み立てて返します。生成前の自動レビューが紐付いているリクエストは、その自動レビューが全て終了（適用・変更なし・失敗のいずれか）するまで返しません（先に getReviewWorkItems でレビューを処理してください。完了後の取得では更新後の設定で材料が組み立てられます）。各 item の engine は全体設定「返信を考えるAI」（claude = 分離Claude Codeで生成し model を --model に渡す / muse = 仲介エージェント自身が材料に従って返信文を考えて completeRequest へ代入する）で、model は engine が claude の時に使うモデル（sonnet / opus / haiku / auto。auto の時は --model を付けず Claude Code 側の既定のモデル選択に任せる）です。auto_title=true のグループ item では、掛け合いの要約タイトルを completeRequest の title へ渡してください。「自分も会話に入る」が有効なグループの手動生成では、プロンプトに参加者としての提示・選択肢（【選択肢】行）の指示が含まれますが、仲介側の特別な処理は不要で、生成した原文をそのまま completeRequest へ渡してください（行の切り分けと選択肢の保存はサーバ側で行います）。",
     request: z.object({}),
     response: z.object({
       items: z.array(
@@ -7232,7 +7222,7 @@ export const Actions = {
           // 「自分も会話に入る」（2026-11-30）: 効くのは手動送信の返信生成
           // だけ。なりきり中は無効（なりきりが優先）。スケジュールや「自動」
           // の自動生成（origin=auto、および「自動」の議題投稿が対象の回）では、
-          // 利用者の続き発言も選択肢も生成しない。
+          // 選択肢は生成しない。
           const selfJoinActive =
             !isAuto &&
             !isRoleplayTurn &&
@@ -7244,6 +7234,9 @@ export const Actions = {
           // 参加者としての表示名。名前が空の時は「あなた」で示し、キャラが
           // 名前で呼ぶことはしない（ルール文側で明示する）。
           const selfLabel = selfName || "あなた";
+          // あなたの設定（2026-11-30）: 自参加の利用者自身の短い設定。
+          // 設定がある時だけ、参加者の情報として名前と一緒に提示する。
+          const selfProfile = g.selfProfile.trim();
           // 「なりきりキャラの台詞」の設定（v1.20）: どちらの場合もAIは返信する。
           // roleplayContinue=1 は「AIも演じる」: AIがなりきりキャラの台詞も書いて続ける。
           // roleplayContinue=0 は「自分だけが演じる」: AIは他のキャラだけで返信し、
@@ -7346,7 +7339,7 @@ export const Actions = {
           // (3) 名前表: 「自分だけが演じる」は対象を除外し、他は全員。
           // (4) 発言数: なりきり両モードは4〜10（最低1発言の言い回しもモードで変わる）、通常は6〜12。
           // (5) 話題提供者の条（providerRules）: 通常モードは「登場人物ではない」
-          // の条、自参加モードは参加者として提示する条（＋続き発言の条）へ
+          // の条、自参加モードは参加者として提示する条へ
           // 置き換わり、末尾に選択肢の条も付く。なりきり時は置かない。
           const rpRules: string[] = rpChar
             ? [
@@ -7365,7 +7358,7 @@ export const Actions = {
           // 話題提供者の扱い（モード差分）: なりきり時は rpRules 側で扱うため
           // ここには何も置かない。通常時は「登場人物ではない」の従来条。
           // 「自分も会話に入る」有効時は、利用者を参加者として提示する条へ
-          // 置き換え、「続きの返事をAIが考える」が ON の時は続き発言の条も足す。
+          // 置き換える。
           const providerRules: string[] = rpChar
             ? []
             : selfJoinActive
@@ -7373,9 +7366,9 @@ export const Actions = {
                   selfName
                     ? `- 「${selfName}」は利用者自身で、この会話の参加者の一人です。話題提供者としてではなく、登場人物の一人として扱ってください。キャラクターが「${selfName}」に話しかけたり、名前で呼んだり、反応を求めたりして構いません。「${selfName}」の発言は、履歴と今回の発言の中で「${selfName}: 」の形で示されます。`
                     : `- 利用者自身も、この会話の参加者の一人として入っています（名前はありません）。話題提供者としてではなく、登場人物の一人として扱い、キャラクターが利用者に話しかけたり、反応を求めたりして構いません。ただし名前が無いので、名前で呼ぶことはしないでください。利用者の発言は、履歴と今回の発言の中で「あなた: 」の形で示されます。`,
-                  ...(g.selfContinuation === 1
+                  ...(selfProfile
                     ? [
-                        `- 「${selfLabel}」の続きの発言: 会話の流れに合う時だけ、「${selfLabel}」の発言の続きとして短い合いの手を書くことがあります。書く場合は、その行だけを「${SELF_LINE_MARKER}本文」の形式にしてください（例: 「${SELF_LINE_MARKER}例えば？」「${SELF_LINE_MARKER}ねえ、今の子って…」「${SELF_LINE_MARKER}こんにちは、こんな夜更けにどうしたの？」「${SELF_LINE_MARKER}なるほど…」）。「${selfLabel}」の返事は合いの手として考え、長い文章は書かず、短い一言だけにしてください。合う続きが無い場合は書かなくて構いません（毎回書く必要はありません）。この形式の行は「セリフ本文以外の行は出さない」の例外です。`,
+                        `- 「${selfLabel}」の設定: ${selfProfile}。これは参加者「${selfLabel}」自身の情報です。キャラクターの反応や会話の内容は、この設定も踏まえてください。`,
                       ]
                     : []),
                 ]
@@ -7424,8 +7417,8 @@ export const Actions = {
               : systemPromptBase;
           // ユーザープロンプトは3変種とも「履歴の見出し＋履歴＋空行」の頭が共通で、
           // 末尾（開始指示／なりきり発言／話題・指示）だけがモードで変わる。
-          // 「自分も会話に入る」有効時は、履歴の利用者発言（AIが書いた続き
-          // 発言を含む）も参加者の発言として「名前: 本文」で示す。通常時は
+          // 「自分も会話に入る」有効時は、履歴の利用者発言も参加者の発言
+          // として「名前: 本文」で示す。通常時は
           // groupMessageLine の従来整形（話題提供: 本文）のまま。
           const historyLine = (m: (typeof history)[number]): string =>
             selfJoinActive && m.kind === "user" ? `${selfLabel}: ${m.body}` : groupMessageLine(m);
@@ -7516,7 +7509,7 @@ export const Actions = {
   }),
 
   completeRequest: defineAction({
-    description: "仲介用: 生成結果の原文を書き戻します。processing のリクエストにだけ受理され、1対1はそのまま保存、グループは表示名で分割して保存します。title は「名前おまかせ」が有効なグループ専用で、掛け合いの要約タイトルを渡すとグループ名として代入されます（おまかせでないグループや1対1では無視されます）。「自分も会話に入る」が有効なグループの手動生成では、出力の「【あなた】」行は利用者の続き発言として保存され、「【選択肢】」行は発言にせず次の返事の候補として保持されます。連続発言（2026-11-30）: 1対1では空行で区切られた段落ごとに別の発言として保存し、グループでは同じキャラクターの行が連続しても行ごとに別の発言として保存します。大声（2026-11-30）: キャラのセリフ先頭の「【大声】」マーカーは取り除かれ、大声フラグとして保存されます（仲介側の特別な処理は不要で、生成した原文をそのまま渡してください）。",
+    description: "仲介用: 生成結果の原文を書き戻します。processing のリクエストにだけ受理され、1対1はそのまま保存、グループは表示名で分割して保存します。title は「名前おまかせ」が有効なグループ専用で、掛け合いの要約タイトルを渡すとグループ名として代入されます（おまかせでないグループや1対1では無視されます）。「自分も会話に入る」が有効なグループの手動生成では、出力の「【選択肢】」行は発言にせず次の返事の候補として保持されます。連続発言（2026-11-30）: 1対1では空行で区切られた段落ごとに別の発言として保存し、グループでは同じキャラクターの行が連続しても行ごとに別の発言として保存します。大声（2026-11-30）: キャラのセリフ先頭の「【大声】」マーカーは取り除かれ、大声フラグとして保存されます（仲介側の特別な処理は不要で、生成した原文をそのまま渡してください）。",
     request: z.object({
       request_id: z.number().int().positive(),
       output: z.string().max(100_000),
@@ -7617,10 +7610,9 @@ export const Actions = {
       // ナレーション（v3.1）: 許可されているグループでは「【ナレーション】」行を
       // 発言者を持たない narration として分けて保存する。
       const allowNarration = g.allowNarration === 1;
-      // 「自分も会話に入る」（2026-11-30）: 手動生成でのみ、「【あなた】」行を
-      // 利用者の続き発言として、「【選択肢】」行を次の返事の候補として
-      // 切り分ける。プロンプト側の有効判定（getWorkItems）と揃え、自動生成
-      // （origin=auto）と なりきり中は切り分けない。
+      // 「自分も会話に入る」（2026-11-30）: 手動生成でのみ、「【選択肢】」行を
+      // 次の返事の候補として切り分ける。プロンプト側の有効判定
+      // （getWorkItems）と揃え、自動生成（origin=auto）と なりきり中は切り分けない。
       const selfJoinSave = req.origin === "manual" && g.selfJoin === 1 && g.roleplayCharacterId == null;
       const { lines, abnormal, choices } = splitGroupOutput(
         output,
@@ -7645,9 +7637,10 @@ export const Actions = {
             isLoud: line.loud ? 1 : 0,
             seq: seq++,
             requestId: req.id,
-            // AIが書いた利用者の続き発言（kind="user" の行はこの経路でしか
-            // 生まれない）には印を付ける。表示は利用者自身の発言と同一だが、
-            // 未返信判定と返信対象の収集からは除外される。
+            // ai_authored は旧「続き発言」機能（2026-11-30 廃止）の名残:
+            // 分割が kind="user" の行を返すことはもう無いため常に 0 になる。
+            // 過去に保存された ai_authored=1 の行は、未返信判定と返信対象の
+            // 収集から除外され続ける（各判定側のコメント参照）。
             aiAuthored: line.kind === "user" ? 1 : 0,
             splitStatus: line.kind === "raw" || abnormal ? "abnormal" : "normal",
             // 区切り線と区間（設計書 v3.2）: 履歴なし生成ではバッチの先頭の

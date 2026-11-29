@@ -886,9 +886,8 @@ export const TEXTS = {
       "なりきるキャラクターを選んでいる間は使えません（なりきりが優先されます）。",
     selfNameLabel: "あなたの名前",
     selfNamePlaceholder: "名前（空欄なら名前なしで参加）",
-    selfContinuationLabel: "自分の続きの返事をAIが考える",
-    selfContinuationAria: "自分の続きの返事をAIが考える",
-    selfContinuationDesc: "オンにすると、あなたの発言の続きをAIが考えます",
+    selfProfileLabel: "あなたの設定",
+    selfProfilePlaceholder: "設定（空欄なら設定なしで参加）",
     apply: "設定する",
   },
 

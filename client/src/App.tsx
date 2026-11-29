@@ -6232,7 +6232,7 @@ function ChatView({ characterId, unreadFromSeq, back }: { characterId: number; u
 
 // ------------------------------------------------------------------ group chat
 
-/** なりきり設定シート（v1.19 / v1.20 / v1.30）: なりきるキャラの選択（未選択で解除）と、「なりきりキャラの台詞」の扱い（AIも演じる / 自分だけが演じる）を選ぶ。どちらを選んでも、発言したらAIは返信する。台詞の既定値は、なりきり未設定のグループでは「AIも演じる」。すでに保存済みのグループは保存値をそのまま初期値にし、「自分だけが演じる」を選んで保存した選択は変えない。「なりきらない」の下には「自分も会話に入る」（2026-11-30）: なりきりキャラ選択中は無効（なりきりが優先）で、ON の時は名前欄と「自分の続きの返事をAIが考える」も出る。3項目ともグループごとに保存される。 */
+/** なりきり設定シート（v1.19 / v1.20 / v1.30）: なりきるキャラの選択（未選択で解除）と、「なりきりキャラの台詞」の扱い（AIも演じる / 自分だけが演じる）を選ぶ。どちらを選んでも、発言したらAIは返信する。台詞の既定値は、なりきり未設定のグループでは「AIも演じる」。すでに保存済みのグループは保存値をそのまま初期値にし、「自分だけが演じる」を選んで保存した選択は変えない。「なりきらない」の下には「自分も会話に入る」（2026-11-30）: なりきりキャラ選択中は無効（なりきりが優先）で、ON の時は名前欄と「あなたの設定」欄も出る。項目はグループごとに保存される。 */
 function RoleplaySheet({
   groupId,
   members,
@@ -6240,7 +6240,7 @@ function RoleplaySheet({
   currentContinue,
   currentSelfJoin,
   currentSelfName,
-  currentSelfContinuation,
+  currentSelfProfile,
   onClose,
 }: {
   groupId: number;
@@ -6249,7 +6249,7 @@ function RoleplaySheet({
   currentContinue: boolean;
   currentSelfJoin: boolean;
   currentSelfName: string;
-  currentSelfContinuation: boolean;
+  currentSelfProfile: string;
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -6261,7 +6261,7 @@ function RoleplaySheet({
   // 「自分も会話に入る」一式（2026-11-30）: 保存値を初期値にする。
   const [selfJoin, setSelfJoin] = useState<boolean>(currentSelfJoin);
   const [selfName, setSelfName] = useState<string>(currentSelfName);
-  const [selfContinuation, setSelfContinuation] = useState<boolean>(currentSelfContinuation);
+  const [selfProfile, setSelfProfile] = useState<string>(currentSelfProfile);
   const [error, setError] = useState("");
   const save = useMutation({
     mutationFn: async () =>
@@ -6271,7 +6271,7 @@ function RoleplaySheet({
         continue_mode: cont,
         self_join: selfJoin,
         self_name: selfName.trim(),
-        self_continuation: selfContinuation,
+        self_profile: selfProfile.trim(),
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["group", groupId] });
@@ -6305,7 +6305,7 @@ function RoleplaySheet({
           </label>
           {/* 「自分も会話に入る」（2026-11-30）: 「なりきらない」の直下に置く。
               なりきりキャラを選んでいる間は無効（なりきりが優先）。ON の時
-              だけ、名前欄と「自分の続きの返事をAIが考える」を出す。 */}
+              だけ、名前欄を出す。 */}
           <div
             className="rounded-2xl px-2 py-1.5"
             style={{
@@ -6346,19 +6346,19 @@ function RoleplaySheet({
                   className="mt-1.5 w-full rounded-2xl px-3 py-2 text-base"
                   style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
                 />
-                <label className="mt-3 flex cursor-pointer items-start gap-3">
-                  <input
-                    type="checkbox"
-                    checked={selfContinuation}
-                    onChange={(e) => setSelfContinuation(e.target.checked)}
-                    aria-label={T.roleplay.selfContinuationAria}
-                    className="mt-0.5 h-5 w-5 shrink-0"
-                  />
-                  <span>
-                    <span className="block font-bold" style={{ color: "var(--text)" }}>{T.roleplay.selfContinuationLabel}</span>
-                    <span className="mt-0.5 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.roleplay.selfContinuationDesc}</span>
-                  </span>
+                <label className="mt-3 block text-sm font-bold" htmlFor="self-join-profile" style={{ color: "var(--text)" }}>
+                  {T.roleplay.selfProfileLabel}
                 </label>
+                <input
+                  id="self-join-profile"
+                  type="text"
+                  {...FIELDS.setGroupRoleplay.self_profile}
+                  value={selfProfile}
+                  onChange={(e) => setSelfProfile(e.target.value)}
+                  placeholder={T.roleplay.selfProfilePlaceholder}
+                  className="mt-1.5 w-full rounded-2xl px-3 py-2 text-base"
+                  style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+                />
               </div>
             ) : null}
           </div>
@@ -7404,7 +7404,8 @@ function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; unreadFr
           {/* 返事の選択肢（2026-11-30）: 「自分も会話に入る」が有効なグループで、
               直近の生成が提示した候補を入力欄の上に置く。タップするとその文が
               そのまま返信として送信される。送信待ちの間は出さない（サーバ側でも
-              送信時に消去される）。 */}
+              送信時に消去される）。候補は「押せるボタン」と分かる見た目にする:
+              塗りのある面・枠・下方向の影で立体感を出し、押した時は沈む。 */}
           {data && data.self_join && data.roleplay_character_id == null && data.pending_choices.length > 0 && !waiting && (
             <div className="mb-2">
               <p className="mb-1.5 px-1 text-xs" style={{ color: "var(--dim)" }}>{T.group.choicesLabel}</p>
@@ -7415,8 +7416,8 @@ function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; unreadFr
                     type="button"
                     disabled={post.isPending}
                     onClick={() => post.mutate(choice)}
-                    className="rounded-full px-4 py-2.5 text-left text-base font-bold disabled:opacity-50"
-                    style={{ background: "var(--surface)", color: "var(--accent)", border: "1.5px solid var(--accent)" }}
+                    className="rounded-2xl px-4 py-3 text-left text-base font-bold shadow-[0_3px_0_var(--accent)] transition active:translate-y-[3px] active:shadow-none disabled:opacity-50"
+                    style={{ background: "var(--accent-soft)", color: "var(--accent)", border: "2px solid var(--accent)" }}
                   >
                     {choice}
                   </button>
@@ -7512,7 +7513,7 @@ function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; unreadFr
           currentContinue={data.roleplay_continue}
           currentSelfJoin={data.self_join}
           currentSelfName={data.self_name}
-          currentSelfContinuation={data.self_continuation}
+          currentSelfProfile={data.self_profile}
           onClose={() => setShowRoleplay(false)}
         />
       )}
