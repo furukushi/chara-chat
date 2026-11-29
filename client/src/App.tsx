@@ -7078,6 +7078,16 @@ function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; unreadFr
   // なりきり中のキャラ（未設定・削除済みの場合は null）。
   const roleplayMember =
     data && data.roleplay_character_id != null ? memberById.get(data.roleplay_character_id) ?? null : null;
+  // 名前タグ（2026-11-30）: 「自分も会話に入る」が有効で参加名が設定されて
+  // いる時、利用者の発言（自分で入力した発言と、AIが考えた続き発言の両方）
+  // の吹き出しの上に参加名を小さく出す。判定は表示時点のグループ設定で行う
+  // （発言ごとに当時の設定は保持していない）。なりきり中は利用者の発言が
+  // なりきりキャラの発言としてキャラ名つきで表示されるため対象外で、
+  // 参加名が空の時も出さない。
+  const selfNameTag =
+    data && data.self_join && data.roleplay_character_id == null && data.self_name.trim() !== ""
+      ? data.self_name
+      : null;
   const selectedReviewMsg = data?.messages.find((m) => m.id === selectedReviewId && m.kind === "character") ?? null;
 
   return (
@@ -7259,6 +7269,11 @@ function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; unreadFr
                 <Fragment key={m.id}>
                   {divider}
                   <div className="flex flex-col items-end">
+                    {/* 自参加時の名前タグ: 他の参加者の名前表示と同じ書式で、
+                        吹き出しの上に小さく出す（AIの続き発言も同じ分岐を通る）。 */}
+                    {selfNameTag && (
+                      <span className="font-display mb-0.5 text-xs font-bold" style={{ color: "var(--dim)" }}>{selfNameTag}</span>
+                    )}
                     <div className="max-w-[82%] rounded-3xl rounded-br-md px-4 py-2.5 text-base whitespace-pre-wrap text-white" style={{ background: "var(--accent)" }}>
                       {m.body}
                     </div>
