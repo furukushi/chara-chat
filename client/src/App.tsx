@@ -7197,6 +7197,16 @@ function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; unreadFr
                 {T.group.roleplayChip(roleplayMember.display_name, data.roleplay_continue ? T.roleplay.aiAlsoLabel : T.roleplay.selfOnlyLabel)}
               </span>
             )}
+            {/* 自参加のタグ（2026-11-30）: 「自分も会話に入る」が有効な時は、
+                他の参加者チップや「なりきり中」チップと同じ並びに、自分の
+                参加名（未設定なら「あなた」）のタグを出す。なりきり中は
+                なりきりが優先され自参加は効かないため、その間は出さない
+                （吹き出し上の名前タグ selfNameTag と同じ優先関係）。 */}
+            {data.self_join && data.roleplay_character_id == null && (
+              <span className="flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold text-white" style={{ background: "var(--accent)" }}>
+                {data.self_name.trim() !== "" ? T.group.selfJoinChip(data.self_name) : T.group.selfJoinChipAnon}
+              </span>
+            )}
           </div>
         )}
         {dissolved && (
