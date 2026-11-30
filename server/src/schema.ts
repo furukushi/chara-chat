@@ -42,6 +42,12 @@ const autoTopicUnrelatedCol = () =>
 // schedules で共用する（schedules は議題を自動投稿する時の上書き用）。
 const autoTopicRequestCol = () => text("auto_topic_request").notNull().default("");
 const noHistoryCol = () => integer("no_history").notNull().default(0);
+// 大声の発言（2026-11-30）: キャラクターが大声で叫ぶ短い発言に付く印。
+// 生成出力ではセリフ先頭の「【大声】」マーカーで示され、取り込み時に
+// マーカーを取り除いてこのフラグへ移す。表示側は、このフラグが付いていて
+// 本文が10文字以内の発言だけを太字・大きめで表示する。利用者の発言と
+// ナレーションには付かない。messages / group_messages で共用する。
+const isLoudCol = () => integer("is_loud").notNull().default(0);
 const segmentNoCol = () => integer("segment_no").notNull().default(1);
 const failReasonCol = () => text("fail_reason").notNull().default("");
 const failDetailCol = () => text("fail_detail").notNull().default("");
@@ -69,10 +75,12 @@ export const characters = sqliteTable("characters", {
   // 「変更あり」として一度だけ取り込み直し、その際に記録される。
   sourceUpdatedAt: text("source_updated_at"),
   imageBlobKey: text("image_blob_key"),
-  // 画像の検証つき分割転送（2026-11-30）: 保存中の画像バイト列全体の
-  // sha256（16進）。画像を保存する全経路（取り込み・updateCharacterImage・
-  // 分割転送の commit）で記録する。未記録（この仕組みより前の取り込み分）は
-  // null で、beginImageUpload の照合時に現在の画像 blob から計算して記録する。
+  // 画像の sha256（PR #12 取り込み、2026-11-30）: 現在の画像バイト列の
+  // ハッシュ（16進64字）。画像を保存する全経路（取り込み・
+  // updateCharacterImage・分割転送 commit）で記録する。分割転送の
+  // beginImageUpload はこの値と送り手のハッシュを照合し、未記録の既存
+  // キャラは照合時に現在の画像 blob から計算して記録する。画像が無い
+  // キャラや、この仕組みより前の取り込み分は null。
   imageSha256: text("image_sha256"),
   themeColor: text("theme_color").notNull().default(""),
   nextSeq: nextSeqCol(),
@@ -98,7 +106,7 @@ export const characters = sqliteTable("characters", {
   // 書き側の先頭カテゴリ同期は廃止済み（実データの一致を検証した上で停止）。
   // このカラムは移行元として値を保持するだけで、読み書きは一切されない。
   // 旧カラムの扱いは schedules.use_history と統一し、どちらも「スキーマ定義に
-  // 残して保持のみ」とする。
+  // 残して保持のみ」とする（冗長性レビュー B-13）。
   categoryId: integer("category_id"),
   // 自動議題（ローカル改善: 上流リポジトリには無い）: 会話が一区切りして
   // 入力待ちのまま30分動きが無い時、ランダムな議題を自動投稿する設定
@@ -159,6 +167,8 @@ export const messages = sqliteTable("messages", {
   // 通常発言は ""。
   isTopic: integer("is_topic").notNull().default(0),
   topicSource: text("topic_source").notNull().default(""),
+  // 大声の発言（2026-11-30）: キャラの発言（speaker="character"）だけに付く。
+  isLoud: isLoudCol(),
   seq: integer("seq").notNull(),
   requestId: integer("request_id"),
   // 区切り線（設計書 v3.2）: 履歴を使わずに生成された返信は 1。その発言の
@@ -215,6 +225,27 @@ export const groups = sqliteTable("groups", {
   // レビューモードの保持（2026-11-28）: characters.review_mode と同じ意味。
   // グループごとに保持し、ON のまま画面を離れて戻っても維持される。
   reviewMode: integer("review_mode").notNull().default(0),
+  // 自分も会話に入る（2026-11-30）: なりきり設定シートで設定する参加方法。
+  // self_join = 1 の間（なりきりキャラ未選択の時だけ有効。なりきりが優先）、
+  // 利用者の発言は話題・指示ではなく会話の参加者の発言として扱われ、生成
+  // プロンプトでも参加者として提示される。self_name は参加者としての名前
+  // （空は名前なしの参加者で、キャラが名前で呼ぶことはしない）。
+  // pending_choices は直近の生成で提示された「次の返事の候補」
+  // （JSON配列文字列、最大2件）で、利用者が何か送信した時点で消去され、
+  // 次の生成で新しい候補に置き換わる。選択肢が効くのは手動送信の返信生成
+  // だけで、スケジュールや「自動」の自動生成では生成されない。
+  // self_continuation は旧「自分の続きの返事をAIが考える」（2026-11-30 に
+  // 追加され、同日に利用者指示で廃止）のカラム。機能は撤去済みで、この
+  // カラムは移行時点の値を保持するだけで読み書きは一切されない
+  // （characters.category_id と同じ扱い）。
+  selfJoin: integer("self_join").notNull().default(0),
+  selfName: text("self_name").notNull().default(""),
+  // あなたの設定（2026-11-30）: 自参加時の利用者自身の短い設定（1行）。
+  // 名前と同じくグループごとに保持し、生成プロンプトでは参加者の情報として
+  // 名前と一緒に提示され、キャラクターの返事に影響する。空は設定なし。
+  selfProfile: text("self_profile").notNull().default(""),
+  selfContinuation: integer("self_continuation").notNull().default(0),
+  pendingChoices: text("pending_choices").notNull().default("[]"),
   // 旧「背景情報」（設計書 v2.0 / C）: フレーバー化に伴い、値は migration
   // 0021 で flavors の1件目へ移行済み。このカラムは移行時点の値を保持する
   // だけで、読み書きは一切されない（characters.category_id と同じ扱い）。
@@ -250,11 +281,21 @@ export const groupMessages = sqliteTable("group_messages", {
   // なりきり発言（v1.19）: kind="character" でも利用者本人が書いた発言は 1。
   // AI生成の発言と区別して色を変えて表示するために使う。
   userAuthored: integer("user_authored").notNull().default(0),
+  // AIが書いた利用者の続き発言（2026-11-30）: 旧「自分の続きの返事を
+  // AIが考える」機能（同日に利用者指示で廃止）が ON の生成で、AIが利用者の
+  // 発言の続きとして書いた行は kind="user" のまま、この印を 1 にして
+  // 保存していた。機能の廃止後は新規に付くことは無いが、過去に保存された
+  // 行のために印と判定側の除外（未返信判定・返信対象の収集から外す）は
+  // 残す。表示は利用者自身の発言と同一。
+  aiAuthored: integer("ai_authored").notNull().default(0),
   // 「自動」の議題の投稿（ローカル改善#6）: 1 の発言は「自動」の議題として表示する。
   // kind は "user" のままなので、掛け合い生成の対象判定は従来どおり。
   // topic_source の意味は messages 側と同じ。通常の話題・指示は ""。
   isTopic: integer("is_topic").notNull().default(0),
   topicSource: text("topic_source").notNull().default(""),
+  // 大声の発言（2026-11-30）: messages 側と同じ意味。kind="character" の
+  // 発言だけに付く（利用者の発言・ナレーションには付かない）。
+  isLoud: isLoudCol(),
   // 区切り線と区間（設計書 v3.2）: messages と同じ意味（履歴なし生成の
   // きっかけになった利用者発言の区間付け替えを含む）。no_history は
   // 履歴を使わずに生成された掛け合いの先頭の発言だけ 1。
@@ -321,7 +362,15 @@ export const reviews = sqliteTable("reviews", {
   // auto = 自動レビュー（返信生成の前に、その回に送られた利用者の
   // メッセージだけを材料として自動登録される。2026-11-28 に生成後方式から
   // 変更）。見直し・差分記録・自動適用・取り消しの流れは両種別で同一。
-  reviewKind: text("review_kind", { enum: ["manual", "auto"] }).notNull().default("manual"),
+  // rereview = 再レビュー（2026-11-30）: 終了したレビューの結果が意図通りで
+  // 無かった時に、そのレビューを親として登録される。材料は親レビューの
+  // レスポンス・改訂の意図・変更内容・対象の発言だけで、その他のチャット
+  // 履歴は渡さない。親は parent_review_id で指す。
+  reviewKind: text("review_kind", { enum: ["manual", "auto", "rereview"] }).notNull().default("manual"),
+  // 再レビューの親レビュー（review_kind = "rereview" の時だけ意味を持つ）:
+  // 元になったレビューのID。見直しの材料（レスポンス・意図・変更内容）は
+  // 親レビューとその改訂行から組み立て時に引く。
+  parentReviewId: integer("parent_review_id"),
   targetKind: text("target_kind", { enum: ["chat", "group", "settings"] }).notNull(),
   targetId: integer("target_id").notNull(),
   messageId: integer("message_id"),
@@ -424,8 +473,8 @@ export const schedules = sqliteTable("schedules", {
   // 既存グループ型はグループ自身の設定に従う）。use_history カラムは DB
   // （migration 0013 で作成）に存在し、移行時点の値を保持するだけで読み書きは
   // 一切されない。旧カラムの扱いは characters.category_id と統一し、どちらも
-  // 「スキーマ定義に残して保持のみ」とする（定義を欠かすと DB と定義の
-  // どちらを正とすべきか曖昧になるため、保持専用でも定義に残す）。
+  // 「スキーマ定義に残して保持のみ」とする（冗長性レビュー B-13: 以前は
+  // use_history だけ定義が欠落し、DB と定義のどちらを信じるべきか曖昧だった）。
   useHistory: integer("use_history").notNull().default(0),
   // 旧「背景情報」: フレーバー化に伴い migration 0021 で flavors へ移行済み。
   // groups.background_text と同じく、保持するだけで読み書きはされない。
@@ -455,6 +504,45 @@ export const appLogs = sqliteTable("app_logs", {
   createdAt: createdAtCol(),
 });
 
+// 画像取得の失敗記録（PR #12 取り込み、2026-11-30）: 取り込み時にキャラ
+// 画像を取得できなかった場合に、1キャラ1件（character_id は UNIQUE）で
+// 理由つきで記録する。新しい試行で上書きするが、stage2_notes（二段目の
+// 対応メモ。reportImageFetchFailure が追記する）は保持する。画像の
+// 付け直しが成功した時点でそのキャラの行は削除（解消）する。
+// reason はコードで持つ: challenge / http_status / timeout /
+// blocked_internal / too_large / invalid_image / no_fetchable_url。
+export const imageFetchFailures = sqliteTable("image_fetch_failures", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  characterId: integer("character_id").notNull().unique(),
+  sourceProfileId: text("source_profile_id"),
+  url: text("url").notNull().default(""),
+  reason: text("reason").notNull().default(""),
+  detail: text("detail").notNull().default(""),
+  stage2Notes: text("stage2_notes").notNull().default(""),
+  createdAt: createdAtCol(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// 検証つき分割転送のステージング（PR #12 取り込み、2026-11-30）: 大きな
+// 画像を base64 文字列のチャンク列で受け取るための中継行。chunks は
+// {index: data} の JSON 文字列。expires_at は作成から24時間で、
+// begin / status / commit の呼び出し時に期限切れ行を掃除する。
+// commit が全体の sha256 照合と画像検証を通した場合だけ、キャラの
+// 画像を原子的に差し替える。
+export const imageUploads = sqliteTable("image_uploads", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  characterId: integer("character_id").notNull(),
+  totalChars: integer("total_chars").notNull(),
+  totalSha256: text("total_sha256").notNull(),
+  chunkCount: integer("chunk_count").notNull(),
+  mime: text("mime").notNull().default(""),
+  chunks: text("chunks").notNull().default("{}"),
+  createdAt: createdAtCol(),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+});
+
 // 戻し下書き（設計書 v1.4）: リクエストが failed に確定した時、対象だった利用者発言を
 // ログから削除し、その本文（時系列順・改行連結）と失敗理由を対象ごとに最大1件保持する。
 // 新しい発言が投稿された時点で消去される。
@@ -469,41 +557,3 @@ export const drafts = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.targetKind, t.targetId] })],
 );
-
-// 画像アップロードのステージング（検証つき分割転送）:
-// 仲介経由で大きな base64 を丸ごと運ぶと欠落・破損が繰り返されたため、
-// 画像を小さなチャンクに分けて送り、チャンクごとに sha256 照合して
-// 壊れた部分だけ再送できるようにする一時保管。chunks は受け取り済み
-// チャンクを {index: data} の JSON オブジェクト文字列で保持する。
-// expires_at は作成から24時間で、期限切れ行は begin / status / commit の
-// 呼び出し時に掃除する。commit が成功すると行は削除される。
-export const imageUploads = sqliteTable("image_uploads", {
-  id: text("id").primaryKey(),
-  characterId: integer("character_id").notNull(),
-  totalChars: integer("total_chars").notNull(),
-  totalSha256: text("total_sha256").notNull(),
-  chunkCount: integer("chunk_count").notNull(),
-  mime: text("mime").notNull().default(""),
-  chunks: text("chunks").notNull().default("{}"),
-  createdAt: createdAtCol(),
-  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
-});
-
-// 画像取得の失敗記録: 取り込み時にキャラ画像を取得できなかった場合、
-// その理由を1キャラ1件で保持する（character_id UNIQUE、新しい試行で
-// 上書きし、stage2_notes は保持する）。仲介が二段目（実ブラウザ等での
-// 取得→ updateCharacterImage での付け直し）を行う起点になる。付け直しが
-// 成功すると記録は解消される。
-export const imageFetchFailures = sqliteTable("image_fetch_failures", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  characterId: integer("character_id").notNull().unique(),
-  sourceProfileId: text("source_profile_id"),
-  url: text("url").notNull().default(""),
-  reason: text("reason").notNull().default(""),
-  detail: text("detail").notNull().default(""),
-  stage2Notes: text("stage2_notes").notNull().default(""),
-  createdAt: createdAtCol(),
-  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
-    .notNull()
-    .$defaultFn(() => new Date()),
-});
