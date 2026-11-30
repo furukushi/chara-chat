@@ -800,18 +800,23 @@ const autoReviewOut = z.object({
 
 // ------------------------------------------------------- 返信を考えるAI（設計書 v3.5）
 //
-// 全体設定で、返信生成を担うAIを全チャット・グループ共通で切り替える。
-// - "claude": 分離した Claude Code プロセスが生成する。
+// 全体設定で、返信生成とレビューの見直しを担うAIを全チャット・グループ共通で切り替える。
+// - "claude": 分離した Claude Code プロセスが生成・見直しする。
 //   モデルは "sonnet"（既定）/ "opus" / "haiku" / "auto" から選べ、
 //   "auto" 以外は仲介が生成コマンドへ --model として渡す。"auto" は
 //   --model 自体を付けず、Claude Code 側の既定のモデル選択に任せる。
 // - "muse"（未保存時の既定）: 返信の見張り・仲介をしている Muse（エージェント）自身が、
 //   getWorkItems の材料（システム/ユーザープロンプト）に従って返信文を
-//   考え、completeRequest へそのまま代入する。エージェント側のモデルは
+//   考え、completeRequest へそのまま代入する。レビューも同様に、
+//   getReviewWorkItems の材料に従って見直し結果を考え、completeReview へ
+//   そのまま代入する。エージェント側のモデルは
 //   実行環境で固定されていて、アプリからは選べない（そのため muse 選択時は
 //   モデル欄自体を出さない）。
-// 対象は返信生成だけ。レビューの見直しと「自動」の議題作成は、この設定に
-// かかわらず従来通り（レビューは分離 Claude Code、議題は仲介エージェント）。
+// 対象は返信生成とレビューの見直し（手動・自動・再レビューの全て）。
+// レビューも getReviewWorkItems の item ごとに engine / model を渡し、仲介は
+// 返信と同じ規則で処理する（2026-11-30 追加指定。当初 v3.5 ではレビューは
+// 対象外で常に分離 Claude Code だった）。「自動」の議題作成だけは対象外で、
+// この設定にかかわらず従来通り仲介エージェントが担う。
 // 使ったAIは、生成の全体ログの見出しへ併記する（ensureGenerationPromptLog）。
 
 const REPLY_ENGINE_KEY = "pref_reply_engine";
@@ -1809,7 +1814,7 @@ await db
 // 実績のある正規の無効化手段）、加えて専用設定フォルダの settings.json
 // にも同じ env を書いて二重に止める。生成そのものには影響しない。
 const MEDIATOR_MESSAGE = [
-"あなたは「キャラチャット」アプリ（スペース slug: kiyaratiyatuto）の返信・レビュー仲介です。返信の作り方は item ごとの engine で決まります。engine が \"claude\" の返信と、レビューの見直しは、自分で書いてはいけません。必ず下記の分離Claude Codeコマンドの出力を使い、原文のまま受け渡してください（要約・改変・補足・人格の混入は禁止）。engine が \"muse\" の返信だけは例外で、あなた自身が材料に従って返信文を考え、そのまま受け渡します。",
+"あなたは「キャラチャット」アプリ（スペース slug: kiyaratiyatuto）の返信・レビュー仲介です。返信の作り方もレビューの見直し方も、item ごとの engine で決まります。engine が \"claude\" の item は、自分で書いてはいけません。必ず下記の分離Claude Codeコマンドの出力を使い、原文のまま受け渡してください（要約・改変・補足・人格の混入は禁止）。engine が \"muse\" の item は例外で、あなた自身が材料に従って考え、そのまま受け渡します。",
 "",
 "手順:",
 "1. artifact.invoke_action で slug=kiyaratiyatuto の getWorkItems と getReviewWorkItems を両方呼ぶ。両方の items が空の場合、起動直後は対象の反映が間に合っていないことがあるため、直ちに終了せず、シェルで約20秒待ってから両方を呼び直す（最大3回まで繰り返す）。3回とも両方とも空なら、処理件数0件と短く報告してそのまま終了する。getWorkItems が空でも getReviewWorkItems に items があれば終了せず、手順2を飛ばして手順3のレビュー処理へ進むこと（返信待ちが無いことは、レビュー処理をしない理由にならない）。自動レビューには「返信生成の前に実行される」ものがあり、その見直しが終わるまで紐付く返信は getWorkItems に現れない。getWorkItems が空でも自動レビューが残っていればそれが理由のことがあるため、必ず手順3まで進めること。",
@@ -1825,14 +1830,18 @@ const MEDIATOR_MESSAGE = [
 "  - 終了コード0で出力が空でなければ completeRequest({request_id, output: 標準出力}) を呼ぶ。",
 "  - 失敗・空出力なら failRequest({request_id, reason, detail}) を呼ぶ。reason は、出力やエラーに認証切れ・ログイン切れを示す語（authenticate / OAuth / login / \"not logged in\" 等）があれば \"auth_error\"、利用上限・rate・limit を示す語があれば \"rate_limited\"、timeout で終わっていれば \"timeout\"、それ以外は \"generation_error\"。detail には、コマンドの終了コードと、標準エラー・標準出力の末尾（最後の500字程度）を原文のまま入れること（次に失敗した時に原因を追えるよう、要約せずそのまま渡す。成功時は不要）。failRequest で失敗が確定すると、対象の利用者発言はサーバ側で自動的に入力欄への戻し下書きになる（仲介側の追加処理は不要）。",
 " d. item.auto_title が true の場合（そのグループは「名前おまかせ」が有効）: 生成した掛け合いの内容を要約した短いタイトル（30字以内。グループ名として使う文言だけを書き、前置き・説明・引用符・マークダウンは付けない）をあなたが作り、completeRequest を呼ぶ時に title として一緒に渡すこと（completeRequest({request_id, output: 返信文, title: タイトル})）。タイトルは返信文（output）の中には絶対に含めない。engine が claude の場合も、Claude Code の出力（返信文）を受け取った後に、あなたがその内容を読んでタイトルを作る。auto_title が false の item では title を渡さないこと。",
-"3. 返信 item を全て処理したら、レビューの見直しも処理する（レビューは全体設定の engine にかかわらず、常に従来通り分離Claude Codeで処理する。--model は付けない。手順1で数えた分に加え、返信処理の間に新しく登録されたレビューも拾えるよう、ここで改めて取得し直す。item には手動レビューと自動レビューが混ざることがあるが、見直しの手順はどちらも同じである。自動レビューの中には、返信生成の前に実行されるものがある: その回の返信は、この見直しの完了を待ってから getWorkItems に現れる）:",
+"3. 返信 item を全て処理したら、レビューの見直しも処理する（レビューも返信と同じく全体設定「返信を考えるAI」が効き、各 review item の engine / model に従って処理する。手順1で数えた分に加え、返信処理の間に新しく登録されたレビューも拾えるよう、ここで改めて取得し直す。item には手動レビュー・自動レビュー・再レビューが混ざることがあるが、見直しの手順はどれも同じである。自動レビューの中には、返信生成の前に実行されるものがある: その回の返信は、この見直しの完了を待ってから getWorkItems に現れる）:",
 " a. artifact.invoke_action で slug=kiyaratiyatuto の getReviewWorkItems を呼ぶ。items が空なら手順4へ。items を処理し終えたら、空になるまで取得し直して繰り返すこと（同じキャラのレビューは1回の取得で1件ずつしか返らないため、生成前の自動レビューが後ろに控えていることがある）。",
 " b. 各 review item について順番に（1件ずつ直列に）処理する:",
 "  - beginReview({review_id: item.review_id}) を呼ぶ。ok=false ならその item は飛ばす。",
-"  - item.system_prompt を ~/workspace/your_files/chara-chat/runtime/review-<review_id>/system.txt に、item.user_prompt を user.txt に書き出す（フォルダは作成する）。",
-"  - 手順2の claude 生成と同じ専用設定フォルダと作業フォルダを使い（settings.json の上書きも同様に済ませてから）、workdir の中で次を実行し、標準出力を取得する: cat <user.txtのパス> | CLAUDE_CONFIG_DIR=$HOME/workspace/your_files/chara-chat/claude-config CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_TELEMETRY=1 timeout 300 $HOME/.local/bin/claude -p --system-prompt-file <system.txtのパス> --tools \"\" --no-session-persistence --output-format text",
-"  - 終了コード0で出力が空でなければ completeReview({review_id, output: 標準出力}) を呼ぶ。出力は修正後JSONと、その後の「===改訂の意図===」以降の意図の文章まで含めて、原文のまま全文を渡すこと（要約・整形・抜粋は禁止。意図の部分を落としてJSONだけを渡してはならない）。",
-"  - 失敗・空出力なら failReview({review_id, reason, detail}) を呼ぶ。reason は、出力やエラーに認証切れ・ログイン切れを示す語（authenticate / OAuth / login 等）があれば \"auth_error\"、利用上限・rate・limit を示す語があれば \"rate_limited\"、timeout で終わっていれば \"timeout\"、それ以外は \"generation_error\"。detail には、コマンドの終了コードと、標準エラー・標準出力の末尾（最後の500字程度）を原文のまま入れること（次に失敗した時に原因を追えるよう、要約せずそのまま渡す。成功時は不要）。",
+"  - item.engine が \"muse\" の場合（あなた自身が見直しを考える。分離Claude Codeコマンドは実行しない）:",
+"   * item.system_prompt と item.user_prompt が見直し材料の全てである。system_prompt の「見直しの方針」と「出力のルール」に厳密に従い、user_prompt の材料（現在の設定JSON・対象の発言や前回の結果・今回の指摘）だけを根拠に、見直し結果を自分で書く。出力形式も system_prompt の指定通りとする（設定を変更する場合は修正後の設定JSON全文と、その後の「===改訂の意図===」以降の意図の文章。変更しない場合は「===変更なし===」の行と「===改訂の意図===」以降の理由）。前置き・説明・コードフェンス・マークダウンは付けない。あなた自身の人格・口調や、この仲介作業に関する事情を見直し結果へ混ぜてはいけない。",
+"   * 書いた見直し結果を、そのまま completeReview({review_id: item.review_id, output: 見直し結果}) へ渡す（要約・整形・抜粋はしない。意図の部分を落としてJSONだけを渡してはならない）。材料が壊れていて見直し結果を書けない場合だけ、failReview({review_id: item.review_id, reason: \"generation_error\", detail: 書けなかった理由}) を呼ぶ。",
+"  - item.engine が \"claude\" の場合（分離Claude Codeで見直しする）:",
+"   * item.system_prompt を ~/workspace/your_files/chara-chat/runtime/review-<review_id>/system.txt に、item.user_prompt を user.txt に書き出す（フォルダは作成する）。",
+"   * 手順2の claude 生成と同じ専用設定フォルダと作業フォルダを使い（settings.json の上書きも同様に済ませてから）、workdir の中で次を実行し、標準出力を取得する: cat <user.txtのパス> | CLAUDE_CONFIG_DIR=$HOME/workspace/your_files/chara-chat/claude-config CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_TELEMETRY=1 timeout 300 $HOME/.local/bin/claude -p --model <item.model> --system-prompt-file <system.txtのパス> --tools \"\" --no-session-persistence --output-format text（--model には item.model の値（sonnet / opus / haiku）をそのまま入れる。ただし item.model が \"auto\" の場合は --model オプション自体を付けないこと（モデルを指定せず、Claude Code 側の既定のモデル選択に任せる））",
+"   * 終了コード0で出力が空でなければ completeReview({review_id, output: 標準出力}) を呼ぶ。出力は修正後JSONと、その後の「===改訂の意図===」以降の意図の文章まで含めて、原文のまま全文を渡すこと（要約・整形・抜粋は禁止。意図の部分を落としてJSONだけを渡してはならない）。",
+"   * 失敗・空出力なら failReview({review_id, reason, detail}) を呼ぶ。reason は、出力やエラーに認証切れ・ログイン切れを示す語（authenticate / OAuth / login 等）があれば \"auth_error\"、利用上限・rate・limit を示す語があれば \"rate_limited\"、timeout で終わっていれば \"timeout\"、それ以外は \"generation_error\"。detail には、コマンドの終了コードと、標準エラー・標準出力の末尾（最後の500字程度）を原文のまま入れること（次に失敗した時に原因を追えるよう、要約せずそのまま渡す。成功時は不要）。",
 "4. 生成前の自動レビューの完了で処理可能になった返信が残っていないか、getWorkItems を呼び直して確認する。新しい item があれば手順2へ戻って処理し、その後手順3でレビューも再確認する。getWorkItems と getReviewWorkItems の両方が空になったら、処理件数を短く報告して終了する。通知（返信到着・ログイン切れ）の受け渡しは別の配送経路が担うため、getPendingNotifications / ackNotifications は呼ばないこと。",
 ].join("\n");
 
@@ -2994,6 +3003,15 @@ type SplitLine = { kind: "character" | "raw" | "narration" | "user"; characterId
  * 区別できるよう、分割処理はこの接頭辞を最優先で判定する。 */
 const NARRATION_MARKER = "【ナレーション】";
 
+/** ナレーションの話者形式の見出し（2026-11-30）: 生成側がマーカーではなく
+ * 「ナレーション：本文」の話者形式でナレーションを出すことがある（実例:
+ * あるグループで、ゲスト受理により話者名「ナレーション」の吹き出しとして
+ * 保存され、中央揃えの状況説明にならなかった）。「ナレーション」は
+ * キャラクター・話者ではないため、分割では名簿照合・ゲスト受理より先に
+ * この見出しを narration として分ける（extractChoiceBody の「選択肢：文」
+ * 救済と同じ考え方）。 */
+const NARRATION_SPEAKER_NAME = "ナレーション";
+
 /** 「自分も会話に入る」用のマーカー（2026-11-30）: 生成出力では、利用者の
  * 次の返事の候補（選択肢）は「【選択肢】文」の専用行形式で出す。ナレーションと
  * 同じく、分割処理はこの接頭辞をコロン判定より先に判定する。選択肢は発言として
@@ -3041,6 +3059,25 @@ function extractChoiceBody(lineStart: string): string | null {
  * 発言にせず choices として集めて返す。話者形式の「選択肢：文」で出された
  * 行も候補として救済する（extractChoiceBody）。有効でないグループでは
  * マーカー行も通常の行として扱う（従来通り）。
+ * ナレーションの話者形式の救済（2026-11-30）: 「ナレーション：本文」の行は、
+ * ナレーション許可時は名簿照合・ゲスト受理より先に narration として分ける
+ * （NARRATION_SPEAKER_NAME 参照。話者形式のまま保存されると吹き出しになる）。
+ * 鉤括弧だけの選択肢行の救済（2026-11-30）: 自参加で候補が取れていない時、
+ * 末尾に連続する narration 行のうち本文の全行が鉤括弧で囲まれた文だけの
+ * もの（合計2行まで）を候補として読み替える（マーカー無し救済に吸われた
+ * 候補がボタンにならない事故への対処。本文末尾の処理を参照）。
+ * 利用者本人の台詞行での打ち切り（2026-11-30）: 自参加の生成が崩れると、
+ * 生成側が利用者本人の台詞を「参加名：…」や「（キャラ名）の参加名：…」
+ * の話者行として書いてしまうことがある（実例: グループ32で
+ * 「あるウマ娘キャラのトレーナー：もちろん」がゲスト発言として保存され、
+ * その続きや候補もどきがナレーションとして表示され、漏れた行が履歴に
+ * 残って次の生成まで崩れた）。opts.selfName（参加名。空の時は呼び出し側が
+ * 「あなた」を渡す）と一致する、または「○○の参加名」で終わる話者行が
+ * 現れたら、その行以降は全て破棄して会話をそのまま終了させる（それまで
+ * の発言だけを返し、選択肢も出さない）。短くなってもよい、という利用者
+ * 指定に基づく。あわせて、末尾の narration 行が鉤括弧で始まるのに閉じて
+ * いない（候補のつもりで書かれた壊れた行）場合も、ボタン化はせず行ごと
+ * 落として会話を終了させる（本文末尾の処理を参照）。
  * 連続発言（2026-11-30）: 同じキャラクターの「名前：セリフ」行が連続しても、
  * 行ごとに独立した発言として分ける（話者が交互でなければならない前提は無い）。
  * 大声（2026-11-30）: キャラクター行のセリフ先頭に「【大声】」マーカーが
@@ -3050,13 +3087,18 @@ function extractChoiceBody(lineStart: string): string | null {
 function splitGroupOutput(
 output: string,
 members: { characterId: number; displayName: string}[],
-opts?: { extraSpeakers?: boolean; allowNarration?: boolean; selfJoin?: boolean},
+opts?: { extraSpeakers?: boolean; allowNarration?: boolean; selfJoin?: boolean; selfName?: string},
 ): { lines: SplitLine[]; abnormal: boolean; choices: string[]} {
 const byNorm = new Map<string, { characterId: number; displayName: string}>();
 for (const m of members) byNorm.set(normalizeForNameMatch(m.displayName), m);
 const lines: SplitLine[] = [];
 const choices: string[] = [];
 let abnormal = false;
+// 利用者本人の台詞行での打ち切り（2026-11-30）: 自参加時のみ有効。
+// selfNorm は参加名（名前が空の時は呼び出し側が「あなた」を渡す）の
+// 照合用正規化形。hitSelfLine が立ったら、その行以降は読まない。
+const selfNorm = opts?.selfJoin ? normalizeForNameMatch(opts.selfName ?? "") : "";
+let hitSelfLine = false;
 // 直前の行が空行だったか（＝次の非空行は新しい段落の始まりか）。
 // 出力の冒頭も段落の始まりとして扱う。ナレーションの段落判定に使う。
 let prevWasBlank = true;
@@ -3096,6 +3138,27 @@ let handled = false;
 if (colonIdx > 0) {
 const head = line.slice(0, colonIdx);
 const rest = line.slice(colonIdx + 1).replace(/^[ 　]/, "");
+// 利用者本人の台詞行での打ち切り（2026-11-30）: 話者が参加名そのもの、
+// または「（キャラ名）の参加名」の形（例: 「あるウマ娘キャラの
+// トレーナー」）なら、生成が利用者の台詞を書いて崩れた回とみなし、
+// その行で読み取りを打ち切る。以降の行は一切取り込まない（末尾処理で
+// 選択肢も空にする）。名簿照合・ゲスト受理より先に判定する（受理すると
+// ゲスト発言として表示されてしまうため）。
+if (selfNorm) {
+const headNorm = normalizeForNameMatch(head);
+if (headNorm === selfNorm || headNorm.endsWith(`の${selfNorm}`)) {
+hitSelfLine = true;
+break;
+}
+}
+// ナレーションの話者形式の救済（2026-11-30）: 「ナレーション：本文」の行は、
+// ナレーション許可時は名簿照合・ゲスト受理より先に narration として分ける
+// （NARRATION_SPEAKER_NAME のコメント参照）。許可されていないグループでは
+// 従来通り通常の行として扱う。
+if (opts?.allowNarration && normalizeForNameMatch(head) === NARRATION_SPEAKER_NAME) {
+lines.push({ kind: "narration", characterId: null, speakerName: "", body: rest, loud: false});
+handled = true;
+} else {
 const hit = byNorm.get(normalizeForNameMatch(head));
 if (hit) {
 // 大声マーカー（2026-11-30）: キャラのセリフ先頭の「【大声】」は取り除き、
@@ -3112,6 +3175,7 @@ lines.push({ kind: "raw", characterId: null, speakerName: "", body: line, loud: 
 abnormal = true;
 }
 handled = true;
+}
 }
 }
 if (!handled) {
@@ -3136,12 +3200,78 @@ abnormal = true;
 prevWasBlank = isBlank;
 }
 const cleaned = lines.filter((l) => l.body.trim()!== "" || l.kind === "raw");
+// 利用者本人の台詞行で打ち切った回は、選択肢を出さずに会話を終了させる
+// （2026-11-30）。打ち切り前に有効な発言が1件も無い場合は、原文を raw で
+// 残す通常の救済はせず、発言ゼロで返す（崩れた出力を表示しないため）。
+if (hitSelfLine) choices.length = 0;
 // ナレーションだけの出力も有効な生成結果として受理する（v3.1）。
 const hasValid = cleaned.some((l) => l.kind === "character" || l.kind === "narration");
 if (!hasValid) {
+if (hitSelfLine) return { lines: [], abnormal: false, choices: []};
 // 分割できなかった出力は原文をそのまま raw として返す。この場合は選択肢も
 // 切り分けられていないため、候補としては返さない。
 return { lines: [{ kind: "raw", characterId: null, speakerName: "", body: output.trim(), loud: false}], abnormal: true, choices: []};
+}
+// 鉤括弧だけの選択肢行の救済（2026-11-30）: 自参加の生成で、候補が
+// 【選択肢】マーカーも話者形式も無く「「文」」の行だけで出されることがある
+// （実例: 「ライスの脚のマッサージ」で、末尾の候補2行が鉤括弧行になり、
+// マーカー無しナレーション救済（v3.1.1）に吸われて narration として保存され、
+// 選択肢ボタンが出なかった）。自参加で候補がまだ1件も取れていない場合に
+// 限り、末尾に連続する narration 行のうち、本文の全行が鉤括弧（「」または
+// 『』）で囲まれた文だけのもの（候補の上限である合計2行まで）を、括弧を
+// 外して候補として読み替える。地の文のナレーションは全行が鉤括弧で
+// 囲まれることが無いため、通常のナレーションとは区別できる。2行を
+// 超える場合は候補とはみなさず、読み替え自体を行わない。
+if (opts?.selfJoin) {
+const rescued: string[] = [];
+let cut = cleaned.length;
+let overflow = false;
+// 壊れた候補行（2026-11-30）: 末尾の narration 行が鉤括弧で始まるのに
+// 全行が閉じた文になっていない（閉じ括弧が無い、複数行にまたがる等）
+// ものは、候補のつもりで書かれた利用者の返事が崩れた形。ボタン化は
+// せず行ごと落とし、その回は選択肢なしで会話を終了させる（実例:
+// グループ32で「「じゃあ、氷を持ってくるから少し待ってて／「よく
+// 言えたね、えらいよ」が narration として保存され、会話の途中に
+// 選択肢のように表示された）。
+let brokenChoice = false;
+while (cut > 0) {
+const last = cleaned[cut - 1]!;
+if (last.kind !== "narration") break;
+const bodyLines = last.body.split("\n").map((s) => s.trim()).filter((s) => s !== "");
+const quoted: string[] = [];
+let allQuoted = bodyLines.length > 0;
+for (const s of bodyLines) {
+const m = /^「(.*)」$/.exec(s) ?? /^『(.*)』$/.exec(s);
+const inner = m ? m[1]!.trim() : "";
+if (!inner) {
+allQuoted = false;
+break;
+}
+quoted.push(inner);
+}
+if (!allQuoted) {
+const trimmedBody = last.body.trim();
+if (trimmedBody.startsWith("「") || trimmedBody.startsWith("『")) {
+brokenChoice = true;
+cut -= 1;
+continue;
+}
+break;
+}
+if (rescued.length + quoted.length > 2) {
+overflow = true;
+break;
+}
+rescued.unshift(...quoted);
+cut -= 1;
+}
+if (brokenChoice) {
+cleaned.splice(cut);
+choices.length = 0;
+} else if (!overflow && rescued.length > 0 && choices.length === 0) {
+cleaned.splice(cut);
+choices.push(...rescued);
+}
 }
 return { lines: cleaned, abnormal, choices};
 }
@@ -4802,6 +4932,13 @@ const createCharacterResponse = z.object({ id: z.number(), display_name: z.strin
 // ------------------------------------------------------- actions
 
 const okResponse = z.object({ ok: z.literal(true) });
+
+// applyBourbonTrainerNote の応答: 適用したか、適用済みだったか、対象が
+// 見つからなかったか等の状態をそのまま返す（投入は冪等）。
+const bourbonNoteResponse = z.object({
+  status: z.enum(["applied", "already_applied", "character_not_found", "name_mismatch", "invalid_profile"]),
+  revision_id: z.number().nullable(),
+});
 // beginTopic の応答: 主張できたかどうかで ok が true / false の両方を取り得る。
 const beginTopicResponse = z.object({ ok: z.boolean() });
 
@@ -7224,6 +7361,77 @@ export const Actions = {
     },
   }),
 
+  applyBourbonTrainerNote: defineAction({
+    description: "対象のウマ娘キャラ（characters id 86）のキャラチャット内設定へ、「マスター」呼び分けの注意を話し方のメモへ追記します（2026-11-30の日次分析・改善案4、利用者承認済み）。追記は設定改訂として記録され、改訂履歴から変更前に戻せます。アバター総合管理側の正本には触れません。すでに追記済みの場合は何もしません（冪等）。",
+    request: z.object({}),
+    response: bourbonNoteResponse,
+    async handler(ctx): Promise<z.infer<typeof bourbonNoteResponse>> {
+      const db = getDb(ctx);
+      const NOTE =
+        "『マスター』とは自分の担当トレーナーのこと。グループの利用者（他のキャラのトレーナー）は『あるウマ娘キャラのトレーナー』のように呼び分け、自分のトレーナーのように扱わない。";
+      const c = await findCharacter(db, 86);
+      if (!c) return { status: "character_not_found", revision_id: null };
+      if (!c.name.includes("対象キャラ")) return { status: "name_mismatch", revision_id: null };
+      const profile = parseAvatarProfile(c.sourceJson);
+      if (!profile) return { status: "invalid_profile", revision_id: null };
+      const speech = objVal(profile["speech"]);
+      const structured = objVal(speech["structured"]);
+      const memo = typeof structured["memo"] === "string" ? (structured["memo"] as string) : "";
+      if (memo.includes("『マスター』とは自分の担当トレーナー")) {
+        return { status: "already_applied", revision_id: null };
+      }
+      structured["memo"] = memo.trim() ? `${memo.trim()}\n${NOTE}` : NOTE;
+      speech["structured"] = structured;
+      profile["speech"] = speech;
+      const afterJson = JSON.stringify(profile, null, 2);
+      const beforeParsed: unknown = parseJsonRecord(c.sourceJson) ?? {};
+      const diff: DiffEntry[] = [];
+      collectDiff("", beforeParsed, profile, diff);
+      const intent =
+        "「マスター」は自分の担当トレーナーを指す語として固定し、グループの利用者（他のキャラクターのトレーナー）は担当トレーナーと呼び分けて、自分のトレーナーのように扱わないよう明記した。";
+      const revIns = await db
+        .insert(schema.reviews)
+        .values({
+          characterId: c.id,
+          reviewKind: "manual",
+          targetKind: "settings",
+          targetId: c.id,
+          messageId: null,
+          messageBody: "",
+          feedback:
+            "改善案4（利用者承認済み）: 対象キャラの「マスター」の指す相手が曖昧で、グループの利用者を自分のトレーナーのように扱う疑いがあったため、話し方のメモへ呼び分けの注意を追記する。",
+          intent,
+          status: "done",
+          finishedAt: new Date(),
+        })
+        .returning({ id: schema.reviews.id });
+      const reviewId = revIns[0]?.id;
+      if (!reviewId) return { status: "invalid_profile", revision_id: null };
+      const ins = await db
+        .insert(schema.settingRevisions)
+        .values({
+          characterId: c.id,
+          reviewId,
+          beforeJson: c.sourceJson,
+          afterJson,
+          diff: JSON.stringify(diff),
+        })
+        .returning({ id: schema.settingRevisions.id });
+      if (!ins[0]) return { status: "invalid_profile", revision_id: null };
+      await applyProfileToCharacter(db, c, profile, afterJson);
+      await addAppLog(
+        db,
+        "settings",
+        `キャラ設定を変更: ${c.displayName}`,
+        `改善案4の承認済み追記を適用しました（話し方のメモへ「マスター」呼び分けの注意を追記）。変更項目: ${diff.map((d) => d.path).join("、")}`,
+        "review",
+        reviewId,
+      );
+      ctx.invalidateQueries();
+      return { status: "applied", revision_id: ins[0].id };
+    },
+  }),
+
   signalAll: defineAction({
     description: "チャットでの合図・定期実行用: 未返信のある全ての会話・グループにリクエストを作成（既存pendingは統合）し、pending のレビューも走査対象に含めて、返信・レビュー共通の仲介を起動します。未送信の通知（返信到着・ログイン切れ）の配送は専用の配送cronが担うため、この合図では扱いません。応答の targets が返信対象、review_targets が見直し対象のレビューです。failed のまま新着発言が無い対象と、生成中・解散済みは除きます。",
     request: z.object({}),
@@ -7652,7 +7860,14 @@ export const Actions = {
             ...(chatFlavorSection.length ? ["", ...chatFlavorSection] : [""]),
             "--- 返答のルール ---",
             "- 返答本文だけを返す。前置き、説明、引用、マークダウン、名前の見出しは付けない。",
-            "- 普段は140字程度で、文脈上必要な場合だけ最大500字まで。",
+            // 字数（2026-11-30、長さの可変性）: 従来は例外が発動する場面の
+            // 例示が無く、出力が130〜170字へ均一化していた。長く書くべき
+            // 場面（昔の出来事を語る時・経緯を説明する時・大きな出来事が
+            // 起きた時）を例示し、その場合は躊躇しない旨を明記する。同時に
+            // 日常の短い雑談では従来の短さを保つことも明記し、全出力を
+            // 長くしない。捏造禁止（RULE_NO_FABRICATION）は不変で、緩める
+            // のは話題・設定の範囲内で出来事を大きく展開してよい範囲だけ。
+            "- 普段は140字程度で、文脈上必要な場合だけ最大500字まで。昔の出来事を語る時、経緯を説明する時、大きな出来事が起きた時など、長く書くことが必要な場面では、躊躇せず長く書いてよい。ただし、日常の短い雑談では従来の短さ（140字程度）を保つこと。",
             `- ${RULE_CONSECUTIVE_SPEECH}。区切る時は、区切りたい箇所に空行を1行入れて段落を分けること（例: 「う、ううん！ちょっと違うの、えっと…ちょっとびっくりして…」の後に空行を入れて「ふう、落ち着いて、落ち着いて…」と続ける）。段落ごとに別の発言（吹き出し）として表示される。区切る必要が無い時は従来通り1つの発言で返す。`,
             `- ${RULE_LOUD_SPEECH}。1つの返答を空行で複数の発言に分けた場合は、発言ごとに先頭へ付けること。`,
             `- ${RULE_NO_FABRICATION}。分からないことはキャラクターのまま自然にごまかす。`,
@@ -7808,7 +8023,7 @@ export const Actions = {
           // マーカー無しの地の文が台詞へ吸収・異常表示される v3.1.1 の分割事故が再発する。
           const narrationRules: string[] = allowNarration
             ? [
-                `- ナレーション: 会話の背景説明・場面の転換・時間の経過など、キャラクターに説明させると野暮ったくなる事柄は、誰の台詞でもない「ナレーション」として書けます。形式は、その行だけを「${NARRATION_MARKER}本文」とし、必ず行の先頭に「${NARRATION_MARKER}」を付けてください（例: 「${NARRATION_MARKER}二人は放課後の図書室に来ていた」「${NARRATION_MARKER}3時間後」）。マーカーを付けない地の文・ト書きは出さないでください（マーカーの無い文章は台詞としてもナレーションとしても扱われず、正しく表示されません）。掛け合いのルールの「セリフ本文以外の行は出さない」は、${NARRATION_MARKER}で始まるナレーション行だけが例外です。ナレーションは場面の立ち上げ・転換・時間経過の時だけ控えめに使い（毎回入れる必要はありません）、キャラクター付け（口調・一人称・感情の色付け）はせず、起きた事を簡潔にそのまま記載してください。会話の内容そのものやキャラクターの心情はナレーションに書かず、台詞で表現してください。`,
+                `- ナレーション: 会話の背景説明・場面の転換・時間の経過など、キャラクターに説明させると野暮ったくなる事柄は、誰の台詞でもない「ナレーション」として書けます。形式は、その行だけを「${NARRATION_MARKER}本文」とし、必ず行の先頭に「${NARRATION_MARKER}」を付けてください（例: 「${NARRATION_MARKER}二人は放課後の図書室に来ていた」「${NARRATION_MARKER}3時間後」）。マーカーを付けない地の文・ト書きは出さないでください（マーカーの無い文章は台詞としてもナレーションとしても扱われず、正しく表示されません）。「ナレーション：本文」のように話者名の形で書くこともいけません（「ナレーション」は話者ではありません）。掛け合いのルールの「セリフ本文以外の行は出さない」は、${NARRATION_MARKER}で始まるナレーション行だけが例外です。ナレーションは場面の立ち上げ・転換・時間経過の時だけ控えめに使い（毎回入れる必要はありません）、キャラクター付け（口調・一人称・感情の色付け）はせず、起きた事を簡潔にそのまま記載してください。会話の内容そのものやキャラクターの心情はナレーションに書かず、台詞で表現してください。ただし、過去の出来事を振り返る回想場面では、ナレーションで経緯をまとめて語ってよい。この場合は簡潔さより場面が伝わることを優先してよい。`,
               ]
             : [];
           // グループ用プロンプトは「共通骨格＋モード差分」で組み立てる。モードは
@@ -7836,7 +8051,28 @@ export const Actions = {
           // 割り当てる」は、連続発言ルール（下の RULE_CONSECUTIVE_SPEECH の
           // グループ条）の「別のキャラクターがその回の会話に入らなくても
           // 問題ない」と矛盾するため外した。全員が毎回話す必要はない。
-          const countRule = rpChar ? "- 発言数は合計4〜10発言。" : "- 発言数は合計6〜12発言。";
+          // 発言数・長さの可変性（2026-11-30）: 通常モードの「合計6〜12発言」は
+          // 固定枠ではなく目安とし、物語を完結させるために必要な場合は発言数・
+          // 総量を増やしてよいこと、長く語る場面（回想・独白）では1人の発言を
+          // 長くしたり連続発言で複数吹き出しに分けてよいことを明記する。従来は
+          // 固定枠のために回想の種が出ても1行へ圧縮され、出力が均一化していた。
+          // 日常の短い雑談では従来の短さを保つこともあわせて明記する。
+          // 捏造禁止は不変で、緩めるのは話題・設定の範囲内で出来事を大きく
+          // 展開してよい範囲だけ。
+          const countRule = rpChar
+            ? "- 発言数は合計4〜10発言。"
+            : "- 発言数は合計6〜12発言を目安とする。物語を完結させるために必要な場合は、発言数・総量を増やしてよい。1人のキャラクターが長く語る場面（回想・独白）では、その発言を通常より長くしてよいし、連続発言で複数吹き出しに分けてもよい。ただし、日常の短い雑談では従来通りの発言数・短さを保つこと。";
+          // オチへ向かう傾向（2026-11-30、日次分析の改善案1）: 「掛け合いの
+          // ルール」の発言数ルールの直後へ置く3条。一回の生成で一つの出来事を
+          // 起こしてオチで締める傾向を強める（回数指定はしない）。2条目は
+          // 選択肢ルールとの競合回避（選択肢は区切りの先の展開を示すものに
+          // する）、3条目はなりきり例外（利用者が参加している場合は疑問形や
+          // 選択肢で終えてよいが、区切りがついたらオチで締める傾向は保つ）。
+          const closingRules = [
+            "- 一回の生成で、一つの出来事を起こし、それに向けて会話を進め、最後にオチ（決着・皮肉・余韻のある一言・決意表明）で締めること。会話を宙ぶらりんに終わらせないこと。疑問や次の展開への誘いだけで終えないこと。",
+            `- ${CHOICE_MARKER}を出す場合も、その前の会話は一つの区切りまで進め、${CHOICE_MARKER}はその区切りの先の展開を示すものにすること。`,
+            `- ただし、利用者がなりきりで参加している場合（【あなた】の発言がある場合）は、利用者の次の返事を待つ形で疑問形や${CHOICE_MARKER}で終えてよい。ただしその場合も、会話の区切りがついたらオチで締める傾向を保つこと。`,
+          ];
           // 話題提供者の扱い（モード差分）: なりきり時は rpRules 側で扱うため
           // ここには何も置かない。通常時は「登場人物ではない」の従来条。
           // 「自分も会話に入る」有効時は、利用者を参加者として提示する条へ
@@ -7853,11 +8089,23 @@ export const Actions = {
                         `- 「${selfLabel}」の設定: ${selfProfile}。これは参加者「${selfLabel}」自身の情報です。キャラクターの反応や会話の内容は、この設定も踏まえてください。`,
                       ]
                     : []),
+                  // 利用者本人の台詞を書かない条（2026-11-30）: 自参加の生成が
+                  // 崩れると、生成側が「（キャラ名）のトレーナー：…」のような
+                  // 話者行で利用者の台詞を書き、その行がゲスト発言や
+                  // ナレーションとして表示され、履歴に残って次の生成まで
+                  // 崩れる事故があった（グループ32）。分割側でも打ち切るが、
+                  // プロンプト側でも明示する。
+                  `- あなたが書くのはキャラクターの台詞だけです。「${selfLabel}」本人の発言を代わりに書かないでください（「${selfLabel}：…」の行や、「（キャラクター名）の${selfLabel}」のような名前で利用者の発言を書くことも含みます）。「${selfLabel}」の次の返事は、最後の${CHOICE_MARKER}行の候補として示すだけにしてください。`,
                 ]
               : ["- 話題提供者は登場人物ではない。話題提供者へ話しかけたり、呼び方・関係性を適用したりしない。キャラクター同士で話す。"];
           // 選択肢の条（2026-11-30）: 「自分も会話に入る」有効時の手動生成
           // でのみ、掛け合いの最後に利用者の次の返事の候補を出させる。
-          const choiceRule = `- 選択肢: 掛け合いの一番最後に、「${selfLabel}」の次の返事の候補を「${CHOICE_MARKER}文」の形式で1〜2行出してください。各行は必ず「${CHOICE_MARKER}」から始め、その後にコロン（：）を付けず候補の文をそのまま続けてください。「選択肢：文」のように話者名の形で書いてはいけません（「選択肢」はキャラクター・話者ではなく、台詞の行の形式は候補には使いません）。候補は1文程度の短い文章にしてください。合いの手くらいしか入りそうにない流れなら1行だけにし、どちらが良いか問いかけるような流れなら2行出してください（例: 1択なら「${CHOICE_MARKER}それって何の本？」「${CHOICE_MARKER}お、落ち着いて」、2択なら「${CHOICE_MARKER}よし、行ってみよう！」と「${CHOICE_MARKER}いや、今日は休もう」）。選択肢はキャラクターの台詞ではないので、台詞の行には混ぜず、必ず全ての台詞の後ろに置いてください。この形式の行は「セリフ本文以外の行は出さない」の例外です。`;
+          const choiceRule = `- 選択肢: 掛け合いの一番最後に、「${selfLabel}」の次の返事の候補を「${CHOICE_MARKER}文」の形式で1〜2行出してください。各行は必ず「${CHOICE_MARKER}」から始め、その後にコロン（：）を付けず候補の文をそのまま続けてください。「選択肢：文」のように話者名の形で書いてはいけません（「選択肢」はキャラクター・話者ではなく、台詞の行の形式は候補には使いません）。候補を「…」のように鉤括弧で囲んだだけの行で出すこともいけません（その形では候補として扱われず、ボタンになりません）。候補は1文程度の短い文章にしてください。合いの手くらいしか入りそうにない流れなら1行だけにし、どちらが良いか問いかけるような流れなら2行出してください（例: 1択なら「${CHOICE_MARKER}それって何の本？」「${CHOICE_MARKER}お、落ち着いて」、2択なら「${CHOICE_MARKER}よし、行ってみよう！」と「${CHOICE_MARKER}いや、今日は休もう」）。選択肢はキャラクターの台詞ではないので、台詞の行には混ぜず、必ず全ての台詞の後ろに置いてください。この形式の行は「セリフ本文以外の行は出さない」の例外です。`;
+          // 崩れた時の終了の条（2026-11-30、利用者指定）: トレーナー想定の
+          // 会話が崩れた回では、無理に続けず短くても会話をそのまま終了
+          // させる。分割側の打ち切り（利用者本人の台詞行・壊れた候補行の
+          // 破棄）と対になるプロンプト側の指示。
+          const selfEndRule = `- 会話の流れが崩れたり、「${selfLabel}」の返事が無ければ続けられない場面になったりした時は、無理に利用者の台詞を作って続けず、その回の掛け合いは短くてよいので、キャラクターの台詞で区切りよく終えてください。その場合は${CHOICE_MARKER}も出さないでください。`;
           const systemPromptBase = [
             rpChar
               ? "あなたは、複数のキャラクター同士の掛け合い（会話劇）の続きを書きます。参加キャラクターそれぞれの設定が絶対の基準です。口調・一人称・性格をキャラクター間で混同しないでください。"
@@ -7868,14 +8116,19 @@ export const Actions = {
             ...rpRules,
             `- 各行は「表示名：セリフ」の形式で出す。表示名は次の表記と完全一致させる: ${spokenNames.join(" / ")}`,
             countRule,
+            ...closingRules,
             `- ${RULE_CONSECUTIVE_SPEECH}。グループでは、同じキャラクターの行を続けて出すこと（例: 「う、ううん！ちょっと違うの、えっと…ちょっとびっくりして…」の後に、同じキャラクターの行で「ふう、落ち着いて、落ち着いて…」と続ける）。そのために別のキャラクターがその回の会話に入らないことがあっても問題ない。全員が毎回話さなければならないわけではない。`,
             `- ${RULE_LOUD_SPEECH}。`,
             "- セリフ本文以外の行（前置き、解説、ト書き、マークダウン）は出さない。",
             ...providerRules,
             "- キャラクター同士の関係は、設定に無い場合は初対面として振る舞い、捏造しない。",
+            // トレーナーの呼び分け（2026-11-30、日次分析の改善案4の共通ルール側）:
+            // 複数のトレーナーが関わるグループで、各キャラが利用者を自分の
+            // 担当トレーナーのように呼んでしまう混同を防ぐ。
+            "- グループ内に複数のトレーナーがいる場合、各キャラクターは自分の担当トレーナーと利用者を区別し、利用者を自分のトレーナーのように呼ばないこと。",
             `- ${RULE_ACCEPT_USER_MEMORY}。`,
             `- ${RULE_NO_FABRICATION}。${RULE_NO_DISCLOSURE}。`,
-            ...(selfJoinActive ? [choiceRule] : []),
+            ...(selfJoinActive ? [choiceRule, selfEndRule] : []),
           ].join("\n");
           // フレーバー（旧「背景情報」）: グループで指定されているフレーバー
           // 全件は、通常生成・自動生成のどちらでも、またプロンプト変種に
@@ -7991,7 +8244,7 @@ export const Actions = {
   }),
 
   completeRequest: defineAction({
-    description: "仲介用: 生成結果の原文を書き戻します。processing のリクエストにだけ受理され、1対1はそのまま保存、グループは表示名で分割して保存します。title は「名前おまかせ」が有効なグループ専用で、掛け合いの要約タイトルを渡すとグループ名として代入されます（おまかせでないグループや1対1では無視されます）。「自分も会話に入る」が有効なグループの手動生成では、出力の「【選択肢】」行は発言にせず次の返事の候補として保持されます。連続発言（2026-11-30）: 1対1では空行で区切られた段落ごとに別の発言として保存し、グループでは同じキャラクターの行が連続しても行ごとに別の発言として保存します。大声（2026-11-30）: キャラのセリフ先頭の「【大声】」マーカーは取り除かれ、大声フラグとして保存されます（仲介側の特別な処理は不要で、生成した原文をそのまま渡してください）。",
+    description: "仲介用: 生成結果の原文を書き戻します。processing のリクエストにだけ受理され、1対1はそのまま保存、グループは表示名で分割して保存します。title は「名前おまかせ」が有効なグループ専用で、掛け合いの要約タイトルを渡すとグループ名として代入されます（おまかせでないグループや1対1では無視されます）。「自分も会話に入る」が有効なグループの手動生成では、出力の「【選択肢】」行は発言にせず次の返事の候補として保持されます。出力に利用者本人の台詞行（参加名、または「（キャラ名）の参加名」の話者行）が混ざった場合は、その行以降を破棄して会話をそのまま終了させ、選択肢も保持しません（閉じていない鉤括弧で始まる末尾の候補もどきの行も同様に破棄します）。仲介側の特別な処理は不要で、生成した原文をそのまま渡してください。連続発言（2026-11-30）: 1対1では空行で区切られた段落ごとに別の発言として保存し、グループでは同じキャラクターの行が連続しても行ごとに別の発言として保存します。大声（2026-11-30）: キャラのセリフ先頭の「【大声】」マーカーは取り除かれ、大声フラグとして保存されます（仲介側の特別な処理は不要で、生成した原文をそのまま渡してください）。",
     request: z.object({
       request_id: z.number().int().positive(),
       output: z.string().max(100_000),
@@ -8100,7 +8353,15 @@ export const Actions = {
         output,
         present.map((m) => ({ characterId: m.characterId, displayName: m.character!.displayName })),
         extraSpeakers || allowNarration || selfJoinSave
-          ? { extraSpeakers, allowNarration, selfJoin: selfJoinSave }
+          ? {
+              extraSpeakers,
+              allowNarration,
+              selfJoin: selfJoinSave,
+              // 利用者本人の台詞行での打ち切り（2026-11-30）に使う参加名。
+              // 名前が空の時はプロンプト側の表示名（selfLabel）と揃えて
+              // 「あなた」を渡す。selfJoinSave でない時は分割側で無視される。
+              selfName: g.selfName.trim() || "あなた",
+            }
           : undefined,
       );
       let seq = g.nextSeq;
@@ -8221,7 +8482,7 @@ export const Actions = {
   // ----------------------------------------------------- review mediation (v1.5)
 
   getReviewWorkItems: defineAction({
-    description: "仲介用: pending のレビューと、見直しに必要な材料（現在の設定JSON・過去レビューの要約・対象発言と前後の会話・今回の指摘）を組み立てて返します。処理は1件ずつ直列に行います。自動レビュー（review_kind=auto）も同じ流れで返しますが、優先度は手動レビューの後ろに置き、材料はその回に送られた利用者のメッセージと固定方針に置き換わります（自動レビューは返信生成の前に実行され、その完了まで紐付く返信リクエストは getWorkItems に現れません）。自動レビューの材料に含める会話履歴は、なりきり時は一切無し、なりきりで無い時は文脈参考として直近1件だけです。なりきり時の自動レビューは、材料が利用者のなりきり文になり、なりきり文をそのキャラの正しい文章として文体・性格・パラメータを徹底的に見直す、なりきり専用の強い固定方針を使います。自動レビューでは、組み立てたプロンプト全文をそのレビューの生記録（prompt_text）としてサーバ側で保存します。再レビュー（review_kind=rereview）は手動レビューと同じ優先度で返し、材料は親レビューのレスポンス・改訂の意図・変更内容・対象の発言だけに限り、その他のチャット履歴は含めません（プロンプト全文は自動レビューと同様に生記録として保存します）。キャラごとに直列化するため、同じキャラのレビューは1回の取得で最古の1件だけを返します（見直しのたびに最新の設定を読み直します）。",
+    description: "仲介用: pending のレビューと、見直しに必要な材料（現在の設定JSON・過去レビューの要約・対象発言と前後の会話・今回の指摘）を組み立てて返します。処理は1件ずつ直列に行います。自動レビュー（review_kind=auto）も同じ流れで返しますが、優先度は手動レビューの後ろに置き、材料はその回に送られた利用者のメッセージと固定方針に置き換わります（自動レビューは返信生成の前に実行され、その完了まで紐付く返信リクエストは getWorkItems に現れません）。自動レビューの材料に含める会話履歴は、なりきり時は一切無し、なりきりで無い時は文脈参考として直近1件だけです。なりきり時の自動レビューは、材料が利用者のなりきり文になり、なりきり文をそのキャラの正しい文章として文体・性格・パラメータを徹底的に見直す、なりきり専用の強い固定方針を使います。自動レビューでは、組み立てたプロンプト全文をそのレビューの生記録（prompt_text）としてサーバ側で保存します。再レビュー（review_kind=rereview）は手動レビューと同じ優先度で返し、材料は親レビューのレスポンス・改訂の意図・変更内容・対象の発言だけに限り、その他のチャット履歴は含めません（プロンプト全文は自動レビューと同様に生記録として保存します）。キャラごとに直列化するため、同じキャラのレビューは1回の取得で最古の1件だけを返します（見直しのたびに最新の設定を読み直します）。各 item の engine / model は全体設定「返信を考えるAI」で、返信生成と共通です（claude = 分離Claude Codeで見直しし model を --model に渡す / muse = 仲介エージェント自身が材料に従って見直し結果を考えて completeReview へ代入する。model は engine が claude の時に使うモデルで、auto の時は --model を付けず Claude Code 側の既定のモデル選択に任せる）。",
     request: z.object({}),
     response: z.object({
       items: z.array(
@@ -8231,6 +8492,8 @@ export const Actions = {
           character_name: z.string(),
           system_prompt: z.string(),
           user_prompt: z.string(),
+          engine: z.string(),
+          model: z.string(),
         }),
       ),
     }),
@@ -8238,6 +8501,9 @@ export const Actions = {
       const db = getDb(ctx);
       await sweepTimeouts(db);
       await sweepReviewTimeouts(db);
+      // レビューも「返信を考えるAI」に従う（2026-11-30 追加指定）: 返信と
+      // 同じ設定値を item ごとに付けて返し、仲介は engine に従って見直しする。
+      const ai = await readReplyAiSettings(db);
       const pendingsAll = await db
         .select()
         .from(schema.reviews)
@@ -8487,6 +8753,8 @@ export const Actions = {
             character_name: c.displayName,
             system_prompt: autoSystemPrompt,
             user_prompt: autoUserPrompt,
+            engine: ai.engine,
+            model: ai.model,
           });
           continue;
         }
@@ -8590,6 +8858,8 @@ export const Actions = {
             character_name: c.displayName,
             system_prompt: rereviewSystemPrompt,
             user_prompt: rereviewUserPrompt,
+            engine: ai.engine,
+            model: ai.model,
           });
           continue;
         }
@@ -8666,6 +8936,8 @@ export const Actions = {
           character_name: c.displayName,
           system_prompt: systemPrompt,
           user_prompt: userPrompt,
+          engine: ai.engine,
+          model: ai.model,
         });
       }
       return { items };
@@ -9078,7 +9350,7 @@ export const Actions = {
   // ----------------------------------------------------- 全体設定（v2.1）
 
   getGlobalSettings: defineAction({
-    description: "全体設定を返します。notify_reply は「返信が届いたらMuseに通知する」の ON/OFF です（既定は OFF）。Claudeのログイン切れによる生成失敗の通知は、この設定にかかわらず送られます。reply_engine は「返信を考えるAI」（claude = 分離Claude Code / muse = 見張り役のClaudeが自分で考える、未保存時の既定はこちら）で、全チャット・グループ共通です。claude_model は reply_engine が claude の時に使うモデル（sonnet = 既定 / opus / haiku / auto = モデルを指定せず Claude Code 側の既定の選択に任せる）です。レビューの見直しと「自動」の議題作成は reply_engine の影響を受けません。",
+    description: "全体設定を返します。notify_reply は「返信が届いたらMuseに通知する」の ON/OFF です（既定は OFF）。Claudeのログイン切れによる生成失敗の通知は、この設定にかかわらず送られます。reply_engine は「返信を考えるAI」（claude = 分離Claude Code / muse = 見張り役のClaudeが自分で考える、未保存時の既定はこちら）で、全チャット・グループ共通です。claude_model は reply_engine が claude の時に使うモデル（sonnet = 既定 / opus / haiku / auto = モデルを指定せず Claude Code 側の既定の選択に任せる）です。レビューの見直し（手動・自動・再レビュー）も reply_engine / claude_model に従います。「自動」の議題作成は reply_engine の影響を受けません。",
     request: z.object({}),
     response: z.object({
       notify_reply: z.boolean(),

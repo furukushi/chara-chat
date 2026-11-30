@@ -88,7 +88,7 @@ function loudBubbleClass(isLoud: boolean, body: string): string {
 
 // ひらがなとカタカナを区別しない検索用に、ひらがなをカタカナへ寄せて
 // 小文字化した文字列を返す。検索語とキャラ名の両方に適用して照合すると、
-// ひらがなの検索語でもカタカナの名前が一致し、その逆も一致する。
+// 「あるキャラ」で「あるキャラ」が、「あるキャラ」で「あるキャラ」を含む名前が一致する。
 function normalizeKanaForSearch(s: string): string {
   return s
     .toLowerCase()

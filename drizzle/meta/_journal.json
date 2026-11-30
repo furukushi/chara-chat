@@ -260,6 +260,20 @@
       "when": 1795979358565,
       "tag": "0037_repair_choice_speaker_rows_into_pending_choices",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "6",
+      "when": 1796007760375,
+      "tag": "0038_repair_narration_speaker_rows_and_quoted_choices",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1796010607045,
+      "tag": "0039_repair_self_join_leaked_user_lines",
+      "breakpoints": true
     }
   ]
 }
