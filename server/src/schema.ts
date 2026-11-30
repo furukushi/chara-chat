@@ -69,6 +69,11 @@ export const characters = sqliteTable("characters", {
   // 「変更あり」として一度だけ取り込み直し、その際に記録される。
   sourceUpdatedAt: text("source_updated_at"),
   imageBlobKey: text("image_blob_key"),
+  // 画像の検証つき分割転送（2026-11-30）: 保存中の画像バイト列全体の
+  // sha256（16進）。画像を保存する全経路（取り込み・updateCharacterImage・
+  // 分割転送の commit）で記録する。未記録（この仕組みより前の取り込み分）は
+  // null で、beginImageUpload の照合時に現在の画像 blob から計算して記録する。
+  imageSha256: text("image_sha256"),
   themeColor: text("theme_color").notNull().default(""),
   nextSeq: nextSeqCol(),
   // 未読管理（設計書 v1.5 / 4.5章）: 利用者がこの会話を最後に開いた時点で
@@ -93,7 +98,7 @@ export const characters = sqliteTable("characters", {
   // 書き側の先頭カテゴリ同期は廃止済み（実データの一致を検証した上で停止）。
   // このカラムは移行元として値を保持するだけで、読み書きは一切されない。
   // 旧カラムの扱いは schedules.use_history と統一し、どちらも「スキーマ定義に
-  // 残して保持のみ」とする（冗長性レビュー B-13）。
+  // 残して保持のみ」とする。
   categoryId: integer("category_id"),
   // 自動議題（ローカル改善: 上流リポジトリには無い）: 会話が一区切りして
   // 入力待ちのまま30分動きが無い時、ランダムな議題を自動投稿する設定
@@ -419,8 +424,8 @@ export const schedules = sqliteTable("schedules", {
   // 既存グループ型はグループ自身の設定に従う）。use_history カラムは DB
   // （migration 0013 で作成）に存在し、移行時点の値を保持するだけで読み書きは
   // 一切されない。旧カラムの扱いは characters.category_id と統一し、どちらも
-  // 「スキーマ定義に残して保持のみ」とする（冗長性レビュー B-13: 以前は
-  // use_history だけ定義が欠落し、DB と定義のどちらを信じるべきか曖昧だった）。
+  // 「スキーマ定義に残して保持のみ」とする（定義を欠かすと DB と定義の
+  // どちらを正とすべきか曖昧になるため、保持専用でも定義に残す）。
   useHistory: integer("use_history").notNull().default(0),
   // 旧「背景情報」: フレーバー化に伴い migration 0021 で flavors へ移行済み。
   // groups.background_text と同じく、保持するだけで読み書きはされない。
@@ -442,7 +447,7 @@ export const schedules = sqliteTable("schedules", {
 // 開閉時に個別取得する。
 export const appLogs = sqliteTable("app_logs", {
   id: integer("id").primaryKey({ autoIncrement: true }),
-  kind: text("kind", { enum: ["user_send", "generation", "review", "settings", "auto"] }).notNull(),
+  kind: text("kind", { enum: ["user_send", "generation", "review", "settings", "auto", "import"] }).notNull(),
   title: text("title").notNull(),
   body: text("body").notNull().default(""),
   relatedType: text("related_type"),
@@ -464,3 +469,41 @@ export const drafts = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.targetKind, t.targetId] })],
 );
+
+// 画像アップロードのステージング（検証つき分割転送）:
+// 仲介経由で大きな base64 を丸ごと運ぶと欠落・破損が繰り返されたため、
+// 画像を小さなチャンクに分けて送り、チャンクごとに sha256 照合して
+// 壊れた部分だけ再送できるようにする一時保管。chunks は受け取り済み
+// チャンクを {index: data} の JSON オブジェクト文字列で保持する。
+// expires_at は作成から24時間で、期限切れ行は begin / status / commit の
+// 呼び出し時に掃除する。commit が成功すると行は削除される。
+export const imageUploads = sqliteTable("image_uploads", {
+  id: text("id").primaryKey(),
+  characterId: integer("character_id").notNull(),
+  totalChars: integer("total_chars").notNull(),
+  totalSha256: text("total_sha256").notNull(),
+  chunkCount: integer("chunk_count").notNull(),
+  mime: text("mime").notNull().default(""),
+  chunks: text("chunks").notNull().default("{}"),
+  createdAt: createdAtCol(),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+// 画像取得の失敗記録: 取り込み時にキャラ画像を取得できなかった場合、
+// その理由を1キャラ1件で保持する（character_id UNIQUE、新しい試行で
+// 上書きし、stage2_notes は保持する）。仲介が二段目（実ブラウザ等での
+// 取得→ updateCharacterImage での付け直し）を行う起点になる。付け直しが
+// 成功すると記録は解消される。
+export const imageFetchFailures = sqliteTable("image_fetch_failures", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  characterId: integer("character_id").notNull().unique(),
+  sourceProfileId: text("source_profile_id"),
+  url: text("url").notNull().default(""),
+  reason: text("reason").notNull().default(""),
+  detail: text("detail").notNull().default(""),
+  stage2Notes: text("stage2_notes").notNull().default(""),
+  createdAt: createdAtCol(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});

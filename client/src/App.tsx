@@ -4935,7 +4935,7 @@ function LogBody({ id }: { id: number }) {
 /** 全体ログ（履歴ページ）。見出しのみの一覧で、タップした行だけ本文を個別に読み込んで開閉表示する。
  *  上部のチップで種別（タグ）ごとに絞り込める。絞り込みはサーバ側（listAppLogs の kind）で行う。 */
 function LogsView({ back }: { back: () => void }) {
-  const LOG_KINDS = ["user_send", "generation", "review", "settings", "auto"] as const;
+  const LOG_KINDS = ["user_send", "generation", "review", "settings", "auto", "import"] as const;
   type LogKind = (typeof LOG_KINDS)[number];
   const [kindFilter, setKindFilter] = useState<LogKind | "all">("all");
   const logs = useQuery({
@@ -5290,6 +5290,9 @@ function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onCreateNe
           )}
           {importStatus.data?.state === "done" && (
             <p className="mt-2 text-xs" style={{ color: "var(--dim)" }} role="status">{T.importStatus.doneBanner(importStatus.data.note)}</p>
+          )}
+          {importStatus.data && importStatus.data.image_failures.length > 0 && (
+            <p className="mt-2 text-xs" style={{ color: "var(--danger)" }} role="status">{T.importStatus.imageFailedNotice(importStatus.data.image_failures.length)}</p>
           )}
           {importStatus.data?.state === "failed" && (
             <p className="mt-2 text-xs" style={{ color: "var(--danger)" }} role="alert">{T.importStatus.failedBanner(importStatus.data.note)}</p>
