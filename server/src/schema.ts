@@ -412,6 +412,9 @@ export const reviews = sqliteTable("reviews", {
   failDetail: failDetailCol(),
   kickCount: kickCountCol(),
   lastKickAt: lastKickAtCol(),
+  // 対象が破棄済み（再生成の選び直しで続きが破棄された時）: そのレビューの
+  // 対象発言が破棄された場合に 1 を付けて残す（記録自体は削除しない）。
+  orphaned: integer("orphaned").notNull().default(0),
   createdAt: createdAtCol(),
   startedAt: startedAtCol(),
   finishedAt: finishedAtCol(),
@@ -491,7 +494,7 @@ export const schedules = sqliteTable("schedules", {
 });
 
 // 全体ログ（設計書 v2.0 / D）: 利用者の送信・生成のプロンプトと生レスポンス・
-// レビュー・キャラ設定変更・自動生成の記録。保持は全種別合算で最新100件
+// レビュー・キャラ設定変更・自動生成の記録。保持は全種別合算で最新500件
 // （挿入時に超過分を古い順に削除する）。一覧は見出しのみを返し、本文は
 // 開閉時に個別取得する。
 export const appLogs = sqliteTable("app_logs", {
@@ -541,6 +544,89 @@ export const imageUploads = sqliteTable("image_uploads", {
   chunks: text("chunks").notNull().default("{}"),
   createdAt: createdAtCol(),
   expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+// 文脈スナップショット（再生成機能 設計書 v0.2）: 元の生成のプロンプト組み立て時に
+// 捕捉した、文脈の凍結材料。snapshot_json はシステム／ユーザープロンプト全文、
+// 設定ブロック（キャラID・設定本文・関係本文）、履歴に使った発言（IDと本文）、
+// 今回の対象発言、フレーバー、参加キャラID一覧、生成モード情報（自参加・
+// なりきり・ゲスト／モブ／ナレーション許可、自動生成かどうか）、使用AI、
+// 基準時刻を JSON で保持する。再生成ではこの材料から、設定だけを現在のものへ
+// 差し替えたプロンプトを組み直す。request_id ごとに1件（組み立て直しのたびに
+// 最新へ上書きする）。
+export const contextSnapshots = sqliteTable("context_snapshots", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  requestId: integer("request_id").notNull().unique(),
+  targetKind: text("target_kind", { enum: ["chat", "group"] }).notNull(),
+  targetId: integer("target_id").notNull(),
+  snapshotJson: text("snapshot_json").notNull().default(""),
+  snapshotHash: text("snapshot_hash").notNull().default(""),
+  createdAt: createdAtCol(),
+});
+
+// 再生成の記録（再生成機能 設計書 v0.2）: 生成バッチ（reply_requests）ごとの
+// 候補列。seq_no = 0 が元の生成（1回目）で、1以降が再生成の各段。
+// session_id は「生成」ボタン1押下分をまとめる識別子（連番0は空）。
+// settings_json はキャラごとの設定スナップショット（全文・ハッシュ・出どころ
+// （current = 現在の設定 / frozen = 凍結側の設定））の JSON 配列。
+// context_source は文脈の出どころ（snapshot = 文脈スナップショット /
+// log = 全体ログからの復元）。non_isolated は engine = muse の時に 1
+// （Muse は自身の文脈を持ったまま生成するため分離されていない印）。
+// parsed_json は解析後の発言列（kind / character_id / speaker_name / body /
+// is_loud の JSON 配列）、choices_json は解析された選択肢（自参加用）。
+// adopted は現在そのバッチとして採用されている候補の印。orphaned は、
+// 選び直しで対象バッチより後の続きが破棄された時に、その範囲のバッチの
+// 候補へ付ける「対象が破棄済み」の印（記録自体は削除しない）。
+// request_id は ID 値のみで参照し、CASCADE は付けない。
+export const regenerations = sqliteTable("regenerations", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  requestId: integer("request_id").notNull(),
+  targetKind: text("target_kind", { enum: ["chat", "group"] }).notNull(),
+  targetId: integer("target_id").notNull(),
+  sessionId: text("session_id").notNull().default(""),
+  seqNo: integer("seq_no").notNull().default(0),
+  engine: text("engine").notNull().default(""),
+  model: text("model").notNull().default(""),
+  modelLabel: text("model_label").notNull().default(""),
+  nonIsolated: integer("non_isolated").notNull().default(0),
+  settingsJson: text("settings_json").notNull().default("[]"),
+  settingsHash: text("settings_hash").notNull().default(""),
+  contextSnapshotId: integer("context_snapshot_id"),
+  contextHash: text("context_hash").notNull().default(""),
+  contextSource: text("context_source").notNull().default(""),
+  promptText: text("prompt_text").notNull().default(""),
+  systemPrompt: text("system_prompt").notNull().default(""),
+  userPrompt: text("user_prompt").notNull().default(""),
+  rawResponse: text("raw_response").notNull().default(""),
+  parsedJson: text("parsed_json").notNull().default("[]"),
+  choicesJson: text("choices_json").notNull().default("[]"),
+  status: text("status", { enum: ["pending", "processing", "done", "failed"] })
+    .notNull()
+    .default("pending"),
+  error: text("error").notNull().default(""),
+  genParams: text("gen_params").notNull().default(""),
+  templateHash: text("template_hash").notNull().default(""),
+  adopted: integer("adopted").notNull().default(0),
+  adoptedAt: integer("adopted_at", { mode: "timestamp_ms" }),
+  orphaned: integer("orphaned").notNull().default(0),
+  startedAt: startedAtCol(),
+  finishedAt: finishedAtCol(),
+  createdAt: createdAtCol(),
+});
+
+// 破棄記録（再生成機能 設計書 v0.2）: 選び直しの適用で破棄した「続き」の発言を、
+// 削除前に JSON 化して残す記録。適用した再生成候補（regeneration_id）と
+// 対象バッチ（request_id）、破棄した発言数・バッチ数をあわせて保持する。
+export const discardRecords = sqliteTable("discard_records", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  targetKind: text("target_kind", { enum: ["chat", "group"] }).notNull(),
+  targetId: integer("target_id").notNull(),
+  requestId: integer("request_id").notNull(),
+  regenerationId: integer("regeneration_id").notNull(),
+  discardedJson: text("discarded_json").notNull().default(""),
+  messageCount: integer("message_count").notNull().default(0),
+  batchCount: integer("batch_count").notNull().default(0),
+  createdAt: createdAtCol(),
 });
 
 // 戻し下書き（設計書 v1.4）: リクエストが failed に確定した時、対象だった利用者発言を
