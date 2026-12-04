@@ -1,0 +1,730 @@
+import { useState } from "react";
+import type { ReactNode } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "./api";
+import type { ApiResponse } from "./api";
+import { TEXTS as T } from "./display-texts";
+import { labelFrom, FIELDS, errMsg } from "./shared";
+import { SheetHeader } from "./sheets";
+
+
+// ------------------------------------------------------------------ review (v1.5)
+
+type ReviewHistoryData = ApiResponse<typeof api, "getReviewHistory">;
+
+// 表示文は display-texts.ts に集約（設計書 v3.3）。失敗理由の解決は
+// 返信側の failReasonLabel と共通の labelFrom を使う。
+function reviewFailLabel(reason: string): string {
+  return labelFrom(T.review.failReasons, reason, T.review.failWithDetail, T.review.failFallback);
+}
+
+export function formatDateTime(iso: string): string {
+  const d = new Date(iso);
+  return d.toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+/** レビューモードの切替ボタン。通常モードでは目立たないよう低コントラストで小さく表示する。 */
+export function ReviewModeToggle({ active, onToggle }: { active: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-pressed={active}
+      className="shrink-0 rounded-full px-2.5 py-1 text-xs whitespace-nowrap"
+      style={{
+        background: active ? "var(--accent-soft)" : "transparent",
+        color: "var(--dim)",
+        border: "1px solid var(--border)",
+        opacity: active ? 1 : 0.6,
+      }}
+    >
+      {T.review.modeToggle(active)}
+    </button>
+  );
+}
+
+/** 選択した発言へのレビューパネル。
+ * まずグッド／バッドの二択を選ばせる（2026-12-04）。バッドは従来通り
+ * 改善点の指摘（必須）を書いて送り、設定の見直しが行われる。グッドは
+ * 良かった理由を選ぶプルダウンを出し、理由を選ぶまで送信できない。
+ * 「自分で入力」を選んだ時だけ自由記入欄（入力必須）を出す。送信しても
+ * 設定の見直しは行わず、選んだ理由がグッドとして記録だけ残る。 */
+export function ReviewPanel({
+  speakerName,
+  messageBody,
+  busy,
+  error,
+  onSubmit,
+  onCancel,
+  onOpenHistory,
+}: {
+  speakerName: string;
+  messageBody: string;
+  busy: boolean;
+  error: string;
+  onSubmit: (feedback: string, verdict: "good" | "bad") => void;
+  onCancel: () => void;
+  onOpenHistory: () => void;
+}) {
+  const [verdict, setVerdict] = useState<"good" | "bad" | null>(null);
+  const [feedback, setFeedback] = useState("");
+  // グッドの理由: プルダウンの選択値（"" は未選択）。「自分で入力」の時は
+  // goodCustom の自由記入が理由になる。
+  const [goodReason, setGoodReason] = useState("");
+  const [goodCustom, setGoodCustom] = useState("");
+  const [localError, setLocalError] = useState("");
+  const goodReasonIsCustom = goodReason === T.review.goodReasonCustomOption;
+  // 送信できる状態か: グッドは理由を選ぶまで（自由記入は入力するまで）押せない。
+  const goodReady = goodReason !== "" && (!goodReasonIsCustom || goodCustom.trim() !== "");
+  // グッドは緑、バッドは赤。未選択でも色で区別でき、選択時は濃くする。
+  const verdictButtonStyle = (kind: "good" | "bad", selected: boolean) =>
+    kind === "good"
+      ? {
+          background: selected ? "var(--good)" : "var(--good-soft)",
+          color: selected ? "#fff" : "var(--good)",
+          border: `1px solid ${selected ? "var(--good)" : "var(--border)"}`,
+        }
+      : {
+          background: selected ? "var(--danger)" : "var(--danger-soft)",
+          color: selected ? "#fff" : "var(--danger)",
+          border: `1px solid ${selected ? "var(--danger)" : "var(--border)"}`,
+        };
+  return (
+    <div className="mb-2 rounded-2xl p-3" style={{ background: "var(--surface)", border: "1.5px solid var(--accent)" }} role="form" aria-label={T.review.panelAria}>
+      <div className="flex items-start justify-between gap-2">
+        <p className="text-xs font-bold" style={{ color: "var(--dim)" }}>{T.review.targetLabel(speakerName)}</p>
+        <button type="button" onClick={onCancel} aria-label={T.review.cancelSelectionAria} className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-sm" style={{ background: "var(--surface-alt)", color: "var(--dim)" }}>
+          ×
+        </button>
+      </div>
+      <p className="mt-1 line-clamp-3 text-sm whitespace-pre-wrap" style={{ color: "var(--text)" }}>{messageBody}</p>
+      <p className="mt-3 text-sm font-bold" style={{ color: "var(--text)" }}>{T.review.verdictPrompt}</p>
+      <div className="mt-2 flex gap-2" role="group" aria-label={T.review.verdictPrompt}>
+        <button
+          type="button"
+          aria-pressed={verdict === "good"}
+          aria-label={T.review.goodButtonAria}
+          onClick={() => { setVerdict("good"); setLocalError(""); }}
+          className="flex-1 rounded-full px-4 py-2.5 text-sm font-bold"
+          style={verdictButtonStyle("good", verdict === "good")}
+        >
+          {T.review.goodButton}
+        </button>
+        <button
+          type="button"
+          aria-pressed={verdict === "bad"}
+          aria-label={T.review.badButtonAria}
+          onClick={() => { setVerdict("bad"); setLocalError(""); }}
+          className="flex-1 rounded-full px-4 py-2.5 text-sm font-bold"
+          style={verdictButtonStyle("bad", verdict === "bad")}
+        >
+          {T.review.badButton}
+        </button>
+      </div>
+      {verdict === "bad" && (
+        <>
+          <label className="mt-3 block text-sm font-bold" style={{ color: "var(--text)" }} htmlFor="review-feedback">
+            {T.review.feedbackLabel}
+          </label>
+          <textarea
+            id="review-feedback"
+            {...FIELDS.submitReview.feedback}
+            value={feedback}
+            onChange={(e) => { setFeedback(e.target.value); setLocalError(""); }}
+            rows={3}
+            placeholder={T.review.feedbackPlaceholder}
+            className="mt-1 w-full rounded-2xl p-3 text-sm"
+            style={{ background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }}
+          />
+        </>
+      )}
+      {verdict === "good" && (
+        <div className="mt-3">
+          <label className="block text-sm font-bold" style={{ color: "var(--text)" }} htmlFor="review-good-reason">
+            {T.review.goodReasonLabel}
+          </label>
+          <select
+            id="review-good-reason"
+            value={goodReason}
+            onChange={(e) => { setGoodReason(e.target.value); setLocalError(""); }}
+            className="mt-1 w-full rounded-2xl p-3 text-sm"
+            style={{ background: "var(--surface-alt)", color: goodReason ? "var(--text)" : "var(--dim)", border: "1px solid var(--border)" }}
+          >
+            <option value="">{T.review.goodReasonUnselected}</option>
+            {T.review.goodReasonOptions.map((opt) => (
+              <option key={opt} value={opt}>{opt}</option>
+            ))}
+          </select>
+          {goodReasonIsCustom && (
+            <>
+              <label className="mt-2 block text-sm font-bold" style={{ color: "var(--text)" }} htmlFor="review-good-feedback">
+                {T.review.goodReasonCustomLabel}
+              </label>
+              <textarea
+                id="review-good-feedback"
+                {...FIELDS.submitReview.feedback}
+                value={goodCustom}
+                onChange={(e) => { setGoodCustom(e.target.value); setLocalError(""); }}
+                rows={3}
+                placeholder={T.review.goodReasonPlaceholder}
+                className="mt-1 w-full rounded-2xl p-3 text-sm"
+                style={{ background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }}
+              />
+            </>
+          )}
+        </div>
+      )}
+      {(localError || error) && <p className="mt-1 text-sm" style={{ color: "var(--danger)" }}>{localError || error}</p>}
+      <div className="mt-3 flex items-center gap-2">
+        {verdict !== null && (
+          <button
+            type="button"
+            disabled={busy || (verdict === "good" && !goodReady)}
+            onClick={() => {
+              if (verdict === "bad" && !feedback.trim()) { setLocalError(T.review.feedbackRequired); return; }
+              if (verdict === "good") {
+                if (!goodReady) { setLocalError(T.review.goodReasonRequired); return; }
+                // プリセットはその文言、「自分で入力」は入力した文を理由として送る。
+                onSubmit(goodReasonIsCustom ? goodCustom.trim() : goodReason, "good");
+                return;
+              }
+              onSubmit(feedback.trim(), verdict);
+            }}
+            className="rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
+            style={{ background: "var(--accent)" }}
+          >
+            {busy ? T.review.sending : verdict === "bad" ? T.review.badSubmit : T.review.submit}
+          </button>
+        )}
+        <button type="button" onClick={onOpenHistory} className="rounded-full px-3 py-2 text-xs font-bold" style={{ background: "var(--surface-alt)", color: "var(--dim)" }}>
+          {T.review.openHistoryForChar}
+        </button>
+      </div>
+      {verdict === "bad" && (
+        <p className="mt-2 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+          {T.review.panelNote}
+        </p>
+      )}
+      {verdict === "good" && (
+        <p className="mt-2 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+          {T.review.goodNote}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** 差分の変更前・変更後から、共通の前後を取り除いた「変わった部分」を抜き出す。
+ *  背景本文のような長い値でも、実際に変わった箇所だけを前後の文脈つきで
+ *  見せるためのもの（共通部分は先頭・末尾から最大50字だけ残す）。 */
+function diffChangedSpans(before: string, after: string) {
+  let p = 0;
+  const maxP = Math.min(before.length, after.length);
+  while (p < maxP && before[p] === after[p]) p++;
+  let s = 0;
+  const maxS = Math.min(before.length - p, after.length - p);
+  while (s < maxS && before[before.length - 1 - s] === after[after.length - 1 - s]) s++;
+  const CTX = 50;
+  const span = (text: string, start: number, end: number) => {
+    const preFrom = Math.max(0, start - CTX);
+    const postTo = Math.min(text.length, end + CTX);
+    return {
+      pre: text.slice(preFrom, start),
+      mid: text.slice(start, end),
+      post: text.slice(end, postTo),
+      preCut: preFrom > 0,
+      postCut: postTo < text.length,
+    };
+  };
+  return { before: span(before, p, before.length - s), after: span(after, p, after.length - s) };
+}
+
+/** 差分1件の変更前・変更後表示。短い値は全文、長い値は「変わった部分」の
+ *  抜粋（変更箇所をハイライト）を主表示にし、全文は開閉式で残す。 */
+function DiffValuePair({ before, after }: { before: string; after: string }) {
+  const long = before.length > 200 || after.length > 200;
+  if (!long) {
+    return (
+      <>
+        <p className="mt-1 max-h-40 overflow-y-auto text-xs whitespace-pre-wrap break-words" style={{ color: "var(--dim)" }}>
+          <span className="font-bold">{T.reviewHistory.diffBefore}</span>{before}
+        </p>
+        <p className="mt-1 max-h-40 overflow-y-auto text-xs whitespace-pre-wrap break-words" style={{ color: "var(--text)" }}>
+          <span className="font-bold">{T.reviewHistory.diffAfter}</span>{after}
+        </p>
+      </>
+    );
+  }
+  const spans = diffChangedSpans(before, after);
+  const renderSpan = (sp: { pre: string; mid: string; post: string; preCut: boolean; postCut: boolean }, markBg: string, emptyLabel: string) => (
+    <>
+      {sp.preCut ? "…" : ""}{sp.pre}
+      <span style={{ background: markBg, borderRadius: 4, padding: "0 2px" }}>{sp.mid || emptyLabel}</span>
+      {sp.post}{sp.postCut ? "…" : ""}
+    </>
+  );
+  return (
+    <>
+      <p className="mt-1 text-xs font-bold" style={{ color: "var(--dim)" }}>{T.reviewHistory.diffChangedPart}</p>
+      <p className="mt-0.5 text-xs whitespace-pre-wrap break-words" style={{ color: "var(--dim)" }}>
+        <span className="font-bold">{T.reviewHistory.diffBefore}</span>
+        {renderSpan(spans.before, "color-mix(in srgb, var(--danger) 22%, transparent)", T.reviewHistory.diffEmpty)}
+      </p>
+      <p className="mt-0.5 text-xs whitespace-pre-wrap break-words" style={{ color: "var(--text)" }}>
+        <span className="font-bold">{T.reviewHistory.diffAfter}</span>
+        {renderSpan(spans.after, "var(--accent-soft)", T.reviewHistory.diffDeleted)}
+      </p>
+      <details className="mt-1.5">
+        <summary className="cursor-pointer text-xs font-bold" style={{ color: "var(--dim)" }}>{T.reviewHistory.diffFullSummary}</summary>
+        <p className="mt-1 max-h-40 overflow-y-auto text-xs whitespace-pre-wrap break-words" style={{ color: "var(--dim)" }}>
+          <span className="font-bold">{T.reviewHistory.diffBefore}</span>{before}
+        </p>
+        <p className="mt-1 max-h-40 overflow-y-auto text-xs whitespace-pre-wrap break-words" style={{ color: "var(--text)" }}>
+          <span className="font-bold">{T.reviewHistory.diffAfter}</span>{after}
+        </p>
+      </details>
+    </>
+  );
+}
+
+/** 差分1件の変更前・変更後の型（レビュー結果の各表示で共用）。 */
+type ReviewDiffEntry = { path: string; before: string; after: string };
+
+/** レビューの状態バッジ（結果シート・レビュー履歴で共通の色付け:
+ * 失敗は赤、完了（変更あり）は金、それ以外は淡色）。 */
+export function ReviewStatusBadge({ status, labels }: { status: string; labels: Record<string, string> }) {
+  return (
+    <span
+      className="rounded-full px-2 py-0.5 text-xs font-bold"
+      style={{
+        background: "var(--surface)",
+        color: status === "failed" ? "var(--danger)" : status === "done" || status === "good" ? "var(--gold)" : "var(--dim)",
+      }}
+    >
+      {labels[status] ?? status}
+    </span>
+  );
+}
+
+/** レビューの結果ブロック（失敗の理由・変更なしの注記・改訂の意図）。
+ * 自動レビューの結果シートとレビュー履歴で同じ文言・見た目を使う。 */
+export function ReviewOutcome({
+  status,
+  failReason,
+  failDetail,
+  intent,
+}: {
+  status: string;
+  failReason: string;
+  failDetail: string;
+  intent: string;
+}) {
+  return (
+    <>
+      {status === "failed" && (
+        <>
+          <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{reviewFailLabel(failReason)}{T.reviewHistory.failedNoteSuffix}</p>
+          {failDetail ? (
+            <p className="mt-1 text-xs whitespace-pre-wrap break-words" style={{ color: "var(--dim)" }}>{T.reviewHistory.failDetailLabel(failDetail)}</p>
+          ) : null}
+        </>
+      )}
+      {status === "no_change" && (
+        <p className="mt-2 text-sm" style={{ color: "var(--dim)" }}>{T.reviewHistory.noChangeNote}</p>
+      )}
+      {status === "good" && (
+        <p className="mt-2 text-sm" style={{ color: "var(--dim)" }}>{T.reviewHistory.goodNote}</p>
+      )}
+      {intent.trim() && (
+        <>
+          <p className="mt-3 text-xs font-bold" style={{ color: "var(--dim)" }}>{T.reviewHistory.intentHeading}</p>
+          <p className="mt-0.5 text-sm whitespace-pre-wrap" style={{ color: "var(--text)" }}>{intent}</p>
+        </>
+      )}
+    </>
+  );
+}
+
+/** 設定の差分一覧（見出し＋各差分のパスと変更前後）。差分が無ければ何も出さない。 */
+export function DiffList({ diff }: { diff: ReviewDiffEntry[] }) {
+  if (diff.length === 0) return null;
+  return (
+    <>
+      <p className="mt-3 text-xs font-bold" style={{ color: "var(--dim)" }}>{T.reviewHistory.diffHeading(diff.length)}</p>
+      <div className="mt-1 flex flex-col gap-2">
+        {diff.map((d, i) => (
+          <div key={i} className="rounded-xl p-2.5" style={{ background: "var(--surface)" }}>
+            <p className="text-xs font-bold break-all" style={{ color: "var(--gold)" }}>{d.path}</p>
+            <DiffValuePair before={d.before} after={d.after} />
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+/** 改訂前・改訂後の設定JSON全文の開閉表示。変更後の details の末尾には
+ * children（JSONコピーボタンなど）を差し込める。 */
+export function RevisionJsonDetails({
+  beforeJson,
+  afterJson,
+  children,
+}: {
+  beforeJson: string;
+  afterJson: string;
+  children?: ReactNode;
+}) {
+  return (
+    <>
+      <details className="mt-3">
+        <summary className="cursor-pointer text-xs font-bold" style={{ color: "var(--dim)" }}>{T.reviewHistory.beforeJsonSummary}</summary>
+        <pre className="mt-2 max-h-64 overflow-auto rounded-xl p-3 text-xs whitespace-pre-wrap break-all" style={{ background: "var(--surface)", color: "var(--text)" }}>{beforeJson}</pre>
+      </details>
+      <details className="mt-3">
+        <summary className="cursor-pointer text-xs font-bold" style={{ color: "var(--dim)" }}>{T.reviewHistory.fullJsonSummary}</summary>
+        <pre className="mt-2 max-h-64 overflow-auto rounded-xl p-3 text-xs whitespace-pre-wrap break-all" style={{ background: "var(--surface)", color: "var(--text)" }}>{afterJson}</pre>
+        {children}
+      </details>
+    </>
+  );
+}
+
+type ReviewHistoryEntryData = ReviewHistoryData["reviews"][number];
+
+/** 再レビュー・取り消し後に、履歴・会話・全体ログの表示をまとめて更新する。 */
+function invalidateReviewQueries(queryClient: ReturnType<typeof useQueryClient>) {
+  queryClient.invalidateQueries({ queryKey: ["reviewHistory"] });
+  queryClient.invalidateQueries({ queryKey: ["conversationReviews"] });
+  queryClient.invalidateQueries({ queryKey: ["home"] });
+  queryClient.invalidateQueries({ queryKey: ["chat"] });
+  queryClient.invalidateQueries({ queryKey: ["group"] });
+  queryClient.invalidateQueries({ queryKey: ["app-log"] });
+  queryClient.invalidateQueries({ queryKey: ["app-logs"] });
+}
+
+/** 再レビュー欄: 終了したレビューに対して、要望を書いて再見直しを求める欄。
+ * 欄内には「変更前に戻す」ボタンも置き、そのレビューの改訂が未取り消しなら
+ * レビュー前の設定へ戻せる（確認つき）。レビュー履歴の各エントリと、
+ * 全体ログのレビューエントリで共用する（動作・材料は同一で、材料の
+ * 組み立てはサーバ側の submitReReview / getReviewWorkItems が担う）。 */
+export function RereviewPanel({ reviewId, revision }: { reviewId: number; revision: { id: number; reverted_at: string | null } | null }) {
+  const queryClient = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const [error, setError] = useState("");
+  const [done, setDone] = useState(false);
+  const [confirmRevert, setConfirmRevert] = useState(false);
+  const [revertError, setRevertError] = useState("");
+  const revert = useMutation({
+    mutationFn: async (revisionId: number) => await api.revertRevision({ revision_id: revisionId }),
+    onSuccess: () => {
+      setConfirmRevert(false);
+      setRevertError("");
+      invalidateReviewQueries(queryClient);
+    },
+    onError: (e) => setRevertError(errMsg(e, T.reviewHistory.revertFailed)),
+  });
+  const submit = useMutation({
+    mutationFn: async (feedback: string) => await api.submitReReview({ review_id: reviewId, feedback }),
+    onSuccess: () => {
+      setText("");
+      setError("");
+      setDone(true);
+      invalidateReviewQueries(queryClient);
+    },
+    onError: (e) => {
+      setDone(false);
+      setError(errMsg(e, T.reviewHistory.rereviewFailed));
+    },
+  });
+  const canRevert = !!revision && !revision.reverted_at;
+  return (
+    <div className="mt-3 border-t pt-3" style={{ borderColor: "var(--border)" }}>
+      {!open ? (
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          aria-expanded={false}
+          className="rounded-full px-3 py-1.5 text-xs font-bold"
+          style={{ background: "var(--surface)", color: "var(--accent)" }}
+        >
+          {T.reviewHistory.rereviewOpen}
+        </button>
+      ) : (
+        <div role="form" aria-label={T.reviewHistory.rereviewHeading}>
+          <p className="text-xs font-bold" style={{ color: "var(--dim)" }}>{T.reviewHistory.rereviewHeading}</p>
+          <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.reviewHistory.rereviewDesc}</p>
+          <label className="mt-2 block text-sm font-bold" style={{ color: "var(--text)" }} htmlFor={`rereview-feedback-${reviewId}`}>
+            {T.reviewHistory.rereviewFeedbackLabel}
+          </label>
+          <textarea
+            id={`rereview-feedback-${reviewId}`}
+            {...FIELDS.submitReReview.feedback}
+            value={text}
+            onChange={(e) => { setText(e.target.value); setError(""); setDone(false); }}
+            rows={3}
+            placeholder={T.reviewHistory.rereviewPlaceholder}
+            className="mt-1 w-full rounded-2xl px-3 py-2 text-sm"
+            style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+          />
+          {error && <p className="mt-1 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
+          {done && (
+            <p className="mt-1 text-sm" style={{ color: "var(--text)" }} role="status">{T.reviewHistory.rereviewRegistered}</p>
+          )}
+          {revertError && <p className="mt-1 text-sm" style={{ color: "var(--danger)" }}>{revertError}</p>}
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={submit.isPending}
+              onClick={() => {
+                if (!text.trim()) { setError(T.reviewHistory.rereviewRequired); return; }
+                submit.mutate(text.trim());
+              }}
+              className="rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
+              style={{ background: "var(--accent)" }}
+            >
+              {submit.isPending ? T.reviewHistory.rereviewSending : T.reviewHistory.rereviewSubmit}
+            </button>
+            {canRevert && (
+              <button
+                type="button"
+                onClick={() => { setConfirmRevert(true); setRevertError(""); }}
+                className="rounded-full px-4 py-2 text-sm font-bold"
+                style={{ background: "var(--surface)", color: "var(--danger)" }}
+              >
+                {T.reviewHistory.revertBeforeButton}
+              </button>
+            )}
+          </div>
+          {confirmRevert && revision && (
+            <div className="mt-3 rounded-xl p-3" style={{ background: "var(--surface)" }}>
+              <p className="text-sm" style={{ color: "var(--text)" }}>{T.reviewHistory.revertBeforeConfirm}</p>
+              <div className="mt-2 flex gap-2">
+                <button type="button" onClick={() => setConfirmRevert(false)} className="flex-1 rounded-full px-3 py-2 text-sm font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
+                  {T.reviewHistory.revertCancel}
+                </button>
+                <button
+                  type="button"
+                  disabled={revert.isPending}
+                  onClick={() => revert.mutate(revision.id)}
+                  className="flex-1 rounded-full px-3 py-2 text-sm font-bold text-white disabled:opacity-50"
+                  style={{ background: "var(--danger)" }}
+                >
+                  {T.reviewHistory.revertDo}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** レビュー履歴の1件分。状態・対象・指摘・結果・差分・取り消しに加えて、
+ * 終了したレビューには再レビュー欄（要望の送信と「変更前に戻す」）を持つ。
+ * キャラ別履歴シートと会話別履歴シートで共用する。 */
+function ReviewHistoryEntry({ r, showCharacterName = false }: { r: ReviewHistoryEntryData; showCharacterName?: boolean }) {
+  const queryClient = useQueryClient();
+  const [confirmRevert, setConfirmRevert] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [revertError, setRevertError] = useState("");
+  const revert = useMutation({
+    mutationFn: async (revisionId: number) => await api.revertRevision({ revision_id: revisionId }),
+    onSuccess: () => {
+      setConfirmRevert(false);
+      setRevertError("");
+      invalidateReviewQueries(queryClient);
+    },
+    onError: (e) => setRevertError(errMsg(e, T.reviewHistory.revertFailed)),
+  });
+  const copyJson = async (json: string) => {
+    try {
+      await navigator.clipboard.writeText(json);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  };
+  const finished = r.status === "done" || r.status === "no_change";
+  const canRevert = !!r.revision && !r.revision.reverted_at;
+  const revertConfirmBox = (message: string) => (
+    <div className="mt-3 rounded-xl p-3" style={{ background: "var(--surface)" }}>
+      <p className="text-sm" style={{ color: "var(--text)" }}>{message}</p>
+      <div className="mt-2 flex gap-2">
+        <button type="button" onClick={() => setConfirmRevert(false)} className="flex-1 rounded-full px-3 py-2 text-sm font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
+          {T.reviewHistory.revertCancel}
+        </button>
+        <button
+          type="button"
+          disabled={revert.isPending}
+          onClick={() => revert.mutate(r.revision!.id)}
+          className="flex-1 rounded-full px-3 py-2 text-sm font-bold text-white disabled:opacity-50"
+          style={{ background: "var(--danger)" }}
+        >
+          {T.reviewHistory.revertDo}
+        </button>
+      </div>
+    </div>
+  );
+  return (
+    <article className="rounded-2xl p-3" style={{ background: "var(--surface-alt)" }} aria-label={T.reviewHistory.articleAria(formatDateTime(r.created_at))}>
+      <div className="flex flex-wrap items-center gap-2">
+        <ReviewStatusBadge status={r.status} labels={T.review.statusLabels} />
+        <span className="text-xs" style={{ color: "var(--dim)" }}>{formatDateTime(r.created_at)}・{r.target_kind === "group" ? T.reviewHistory.groupMessage : r.target_kind === "settings" ? T.reviewHistory.settingsMessage : T.reviewHistory.chatMessage}</span>
+        {showCharacterName && (
+          <span className="text-xs font-bold" style={{ color: "var(--text)" }}>{r.character_name}</span>
+        )}
+        {r.verdict === "good" && (
+          <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--surface)", color: "var(--gold)" }}>{T.reviewHistory.goodBadge}</span>
+        )}
+        {r.verdict === "bad" && (
+          <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--surface)", color: "var(--danger)" }}>{T.reviewHistory.badBadge}</span>
+        )}
+        {r.review_kind === "auto" && (
+          <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--surface)", color: "var(--gold)" }}>{T.reviewHistory.autoBadge}</span>
+        )}
+        {r.review_kind === "rereview" && (
+          <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--surface)", color: "var(--gold)" }}>{T.reviewHistory.rereviewBadge}</span>
+        )}
+        {r.revision?.reverted_at && (
+          <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--surface)", color: "var(--danger)" }}>{T.reviewHistory.revertedBadge}</span>
+        )}
+      </div>
+      <p className="mt-2 text-xs font-bold" style={{ color: "var(--dim)" }}>{r.batch_text.trim() && r.target_kind !== "settings" ? T.reviewHistory.autoTargetHeading : T.reviewHistory.targetHeading}</p>
+      <p className="mt-0.5 line-clamp-4 text-sm whitespace-pre-wrap" style={{ color: "var(--text)" }}>{r.target_kind === "settings" ? T.reviewHistory.settingsTargetBody : r.batch_text.trim() ? r.batch_text : r.message_body}</p>
+      <p className="mt-2 text-xs font-bold" style={{ color: "var(--dim)" }}>{r.verdict === "good" ? T.reviewHistory.goodFeedbackHeading : r.review_kind === "auto" ? T.reviewHistory.autoFeedbackHeading : r.review_kind === "rereview" ? T.reviewHistory.rereviewFeedbackHeading : T.reviewHistory.feedbackHeading}</p>
+      <p className="mt-0.5 text-sm whitespace-pre-wrap" style={{ color: "var(--text)" }}>{r.verdict === "good" && !r.feedback.trim() ? T.reviewHistory.goodNoReason : r.feedback}</p>
+      <ReviewOutcome status={r.status} failReason={r.fail_reason} failDetail={r.fail_detail} intent={r.intent} />
+      {revertError && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{revertError}</p>}
+      {r.revision && (
+        <>
+          <DiffList diff={r.revision.diff} />
+          <RevisionJsonDetails beforeJson={r.revision.before_json} afterJson={r.revision.after_json}>
+            <button
+              type="button"
+              onClick={() => copyJson(r.revision!.after_json)}
+              className="mt-2 rounded-full px-3 py-1.5 text-xs font-bold"
+              style={{ background: "var(--surface)", color: "var(--text)" }}
+            >
+              {copied ? T.reviewHistory.copied : T.reviewHistory.copyJson}
+            </button>
+          </RevisionJsonDetails>
+          {canRevert && (
+            confirmRevert ? revertConfirmBox(T.reviewHistory.revertConfirm) : (
+              <button
+                type="button"
+                onClick={() => { setConfirmRevert(true); setRevertError(""); }}
+                className="mt-3 rounded-full px-3 py-1.5 text-xs font-bold"
+                style={{ background: "var(--surface)", color: "var(--danger)" }}
+              >
+                {T.reviewHistory.revertButton}
+              </button>
+            )
+          )}
+          {r.revision.reverted_at && (
+            <p className="mt-2 text-xs" style={{ color: "var(--dim)" }}>{T.reviewHistory.revertedNote(formatDateTime(r.revision.reverted_at))}</p>
+          )}
+        </>
+      )}
+      {(r.review_kind === "auto" || r.review_kind === "rereview") && (
+        <ReviewPromptResponse prompt={r.prompt_text} response={r.response_text} />
+      )}
+      {finished && <RereviewPanel reviewId={r.id} revision={r.revision} />}
+    </article>
+  );
+}
+
+/** キャラごとのレビュー履歴シート。差分・再出力JSON・取り消し・再レビューを含む。 */
+export function ReviewHistorySheet({ characterId, characterName, onClose }: { characterId: number; characterName: string; onClose: () => void }) {
+  const history = useQuery({
+    queryKey: ["reviewHistory", characterId],
+    queryFn: () => api.getReviewHistory({ character_id: characterId }),
+    refetchInterval: 10000,
+  });
+
+  const reviews: ReviewHistoryData["reviews"] = history.data?.reviews ?? [];
+  return (
+    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.reviewHistory.title(characterName)}>
+      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+        <SheetHeader title={T.reviewHistory.title(characterName)} closeAria={T.reviewHistory.closeAria} onClose={onClose} size="sm" />
+        <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+          {T.reviewHistory.description}
+        </p>
+        {history.isPending && <p className="mt-4 text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>}
+        {history.error && <p className="mt-4 text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>}
+        {history.data && reviews.length === 0 && (
+          <p className="mt-4 text-sm" style={{ color: "var(--dim)" }}>{T.reviewHistory.empty}</p>
+        )}
+        <div className="mt-4 flex flex-col gap-4">
+          {reviews.map((r) => (
+            <ReviewHistoryEntry key={r.id} r={r} />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 1つの発言に対するレビュー履歴シート。その発言を対象にしたレビュー
+ * （再レビューは親の対象を引き継ぐため同じ発言に付く）だけを、キャラを
+ * またいで表示する。対象の発言の吹き出しの下の「レビュー履歴」ボタンから開く。
+ * 対象の発言が無いレビュー（設定全体・自動）はここには出ず、従来通り
+ * キャラ別レビュー履歴から見る。 */
+export function ConversationReviewHistorySheet({ targetKind, targetId, messageId, onClose }: { targetKind: "chat" | "group"; targetId: number; messageId: number; onClose: () => void }) {
+  const history = useQuery({
+    queryKey: ["conversationReviews", targetKind, targetId],
+    queryFn: () => api.getConversationReviewHistory({ target_kind: targetKind, target_id: targetId }),
+    refetchInterval: 10000,
+  });
+
+  const reviews = (history.data?.reviews ?? []).filter((r) => r.message_id === messageId);
+  return (
+    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.conversationReviews.messageTitle}>
+      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+        <SheetHeader title={T.conversationReviews.messageTitle} closeAria={T.conversationReviews.messageCloseAria} onClose={onClose} size="sm" />
+        <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+          {T.conversationReviews.messageDescription}
+        </p>
+        {history.isPending && <p className="mt-4 text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>}
+        {history.error && <p className="mt-4 text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>}
+        {history.data && reviews.length === 0 && (
+          <p className="mt-4 text-sm" style={{ color: "var(--dim)" }}>{T.conversationReviews.messageEmpty}</p>
+        )}
+        <div className="mt-4 flex flex-col gap-4">
+          {reviews.map((r) => (
+            <ReviewHistoryEntry key={r.id} r={r} showCharacterName />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 自動レビューの生記録（送ったプロンプト全文と返ってきたレスポンス全文）。
+ * 全体ログの生成記録と同じ分け方・見出し・見た目で2つに分けて見せる。
+ * 記録が無い自動レビュー（この記録が始まる前に実行された分など）では
+ * 何も表示しない。 */
+export function ReviewPromptResponse({ prompt, response, wrapperClassName = "mt-3" }: { prompt: string; response: string; wrapperClassName?: string }) {
+  if (!prompt && !response) return null;
+  return (
+    <div className={`${wrapperClassName} flex flex-col gap-3`}>
+      {prompt && (
+        <div>
+          <p className="text-xs font-bold" style={{ color: "var(--dim)" }}>{T.logs.requestHeading}</p>
+          <pre className="mt-1 max-h-80 overflow-auto rounded-xl p-3 text-xs leading-relaxed whitespace-pre-wrap break-words" style={{ background: "var(--surface)", color: "var(--text)" }}>
+            {prompt}
+          </pre>
+        </div>
+      )}
+      {response && (
+        <div>
+          <p className="text-xs font-bold" style={{ color: "var(--dim)" }}>{T.logs.responseHeading}</p>
+          <pre className="mt-1 max-h-80 overflow-auto rounded-xl p-3 text-xs leading-relaxed whitespace-pre-wrap break-words" style={{ background: "var(--surface)", color: "var(--text)" }}>
+            {response}
+          </pre>
+        </div>
+      )}
+    </div>
+  );
+}

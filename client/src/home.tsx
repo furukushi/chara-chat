@@ -1,0 +1,1172 @@
+import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "./api";
+import { TEXTS as T } from "./display-texts";
+import { charMatchesFilter, CategoryFilterSelect, CategoryManageSheet, CategoryAssignSheet } from "./categories";
+import type { CategoryItem, CategoryFilter } from "./categories";
+import { MenuSheet, GearIcon, CharacterMenuSheet } from "./character-menu";
+import { CreateGroupSheet } from "./create-group";
+import { ImageEditSheet } from "./image-edit";
+import { ImportSheet } from "./import-sheet";
+import { SchedulingSection, ScheduleEditSheet } from "./scheduling";
+import { CharacterCreateSheet, CharacterSettingsEditSheet, RenameCharacterSheet } from "./settings-form";
+import { sortCharactersBy, saveFile, exportFolderName, imageExtFromMime, buildZipBlob, errMsg, useImportStatus, normalizeKanaForSearch, formatElapsed, elapsedSecondsSince, FIELDS } from "./shared";
+import type { CharSort, CharSortDir, GroupItem, CharacterItem, SaveFileResult, View, ScheduleItem, GlobalSettings, Home } from "./shared";
+import { SheetHeader, ConfirmSheet } from "./sheets";
+import { CharacterCheckList, autoFrameActive, Avatar, UnreadBadge, AutoRemainingBadge, CategoryChips, StatusBadge, UnrepliedBadge } from "./widgets";
+
+
+// 並び替え・簡易表示の選択の保持は「サーバ保存値（meta）＋セッション内
+// （モジュールスコープ）ストア」に一本化した（冗長性レビュー B-7: 以前は
+// useState／モジュール変数／localStorage／サーバ値／React Query キャッシュ
+// への setQueryData の5系統で保持していた）。localStorage は埋め込み表示で
+// 保持されず実質的に初期値しか返さなかったため、その読み書きを撤去しても
+// 表示の挙動は変わらない。セッション内ストアは、画面遷移で HomeView が
+// アンマウントされても選択が失われず、一覧へ戻った時に即座にその並びで
+// 表示するために残す（設計書 v1.8 / 4.8章）。永続化の正はサーバ値で、
+// 一覧データ取得後に（この画面で変更していなければ）反映される。
+let sessionSort: CharSort | null = null;
+let sessionSortDir: CharSortDir | null = null;
+let sessionCompact: boolean | null = null;
+
+// グループ一覧のページ位置（10件/ページ、設計書 v2.0 / A）。画面遷移で失われないようセッション内に保持する。
+let sessionGroupPage = 0;
+
+// 一覧上部のタブ（個人 / グループ）。選択中タブのチャットだけを一覧に表示する。
+// 画面遷移で失われないようセッション内に保持する。
+let sessionHomeTab: "personal" | "group" = "personal";
+
+/** グループ一覧の各行から開く小さなメニュー（ローカル改善: 上流リポジトリには無い）。
+ * 控えめなボトムシートで、赤字の「削除」だけを置く。実際の削除は呼び出し側が
+ * 既存の確認ダイアログを挟んでから deleteGroup を呼ぶ。 */
+function GroupListMenuSheet({
+  group,
+  onClose,
+  onDelete,
+}: {
+  group: GroupItem;
+  onClose: () => void;
+  onDelete: () => void;
+}) {
+  return (
+    <MenuSheet
+      title={T.home.groupMenuTitle(group.name)}
+      ariaLabel={T.home.groupMenuAria(group.name)}
+      titleTruncate
+      items={[{ label: T.home.groupDelete, description: T.home.groupDeleteDesc, onSelect: onDelete, danger: true }]}
+      onClose={onClose}
+    />
+  );
+}
+
+/** 個人タブの「その他」メニュー。項目は今後ここへ追加していく。 */
+function OtherMenuSheet({ onClose, onExportCharacters, onCategoryManage }: { onClose: () => void; onExportCharacters: () => void; onCategoryManage: () => void }) {
+  const items: { label: string; description: string; onSelect: () => void }[] = [
+    { label: T.home.exportCharacters, description: T.home.exportCharactersDesc, onSelect: onExportCharacters },
+    { label: T.categoryManage.title, description: T.home.categoryManageDesc, onSelect: onCategoryManage },
+  ];
+  return (
+    <MenuSheet title={T.home.otherMenuTitle} ariaLabel={T.home.otherMenuAria} items={items} onClose={onClose} />
+  );
+}
+
+/** キャラ情報の出力シート。キャラを複数選択でき、「画像も書き出す」を
+ * オンにすると各キャラのフォルダへ character.json と画像ファイルが入る。
+ * 1人・画像なしの時だけ character.json 単体で、その他は zip で出力する。
+ * 一覧の並びは個人チャット一覧で現在設定されている並び方（sort）に一致させ、
+ * 他のキャラ選択画面と同じカテゴリ絞り込みも持つ。絞り込みで隠れたキャラの
+ * 選択状態は保持する（selected は表示対象とは独立に保持される）。 */
+function CharacterExportSheet({ characters, categories, sort, sortDir, onClose }: { characters: CharacterItem[]; categories: CategoryItem[]; sort: CharSort; sortDir: CharSortDir; onClose: () => void }) {
+  const [selected, setSelected] = useState<number[]>([]);
+  const [includeImages, setIncludeImages] = useState(false);
+  const [error, setError] = useState("");
+  // ファイル保存も共有も使えない端末向けのフォールバック: character.json
+  // 単体の出力の時だけ、JSON本文をそのまま表示してコピーできるようにする
+  // （zip はバイナリのため対象外で、保存失敗はエラー表示にする）。
+  const [fallbackJson, setFallbackJson] = useState<string | null>(null);
+  const [copyMsg, setCopyMsg] = useState("");
+  const [catFilter, setCatFilter] = useState<CategoryFilter>("all");
+  const visibleCharacters = sortCharactersBy(
+    characters.filter((c) => charMatchesFilter(c, categories, catFilter)),
+    sort,
+    sortDir,
+  );
+  const toggle = (id: number) =>
+    setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  const copyFallback = async () => {
+    if (fallbackJson === null) return;
+    try {
+      await navigator.clipboard.writeText(fallbackJson);
+      setCopyMsg(T.characterExport.exportCopied);
+    } catch {
+      setCopyMsg(T.characterExport.exportCopyFailed);
+    }
+  };
+  const runExport = useMutation({
+    // 保存は全体ログのダウンロードと同じ saveFile を使う（iOS では通常の
+    // ダウンロードが効かないため、共有対応端末では共有シート経由で保存する）。
+    // 戻り値は保存結果と、保存できなかった時のフォールバック用 JSON 本文。
+    mutationFn: async (): Promise<{ result: SaveFileResult; fallbackJson: string | null }> => {
+      const res = await api.exportCharactersData({ character_ids: selected });
+      const enc = new TextEncoder();
+      const byId = new Map(characters.map((c) => [c.id, c]));
+      // 1人だけ・画像なしなら character.json をそのまま保存する。
+      if (res.items.length === 1 && !includeImages) {
+        const json = res.items[0]!.json;
+        const result = await saveFile(new Blob([json], { type: "application/json" }), "character.json");
+        return { result, fallbackJson: json };
+      }
+      const usedFolders = new Set<string>();
+      const entries: { name: string; data: Uint8Array }[] = [];
+      for (const item of res.items) {
+        const base = exportFolderName(item.display_name);
+        let folder = base;
+        for (let n = 2; usedFolders.has(folder); n++) folder = `${base} (${n})`;
+        usedFolders.add(folder);
+        entries.push({ name: `${folder}/character.json`, data: enc.encode(item.json) });
+        const ch = byId.get(item.character_id);
+        if (includeImages && ch?.image_url) {
+          try {
+            const r = await fetch(ch.image_url);
+            if (r.ok) {
+              const buf = new Uint8Array(await r.arrayBuffer());
+              const ext = imageExtFromMime(r.headers.get("content-type") ?? "");
+              entries.push({ name: `${folder}/character.${ext}`, data: buf });
+            }
+          } catch {
+            // 画像が取得できないキャラは JSON だけを入れる。
+          }
+        }
+      }
+      const result = await saveFile(buildZipBlob(entries), "characters.zip");
+      return { result, fallbackJson: null };
+    },
+    onSuccess: ({ result, fallbackJson: fb }) => {
+      if (result === "shared" || result === "downloaded") {
+        setError("");
+        setFallbackJson(null);
+        setCopyMsg("");
+        onClose();
+        return;
+      }
+      // 共有シートを自分で閉じた場合は失敗ではないので、シートを開いたままにする。
+      if (result === "cancelled") return;
+      // 保存も共有もできなかった場合: JSON 単体なら本文表示へフォールバックし、
+      // zip の時はエラー表示にする。
+      if (fb !== null) {
+        setError("");
+        setFallbackJson(fb);
+        setCopyMsg("");
+      } else {
+        setError(T.characterExport.saveFailed);
+      }
+    },
+    onError: (e) => setError(errMsg(e, T.characterExport.failed)),
+  });
+  return (
+    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.characterExport.title}>
+      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+        <SheetHeader title={T.characterExport.title} closeAria={T.common.close} onClose={onClose} />
+        <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+          {T.characterExport.description}
+        </p>
+        <div className="mt-3 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setSelected((prev) => [...new Set([...prev, ...visibleCharacters.map((c) => c.id)])])}
+            className="rounded-full px-3 py-1.5 text-sm font-bold"
+            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+          >
+            {T.characterExport.selectAll}
+          </button>
+          <button
+            type="button"
+            onClick={() => setSelected([])}
+            className="rounded-full px-3 py-1.5 text-sm font-bold"
+            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+          >
+            {T.characterExport.clearAll}
+          </button>
+          <span className="text-xs" style={{ color: "var(--dim)" }}>{T.common.selectedCount(selected.length)}</span>
+        </div>
+        {categories.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <CategoryFilterSelect id="char-export-category-filter" categories={categories} value={catFilter} onChange={setCatFilter} />
+          </div>
+        )}
+        <CharacterCheckList
+          characters={visibleCharacters}
+          selected={selected}
+          onToggle={toggle}
+          ariaLabel={(c) => T.characterExport.selectAria(c.display_name)}
+          badge={(c) => (!c.image_url ? <span className="text-xs" style={{ color: "var(--dim)" }}>{T.characterExport.noImageNote}</span> : null)}
+        />
+        <label className="mt-3 flex cursor-pointer items-start gap-2.5 rounded-2xl px-3 py-2.5" style={{ background: "var(--surface-alt)" }}>
+          <input
+            type="checkbox"
+            checked={includeImages}
+            onChange={(e) => setIncludeImages(e.target.checked)}
+            aria-label={T.characterExport.includeImages}
+            className="mt-0.5 h-5 w-5 shrink-0"
+          />
+          <span>
+            <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>{T.characterExport.includeImages}</span>
+            <span className="mt-0.5 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.characterExport.includeImagesDesc}</span>
+          </span>
+        </label>
+        {error && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
+        {fallbackJson !== null && (
+          <div className="mt-3 rounded-2xl p-3" style={{ background: "var(--surface-alt)" }}>
+            <p className="text-sm leading-relaxed" style={{ color: "var(--text)" }}>{T.characterExport.exportFallbackNote}</p>
+            <textarea
+              readOnly
+              value={fallbackJson}
+              aria-label={T.characterExport.exportTextAria}
+              rows={10}
+              className="mt-2 w-full rounded-xl p-2 text-xs leading-relaxed"
+              style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+              onFocus={(e) => e.target.select()}
+            />
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void copyFallback()}
+                className="rounded-full px-4 py-2 text-sm font-bold"
+                style={{ background: "var(--accent)", color: "#fff" }}
+              >
+                {T.characterExport.exportCopyButton}
+              </button>
+              <button
+                type="button"
+                onClick={() => { setFallbackJson(null); setCopyMsg(""); }}
+                className="rounded-full px-4 py-2 text-sm font-bold"
+                style={{ background: "var(--surface)", color: "var(--text)" }}
+              >
+                {T.common.close}
+              </button>
+              {copyMsg && <span className="text-sm" style={{ color: "var(--dim)" }}>{copyMsg}</span>}
+            </div>
+          </div>
+        )}
+        <div className="mt-4 flex gap-3">
+          <button type="button" onClick={onClose} className="flex-1 rounded-full px-4 py-2.5 font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
+            {T.common.cancel}
+          </button>
+          <button
+            type="button"
+            disabled={runExport.isPending}
+            onClick={() => {
+              if (selected.length < 1) { setError(T.characterExport.selectRequired); return; }
+              setError("");
+              setFallbackJson(null);
+              setCopyMsg("");
+              runExport.mutate();
+            }}
+            className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
+            style={{ background: "var(--accent)" }}
+          >
+            {runExport.isPending ? T.characterExport.preparing : T.characterExport.exportButton(selected.length)}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function HomeView({ go }: { go: (v: View) => void }) {
+  const queryClient = useQueryClient();
+  const home = useQuery({ queryKey: ["home"], queryFn: () => api.listHome({}), refetchInterval: 20000 });
+  const [showImport, setShowImport] = useState(false);
+  const [showCreate, setShowCreate] = useState(false);
+  const [showOtherMenu, setShowOtherMenu] = useState(false);
+  const [showCharExport, setShowCharExport] = useState(false);
+  const [showCreateGroup, setShowCreateGroup] = useState(false);
+  const [confirmDeleteChar, setConfirmDeleteChar] = useState<CharacterItem | null>(null);
+  const [menuGroup, setMenuGroup] = useState<GroupItem | null>(null);
+  const [confirmDeleteGroup, setConfirmDeleteGroup] = useState<GroupItem | null>(null);
+  const [deleteGroupError, setDeleteGroupError] = useState("");
+  const [imageEditChar, setImageEditChar] = useState<CharacterItem | null>(null);
+  const [menuChar, setMenuChar] = useState<CharacterItem | null>(null);
+  const [editSettingsChar, setEditSettingsChar] = useState<CharacterItem | null>(null);
+  const [renameChar, setRenameChar] = useState<CharacterItem | null>(null);
+  const [categoryAssignChar, setCategoryAssignChar] = useState<CharacterItem | null>(null);
+  const [showCategoryManage, setShowCategoryManage] = useState(false);
+  // カテゴリ絞り込み: "all" = 全て表示 / "none" = 未分類のみ / 数値 = そのカテゴリのみ。
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
+  // キャラ名検索: 入力がある間だけ、名前に入力文字列を含むキャラに絞る。
+  // カテゴリ絞り込み・並び替えと併用する（displayedCharacters の算出で重ねる）。
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sort, setSort] = useState<CharSort>(() => sessionSort ?? "added");
+  const [sortDir, setSortDir] = useState<CharSortDir>(() => sessionSortDir ?? "asc");
+  const [compact, setCompact] = useState<boolean>(() => sessionCompact ?? false);
+  // 一覧上部のタブ: 個人（キャラとの1対1）/ グループ。選んだ方のチャットだけ表示する。
+  const [homeTab, setHomeTab] = useState<"personal" | "group">(sessionHomeTab);
+  const changeHomeTab = (t: "personal" | "group") => {
+    sessionHomeTab = t;
+    setHomeTab(t);
+  };
+  // グループ一覧のページ（10件/ページ、設計書 v2.0 / A）。
+  const [groupPage, setGroupPage] = useState(sessionGroupPage);
+  const changeGroupPage = (p: number) => {
+    sessionGroupPage = p;
+    setGroupPage(p);
+  };
+  // スケジューリング（設計書 v2.0 / B）: 一覧と編集シート。
+  const schedulesQuery = useQuery({ queryKey: ["schedules"], queryFn: () => api.listSchedules({}), refetchInterval: 30000 });
+  const [scheduleSheet, setScheduleSheet] = useState<{ mode: "create" } | { mode: "edit"; schedule: ScheduleItem } | null>(null);
+  // 全体設定（v2.1）: 返信が届いたらClaudeへ通知する ON/OFF。サーバ側（meta）に保存する。
+  // 返信を考えるAI（v3.5）: reply_engine（claude / muse）と、claude の時の
+  // モデル claude_model も同じ全体設定に含まれる。全項目をまとめて送る。
+  const globalSettings = useQuery({ queryKey: ["global-settings"], queryFn: () => api.getGlobalSettings({}) });
+  const saveGlobalSettings = useMutation({
+    mutationFn: async (v: GlobalSettings) => await api.saveGlobalSettings(v),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["global-settings"] }),
+  });
+  const settingsNotify = globalSettings.data?.notify_reply ?? false;
+  const settingsEngine = globalSettings.data?.reply_engine ?? "muse";
+  const settingsModel = globalSettings.data?.claude_model ?? "sonnet";
+  const saveSettings = (patch: Partial<GlobalSettings>) =>
+    saveGlobalSettings.mutate({ notify_reply: settingsNotify, reply_engine: settingsEngine, claude_model: settingsModel, ...patch });
+
+  // 並び替え・簡易表示の選択はサーバ側（meta）に保存し、次回開いた時に復元する
+  // （永続化の正はサーバ値。B-7 で localStorage の読み書きは撤去した）。
+  // 利用者がこの画面で変更した後は、サーバ値で上書きしない（prefsTouchedRef）。
+  // 変更時はセッション内ストアと一覧キャッシュにも即時反映し、チャット画面へ
+  // 遷移して戻った時も手動更新なしで選択中の並び順で表示されるようにする
+  // （設計書 v1.8 / 4.8章）。
+  const prefsTouchedRef = useRef(sessionSort !== null || sessionSortDir !== null || sessionCompact !== null);
+  const savePrefs = useMutation({
+    mutationFn: async (p: { char_sort: CharSort; char_sort_dir: CharSortDir; char_compact: boolean }) =>
+      await api.saveListPrefs(p),
+  });
+  const serverSort = home.data?.char_sort;
+  const serverSortDir = home.data?.char_sort_dir;
+  const serverCompact = home.data?.char_compact;
+  useEffect(() => {
+    if (prefsTouchedRef.current || serverSort === undefined || serverSortDir === undefined || serverCompact === undefined) return;
+    sessionSort = serverSort;
+    sessionSortDir = serverSortDir;
+    sessionCompact = serverCompact;
+    setSort(serverSort);
+    setSortDir(serverSortDir);
+    setCompact(serverCompact);
+  }, [serverSort, serverSortDir, serverCompact]);
+
+  const changeSort = (v: CharSort) => {
+    prefsTouchedRef.current = true;
+    sessionSort = v;
+    setSort(v);
+    // 一覧キャッシュにも即時反映する（戻ってきた時に古い値で上書きされないように）。
+    queryClient.setQueryData<Home>(["home"], (old) => (old ? { ...old, char_sort: v } : old));
+    savePrefs.mutate({ char_sort: v, char_sort_dir: sortDir, char_compact: compact });
+  };
+  const changeSortDir = (v: CharSortDir) => {
+    prefsTouchedRef.current = true;
+    sessionSortDir = v;
+    setSortDir(v);
+    queryClient.setQueryData<Home>(["home"], (old) => (old ? { ...old, char_sort_dir: v } : old));
+    savePrefs.mutate({ char_sort: sort, char_sort_dir: v, char_compact: compact });
+  };
+  const changeCompact = (v: boolean) => {
+    prefsTouchedRef.current = true;
+    sessionCompact = v;
+    setCompact(v);
+    queryClient.setQueryData<Home>(["home"], (old) => (old ? { ...old, char_compact: v } : old));
+    savePrefs.mutate({ char_sort: sort, char_sort_dir: sortDir, char_compact: v });
+  };
+
+  // 会話を開く時は、一覧キャッシュの未読をその場で0にしてから遷移する。
+  // サーバ側の既読化は会話画面の状態取得でも行われるが、一覧へ戻った時に
+  // キャッシュの古い未読件数が残ってバッジが消えない事象への対策として、
+  // 遷移時点で楽観的に消し、裏で再取得してサーバ値と一致させる。
+  const openView = (v: View) => {
+    if (v.kind === "chat") {
+      queryClient.setQueryData<Home>(["home"], (old) =>
+        old ? { ...old, characters: old.characters.map((c) => (c.id === v.characterId ? { ...c, unread_count: 0 } : c)) } : old,
+      );
+    } else if (v.kind === "group") {
+      queryClient.setQueryData<Home>(["home"], (old) =>
+        old ? { ...old, groups: old.groups.map((g) => (g.id === v.groupId ? { ...g, unread_count: 0 } : g)) } : old,
+      );
+    }
+    go(v);
+  };
+
+  const deleteChar = useMutation({
+    mutationFn: async (id: number) => await api.deleteCharacter({ character_id: id }),
+    onSuccess: () => {
+      setConfirmDeleteChar(null);
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+    },
+  });
+  // グループ一覧からの削除（ローカル改善: 上流リポジトリには無い）。
+  // 実処理は既存の deleteGroup を使う。生成中などサーバ側の制約で削除できない
+  // 場合は、そのエラーを確認ダイアログの下ではなく一覧付近に表示して分かるようにする。
+  const deleteGroupFromList = useMutation({
+    mutationFn: async (id: number) => await api.deleteGroup({ group_id: id }),
+    onSuccess: () => {
+      setConfirmDeleteGroup(null);
+      setMenuGroup(null);
+      setDeleteGroupError("");
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+      queryClient.invalidateQueries({ queryKey: ["schedules"] });
+    },
+    onError: (e) => {
+      setConfirmDeleteGroup(null);
+      setDeleteGroupError(errMsg(e, T.home.groupDeleteFailed));
+    },
+  });
+  // グループの「今すぐランダム作成」（ローカル改善#7改訂: 上流リポジトリには無い）。
+  // 抽選・人数決定・ゲスト/モブ/ナレーションのフラグ・自動命名はサーバ側の
+  // 共通経路（スケジュールの新規チャット型と同じ createRandomGroup）に任せ、
+  // クライアント側では抽選しない。作成のみで生成は開始しない。
+  // 成功したらそのグループ画面へ遷移する。
+  const [autoCreateError, setAutoCreateError] = useState("");
+  const autoCreateGroup = useMutation({
+    mutationFn: async () => await api.createRandomGroupNow({}),
+    onSuccess: (r) => {
+      setAutoCreateError("");
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+      openView({ kind: "group", groupId: r.id, unreadFromSeq: null });
+    },
+    onError: (e) => setAutoCreateError(errMsg(e, T.home.groupCreateFailed)),
+  });
+  // 「スケジュールで自動作成」ボタン: 同じグループタブ内にあるスケジュール
+  // 管理セクションへのスクロール先。
+  const scheduleSectionRef = useRef<HTMLDivElement>(null);
+  const { importKick, importStatus, now: importNow } = useImportStatus();
+  const [importBannerDismissedFor, setImportBannerDismissedFor] = useState<string | null>(null);
+  const importFinishedKey = importStatus.data?.finished_at ?? null;
+  if (home.isPending) {
+    return <p className="px-4 py-12 text-center text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>;
+  }
+  if (home.error) {
+    return (
+      <div className="px-4 py-12 text-center">
+        <p className="text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
+        <button type="button" onClick={() => home.refetch()} className="mt-3 rounded-full px-5 py-2 font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
+          {T.common.reload}
+        </button>
+      </div>
+    );
+  }
+  const { characters, groups, categories } = home.data;
+  const categoryNameById = new Map(categories.map((c) => [c.id, c.name]));
+
+  // グループ一覧は更新された順（最終発言時刻の降順。自動生成分も含む）に並べ、
+  // 10件ごとにページ分けする（設計書 v2.0 / A）。個人一覧は従来通り。
+  // お気に入り（2026-12-04）: お気に入りのグループは常に前に並び、
+  // お気に入り同士の中では従来通り最終活動順に従う。
+  const GROUP_PAGE_SIZE = 10;
+  const sortedGroups = [...groups].sort((a, b) => {
+    if (a.is_favorite !== b.is_favorite) return a.is_favorite ? -1 : 1;
+    return b.last_activity_at !== a.last_activity_at
+      ? b.last_activity_at.localeCompare(a.last_activity_at)
+      : a.id - b.id;
+  });
+  const groupPageCount = Math.max(1, Math.ceil(sortedGroups.length / GROUP_PAGE_SIZE));
+  const safeGroupPage = Math.min(groupPage, groupPageCount - 1);
+  const pageGroups = sortedGroups.slice(safeGroupPage * GROUP_PAGE_SIZE, safeGroupPage * GROUP_PAGE_SIZE + GROUP_PAGE_SIZE);
+
+  // カテゴリ絞り込み＋並び替えを適用した表示用リスト（v1.25、階層対応 v1.26）。
+  // カテゴリは複数設定できるため、絞り込みは「そのカテゴリ（子孫カテゴリを含む）に
+  // 属するか」で判定する（charMatchesCategory）。親カテゴリを選ぶと、その子・孫
+  // カテゴリのキャラも表示される。「すべて」は全員を並び替えだけでフラットに
+  // 表示する。「未分類」はカテゴリが1つも無いキャラ。
+  // グループ作成のキャラ選択はこの一覧設定とは独立（シート内でカテゴリ絞り込みを持ち、
+  // 並びは常に五十音順。v1.23）。
+  // 名前検索はこれらと重ねて適用する: 表示名に入力文字列を含むキャラだけに
+  // 絞り、入力が空なら全員が対象になる。照合はひらがなとカタカナを区別しない
+  // （検索語と表示名の両方を normalizeKanaForSearch でそろえる）。
+  const searchNeedle = normalizeKanaForSearch(searchQuery.trim());
+  const displayedCharacters: CharacterItem[] = sortCharactersBy(
+    characters.filter(
+      (c) =>
+        charMatchesFilter(c, categories, categoryFilter) &&
+        (searchNeedle === "" || normalizeKanaForSearch(c.display_name).includes(searchNeedle)),
+    ),
+    sort,
+    sortDir,
+  );
+
+  // 「今すぐランダム作成」の実行（ローカル改善#7改訂）。キャラが3人未満なら
+  // 作成せず、理由と現在の人数を表示する（サーバ側でも同じ文言で弾く）。
+  // 3人以上ならサーバ側の共通経路で即作成する（抽選はサーバ側）。
+  const handleAutoCreateGroup = () => {
+    // 3人未満の時は作成しない。理由と現在の人数は下の注記が常時表示する
+    // ため、ここでエラー状態には入れない（入れると表示側の条件で隠れたまま
+    // 残り、3人以上になった後に古いエラーが突然表示されてしまう）。
+    if (characters.length < 3) return;
+    setAutoCreateError("");
+    autoCreateGroup.mutate();
+  };
+
+  // お気に入りの印（2026-12-04）: セルの右上に★を重ねて表示する。
+  // タップは素通しさせる（pointer-events-none）。
+  const renderFavoriteStar = (small: boolean = false) => (
+    <span
+      className={`pointer-events-none absolute leading-none ${small ? "top-1.5 right-1.5 text-xs" : "top-2 right-2 text-sm"}`}
+      role="img"
+      aria-label={T.home.favoriteMarkAria}
+    >
+      ★
+    </span>
+  );
+
+  // キャラ1件の描画（簡易表示の行／カード表示）。
+  const renderCharRow = (c: CharacterItem, showChip: boolean = true) => (
+    <div
+      key={c.id}
+      className="relative flex items-center gap-3 rounded-2xl px-3 py-2"
+      style={{
+        background: "var(--surface)",
+        // グループ一覧と同じく、自動が有効で残り回数が残っている間だけ
+        // 明るい青の枠を付ける。残り0では通常表示に戻る（透明な枠で幅を
+        // そろえ、枠の有無でレイアウトがずれないようにする）。
+        border: autoFrameActive(c.auto_topic_active, c.auto_topic_remaining)
+          ? "2px solid var(--auto-frame)"
+          : "2px solid transparent",
+      }}
+    >
+      {c.is_favorite && renderFavoriteStar(true)}
+      <button
+        type="button"
+        onClick={() => openView({ kind: "chat", characterId: c.id, unreadFromSeq: c.first_unread_seq })}
+        className="flex min-w-0 flex-1 items-center gap-3 text-left"
+        aria-label={T.home.openChatAria(c.display_name, c.unread_count)}
+      >
+        <span className="relative shrink-0">
+          <Avatar imageUrl={c.image_url} name={c.display_name} themeColor={c.theme_color} size={40} />
+          <UnreadBadge count={c.unread_count} size="sm" />
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="font-display truncate text-base font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
+            <AutoRemainingBadge active={c.auto_topic_active} remaining={c.auto_topic_remaining} />
+          </span>
+          {c.last_message_preview !== "" && (
+            <span className="truncate text-xs" style={{ color: "var(--dim)" }}>{c.last_message_preview}</span>
+          )}
+        </span>
+        {showChip && <CategoryChips ids={c.category_ids} nameById={categoryNameById} align="end" />}
+        <StatusBadge status={c.request_status} />
+        <UnrepliedBadge count={c.unreplied_count} status={c.request_status} />
+      </button>
+      <button
+        type="button"
+        onClick={() => setMenuChar(c)}
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
+        style={{ background: "var(--surface-alt)", color: "var(--dim)" }}
+        aria-label={T.home.settingsAria(c.display_name)}
+      >
+        <GearIcon />
+      </button>
+    </div>
+  );
+
+  const renderCharCard = (c: CharacterItem, showChip: boolean = true) => (
+    <div
+      key={c.id}
+      className="relative rounded-3xl p-4"
+      style={{
+        background: "var(--surface)",
+        // 簡易表示の行と同じく、自動の残り回数が残っている間だけ枠を付ける。
+        border: autoFrameActive(c.auto_topic_active, c.auto_topic_remaining)
+          ? "2px solid var(--auto-frame)"
+          : "2px solid transparent",
+      }}
+    >
+      {c.is_favorite && renderFavoriteStar()}
+      <button
+        type="button"
+        onClick={() => openView({ kind: "chat", characterId: c.id, unreadFromSeq: c.first_unread_seq })}
+        className="flex w-full flex-col items-center gap-2 text-center"
+        aria-label={T.home.openChatAria(c.display_name, c.unread_count)}
+      >
+        <span className="relative">
+          <Avatar imageUrl={c.image_url} name={c.display_name} themeColor={c.theme_color} size={72} />
+          <UnreadBadge count={c.unread_count} size="lg" />
+        </span>
+        <span className="flex w-full min-w-0 items-center justify-center gap-2">
+          <span className="font-display truncate text-base font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
+          <AutoRemainingBadge active={c.auto_topic_active} remaining={c.auto_topic_remaining} />
+        </span>
+        {c.last_message_preview !== "" && (
+          <span className="w-full truncate text-xs" style={{ color: "var(--dim)" }}>{c.last_message_preview}</span>
+        )}
+        {showChip && <CategoryChips ids={c.category_ids} nameById={categoryNameById} align="center" />}
+        <span className="flex items-center gap-1">
+          <StatusBadge status={c.request_status} />
+          <UnrepliedBadge count={c.unreplied_count} status={c.request_status} />
+        </span>
+      </button>
+      <button
+        type="button"
+        onClick={() => setMenuChar(c)}
+        className="absolute top-2 left-2 flex h-9 w-9 items-center justify-center rounded-full"
+        style={{ background: "var(--surface-alt)", color: "var(--dim)" }}
+        aria-label={T.home.settingsAria(c.display_name)}
+      >
+        <GearIcon />
+      </button>
+    </div>
+  );
+
+  return (
+    <main className="mx-auto w-full max-w-2xl px-4 pb-10">
+      <div className="mt-4 flex rounded-full p-1" style={{ background: "var(--surface-alt)" }} role="tablist" aria-label={T.home.tabListAria}>
+        {(
+          [
+            { key: "personal", label: T.home.tabPersonal },
+            { key: "group", label: T.home.tabGroup },
+          ] as const
+        ).map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            role="tab"
+            aria-selected={homeTab === t.key}
+            onClick={() => changeHomeTab(t.key)}
+            className="flex-1 rounded-full px-4 py-2 font-bold"
+            style={
+              homeTab === t.key
+                ? { background: "var(--surface)", color: "var(--text)", boxShadow: "0 1px 4px rgba(20,10,40,0.18)" }
+                : { background: "transparent", color: "var(--dim)" }
+            }
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+      {importStatus.data?.state === "running" && (
+        <div className="mt-3 rounded-2xl px-4 py-3 text-sm" style={{ background: "var(--accent-soft)", color: "var(--text)" }} role="status">
+          {T.importStatus.runningBanner(
+            importStatus.data.started_at
+              ? formatElapsed(elapsedSecondsSince(importStatus.data.started_at, importNow))
+              : "",
+          )}
+        </div>
+      )}
+      {importStatus.data && (importStatus.data.state === "done" || importStatus.data.state === "failed") && importFinishedKey && importBannerDismissedFor !== importFinishedKey && importStatus.data.finished_at && Date.now() - new Date(importStatus.data.finished_at).getTime() < 10 * 60 * 1000 && (
+        <div className="mt-3 flex items-start gap-2 rounded-2xl px-4 py-3 text-sm" style={{ background: "var(--accent-soft)", color: importStatus.data.state === "failed" ? "var(--danger)" : "var(--text)" }} role="status">
+          <p className="min-w-0 flex-1">
+            {importStatus.data.state === "done" ? T.importStatus.doneBanner(importStatus.data.note) : T.importStatus.failedBanner(importStatus.data.note)}
+          </p>
+          <button type="button" onClick={() => setImportBannerDismissedFor(importFinishedKey)} aria-label={T.importStatus.dismissAria} className="shrink-0 text-sm font-bold" style={{ color: "var(--dim)" }}>
+            ×
+          </button>
+        </div>
+      )}
+      {importStatus.data && importStatus.data.image_failures.length > 0 && (
+        <div className="mt-3 rounded-2xl px-4 py-3 text-sm font-bold" style={{ background: "var(--accent-soft)", color: "var(--danger)" }} role="alert">
+          {T.importStatus.imageFailedNotice(importStatus.data.image_failures.length)}
+        </div>
+      )}
+      {homeTab === "personal" && (
+      <section aria-label={T.home.charactersSectionAria}>
+        <div className="mt-4 flex items-center justify-between">
+          <h2 className="font-display text-xl font-black" style={{ color: "var(--text)" }}>{T.home.charactersHeading}</h2>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowOtherMenu(true)}
+              className="rounded-full px-4 py-2 text-sm font-bold"
+              style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+            >
+              {T.home.other}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowImport(true)}
+              className="rounded-full px-4 py-2 text-sm font-bold"
+              style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+            >
+              {T.home.addCharacter}
+            </button>
+          </div>
+        </div>
+
+        {characters.length > 0 && (
+          <div className="mt-3">
+            <label className="sr-only" htmlFor="char-search">{T.home.searchLabel}</label>
+            <input
+              id="char-search"
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={T.home.searchPlaceholder}
+              className="w-full rounded-full px-4 py-2 text-sm"
+              style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+            />
+          </div>
+        )}
+
+        {characters.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <label className="text-xs font-bold" style={{ color: "var(--dim)" }} htmlFor="char-sort">{T.home.sortLabel}</label>
+            <select
+              id="char-sort"
+              value={sort}
+              onChange={(e) => changeSort(e.target.value as CharSort)}
+              className="rounded-full px-3 py-1.5 text-sm font-bold"
+              style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+            >
+              <option value="added">{T.home.sortAdded}</option>
+              <option value="gojuon">{T.home.sortGojuon}</option>
+              <option value="recent">{T.home.sortRecent}</option>
+            </select>
+            <label className="sr-only" htmlFor="char-sort-dir">{T.home.sortDirLabel}</label>
+            <select
+              id="char-sort-dir"
+              value={sortDir}
+              onChange={(e) => changeSortDir(e.target.value as CharSortDir)}
+              className="rounded-full px-3 py-1.5 text-sm font-bold"
+              style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+            >
+              <option value="asc">{T.home.sortAsc}</option>
+              <option value="desc">{T.home.sortDesc}</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => changeCompact(!compact)}
+              aria-pressed={compact}
+              className="rounded-full px-3 py-1.5 text-sm font-bold"
+              style={{
+                background: compact ? "var(--accent-soft)" : "var(--surface)",
+                color: compact ? "var(--accent)" : "var(--text)",
+                border: "1px solid var(--border)",
+              }}
+            >
+              {T.home.compactToggle(compact)}
+            </button>
+            <CategoryFilterSelect id="char-category-filter" categories={categories} value={categoryFilter} onChange={setCategoryFilter} />
+          </div>
+        )}
+
+        {characters.length === 0 ? (
+          <div className="mt-4 rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+            <p className="text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+              {T.home.noCharacters}
+            </p>
+            <div className="mt-4 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => importKick.mutate()}
+                disabled={importKick.isPending || importStatus.data?.state === "running"}
+                className="rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
+                style={{ background: "var(--accent)" }}
+              >
+                {importStatus.data?.state === "running" ? T.importStatus.running : T.home.bulkImport}
+              </button>
+              {importStatus.data?.state === "running" && (
+                <p className="text-xs" style={{ color: "var(--dim)" }}>{T.importStatus.runningNote}</p>
+              )}
+              {importStatus.data?.state === "done" && importStatus.data.note && (
+                <p className="text-xs" style={{ color: "var(--dim)" }}>{T.importStatus.doneNote(importStatus.data.note)}</p>
+              )}
+              {importStatus.data?.state === "failed" && (
+                <p className="text-xs" style={{ color: "var(--danger)" }}>{T.importStatus.failedNote(importStatus.data.note)}</p>
+              )}
+              {importStatus.data && importStatus.data.image_failures.length > 0 && (
+                <p className="text-xs font-bold" style={{ color: "var(--danger)" }} role="alert">{T.importStatus.imageFailedNotice(importStatus.data.image_failures.length)}</p>
+              )}
+              {importKick.isSuccess && importStatus.data?.state !== "running" && !importStatus.data?.note && (
+                <p className="text-xs" style={{ color: "var(--dim)" }}>{T.home.importStarted}</p>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowImport(true)}
+                className="rounded-full px-4 py-2.5 font-bold"
+                style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+              >
+                {T.home.addByJson}
+              </button>
+            </div>
+          </div>
+        ) : displayedCharacters.length === 0 ? (
+          <p className="mt-4 rounded-3xl p-5 text-sm" style={{ background: "var(--surface)", color: "var(--dim)" }}>
+            {searchNeedle !== "" ? T.home.searchEmpty : T.home.categoryFilterEmpty}
+          </p>
+        ) : compact ? (
+          <div className="mt-4 flex flex-col gap-2">
+            {displayedCharacters.map((c) => renderCharRow(c))}
+          </div>
+        ) : (
+          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
+            {displayedCharacters.map((c) => renderCharCard(c))}
+          </div>
+        )}
+      </section>
+      )}
+
+      {homeTab === "group" && (
+      <>
+      <section aria-label={T.home.groupsSectionAria}>
+        <div className="mt-4 flex items-center justify-between">
+          <h2 className="font-display text-xl font-black" style={{ color: "var(--text)" }}>{T.home.groupsHeading}</h2>
+        </div>
+        {/* 作成エリア（ローカル改善#7改訂）: 手動作成の「グループを作る」を主役
+            として一番大きく一番上に置き、その下に自動作成の段として一段小さい
+            ボタンを2つ横並び・同格で置く（即座／スケジュールの2パターン）。 */}
+        <div className="mt-3 rounded-3xl p-4" style={{ background: "var(--surface)", border: "1px solid var(--border)" }}>
+          <button
+            type="button"
+            onClick={() => setShowCreateGroup(true)}
+            disabled={characters.length < 1}
+            className="w-full rounded-full px-4 py-3 text-base font-bold text-white disabled:opacity-40"
+            style={{ background: "var(--accent)" }}
+          >
+            {T.home.createGroup}
+          </button>
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={handleAutoCreateGroup}
+              disabled={autoCreateGroup.isPending}
+              className="rounded-2xl px-3 py-2.5 text-left disabled:opacity-50"
+              style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+              aria-label={T.home.randomCreateNow}
+            >
+              <span className="block text-sm font-bold">{autoCreateGroup.isPending ? T.home.randomCreating : T.home.randomCreateNow}</span>
+              <span className="mt-0.5 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.home.randomCreateNowDesc}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => scheduleSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}
+              className="rounded-2xl px-3 py-2.5 text-left"
+              style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+              aria-label={T.home.randomCreateBySchedule}
+            >
+              <span className="block text-sm font-bold">{T.home.randomCreateBySchedule}</span>
+              <span className="mt-0.5 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.home.randomCreateByScheduleDesc}</span>
+            </button>
+          </div>
+          {characters.length < 3 ? (
+            <p className="mt-2 text-sm leading-relaxed" role="status" style={{ color: "var(--danger)" }}>
+              {T.home.randomCreateNeedChars(characters.length)}
+            </p>
+          ) : autoCreateError ? (
+            <p className="mt-2 text-sm" role="alert" style={{ color: "var(--danger)" }}>{autoCreateError}</p>
+          ) : null}
+        </div>
+        {groups.length === 0 ? (
+          <p className="mt-3 text-sm" style={{ color: "var(--dim)" }}>
+            {T.home.noGroups}
+          </p>
+        ) : (
+          <>
+          {deleteGroupError && (
+            <p className="mt-3 text-sm" role="alert" style={{ color: "var(--danger)" }}>{deleteGroupError}</p>
+          )}
+          <div className="mt-3 flex flex-col gap-3">
+            {pageGroups.map((g) => (
+              <div
+                key={g.id}
+                className="relative flex w-full items-center gap-2 rounded-3xl p-4"
+                style={{
+                  background: "var(--surface)",
+                  // 「自動設定」が有効で自動投稿の残り回数が残っている
+                  // グループ、またはそのグループを対象にするスケジュールが
+                  // 1個以上あるグループは、枠色を少し変えて一覧から分かる
+                  // ようにする。自動は明るい青、スケジュールはそれより暗い
+                  // 青で、両方ある時は自動の色を優先する。自動が有効でも
+                  // 残り回数が0になったら自動の枠色は付けず、通常表示に
+                  // 戻る（スケジュールの枠色はそのまま効く）。どちらも無い
+                  // グループは従来通り枠なし（透明な枠で幅だけそろえ、
+                  // 有効な行とレイアウトがずれないようにする）。
+                  border: autoFrameActive(g.auto_topic_active, g.auto_topic_remaining)
+                    ? "2px solid var(--auto-frame)"
+                    : g.scheduled
+                      ? "2px solid var(--schedule-frame)"
+                      : "2px solid transparent",
+                }}
+              >
+                {g.is_favorite && renderFavoriteStar()}
+                <button
+                  type="button"
+                  onClick={() => openView({ kind: "group", groupId: g.id, unreadFromSeq: g.first_unread_seq })}
+                  className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                  aria-label={T.home.openGroupAria(g.name, g.unread_count)}
+                >
+                  <span className="flex shrink-0 -space-x-3">
+                    {g.member_image_urls.slice(0, 3).map((url, i) => (
+                      <Avatar key={i} imageUrl={url} name={g.member_names[i] ?? "?"} themeColor="" size={40} />
+                    ))}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span className="font-display block truncate font-bold" style={{ color: "var(--text)" }}>{g.name}</span>
+                      <AutoRemainingBadge active={g.auto_topic_active} remaining={g.auto_topic_remaining} />
+                      {g.scheduled ? (
+                        <span
+                          className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold"
+                          style={{ background: "var(--info-soft)", color: "var(--info)" }}
+                        >
+                          {T.home.scheduleOnBadge}
+                        </span>
+                      ) : null}
+                    </span>
+                    {g.status === "dissolved" && (
+                      <span className="block truncate text-xs" style={{ color: "var(--dim)" }}>
+                        {T.home.groupDissolved}
+                      </span>
+                    )}
+                    {g.last_message_preview !== "" && (
+                      <span className="block truncate text-sm" style={{ color: "var(--dim)" }}>
+                        {g.last_message_speaker !== "" ? `${g.last_message_speaker}：${g.last_message_preview}` : g.last_message_preview}
+                      </span>
+                    )}
+                  </span>
+                  {g.unread_count > 0 && (
+                    <span
+                      className="flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full px-1 text-xs font-black text-white"
+                      style={{ background: "var(--danger)" }}
+                    >
+                      {g.unread_count}
+                    </span>
+                  )}
+                  <StatusBadge status={g.request_status} />
+                  {g.unreplied_count > 0 && g.request_status === "none" && (
+                    <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--accent-soft)", color: "var(--gold)" }}>
+                      {T.status.unreplied(g.unreplied_count)}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setDeleteGroupError(""); setMenuGroup(g); }}
+                  aria-label={T.home.groupMenuAria(g.name)}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-base leading-none"
+                  style={{ background: "var(--surface-alt)", color: "var(--dim)" }}
+                >
+                  ⋯
+                </button>
+              </div>
+            ))}
+          </div>
+          {groupPageCount > 1 && (
+            <div className="mt-3 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => changeGroupPage(safeGroupPage - 1)}
+                disabled={safeGroupPage === 0}
+                aria-label={T.home.prevPage}
+                className="rounded-full px-4 py-2 text-sm font-bold disabled:opacity-40"
+                style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+              >
+                {T.home.prevPage}
+              </button>
+              <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>
+                {T.home.pageIndicator(safeGroupPage + 1, groupPageCount, sortedGroups.length)}
+              </span>
+              <button
+                type="button"
+                onClick={() => changeGroupPage(safeGroupPage + 1)}
+                disabled={safeGroupPage >= groupPageCount - 1}
+                aria-label={T.home.nextPage}
+                className="rounded-full px-4 py-2 text-sm font-bold disabled:opacity-40"
+                style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+              >
+                {T.home.nextPage}
+              </button>
+            </div>
+          )}
+          </>
+        )}
+      </section>
+
+      <div ref={scheduleSectionRef} className="scroll-mt-4">
+      <SchedulingSection
+        data={schedulesQuery.data}
+        isPending={schedulesQuery.isPending}
+        isError={!!schedulesQuery.error}
+        onRetry={() => schedulesQuery.refetch()}
+        onCreate={() => setScheduleSheet({ mode: "create" })}
+        onEdit={(s) => setScheduleSheet({ mode: "edit", schedule: s })}
+      />
+      </div>
+      </>
+      )}
+
+      <p className="mt-10 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+        {T.home.footerNote}
+      </p>
+
+      {/* 全体設定（v2.1）: 返信到着時のClaudeへの通知 ON/OFF。 */}
+      <section aria-label={T.home.globalSettingsAria} className="mt-10">
+        <h2 className="font-display text-base font-black" style={{ color: "var(--text)" }}>{T.home.globalSettingsHeading}</h2>
+        <label className="mt-3 flex items-start gap-3">
+          <input
+            type="checkbox"
+            checked={settingsNotify}
+            disabled={globalSettings.isPending || saveGlobalSettings.isPending}
+            onChange={(e) => saveSettings({ notify_reply: e.target.checked })}
+            aria-label={T.home.notifyReply}
+            className="mt-0.5 h-5 w-5 shrink-0"
+            style={{ accentColor: "var(--accent)" }}
+          />
+          <span>
+            <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>{T.home.notifyReply}</span>
+            <span className="mt-1 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+              {T.home.notifyReplyDesc}
+            </span>
+          </span>
+        </label>
+
+        {/* 返信を考えるAI（v3.5）: 通知設定の下に置く全体適用の選択。
+            Claude の時だけモデルのプルダウンを出し、選択中のAIの注意点を
+            その下に表示する。Muse の時はモデル欄自体を出さない
+            （実行側のモデルはアプリからは選べないため）。 */}
+        <div className="mt-5">
+          <label className="text-sm font-bold" style={{ color: "var(--text)" }} htmlFor="reply-engine">{T.home.replyEngine}</label>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <select
+              id="reply-engine"
+              {...FIELDS.saveGlobalSettings.reply_engine}
+              value={settingsEngine}
+              disabled={globalSettings.isPending || saveGlobalSettings.isPending}
+              onChange={(e) => saveSettings({ reply_engine: e.target.value as "claude" | "muse" })}
+              className="rounded-full px-3 py-1.5 text-sm font-bold"
+              style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+            >
+              <option value="claude">{T.home.engineClaude}</option>
+              <option value="muse">{T.home.engineMuse}</option>
+            </select>
+            {settingsEngine === "claude" && (
+              <>
+                <label className="text-xs font-bold" style={{ color: "var(--dim)" }} htmlFor="claude-model">{T.home.claudeModel}</label>
+                <select
+                  id="claude-model"
+                  {...FIELDS.saveGlobalSettings.claude_model}
+                  value={settingsModel}
+                  disabled={globalSettings.isPending || saveGlobalSettings.isPending}
+                  onChange={(e) => saveSettings({ claude_model: e.target.value as "sonnet" | "opus" | "haiku" | "auto" })}
+                  className="rounded-full px-3 py-1.5 text-sm font-bold"
+                  style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+                >
+                  <option value="sonnet">{T.home.claudeModelSonnet}</option>
+                  <option value="opus">{T.home.claudeModelOpus}</option>
+                  <option value="haiku">{T.home.claudeModelHaiku}</option>
+                  <option value="auto">{T.home.claudeModelAuto}</option>
+                </select>
+              </>
+            )}
+          </div>
+          <p className="mt-2 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+            {T.home.replyEngineDesc}
+          </p>
+          <p className="mt-2 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+            {settingsEngine === "muse" ? T.home.engineMuseCaution : T.home.engineClaudeCaution}
+          </p>
+        </div>
+        {saveGlobalSettings.isError && (
+          <p className="mt-2 text-xs font-bold" style={{ color: "var(--danger)" }}>{T.home.globalSettingsSaveFailed}</p>
+        )}
+      </section>
+
+      {/* 全体ログ（履歴ページ）への入口。目立たない形でページ下部に置く（設計書 v2.0 / D）。 */}
+      <div className="mt-8 text-center">
+        <button
+          type="button"
+          onClick={() => go({ kind: "logs" })}
+          className="px-3 py-1.5 text-xs"
+          style={{ color: "var(--dim)", opacity: 0.7 }}
+        >
+          {T.home.logsLink}
+        </button>
+      </div>
+
+      {showImport && (
+        <ImportSheet
+          onClose={() => setShowImport(false)}
+          onCreateNew={() => { setShowImport(false); setShowCreate(true); }}
+        />
+      )}
+      {showCreate && <CharacterCreateSheet onClose={() => setShowCreate(false)} />}
+      {showOtherMenu && (
+        <OtherMenuSheet
+          onClose={() => setShowOtherMenu(false)}
+          onExportCharacters={() => { setShowCharExport(true); setShowOtherMenu(false); }}
+          onCategoryManage={() => { setShowCategoryManage(true); setShowOtherMenu(false); }}
+        />
+      )}
+      {showCharExport && (
+        <CharacterExportSheet characters={characters} categories={categories} sort={sort} sortDir={sortDir} onClose={() => setShowCharExport(false)} />
+      )}
+      {showCreateGroup && (
+        <CreateGroupSheet characters={characters} categories={categories} onClose={() => setShowCreateGroup(false)} go={openView} />
+      )}
+      {scheduleSheet && schedulesQuery.data && (
+        <ScheduleEditSheet
+          initial={scheduleSheet.mode === "edit" ? scheduleSheet.schedule : null}
+          eligibleGroups={schedulesQuery.data.eligible_groups}
+          categories={categories}
+          onClose={() => setScheduleSheet(null)}
+        />
+      )}
+      {showCategoryManage && (
+        <CategoryManageSheet categories={categories} onClose={() => setShowCategoryManage(false)} />
+      )}
+      {menuChar && (
+        <CharacterMenuSheet
+          character={menuChar}
+          onClose={() => setMenuChar(null)}
+          onEditSettings={() => { setEditSettingsChar(menuChar); setMenuChar(null); }}
+          onEditImage={() => { setImageEditChar(menuChar); setMenuChar(null); }}
+          onRename={() => { setRenameChar(menuChar); setMenuChar(null); }}
+          onSetCategory={() => { setCategoryAssignChar(menuChar); setMenuChar(null); }}
+          onDelete={() => { setConfirmDeleteChar(menuChar); setMenuChar(null); }}
+        />
+      )}
+      {categoryAssignChar && (
+        <CategoryAssignSheet
+          character={categoryAssignChar}
+          categories={categories}
+          onClose={() => setCategoryAssignChar(null)}
+        />
+      )}
+      {editSettingsChar && (
+        <CharacterSettingsEditSheet character={editSettingsChar} onClose={() => setEditSettingsChar(null)} />
+      )}
+      {renameChar && (
+        <RenameCharacterSheet character={renameChar} onClose={() => setRenameChar(null)} />
+      )}
+      {imageEditChar && (
+        <ImageEditSheet
+          characterId={imageEditChar.id}
+          characterName={imageEditChar.display_name}
+          currentImageUrl={imageEditChar.image_url}
+          sourceImageUrl={imageEditChar.source_image_url}
+          onClose={() => setImageEditChar(null)}
+        />
+      )}
+      {confirmDeleteChar && (
+        <ConfirmSheet
+          title={T.home.deleteCharacterTitle(confirmDeleteChar.display_name)}
+          body={T.home.deleteCharacterBody}
+          confirmLabel={T.common.deleteConfirm}
+          busy={deleteChar.isPending}
+          onCancel={() => setConfirmDeleteChar(null)}
+          onConfirm={() => deleteChar.mutate(confirmDeleteChar.id)}
+        />
+      )}
+      {menuGroup && (
+        <GroupListMenuSheet
+          group={menuGroup}
+          onClose={() => setMenuGroup(null)}
+          onDelete={() => { setConfirmDeleteGroup(menuGroup); setMenuGroup(null); }}
+        />
+      )}
+      {confirmDeleteGroup && (
+        <ConfirmSheet
+          title={T.group.deleteConfirmTitle}
+          body={T.group.deleteConfirmBody}
+          confirmLabel={T.common.deleteConfirm}
+          busy={deleteGroupFromList.isPending}
+          onCancel={() => setConfirmDeleteGroup(null)}
+          onConfirm={() => deleteGroupFromList.mutate(confirmDeleteGroup.id)}
+        />
+      )}
+    </main>
+  );
+}

@@ -26,6 +26,8 @@ const REVIEW_FAILED = "レビューの送信に失敗しました";
 const REVIEW_REQUIRED = "指摘を入力してください。";
 const REVIEW_SUBMIT = "レビューを送る";
 const REVIEW_SENDING = "送信中…";
+const REVIEW_GOOD_REGISTERED =
+  "グッドとして記録しました。設定の見直しは行いません。記録はレビュー履歴で確認できます。";
 const REVIEW_NO_CHANGE_NOTE = "見直しの結果、設定の変更はありませんでした。";
 const REVIEW_FAILED_NOTE_SUFFIX = "（設定は変更されていません）";
 const REVIEW_INTENT_HEADING = "改訂の意図";
@@ -93,7 +95,6 @@ export const TEXTS = {
   // ------------------------------------------------------------ 一覧の状態バッジ
   status: {
     pending: "返信待ち",
-    reviewing: "レビュー中",
     processing: "生成中",
     failed: "失敗",
     unreplied: (n: number) => `未返信 ${n}`,
@@ -105,7 +106,6 @@ export const TEXTS = {
     groupWord: "掛け合い",
     failedSuffix: "。送った文章は入力欄に戻してあります。",
     generating: (word: string, elapsed: string) => `${word}を生成中です…（${elapsed}経過）`,
-    reviewing: (elapsed: string) => `自動レビュー中です…（${elapsed}経過）`,
     waiting: (word: string, elapsed: string) =>
       `${word}待ちです（発言から${elapsed}）。生成には数分かかることがあります。`,
   },
@@ -122,12 +122,6 @@ export const TEXTS = {
       date
         ? `ここからは過去の履歴を参照せずに生成された会話です（この区間の最初の生成は${date}）`
         : "ここからは過去の履歴を参照せずに生成された会話です",
-  },
-
-  // ------------------------------------------------------------ 戻し下書きの復元通知
-  draftRestore: {
-    failedNotice: (label: string) =>
-      `返信に失敗しました（${label}）。文章を入力欄に戻しました。そのまま、または直して再送信できます。`,
   },
 
   // ------------------------------------------------------------ 全文出力シート
@@ -342,6 +336,16 @@ export const TEXTS = {
     started: "反映を開始しました。完了まで少し時間がかかります。",
   },
 
+  // ------------------------------------------------------------ お気に入り
+  favorite: {
+    add: "お気に入りに登録",
+    remove: "お気に入りを解除",
+    addDesc: "一覧の右上に★が付き、並び替えで優先して表示されます",
+    removeDesc: "お気に入り登録を解除します",
+    saveFailed: "お気に入りの切り替えに失敗しました",
+    markAria: "お気に入り",
+  },
+
   // ------------------------------------------------------------ レビュー
   review: {
     statusLabels: {
@@ -350,6 +354,8 @@ export const TEXTS = {
       done: "完了（自動適用済み）",
       no_change: "変更なし",
       failed: "失敗",
+      cancelled: "取りやめ",
+      good: "グッド",
     } as Record<string, string>,
     failReasons: {
       timeout: "タイムアウト（10分以内に見直しが終わりませんでした）",
@@ -376,13 +382,32 @@ export const TEXTS = {
     feedbackRequired: REVIEW_REQUIRED,
     sending: REVIEW_SENDING,
     submit: REVIEW_SUBMIT,
+    // バッド選択時の送信ボタンは「要望を送る」と表示する。
+    badSubmit: "要望を送る",
+    // グッド／バッドの二択（2026-12-04）: レビュー入力の前に選ばせる。
+    verdictPrompt: "この発言はどうでしたか？",
+    goodButton: "グッド",
+    badButton: "バッド",
+    goodButtonAria: "良かった（グッド）として送る",
+    badButtonAria: "設定と違う点がある（バッド）として送る",
+    // グッドの理由はプルダウンで選ばせる（2026-12-04）: 選ぶまで送信できない。
+    // 「自分で入力」を選んだ時だけ自由記入欄を出す。
+    goodReasonLabel: "良かった理由",
+    goodReasonUnselected: "理由を選んでください",
+    goodReasonOptions: ["面白い", "素晴らしい", "このキャラっぽい", "丁度いい", "期待を超えた", "自分で入力"],
+    goodReasonCustomOption: "自分で入力",
+    goodReasonCustomLabel: "良かった点",
+    goodReasonPlaceholder: "例: 語尾や一人称が設定通りで、らしさが出ていた",
+    goodReasonRequired: "良かった理由を選んでください。",
+    goodNote:
+      "送信すると良かった点として記録されます。",
+    goodRegisteredNotice: REVIEW_GOOD_REGISTERED,
     openHistoryForChar: "このキャラのレビュー履歴",
     panelNote:
       "送信すると、AIがキャラ設定を見直して自動で適用します。結果と差分、改訂の意図はレビュー履歴に残ります。",
     selectMessageAria: (excerpt: string) => `この発言をレビュー対象に選ぶ: ${excerpt}`,
     registeredNotice: REVIEW_REGISTERED,
     submitFailed: REVIEW_FAILED,
-    reviewModeNote: "レビューモードが有効です。メッセージ生成前にレビューを開始します。",
     reviewModeSaveFailed: "レビューモードの切り替えを保存できませんでした。表示を元の状態に戻しました。",
     chatBanner: "レビューモード中です。キャラの発言をタップして選ぶと、設定と違う点を指摘できます。",
     groupBanner:
@@ -402,6 +427,12 @@ export const TEXTS = {
     articleAria: (date: string) => `レビュー ${date}`,
     revertedBadge: "取り消し済み",
     autoBadge: "自動",
+    // グッド／バッドのバッジ（2026-12-04）: 手動の発言レビューにだけ付く。
+    goodBadge: "グッド",
+    badBadge: "バッド",
+    goodFeedbackHeading: "良かった理由",
+    goodNoReason: "（良かった理由の記入なし）",
+    goodNote: "グッドとして記録されました。設定の見直しは行われていません。",
     groupMessage: "グループでの発言",
     chatMessage: "1対1での発言",
     settingsMessage: "設定全体へのレビュー",
@@ -472,6 +503,7 @@ export const TEXTS = {
       done: "変更あり",
       no_change: "変更なし",
       failed: "失敗",
+      cancelled: "取りやめ",
     } as Record<string, string>,
     waitingNote: "まだ見直しが終わっていません。終わると結果がここに表示されます。",
     noChangeNote: REVIEW_NO_CHANGE_NOTE,
@@ -480,6 +512,72 @@ export const TEXTS = {
     diffHeading: REVIEW_DIFF_HEADING,
     revertedNote: "この改訂はレビュー履歴から取り消されています。",
     historyHint: "差分の詳細と取り消しは、各キャラのレビュー履歴から行えます。",
+  },
+
+  // ------------------------------------------------------------ 再生成（レビューモード）
+  regen: {
+    button: "再生成",
+    buttonAria: (hasHistory: boolean) => (hasHistory ? "この生成を再生成する" : "この生成を再生成する"),
+    historyButton: "再生成履歴",
+    runningLabel: "再生成中…",
+    sheetTitle: "再生成",
+    sheetAria: "再生成の設定",
+    sheetDesc:
+      "今のキャラクター設定を使い、元の生成の時と同じ文脈でもう一度生成します。結果はすぐに反映されず、再生成履歴に保存されます。",
+    countLabel: "再生成の回数",
+    countAria: "再生成の回数",
+    countSuffix: (n: number) => `${n}回`,
+    slotHeading: (i: number) => `${i + 1}回目の生成`,
+    engineLabel: "AI",
+    engineAria: (i: number) => `${i + 1}回目の生成で使うAI`,
+    modelLabel: "モデル",
+    modelAria: (i: number) => `${i + 1}回目の生成で使うClaudeのモデル`,
+    engineClaude: "Claude",
+    engineMuse: "Muse",
+    modelAuto: "自動（auto）",
+    modelSonnet: "Sonnet",
+    modelOpus: "Opus",
+    modelHaiku: "Haiku",
+    start: "生成",
+    starting: "開始中…",
+    startFailed: "再生成を開始できませんでした",
+    historyTitle: "再生成履歴",
+    historyAria: "再生成履歴",
+    historyDesc:
+      "1回目の生成と、再生成されたテキストの一覧です。「選び直す」を押すと、そのテキストがこの生成として反映されます。",
+    originalLabel: "1回目の生成",
+    regenLabel: (n: number) => `再生成 ${n}回目`,
+    adoptedBadge: "採用中",
+    orphanedBadge: "対象が破棄済み",
+    failedLabel: "失敗",
+    pendingLabel: "生成待ち",
+    processingLabel: "生成中",
+    authWaitLabel: "ログイン待ち（Claudeのログイン切れで保留中。再ログイン後に自動で再開します）",
+    cancelledLabel: "キャンセル",
+    nonIsolatedNote: "（分離されていない生成）",
+    contextSnapshot: "文脈: スナップショット",
+    contextLog: "文脈: ログから復元",
+    choicesHeading: "次の返事の候補",
+    adopt: "選び直す",
+    adopting: "反映中…",
+    adoptFailed: "選び直しに失敗しました",
+    empty: "まだ再生成の履歴がありません。",
+    loadFailed: "再生成履歴の読み込みに失敗しました。",
+    confirmTitle: "続きのテキストは破棄されます",
+    confirmBody: (messages: number, batches: number) =>
+      `この生成より後の続き（${messages}件の発言・${batches}件の生成分）は破棄されます。破棄した内容は元に戻せません。`,
+    confirmActiveNote: "続きの範囲で処理中・待機中の生成は取り消されます。",
+    confirmDo: "破棄して選び直す",
+    confirmCancel: "やめる",
+    deleteButton: "削除",
+    deleteAria: "この生成とその後の会話を削除する",
+    deleteTitle: "この生成とその後の会話を削除",
+    deleteBody: (messages: number, batches: number) =>
+      `この生成と、その後の会話（${messages}件の発言・${batches}件の生成分）をすべて削除します。削除した内容は元に戻せません。`,
+    deleteActiveNote: "処理中・待機中の生成は取り消されます。",
+    deleteDo: "削除する",
+    deleting: "削除中…",
+    deleteFailed: "削除に失敗しました",
   },
 
   // ------------------------------------------------------------ ホーム（一覧）
@@ -509,6 +607,7 @@ export const TEXTS = {
     compactToggle: (on: boolean) => (on ? "簡易表示 ON" : "簡易表示"),
     openChatAria: (name: string, unread: number) =>
       `${name}とのチャットを開く${unread > 0 ? `（未読の返信${unread}件）` : ""}`,
+    favoriteMarkAria: "お気に入り",
     settingsAria: (name: string) => `${name}の設定`,
     noCharacters:
       "まだキャラクターがいません。アバター総合管理のプロファイルを取り込むか、書き出しJSONを貼って追加できます。",
@@ -667,6 +766,7 @@ export const TEXTS = {
     kindLabels: {
       user_send: "送信",
       generation: "生成",
+      regeneration: "再生成",
       review: "レビュー",
       settings: "設定変更",
       auto: "自動生成",
@@ -681,7 +781,7 @@ export const TEXTS = {
     filterAria: (label: string) => `「${label}」のログだけ表示`,
     title: "履歴（全体ログ）",
     description:
-      "あなたの送信、生成に使ったプロンプトと生レスポンス、レビュー、キャラクター設定の変更、自動生成、取り込みの記録です。新しい順に最大100件まで残ります（古い物から消えます）。見出しをタップすると本文を開きます。上のボタンで種別ごとに絞り込めます。",
+      "あなたの送信、生成と再生成に使ったプロンプトと生レスポンス、レビュー、キャラクター設定の変更、自動生成、取り込みの記録です。新しい順に最大500件まで残ります（古い物から消えます）。見出しをタップすると本文を開きます。上のボタンで種別ごとに絞り込めます。",
     empty:
       "まだログがありません。チャットで送信したり、設定を変更したりすると、ここに記録されます。",
     emptyForKind: (label: string) => `「${label}」のログはまだありません。`,
@@ -696,6 +796,48 @@ export const TEXTS = {
     exportCopied: "コピーしました。",
     exportCopyFailed: "コピーできませんでした。本文を長押し（または選択）してコピーしてください。",
     exportClose: "閉じる",
+    queueButton: "生成待ちキューを見る",
+  },
+
+  // ------------------------------------------------------------ 生成待ちキュー
+  queue: {
+    title: "生成待ちキュー",
+    description:
+      "いま生成を待っている・生成の途中のものの一覧です。古い順に並びます。終わったものは自動で消えます。「ログイン待ち」はClaudeのログイン切れで止まっているもので、再ログイン後に自動で再開します。各項目はキャンセルできます（返信生成をキャンセルすると、対象の発言は下書きに戻ります）。",
+    empty: "いま生成待ちのものはありません。",
+    kindLabels: {
+      reply: "返信生成",
+      review: "レビュー",
+      regen: "再生成",
+      topic: "議題作成",
+    } as Record<string, string>,
+    reviewKindLabels: {
+      manual: "手動レビュー",
+      auto: "自動レビュー",
+      rereview: "再レビュー",
+    } as Record<string, string>,
+    statusLabels: {
+      pending: "待機中",
+      processing: "処理中",
+      auth_wait: "ログイン待ち",
+    } as Record<string, string>,
+    originLabels: {
+      manual: "手動",
+      auto: "自動",
+      schedule: "スケジュール",
+    } as Record<string, string>,
+    originLabel: (origin: string) => `由来: ${origin}`,
+    queuedAtLabel: (when: string) => `投入: ${when}`,
+    scheduleDetail: (name: string) => `スケジュール「${name}」`,
+    regenDetail: (seq: number) => `候補 ${seq}`,
+    settingsReviewNote: "設定全体のレビュー",
+    cancelButton: "キャンセル",
+    cancelAllButton: "全てキャンセル",
+    cancelConfirmTitle: "全てキャンセルしますか",
+    cancelConfirmBody: (count: number) =>
+      `生成待ちの${count}件を全てキャンセルします。返信生成をキャンセルすると、対象の発言は下書きに戻ります。この操作は取り消せません。`,
+    cancelConfirmDo: "全てキャンセルする",
+    cancelConfirmBack: "戻る",
   },
 
   // ------------------------------------------------------------ キャラ取り込みシート
@@ -817,7 +959,6 @@ export const TEXTS = {
     pendingBanner: "議題を準備中です…少し待つと議題が投稿されます。",
     buttonAria: "自動で議題を投下する",
     buttonLabel: "自動",
-    buttonHint: (hint: string) => `「自動」: ${hint}`,
     chatTargetName: (name: string) => `${name}とのチャット`,
     groupTargetName: GROUP_TARGET_NAME,
   },
@@ -838,7 +979,6 @@ export const TEXTS = {
     closeNoticeAria: "通知を閉じる",
     inputLabel: "メッセージ",
     waitingPlaceholder: "返信待ちです（返信が来るまで送信できません）",
-    reviewModePlaceholder: "※返信前にレビューが行われます",
     inputPlaceholder: "メッセージを書く",
     send: "送信",
     cancelDoneNotice: "送信を取り消しました。文章を入力欄に戻しました。",
@@ -1004,7 +1144,6 @@ export const TEXTS = {
     inputLabel: "話題・指示",
     choicesLabel: "次の返事の候補（タップでそのまま送信）",
     waitingPlaceholder: "掛け合い待ちです（届くまで投稿できません）",
-    reviewModePlaceholder: "※返信前にレビューが行われます",
     roleplayPlaceholder: (name: string) => `${name}として発言する`,
     selfJoinPlaceholder: "参加者として発言する",
     inputPlaceholder: "話題や指示を書く（例: 初めて会った時の話をして）",

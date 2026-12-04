@@ -1,0 +1,97 @@
+import { eq } from "drizzle-orm";
+import * as schema from "./schema";
+import { requestTargetName } from "./app-log";
+import { getMeta, setMeta } from "./core";
+import type { Db, RequestRow } from "./core";
+
+
+// ------------------------------------------------------- Claude への通知（v2.1 / v2.2 / v2.3）
+//
+// 返信が届いた時（生成の成功時）に、Muse 側（メインのチャット）へ通知
+// メッセージを送る。全体設定「返信が届いたらClaudeに通知する」（meta の
+// pref_notify_reply、既定は OFF）が ON の時だけ送る。
+// ただし、Claude のログイン切れ（トークン切れ＝auth_error）による生成失敗は、
+// 設定にかかわらず必ず通知する（再ログインしないと全ての生成が失敗し続ける
+// ため）。認証失敗の通知は、失敗が連続しても煩くならないよう30分に1回まで。
+//
+// v2.2 での経路変更（2026-11-25 の実発生を受けた修復）: v2.1 は
+// completeRequest / failRequest の処理中から ctx.agent.spawnTask で通知専用
+// タスクを起動し、そのタスクの報告がユーザーのチャットへ届く想定だった。
+// しかし completeRequest 等を呼ぶのは仲介エージェント自身であり、その文脈
+// から起動したタスクの報告はユーザーのチャットへ届かない（設定 ON のまま
+// 返信が完了しても通知が1件も届かなかった）。そのため通知文は meta の
+// notify_outbox（未送信の通知キュー）へ積む方式に変えた。
+//
+// v2.3 での経路変更（2026-11-25、v2.2 でも届かなかった実発生を受けた修復）:
+// v2.2 は「仲介エージェントが処理の最後に getPendingNotifications で受け
+// 取り、自分の最終報告へ原文のまま含めて ackNotifications で受け渡し済みに
+// する。仲介の最終報告はメインのエージェントへ届くため、そこからユーザー
+// のチャットへ通知される」という前提だった。しかし仲介は、チャット配送を
+// 持たない定期実行（space_action の合図 chara-chat-signal-sweep）の中から
+// 起動されており、その最終報告がユーザーのチャットへ届く経路は実在しな
+// かった。実地でも、通知はキューへ積まれ仲介が受け渡し済みにした（キュー
+// が空に戻った）にもかかわらず、ユーザーのチャットには1件も表示されな
+// かった。つまり欠けていたのは「報告→チャット表示」の最後の一区間である。
+// そのため v2.3 では通知の受け渡しを仲介から完全に切り離した。配送は、
+// チャット配送先（ユーザーのメインチャット）を明示したエージェント型の
+// 定期実行 chara-chat-notify-delivery（1分間隔、所有者 space:kiyaratiyatuto）
+// が担う: getPendingNotifications で未送信の通知を読み、あれば
+// ackNotifications で受け渡し済みにした上で、通知文を原文のまま最終報告
+// とする（その報告がスケジューラの配送でチャットへ表示される）。無ければ
+// 何も報告せずに終わる。仲介は通知に一切触れない（仲介が先に受け渡し済み
+// にしてしまうと、配送経路から通知が消えてしまうため）。
+
+const AUTH_NOTIFY_COOLDOWN_MS = 30 * 60 * 1000;
+export const NOTIFY_OUTBOX_KEY = "notify_outbox";
+const NOTIFY_OUTBOX_LIMIT = 20;
+
+type PendingNotification = { id: string; text: string; at: number };
+
+export async function readNotifyOutbox(db: Db): Promise<PendingNotification[]> {
+  const raw = await getMeta(db, NOTIFY_OUTBOX_KEY);
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (x): x is PendingNotification =>
+        typeof x === "object" &&
+        x !== null &&
+        typeof (x as PendingNotification).id === "string" &&
+        typeof (x as PendingNotification).text === "string",
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** 通知文を未送信キューへ積む。同じ id の通知が既にあれば差し替える（重複防止）。 */
+async function enqueueNotification(db: Db, id: string, text: string) {
+  const items = (await readNotifyOutbox(db)).filter((x) => x.id !== id);
+  items.push({ id, text, at: Date.now() });
+  await setMeta(db, NOTIFY_OUTBOX_KEY, JSON.stringify(items.slice(-NOTIFY_OUTBOX_LIMIT)));
+}
+
+/** 返信到着の通知（全体設定が ON の時だけ）。completeRequest の成功時に呼ぶ。 */
+export async function maybeNotifyReply(db: Db, req: RequestRow) {
+  if ((await getMeta(db, "pref_notify_reply")) !== "1") return;
+  const name = await requestTargetName(db, req);
+  let extra = "";
+  if (req.origin === "auto" && req.scheduleId != null) {
+    const srows = await db.select().from(schema.schedules).where(eq(schema.schedules.id, req.scheduleId));
+    if (srows[0]) extra = `（スケジュール「${srows[0].name}」の自動生成）`;
+  }
+  await enqueueNotification(db, `reply-${req.id}`, `【キャラクターチャット】${name}から返信が届きました${extra}。アプリを開くと読めます。`);
+}
+
+/** Claude のログイン切れ（auth_error）による失敗の通知。全体設定にかかわらず送る（30分に1回まで）。 */
+export async function notifyAuthFailure(db: Db, where: string) {
+  const last = Number((await getMeta(db, "last_auth_notify_at")) || "0");
+  if (Date.now() - last < AUTH_NOTIFY_COOLDOWN_MS) return;
+  await setMeta(db, "last_auth_notify_at", String(Date.now()));
+  await enqueueNotification(
+    db,
+    "auth-error",
+    `【キャラクターチャット】生成がClaudeのログイン切れ（トークン切れ）で失敗しています（${where}）。このままでは返信が作れません。Claudeへ再ログインしてください。`,
+  );
+}

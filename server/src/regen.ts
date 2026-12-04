@@ -1,0 +1,815 @@
+import { and, asc, eq, inArray } from "drizzle-orm";
+import * as schema from "./schema";
+import { findGenerationLog, appendRegenerationLog } from "./app-log";
+import { findCharacter, getMeta, setMeta, TEN_MIN_MS, stripLoudMarker } from "./core";
+import type { Db, RequestRow, CharacterRow } from "./core";
+import { sha256Hex } from "./images-fetch";
+import { splitGroupOutput } from "./output-split";
+import { CLAUDE_MODEL_LABELS, readReplyAiSettings, replyAiLabel, CLAUDE_MODELS } from "./reply-ai";
+import type { ReplyAiSettings } from "./reply-ai";
+import { groupMemberRows, guestCandidatePoolRows } from "./state-builders";
+
+
+// ------------------------------------------------------- 再生成（設計書 v0.2）
+//
+// レビューモード中に、生成1回分（バッチ）を単位として再生成を複数回・モデル別に
+// 試し、結果を比較して選び直せるようにする。文脈は元の生成時点のものを厳密に
+// 再現し（凍結）、キャラ設定だけを現在のものに差し替える。測定目的は、モデル
+// ごとの性能比較・生成ごとの出力のブレ・キャラ設定の変化による出力の違い。
+//
+// 文脈の凍結は2経路ある:
+// - snapshot: getWorkItems がプロンプト組み立て時に捕捉する文脈スナップショット
+//   （context_snapshots）。プロンプト全文と設定ブロックをそのまま保持する。
+// - log: スナップショット導入前の既存バッチ。全体ログ（app_logs）に元プロンプト
+//   全文が残っている場合に限り、プロンプトから設定ブロックを切り出して凍結
+//   文脈とする。参加キャラ全員の設定ブロックを一意に特定でき、切り出した
+//   ブロックをそのまま戻すと元プロンプトと完全に一致すること（往復検証）を
+//   ボタンを出す条件とする。剪定済みバッチは対象外。
+//
+// 再生成の実行は専用の仕事種別（regenerations の pending 行）とし、仲介が
+// getRegenerationWorkItems → beginRegeneration → completeRegeneration /
+// failRegeneration で処理する。通常の completeRequest 経路は通らない。
+// 再生成・選び直しは、自動話題の状態・スケジューラの状態・通知・最終活動
+// 時刻を更新しない（auth_error の通知だけは通常生成と同じ扱い）。
+
+type RegenRow = typeof schema.regenerations.$inferSelect;
+
+/** 再生成の解析後発言1件（regenerations.parsed_json の要素）。
+ * guest_character_id（2026-12-03）: ゲスト発言の名前が照合集合（送った
+ * ゲスト候補 ∪ 同カテゴリの母集団）と一致した時に付く登録キャラのID
+ * （アイコン表示用）。参加者の発言（character_id）とは別に保持し、
+ * 選び直しの適用でも引き継ぐ。この仕組みより前の parsed_json には
+ * 無いため、読み側は null として扱う。 */
+type RegenParsedLine = {
+  kind: string;
+  character_id: number | null;
+  guest_character_id?: number | null;
+  speaker_name: string;
+  body: string;
+  is_loud: boolean;
+};
+
+/** キャラごとの設定スナップショット1件（regenerations.settings_json の要素）。 */
+type RegenSettingsEntry = {
+  character_id: number;
+  display_name: string;
+  settings_text: string;
+  relation_text: string;
+  /** current = 現在の設定に差し替えた / frozen = 凍結側（元の設定）のまま。 */
+  source: "current" | "frozen";
+  hash: string;
+};
+
+/** 凍結文脈の設定ブロック1件（文脈スナップショットの blocks の要素）。 */
+type FrozenBlock = {
+  character_id: number;
+  display_name: string;
+  settings_text: string;
+  relation_text: string;
+};
+
+/** 文脈スナップショット（context_snapshots.snapshot_json）の形。 */
+type ContextSnapshotData = {
+  v: 1;
+  system_prompt: string;
+  user_prompt: string;
+  blocks: FrozenBlock[];
+  history: { id: number; body: string }[];
+  target: { id: number; body: string }[];
+  flavors: string[];
+  participant_ids: number[];
+  ai: { engine: string; model: string };
+  origin: string;
+  base_time: string;
+  group: {
+    allow_guests: boolean;
+    allow_mobs: boolean;
+    allow_narration: boolean;
+    self_join_save: boolean;
+    self_name: string;
+    roleplay_character_id: number | null;
+    // その回の生成で実際に送ったゲスト候補（2026-12-03）: 書き戻し時の
+    // 名前照合（候補と一致したゲスト発言へのアイコン表示）と、再生成の
+    // 解析でも同じ集合を使うために凍結する。この仕組みより前の
+    // スナップショットには無いため、読み側は空として扱う。
+    guest_candidates?: { character_id: number; display_name: string }[];
+  } | null;
+};
+
+/** 解決済みの凍結文脈（スナップショット or ログ復元）。 */
+type FrozenContext = {
+  system_prompt: string;
+  user_prompt: string;
+  context_source: "snapshot" | "log";
+  context_snapshot_id: number | null;
+  context_hash: string;
+  blocks: FrozenBlock[];
+  snapshot: ContextSnapshotData | null;
+};
+
+function parseSnapshotData(text: string): ContextSnapshotData | null {
+  try {
+    const p: unknown = JSON.parse(text);
+    if (!p || typeof p !== "object") return null;
+    const o = p as ContextSnapshotData;
+    if (typeof o.system_prompt !== "string" || typeof o.user_prompt !== "string" || !Array.isArray(o.blocks)) return null;
+    return o;
+  } catch {
+    return null;
+  }
+}
+
+export function parseParsedLines(text: string): RegenParsedLine[] {
+  try {
+    const p: unknown = JSON.parse(text);
+    if (!Array.isArray(p)) return [];
+    return p.filter(
+      (x): x is RegenParsedLine =>
+        typeof x === "object" && x !== null && typeof (x as RegenParsedLine).body === "string",
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function parseSettingsEntries(text: string): RegenSettingsEntry[] {
+  try {
+    const p: unknown = JSON.parse(text);
+    if (!Array.isArray(p)) return [];
+    return p.filter(
+      (x): x is RegenSettingsEntry =>
+        typeof x === "object" && x !== null && typeof (x as RegenSettingsEntry).settings_text === "string",
+    );
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 文脈スナップショットを保存する（getWorkItems のプロンプト組み立て時に呼ぶ）。
+ * request_id ごとに1件で、組み立て直しのたびに最新へ上書きする（自動レビュー
+ * 適用後に組み立て直された場合は、生成に実際に使われる材料が正になる）。
+ */
+export async function saveContextSnapshot(db: Db, req: RequestRow, data: ContextSnapshotData) {
+  const json = JSON.stringify(data);
+  const hash = await sha256Hex(json);
+  const existing = await db
+    .select({ id: schema.contextSnapshots.id })
+    .from(schema.contextSnapshots)
+    .where(eq(schema.contextSnapshots.requestId, req.id));
+  if (existing[0]) {
+    await db
+      .update(schema.contextSnapshots)
+      .set({ snapshotJson: json, snapshotHash: hash })
+      .where(eq(schema.contextSnapshots.id, existing[0].id));
+  } else {
+    await db.insert(schema.contextSnapshots).values({
+      requestId: req.id,
+      targetKind: req.targetKind,
+      targetId: req.targetId,
+      snapshotJson: json,
+      snapshotHash: hash,
+    });
+  }
+}
+
+/**
+ * その回の生成で実際に送ったゲスト候補を、文脈スナップショットから返す
+ * （2026-12-03）。completeRequest の書き戻しで、ゲスト発言の名前照合の
+ * 対象集合として使う。候補は生成リクエストごとにランダム抽選されるため、
+ * 再計算では再現できず、凍結したスナップショットだけが正になる。
+ * スナップショットが無い・候補が記録されていない場合は空を返す
+ * （その場合ゲストは全て従来通り頭文字アバターになる）。
+ */
+export async function guestCandidatesForRequest(
+  db: Db,
+  requestId: number,
+): Promise<{ characterId: number; displayName: string }[]> {
+  const rows = await db
+    .select()
+    .from(schema.contextSnapshots)
+    .where(eq(schema.contextSnapshots.requestId, requestId));
+  const snap = rows[0] ? parseSnapshotData(rows[0].snapshotJson) : null;
+  return (snap?.group?.guest_candidates ?? []).map((c) => ({
+    characterId: c.character_id,
+    displayName: c.display_name,
+  }));
+}
+
+/**
+ * ゲスト発言のアイコン表示に使う名前照合の集合（2026-12-03 拡張）。
+ * 従来は「その回に実際に送った候補（ランダム抽選で最大6人）」だけが対象
+ * だったため、母集団（参加者と同カテゴリの非参加キャラ）に入りながら
+ * 抽選で送られなかった登録キャラが推測で登場した場合に、その発言へ
+ * アイコンが付かなかった（カオスバトルのあるキャラの事象）。照合対象を
+ * 母集団全体へ広げ、実際に送った候補は集合へ残す（カテゴリ変更などで
+ * 現在の母集団から外れていても、送った事実がある候補は対象のまま）。
+ * 母集団の外のキャラ（同カテゴリでない登録キャラ・未登録の推測ゲスト）
+ * やモブは従来通り対象外で、頭文字アバターになる。
+ */
+export async function guestIconMatchCandidates(
+  db: Db,
+  sentCandidates: { characterId: number; displayName: string }[],
+  memberIds: Set<number>,
+): Promise<{ characterId: number; displayName: string }[]> {
+  const byId = new Map<number, { characterId: number; displayName: string }>();
+  for (const c of await guestCandidatePoolRows(db, memberIds)) {
+    byId.set(c.id, { characterId: c.id, displayName: c.displayName });
+  }
+  for (const c of sentCandidates) {
+    if (!byId.has(c.characterId)) byId.set(c.characterId, c);
+  }
+  return [...byId.values()];
+}
+
+/** 全体ログの生成記録の本文から、システム／ユーザープロンプトと生レスポンスを取り出す。 */
+function parseGenerationLogPrompts(body: string): { system: string; user: string; response: string } | null {
+  const sysMark = "--- システムプロンプト ---\n";
+  const userMark = "\n\n--- ユーザープロンプト ---\n";
+  const si = body.indexOf(sysMark);
+  if (si < 0) return null;
+  const rest = body.slice(si + sysMark.length);
+  const ui = rest.indexOf(userMark);
+  if (ui < 0) return null;
+  const system = rest.slice(0, ui);
+  let user = rest.slice(ui + userMark.length);
+  let response = "";
+  const respMark = "\n\n--- 生レスポンス ---\n";
+  const ri = user.indexOf(respMark);
+  if (ri >= 0) {
+    response = user.slice(ri + respMark.length);
+    user = user.slice(0, ri);
+  }
+  return { system, user, response };
+}
+
+/**
+ * 1対1プロンプトから設定ブロック（設定本文と関係・呼び方）を切り出す。
+ * 設定本文は「--- キャラクター設定 ---」見出しの直後から、次のセクション
+ * 見出し（行頭の「--- 」）の直前まで。切り出せなければ null。
+ */
+function extractChatBlocks(systemPrompt: string): { settings: string; relation: string } | null {
+  const head = "--- キャラクター設定 ---\n";
+  const hi = systemPrompt.indexOf(head);
+  if (hi < 0 || systemPrompt.indexOf(head, hi + 1) >= 0) return null;
+  const start = hi + head.length;
+  const tail = systemPrompt.slice(start);
+  const m = /\n--- [^\n]* ---\n/.exec(tail);
+  if (!m) return null;
+  // 設定本文の末尾は、セクション間の空行（"\n"）を取り除いた位置まで。
+  let settings = tail.slice(0, m.index);
+  if (settings.endsWith("\n")) settings = settings.slice(0, -1);
+  if (!settings) return null;
+  let relation = "";
+  const relHead = "--- 対話相手との関係・呼び方（この相手にだけ適用する） ---\n";
+  const ri = systemPrompt.indexOf(relHead);
+  if (ri >= 0) {
+    const rStart = ri + relHead.length;
+    const rTail = systemPrompt.slice(rStart);
+    const rm = /\n--- [^\n]* ---\n/.exec(rTail);
+    if (!rm) return null;
+    relation = rTail.slice(0, rm.index);
+    if (relation.endsWith("\n")) relation = relation.slice(0, -1);
+  }
+  return { settings, relation };
+}
+
+/**
+ * グループプロンプトから、キャラごとの設定ブロックを切り出す。
+ * 「--- キャラクター設定: 表示名 ---」見出しごとに、その直後から次の
+ * セクション見出しの直前までが設定本文。1件も無ければ空配列。
+ */
+function extractGroupBlocks(systemPrompt: string): { display_name: string; settings: string }[] {
+  const out: { display_name: string; settings: string }[] = [];
+  const re = /--- キャラクター設定: ([^\n]+) ---\n/g;
+  let m: RegExpExecArray | null;
+  const heads: { name: string; start: number; bodyStart: number }[] = [];
+  while ((m = re.exec(systemPrompt)) !== null) {
+    heads.push({ name: m[1]!, start: m.index, bodyStart: m.index + m[0].length });
+  }
+  for (let i = 0; i < heads.length; i++) {
+    const h = heads[i]!;
+    const tail = systemPrompt.slice(h.bodyStart);
+    const nm = /\n--- [^\n]* ---\n/.exec(tail);
+    if (!nm) return [];
+    let settings = tail.slice(0, nm.index);
+    if (settings.endsWith("\n")) settings = settings.slice(0, -1);
+    if (!settings) return [];
+    out.push({ display_name: h.name, settings });
+  }
+  return out;
+}
+
+/**
+ * 凍結文脈を解決する。スナップショットがあればそれを使い、無ければ全体ログの
+ * 元プロンプトから設定ブロックを切り出して復元する。復元では、切り出した
+ * 元の設定ブロックをそのまま戻すと元プロンプトと完全に一致すること（往復
+ * 検証）を満たす場合だけ成功とする。どちらもできなければ null。
+ */
+export async function resolveFrozenContext(db: Db, req: RequestRow): Promise<FrozenContext | null> {
+  const snapRows = await db
+    .select()
+    .from(schema.contextSnapshots)
+    .where(eq(schema.contextSnapshots.requestId, req.id));
+  const snapRow = snapRows[0];
+  if (snapRow) {
+    const data = parseSnapshotData(snapRow.snapshotJson);
+    if (data) {
+      return {
+        system_prompt: data.system_prompt,
+        user_prompt: data.user_prompt,
+        context_source: "snapshot",
+        context_snapshot_id: snapRow.id,
+        context_hash: snapRow.snapshotHash,
+        blocks: data.blocks,
+        snapshot: data,
+      };
+    }
+  }
+  const log = await findGenerationLog(db, req.id);
+  if (!log) return null;
+  const prompts = parseGenerationLogPrompts(log.body);
+  if (!prompts) return null;
+  const blocks: FrozenBlock[] = [];
+  if (req.targetKind === "chat") {
+    const c = await findCharacter(db, req.targetId);
+    if (!c) return null;
+    const ex = extractChatBlocks(prompts.system);
+    if (!ex) return null;
+    // 往復検証: 切り出したブロックをそのまま戻して元プロンプトと一致するか。
+    if (!prompts.system.includes(ex.settings)) return null;
+    blocks.push({ character_id: c.id, display_name: c.displayName, settings_text: ex.settings, relation_text: ex.relation });
+  } else {
+    const ex = extractGroupBlocks(prompts.system);
+    if (!ex.length) return null;
+    // 表示名 → キャラの対応付け（現在の参加者と、過去の発言に残る元参加者）。
+    const memberRows = await groupMemberRows(db, req.targetId);
+    const byName = new Map<string, CharacterRow>();
+    for (const m of memberRows) if (m.character) byName.set(m.character.displayName, m.character);
+    const gmsgs = await db
+      .select({ characterId: schema.groupMessages.characterId })
+      .from(schema.groupMessages)
+      .where(eq(schema.groupMessages.groupId, req.targetId));
+    const formerIds = [...new Set(gmsgs.map((x) => x.characterId).filter((x): x is number => x != null))];
+    if (formerIds.length) {
+      const formers = await db.select().from(schema.characters).where(inArray(schema.characters.id, formerIds));
+      for (const f of formers) if (!byName.has(f.displayName)) byName.set(f.displayName, f);
+    }
+    for (const b of ex) {
+      const c = byName.get(b.display_name);
+      if (!c) return null; // 全員のブロックを一意に特定できない場合は対象外。
+      if (!prompts.system.includes(b.settings)) return null; // 往復検証。
+      blocks.push({ character_id: c.id, display_name: b.display_name, settings_text: b.settings, relation_text: "" });
+    }
+  }
+  return {
+    system_prompt: prompts.system,
+    user_prompt: prompts.user,
+    context_source: "log",
+    context_snapshot_id: null,
+    context_hash: await sha256Hex(`${prompts.system}\n\n${prompts.user}`),
+    blocks,
+    snapshot: null,
+  };
+}
+
+/**
+ * 凍結文脈のシステムプロンプトへ、現在のキャラ設定を差し替えてレンダリングする。
+ * 検証条件: 元の設定のまま差し替えると、凍結した元プロンプトと完全一致する
+ * （置換は凍結ブロックの出現位置に対してだけ行うため自明に満たす）。
+ * 現在の設定を取得できないキャラ（削除等）は凍結側の設定のままにし、
+ * その旨を entries の source = "frozen" として記録する。
+ */
+export async function renderRegenSystemPrompt(
+  db: Db,
+  frozen: FrozenContext,
+): Promise<{ system_prompt: string; entries: RegenSettingsEntry[]; settings_hash: string; template_hash: string } | null> {
+  type Span = { start: number; end: number; text: string };
+  const spans: Span[] = [];
+  const entries: RegenSettingsEntry[] = [];
+  let searchFrom = 0;
+  for (const block of frozen.blocks) {
+    const c = await findCharacter(db, block.character_id);
+    const usedSettings = c ? c.settingsText : block.settings_text;
+    const usedRelation = c ? c.relationText : block.relation_text;
+    const si = frozen.system_prompt.indexOf(block.settings_text, searchFrom);
+    if (si < 0) return null;
+    spans.push({ start: si, end: si + block.settings_text.length, text: usedSettings });
+    let relSpan: Span | null = null;
+    if (block.relation_text) {
+      const ri = frozen.system_prompt.indexOf(block.relation_text, si + block.settings_text.length);
+      if (ri < 0) return null;
+      relSpan = { start: ri, end: ri + block.relation_text.length, text: usedRelation };
+      spans.push(relSpan);
+    }
+    searchFrom = si + block.settings_text.length;
+    entries.push({
+      character_id: block.character_id,
+      display_name: block.display_name,
+      settings_text: usedSettings,
+      relation_text: usedRelation,
+      source: c ? "current" : "frozen",
+      hash: await sha256Hex(`${usedSettings}\n${usedRelation}`),
+    });
+  }
+  // 後ろから置換して位置ずれを防ぐ。雛形ハッシュは設定ブロックを除いた形で取る。
+  const sorted = [...spans].sort((a, b) => b.start - a.start);
+  let rendered = frozen.system_prompt;
+  let template = frozen.system_prompt;
+  for (const s of sorted) {
+    rendered = rendered.slice(0, s.start) + s.text + rendered.slice(s.end);
+    template = template.slice(0, s.start) + template.slice(s.end);
+  }
+  const settingsHash = await sha256Hex(JSON.stringify(entries.map((e) => [e.character_id, e.settings_text, e.relation_text])));
+  return { system_prompt: rendered, entries, settings_hash: settingsHash, template_hash: await sha256Hex(template) };
+}
+
+/** 全体ログの見出しに残るAI表示（例: "Claude / Sonnet"）から engine / model を復元する。 */
+function parseAiLabelFromLogTitle(title: string): { engine: string; model: string } | null {
+  const m = /【(.+?)】/.exec(title);
+  if (!m) return null;
+  const label = m[1]!;
+  if (label === "Muse") return { engine: "muse", model: "sonnet" };
+  const mm = /^Claude \/ (.+)$/.exec(label);
+  if (mm) {
+    const model = Object.entries(CLAUDE_MODEL_LABELS).find(([, v]) => v === mm[1])?.[0] ?? "auto";
+    return { engine: "claude", model: model === "自動" ? "auto" : model };
+  }
+  return null;
+}
+
+/** バッチの現在の発言列を、再生成候補の parsed 形式へ変換する（連番0の材料）。 */
+async function currentBatchParsedLines(db: Db, req: RequestRow): Promise<RegenParsedLine[]> {
+  if (req.targetKind === "chat") {
+    const c = await findCharacter(db, req.targetId);
+    const rows = await db
+      .select()
+      .from(schema.messages)
+      .where(and(eq(schema.messages.characterId, req.targetId), eq(schema.messages.requestId, req.id)))
+      .orderBy(asc(schema.messages.seq));
+    return rows
+      .filter((m) => m.speaker === "character")
+      .map((m) => ({
+        kind: "character",
+        character_id: req.targetId,
+        guest_character_id: null,
+        speaker_name: c?.displayName ?? "",
+        body: m.body,
+        is_loud: m.isLoud === 1,
+      }));
+  }
+  const rows = await db
+    .select()
+    .from(schema.groupMessages)
+    .where(and(eq(schema.groupMessages.groupId, req.targetId), eq(schema.groupMessages.requestId, req.id)))
+    .orderBy(asc(schema.groupMessages.seq));
+  return rows.map((m) => ({
+    kind: m.kind,
+    character_id: m.characterId,
+    guest_character_id: m.guestCharacterId ?? null,
+    speaker_name: m.speakerName,
+    body: m.body,
+    is_loud: m.isLoud === 1,
+  }));
+}
+
+/**
+ * 連番0（元の生成）の記録を用意する。既にあればそれを返し、無ければ凍結文脈が
+ * 解決できる場合に限り、現在のバッチ発言と全体ログから作る。作れなければ null。
+ */
+export async function ensureOriginalRegeneration(db: Db, req: RequestRow): Promise<RegenRow | null> {
+  const existing = await db
+    .select()
+    .from(schema.regenerations)
+    .where(and(eq(schema.regenerations.requestId, req.id), eq(schema.regenerations.seqNo, 0)));
+  if (existing[0]) return existing[0];
+  const frozen = await resolveFrozenContext(db, req);
+  if (!frozen) return null;
+  const parsed = await currentBatchParsedLines(db, req);
+  if (!parsed.length) return null;
+  const log = await findGenerationLog(db, req.id);
+  const prompts = log ? parseGenerationLogPrompts(log.body) : null;
+  const aiFromSnapshot = frozen.snapshot?.ai;
+  const aiFromLog = log ? parseAiLabelFromLogTitle(log.title) : null;
+  const ai = aiFromSnapshot ?? aiFromLog ?? (await readReplyAiSettings(db));
+  const entries: RegenSettingsEntry[] = [];
+  for (const b of frozen.blocks) {
+    entries.push({
+      character_id: b.character_id,
+      display_name: b.display_name,
+      settings_text: b.settings_text,
+      relation_text: b.relation_text,
+      source: "frozen",
+      hash: await sha256Hex(`${b.settings_text}\n${b.relation_text}`),
+    });
+  }
+  const settingsHash = await sha256Hex(JSON.stringify(entries.map((e) => [e.character_id, e.settings_text, e.relation_text])));
+  const rendered = await renderRegenSystemPrompt(db, {
+    ...frozen,
+    blocks: frozen.blocks.map((b) => ({ ...b })),
+  });
+  const ins = await db
+    .insert(schema.regenerations)
+    .values({
+      requestId: req.id,
+      targetKind: req.targetKind,
+      targetId: req.targetId,
+      sessionId: "",
+      seqNo: 0,
+      engine: ai.engine,
+      model: ai.model,
+      modelLabel: replyAiLabel({ engine: ai.engine === "claude" ? "claude" : "muse", model: (CLAUDE_MODELS as readonly string[]).includes(ai.model) ? (ai.model as ReplyAiSettings["model"]) : "sonnet" }),
+      nonIsolated: ai.engine === "muse" ? 1 : 0,
+      settingsJson: JSON.stringify(entries),
+      settingsHash,
+      contextSnapshotId: frozen.context_snapshot_id,
+      contextHash: frozen.context_hash,
+      contextSource: frozen.context_source,
+      promptText: `--- システムプロンプト ---\n${frozen.system_prompt}\n\n--- ユーザープロンプト ---\n${frozen.user_prompt}`,
+      systemPrompt: frozen.system_prompt,
+      userPrompt: frozen.user_prompt,
+      rawResponse: prompts?.response ?? "",
+      parsedJson: JSON.stringify(parsed),
+      choicesJson: "[]",
+      status: "done",
+      genParams: "指定なし",
+      templateHash: rendered?.template_hash ?? "",
+      adopted: 1,
+      adoptedAt: req.finishedAt ?? req.createdAt,
+      finishedAt: req.finishedAt ?? req.createdAt,
+      createdAt: req.finishedAt ?? req.createdAt,
+    })
+    .returning();
+  return ins[0] ?? null;
+}
+
+/**
+ * 生成の成功時（completeRequest）に連番0の記録を作る。材料は文脈スナップショット
+ * （getWorkItems が保存したもの）を正とし、設定は生成時点の凍結側として記録する。
+ * 失敗しても生成自体は成立させるため、呼び出し側で例外を握る。
+ */
+export async function recordOriginalRegeneration(
+  db: Db,
+  req: RequestRow,
+  rawOutput: string,
+  parsed: RegenParsedLine[],
+  choices: string[],
+) {
+  const existing = await db
+    .select({ id: schema.regenerations.id })
+    .from(schema.regenerations)
+    .where(and(eq(schema.regenerations.requestId, req.id), eq(schema.regenerations.seqNo, 0)));
+  if (existing.length) return;
+  const frozen = await resolveFrozenContext(db, req);
+  const ai = frozen?.snapshot?.ai ?? (await readReplyAiSettings(db));
+  const entries: RegenSettingsEntry[] = [];
+  if (frozen) {
+    for (const b of frozen.blocks) {
+      entries.push({
+        character_id: b.character_id,
+        display_name: b.display_name,
+        settings_text: b.settings_text,
+        relation_text: b.relation_text,
+        source: "frozen",
+        hash: await sha256Hex(`${b.settings_text}\n${b.relation_text}`),
+      });
+    }
+  }
+  const settingsHash = await sha256Hex(JSON.stringify(entries.map((e) => [e.character_id, e.settings_text, e.relation_text])));
+  const rendered = frozen ? await renderRegenSystemPrompt(db, frozen) : null;
+  await db.insert(schema.regenerations).values({
+    requestId: req.id,
+    targetKind: req.targetKind,
+    targetId: req.targetId,
+    sessionId: "",
+    seqNo: 0,
+    engine: ai.engine,
+    model: ai.model,
+    modelLabel: replyAiLabel({ engine: ai.engine === "claude" ? "claude" : "muse", model: (CLAUDE_MODELS as readonly string[]).includes(ai.model) ? (ai.model as ReplyAiSettings["model"]) : "sonnet" }),
+    nonIsolated: ai.engine === "muse" ? 1 : 0,
+    settingsJson: JSON.stringify(entries),
+    settingsHash,
+    contextSnapshotId: frozen?.context_snapshot_id ?? null,
+    contextHash: frozen?.context_hash ?? "",
+    contextSource: frozen?.context_source ?? "",
+    promptText: frozen ? `--- システムプロンプト ---\n${frozen.system_prompt}\n\n--- ユーザープロンプト ---\n${frozen.user_prompt}` : "",
+    systemPrompt: frozen?.system_prompt ?? "",
+    userPrompt: frozen?.user_prompt ?? "",
+    rawResponse: rawOutput,
+    parsedJson: JSON.stringify(parsed),
+    choicesJson: JSON.stringify(choices.slice(0, 2)),
+    status: "done",
+    genParams: "指定なし",
+    templateHash: rendered?.template_hash ?? "",
+    adopted: 1,
+    adoptedAt: new Date(),
+    finishedAt: new Date(),
+  });
+}
+
+/**
+ * 会話画面へ返すバッチごとの再生成情報（request_id 単位）。
+ * can_regenerate は、文脈スナップショットがあるか、全体ログから凍結文脈を
+ * 復元できるバッチだけ true。has_history は再生成履歴（連番0含む）の有無、
+ * has_regen は実際の再生成（連番1以上）の記録の有無（「再生成履歴」ボタンは
+ * これがある時だけ出す。連番0は生成完了時に常時作られるため、has_history
+ * だけでは再生成したかどうかを判定できない）、running はそのバッチで
+ * 再生成が実行中（pending / processing）かどうか。
+ */
+export async function regenBatchInfo(
+  db: Db,
+  _kind: "chat" | "group",
+  _targetId: number,
+  requestIds: number[],
+): Promise<Map<number, { can_regenerate: boolean; has_history: boolean; has_regen: boolean; running: boolean }>> {
+  const out = new Map<number, { can_regenerate: boolean; has_history: boolean; has_regen: boolean; running: boolean }>();
+  const ids = [...new Set(requestIds)];
+  if (!ids.length) return out;
+  for (const id of ids) out.set(id, { can_regenerate: false, has_history: false, has_regen: false, running: false });
+  const snapRows = await db
+    .select({ requestId: schema.contextSnapshots.requestId })
+    .from(schema.contextSnapshots)
+    .where(inArray(schema.contextSnapshots.requestId, ids));
+  const snapSet = new Set(snapRows.map((r) => r.requestId));
+  const regenRows = await db
+    .select({ requestId: schema.regenerations.requestId, status: schema.regenerations.status, seqNo: schema.regenerations.seqNo })
+    .from(schema.regenerations)
+    .where(inArray(schema.regenerations.requestId, ids));
+  for (const r of regenRows) {
+    const e = out.get(r.requestId);
+    if (!e) continue;
+    e.has_history = true;
+    if (r.seqNo >= 1) e.has_regen = true;
+    if (r.status === "pending" || r.status === "processing" || r.status === "auth_wait") e.running = true;
+  }
+  const reqRows = await db.select().from(schema.replyRequests).where(inArray(schema.replyRequests.id, ids));
+  for (const req of reqRows) {
+    const e = out.get(req.id);
+    if (!e) continue;
+    if (snapSet.has(req.id)) {
+      e.can_regenerate = true;
+      continue;
+    }
+    // スナップショットが無い既存バッチは、全体ログからの復元可否で判定する。
+    e.can_regenerate = (await resolveFrozenContext(db, req)) !== null;
+  }
+  return out;
+}
+
+// 選び直しの適用ロック（meta 保持）: 適用中はそのチャットの新規生成・再生成・
+// 別の選び直しを止める。適用は1アクション内で完結するため通常は一瞬で消えるが、
+// プロセス異常終了で残留しても時間切れ（10分）で自動解除される。runSignalAll の
+// 走査でも古いロックは掃除する。
+const REGEN_LOCK_TTL_MS = 10 * 60 * 1000;
+function regenLockKey(kind: "chat" | "group", targetId: number): string {
+  return `regen_lock:${kind}:${targetId}`;
+}
+export async function isRegenLocked(db: Db, kind: "chat" | "group", targetId: number): Promise<boolean> {
+  const raw = await getMeta(db, regenLockKey(kind, targetId));
+  const at = Number(raw || "0");
+  return at > 0 && Date.now() - at < REGEN_LOCK_TTL_MS;
+}
+export async function setRegenLock(db: Db, kind: "chat" | "group", targetId: number) {
+  await setMeta(db, regenLockKey(kind, targetId), String(Date.now()));
+}
+export async function clearRegenLock(db: Db, kind: "chat" | "group", targetId: number) {
+  await setMeta(db, regenLockKey(kind, targetId), "");
+}
+
+/** 再生成の見張り: processing のまま10分を超えた段を failed(timeout) に確定する。 */
+export async function sweepRegenTimeouts(db: Db) {
+  const cutoff = Date.now() - TEN_MIN_MS;
+  const stale = await db
+    .select()
+    .from(schema.regenerations)
+    .where(eq(schema.regenerations.status, "processing"));
+  for (const r of stale) {
+    if (r.startedAt && r.startedAt.getTime() < cutoff) {
+      await db
+        .update(schema.regenerations)
+        .set({ status: "failed", error: "timeout", finishedAt: new Date() })
+        .where(eq(schema.regenerations.id, r.id));
+      await appendRegenerationLog(db, r, "失敗", "timeout: 処理開始から10分を超えたため、失敗として確定しました。");
+    }
+  }
+}
+
+/**
+ * ログイン切れ保留（auth_wait、2026-12-02）中の再生成の段を、保留からの
+ * 経過時間によらず全て pending へ戻す。runSignalAll から呼び、戻した
+ * 件数を返す（返信・レビュー側の releaseAuthHeldRequestsAndReviews と
+ * 同じ考え方。時間条件を置かない理由は failures.ts の auth_wait 節の
+ * 2026-12-04 修正コメント参照）。
+ */
+export async function releaseAuthHeldRegenerations(db: Db): Promise<number> {
+  const held = await db
+    .select()
+    .from(schema.regenerations)
+    .where(eq(schema.regenerations.status, "auth_wait"));
+  let released = 0;
+  for (const r of held) {
+    const res = await db
+      .update(schema.regenerations)
+      .set({ status: "pending", startedAt: null, finishedAt: null })
+      .where(and(eq(schema.regenerations.id, r.id), eq(schema.regenerations.status, "auth_wait")))
+      .returning({ id: schema.regenerations.id });
+    released += res.length;
+  }
+  return released;
+}
+
+/**
+ * 再生成の出力を解析する（completeRequest と同じ規則。通常生成の保存経路には
+ * 乗せず、解析結果だけを返す）。グループの分割条件（ゲスト／モブ／ナレーション
+ * 許可・自参加の選択肢切り分け）は、文脈スナップショットに残した生成時点の
+ * 条件を正とし、無い場合（ログ復元）は現在のグループ設定と元のリクエストの
+ * 発生源から求める。
+ */
+export async function parseRegenOutput(
+  db: Db,
+  regen: RegenRow,
+  output: string,
+): Promise<{ lines: RegenParsedLine[]; choices: string[] } | null> {
+  if (regen.targetKind === "chat") {
+    const bubbles = output
+      .split(/\r?\n(?:[ \t　]*\r?\n)+/)
+      .map((p) => stripLoudMarker(p.trim()))
+      .filter((p) => p.body !== "");
+    if (!bubbles.length) return null;
+    const c = await findCharacter(db, regen.targetId);
+    return {
+      lines: bubbles.map((b) => ({
+        kind: "character",
+        character_id: regen.targetId,
+        speaker_name: c?.displayName ?? "",
+        body: b.body,
+        is_loud: b.loud,
+      })),
+      choices: [],
+    };
+  }
+  const grows = await db.select().from(schema.groups).where(eq(schema.groups.id, regen.targetId));
+  const g = grows[0];
+  if (!g) return null;
+  const memberRows = await groupMemberRows(db, g.id);
+  const present = memberRows.filter((m) => m.character);
+  let extraSpeakers = g.allowGuests === 1 || g.allowMobs === 1;
+  let allowNarration = g.allowNarration === 1;
+  let selfJoinSave = false;
+  let selfName = g.selfName.trim() || "あなた";
+  // ゲスト候補の照合集合（2026-12-03、母集団へ拡張）: 元の生成で実際に
+  // 送った候補（スナップショットに凍結された集合）と、候補の母集団
+  // （参加者と同カテゴリの非参加キャラ全員）の和集合を使う。スナップ
+  // ショットが候補を記録していない世代のバッチでも、母集団は参加者
+  // 集合（スナップショットの participant_ids、無ければ現在の参加者）と
+  // 現在のカテゴリから求まるため、抽選で送られなかった同カテゴリの
+  // 登録キャラ（例: カオスバトルのあるキャラ）にもアイコンが付く。
+  // ログ復元（スナップショット無し）でも現在の参加者から母集団を求める。
+  let guestCandidates: { characterId: number; displayName: string }[] = [];
+  const snapRows = regen.contextSnapshotId
+    ? await db.select().from(schema.contextSnapshots).where(eq(schema.contextSnapshots.id, regen.contextSnapshotId))
+    : [];
+  const snap = snapRows[0] ? parseSnapshotData(snapRows[0].snapshotJson) : null;
+  if (snap?.group) {
+    extraSpeakers = snap.group.allow_guests || snap.group.allow_mobs;
+    allowNarration = snap.group.allow_narration;
+    selfJoinSave = snap.group.self_join_save;
+    selfName = snap.group.self_name || selfName;
+    const sentCandidates = (snap.group.guest_candidates ?? []).map((c) => ({
+      characterId: c.character_id,
+      displayName: c.display_name,
+    }));
+    if (snap.group.allow_guests) {
+      const memberIds = new Set(snap.participant_ids.length ? snap.participant_ids : present.map((m) => m.characterId));
+      guestCandidates = await guestIconMatchCandidates(db, sentCandidates, memberIds);
+    }
+  } else {
+    const reqRows = await db.select().from(schema.replyRequests).where(eq(schema.replyRequests.id, regen.requestId));
+    const req = reqRows[0];
+    selfJoinSave = !!req && req.origin === "manual" && g.selfJoin === 1 && g.roleplayCharacterId == null;
+    // スナップショットが無い場合は、現在の参加者から母集団だけを求める
+    // （送った候補の記録は無いため、和集合は母集団のみになる）。
+    if (g.allowGuests === 1) {
+      guestCandidates = await guestIconMatchCandidates(db, [], new Set(present.map((m) => m.characterId)));
+    }
+  }
+  const { lines, choices } = splitGroupOutput(
+    output,
+    present.map((m) => ({ characterId: m.characterId, displayName: m.character!.displayName })),
+    extraSpeakers || allowNarration || selfJoinSave
+      ? { extraSpeakers, allowNarration, selfJoin: selfJoinSave, selfName, guestCandidates }
+      : undefined,
+  );
+  if (!lines.length) return null;
+  return {
+    lines: lines.map((l) => ({
+      kind: l.kind,
+      character_id: l.characterId,
+      guest_character_id: l.guestCharacterId,
+      speaker_name: l.speakerName,
+      body: l.body,
+      is_loud: l.loud,
+    })),
+    choices: choices.slice(0, 2),
+  };
+}

@@ -1,4 +1,4 @@
-// キャラチャット — データモデル（設計書 v1.3 7章）
+// キャラクターチャット — データモデル（設計書 v1.3 7章）
 //
 // categories: キャラのカテゴリ分類。1キャラに複数カテゴリを設定できる（v1.25）。
 // character_categories: キャラとカテゴリの多対多の中間テーブル。
@@ -20,6 +20,11 @@ import { integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core"
 const nextSeqCol = () => integer("next_seq").notNull().default(1);
 const lastReadSeqCol = () => integer("last_read_seq").notNull().default(0);
 const useHistoryCol = () => integer("use_history").notNull().default(1);
+// お気に入り（2026-12-04）: 1 の時、そのチャット（1対1は characters 行そのもの、
+// グループは groups 行）はお気に入り。一覧のセルの右上に⭐️が付き、並び替えでは
+// 非お気に入りより常に前に並ぶ（お気に入り同士の中では既存の並び順に従う）。
+// characters / groups で共用する。
+const isFavoriteCol = () => integer("is_favorite").notNull().default(0);
 // フレーバー（旧「背景情報」の置き換え）: フレーバーツールの出力テキストを
 // そのまま貼った文字列の配列を JSON 文字列で保持する。複数指定でき、生成時は
 // 全件が絶対のルールとしてプロンプトへ含まれる。characters / groups /
@@ -118,17 +123,21 @@ export const characters = sqliteTable("characters", {
   autoTopicUnrelated: autoTopicUnrelatedCol(),
   // リクエスト（2026-11-29）: 「自動設定」でチャットごとに保存する自由文。
   autoTopicRequest: autoTopicRequestCol(),
-  // 自動レビュー（2026-11-27）: 旧・キャラごとの ON/OFF。2026-11-28 の
-  // 起動方式変更で起動判定には使われなくなった（カラムのみ残置）。自動
-  // レビューの詳細は reviews.review_kind = "auto" の行を参照。
+  // 【廃止・未使用】自動レビュー（2026-11-27）: 旧・キャラごとの ON/OFF。
+  // 2026-11-28 の起動方式変更で起動判定には使われなくなった（カラムのみ
+  // 残置。リファクタリング計画書 v0.3.1 の棚卸しにより未使用を明記。削除は
+  // 別計画）。自動レビューの詳細は reviews.review_kind = "auto" の行を参照。
   // このテーブルでしか使わないため、共通ファクトリへは寄せずここへ直接書く。
   autoReview: integer("auto_review").notNull().default(0),
   // レビューモードの保持（2026-11-28）: チャット画面のレビューモード ON/OFF を
   // チャットごとに保持する。一度 ON にしたら、利用者が OFF にするまで ON の
-  // まま（画面を離れて戻っても維持される）。送信時の自動レビューの起動判定は
-  // 投稿アクションがこの保存値で行う。groups にも同じカラムがあるため、
-  // 共通ファクトリへは寄せず両テーブルへ同じ定義を直接書く。
+  // まま（画面を離れて戻っても維持される）。レビューモードは再生成・バッチ
+  // 削除などの表示条件に使う（送信時の自動レビューは 2026-12-03 に廃止し、
+  // 送信は ON/OFF に関係なく通常送信と同じ扱い）。groups にも同じカラムが
+  // あるため、共通ファクトリへは寄せず両テーブルへ同じ定義を直接書く。
   reviewMode: integer("review_mode").notNull().default(0),
+  // お気に入り（2026-12-04）: このキャラとの1対1チャットのお気に入り印。
+  isFavorite: isFavoriteCol(),
   createdAt: createdAtCol(),
 });
 
@@ -225,6 +234,8 @@ export const groups = sqliteTable("groups", {
   // レビューモードの保持（2026-11-28）: characters.review_mode と同じ意味。
   // グループごとに保持し、ON のまま画面を離れて戻っても維持される。
   reviewMode: integer("review_mode").notNull().default(0),
+  // お気に入り（2026-12-04）: characters.is_favorite と同じ意味。
+  isFavorite: isFavoriteCol(),
   // 自分も会話に入る（2026-11-30）: なりきり設定シートで設定する参加方法。
   // self_join = 1 の間（なりきりキャラ未選択の時だけ有効。なりきりが優先）、
   // 利用者の発言は話題・指示ではなく会話の参加者の発言として扱われ、生成
@@ -274,6 +285,17 @@ export const groupMessages = sqliteTable("group_messages", {
   // システムメッセージ形式。未読・新着の扱いは character と同じ。
   kind: text("kind", { enum: ["user", "character", "raw", "narration"] }).notNull(),
   characterId: integer("character_id"),
+  // ゲスト候補のアイコン表示（2026-12-03）: ゲスト発言の名前が、照合集合
+  // （その回に実際に送ったゲスト候補 ∪ 候補の母集団=参加者と完全に同じ
+  // カテゴリへ直接属する非参加キャラ全員）と一致した時に付く、登録キャラ
+  // のID。参加者の発言を示す character_id とは別に持ち、表示側はこのIDの
+  // キャラの画像・テーマカラーでアバターを出す（画像が無い・壊れている
+  // 場合は頭文字アバターへ落ちる）。母集団の外のゲストやモブには付かず
+  // null のまま。当初は「送った候補」だけが照合対象で、抽選で送られな
+  // かった同カテゴリの登録キャラ（カオスバトルのあるキャラ）にアイコンが
+  // 付かなかったため、同日に母集団まで広げ、保存済み発言にも migration
+  // 0042 で同じ規則を付け直した。
+  guestCharacterId: integer("guest_character_id"),
   speakerName: text("speaker_name").notNull().default(""),
   body: text("body").notNull(),
   seq: integer("seq").notNull(),
@@ -323,8 +345,12 @@ export const replyRequests = sqliteTable("reply_requests", {
   // その生成が過去の履歴を含まない場合は 1 を記録する。completeRequest は
   // これを見て、保存する発言群の先頭に区切り線の印（no_history）を付ける。
   noHistory: noHistoryCol(),
+  // auth_wait（2026-12-02）: Claude のログイン切れ（auth_error）で保留中の
+  // 状態。失敗として確定せず、再ログイン後に自動で再開する。保留の開始
+  // 時刻は finished_at へ記録する（記録用。2026-12-04 の修正で再開は
+  // 経過時間によらず signalAll のたびに行うため、判定には使わない）。
   status: text("status", {
-    enum: ["pending", "processing", "done", "failed", "cancelled"],
+    enum: ["pending", "processing", "done", "failed", "cancelled", "auth_wait"],
   })
     .notNull()
     .default("pending"),
@@ -360,8 +386,9 @@ export const reviews = sqliteTable("reviews", {
   characterId: integer("character_id").notNull(),
   // 種別（2026-11-27）: manual = 利用者が登録した手動レビュー（従来通り）、
   // auto = 自動レビュー（返信生成の前に、その回に送られた利用者の
-  // メッセージだけを材料として自動登録される。2026-11-28 に生成後方式から
-  // 変更）。見直し・差分記録・自動適用・取り消しの流れは両種別で同一。
+  // メッセージだけを材料として自動登録されていたもの。2026-12-03 に廃止し、
+  // 新規登録はされない。過去の記録は履歴として残る）。見直し・差分記録・
+  // 自動適用・取り消しの流れは両種別で同一。
   // rereview = 再レビュー（2026-11-30）: 終了したレビューの結果が意図通りで
   // 無かった時に、そのレビューを親として登録される。材料は親レビューの
   // レスポンス・改訂の意図・変更内容・対象の発言だけで、その他のチャット
@@ -376,6 +403,13 @@ export const reviews = sqliteTable("reviews", {
   messageId: integer("message_id"),
   messageBody: text("message_body").notNull(),
   feedback: text("feedback").notNull(),
+  // グッド／バッドの区別（2026-12-04）: 手動レビュー（review_kind = "manual"、
+  // 発言対象のもの）で、送信前に利用者が選んだ評価。"good" = 良かった
+  // （理由は feedback へ任意で入り、設定の見直しは行わず status = "good" で
+  // 即完了する記録専用レビュー）、"bad" = 従来の改善点の指摘（見直しを行う）。
+  // 設定全体レビュー・自動レビュー・再レビューと、この仕組みより前の手動
+  // レビューでは ""（区別なし）。良かった点と悪い点の集計はこのカラムで行う。
+  verdict: text("verdict", { enum: ["", "good", "bad"] }).notNull().default(""),
   // 自動レビューの紐付けと材料（review_kind = "auto" の時だけ意味を持つ）:
   // request_id はその回の生成リクエスト（reply_requests.id）。「リクエスト＋
   // キャラ」の組み合わせは一意（DB の部分ユニーク索引でも保証）で、二重適用
@@ -402,8 +436,12 @@ export const reviews = sqliteTable("reviews", {
   // 変更なし（no_change）の場合も、変更しなかった理由として残る。
   // この機能より前のレビューや、意図が出力されなかった場合は空。
   intent: text("intent").notNull().default(""),
+  // auth_wait（2026-12-02）: reply_requests と同じログイン切れ保留。
+  // cancelled（2026-12-02）: キュー画面から利用者が取りやめた状態。
+  // good（2026-12-04）: グッド評価の記録専用レビューの完了状態。登録時点で
+  // この状態になり、見直し処理の対象にはならない（pending を経由しない）。
   status: text("status", {
-    enum: ["pending", "processing", "done", "no_change", "failed"],
+    enum: ["pending", "processing", "done", "no_change", "failed", "auth_wait", "cancelled", "good"],
   })
     .notNull()
     .default("pending"),
@@ -412,6 +450,9 @@ export const reviews = sqliteTable("reviews", {
   failDetail: failDetailCol(),
   kickCount: kickCountCol(),
   lastKickAt: lastKickAtCol(),
+  // 対象が破棄済み（再生成の選び直しで続きが破棄された時）: そのレビューの
+  // 対象発言が破棄された場合に 1 を付けて残す（記録自体は削除しない）。
+  orphaned: integer("orphaned").notNull().default(0),
   createdAt: createdAtCol(),
   startedAt: startedAtCol(),
   finishedAt: finishedAtCol(),
@@ -491,12 +532,12 @@ export const schedules = sqliteTable("schedules", {
 });
 
 // 全体ログ（設計書 v2.0 / D）: 利用者の送信・生成のプロンプトと生レスポンス・
-// レビュー・キャラ設定変更・自動生成の記録。保持は全種別合算で最新100件
+// レビュー・キャラ設定変更・自動生成の記録。保持は全種別合算で最新500件
 // （挿入時に超過分を古い順に削除する）。一覧は見出しのみを返し、本文は
 // 開閉時に個別取得する。
 export const appLogs = sqliteTable("app_logs", {
   id: integer("id").primaryKey({ autoIncrement: true }),
-  kind: text("kind", { enum: ["user_send", "generation", "review", "settings", "auto", "import"] }).notNull(),
+  kind: text("kind", { enum: ["user_send", "generation", "regeneration", "review", "settings", "auto", "import"] }).notNull(),
   title: text("title").notNull(),
   body: text("body").notNull().default(""),
   relatedType: text("related_type"),
@@ -541,6 +582,92 @@ export const imageUploads = sqliteTable("image_uploads", {
   chunks: text("chunks").notNull().default("{}"),
   createdAt: createdAtCol(),
   expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+// 文脈スナップショット（再生成機能 設計書 v0.2）: 元の生成のプロンプト組み立て時に
+// 捕捉した、文脈の凍結材料。snapshot_json はシステム／ユーザープロンプト全文、
+// 設定ブロック（キャラID・設定本文・関係本文）、履歴に使った発言（IDと本文）、
+// 今回の対象発言、フレーバー、参加キャラID一覧、生成モード情報（自参加・
+// なりきり・ゲスト／モブ／ナレーション許可、その回に実際に送ったゲスト候補の
+// IDと表示名、自動生成かどうか）、使用AI、
+// 基準時刻を JSON で保持する。再生成ではこの材料から、設定だけを現在のものへ
+// 差し替えたプロンプトを組み直す。request_id ごとに1件（組み立て直しのたびに
+// 最新へ上書きする）。
+export const contextSnapshots = sqliteTable("context_snapshots", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  requestId: integer("request_id").notNull().unique(),
+  targetKind: text("target_kind", { enum: ["chat", "group"] }).notNull(),
+  targetId: integer("target_id").notNull(),
+  snapshotJson: text("snapshot_json").notNull().default(""),
+  snapshotHash: text("snapshot_hash").notNull().default(""),
+  createdAt: createdAtCol(),
+});
+
+// 再生成の記録（再生成機能 設計書 v0.2）: 生成バッチ（reply_requests）ごとの
+// 候補列。seq_no = 0 が元の生成（1回目）で、1以降が再生成の各段。
+// session_id は「生成」ボタン1押下分をまとめる識別子（連番0は空）。
+// settings_json はキャラごとの設定スナップショット（全文・ハッシュ・出どころ
+// （current = 現在の設定 / frozen = 凍結側の設定））の JSON 配列。
+// context_source は文脈の出どころ（snapshot = 文脈スナップショット /
+// log = 全体ログからの復元）。non_isolated は engine = muse の時に 1
+// （Muse は自身の文脈を持ったまま生成するため分離されていない印）。
+// parsed_json は解析後の発言列（kind / character_id / speaker_name / body /
+// is_loud の JSON 配列）、choices_json は解析された選択肢（自参加用）。
+// adopted は現在そのバッチとして採用されている候補の印。orphaned は、
+// 選び直しで対象バッチより後の続きが破棄された時に、その範囲のバッチの
+// 候補へ付ける「対象が破棄済み」の印（記録自体は削除しない）。
+// request_id は ID 値のみで参照し、CASCADE は付けない。
+export const regenerations = sqliteTable("regenerations", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  requestId: integer("request_id").notNull(),
+  targetKind: text("target_kind", { enum: ["chat", "group"] }).notNull(),
+  targetId: integer("target_id").notNull(),
+  sessionId: text("session_id").notNull().default(""),
+  seqNo: integer("seq_no").notNull().default(0),
+  engine: text("engine").notNull().default(""),
+  model: text("model").notNull().default(""),
+  modelLabel: text("model_label").notNull().default(""),
+  nonIsolated: integer("non_isolated").notNull().default(0),
+  settingsJson: text("settings_json").notNull().default("[]"),
+  settingsHash: text("settings_hash").notNull().default(""),
+  contextSnapshotId: integer("context_snapshot_id"),
+  contextHash: text("context_hash").notNull().default(""),
+  contextSource: text("context_source").notNull().default(""),
+  promptText: text("prompt_text").notNull().default(""),
+  systemPrompt: text("system_prompt").notNull().default(""),
+  userPrompt: text("user_prompt").notNull().default(""),
+  rawResponse: text("raw_response").notNull().default(""),
+  parsedJson: text("parsed_json").notNull().default("[]"),
+  choicesJson: text("choices_json").notNull().default("[]"),
+  // auth_wait / cancelled（2026-12-02）: reply_requests と同じログイン切れ
+  // 保留と、キュー画面からの取りやめ。
+  status: text("status", { enum: ["pending", "processing", "done", "failed", "auth_wait", "cancelled"] })
+    .notNull()
+    .default("pending"),
+  error: text("error").notNull().default(""),
+  genParams: text("gen_params").notNull().default(""),
+  templateHash: text("template_hash").notNull().default(""),
+  adopted: integer("adopted").notNull().default(0),
+  adoptedAt: integer("adopted_at", { mode: "timestamp_ms" }),
+  orphaned: integer("orphaned").notNull().default(0),
+  startedAt: startedAtCol(),
+  finishedAt: finishedAtCol(),
+  createdAt: createdAtCol(),
+});
+
+// 破棄記録（再生成機能 設計書 v0.2）: 選び直しの適用で破棄した「続き」の発言を、
+// 削除前に JSON 化して残す記録。適用した再生成候補（regeneration_id）と
+// 対象バッチ（request_id）、破棄した発言数・バッチ数をあわせて保持する。
+export const discardRecords = sqliteTable("discard_records", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  targetKind: text("target_kind", { enum: ["chat", "group"] }).notNull(),
+  targetId: integer("target_id").notNull(),
+  requestId: integer("request_id").notNull(),
+  regenerationId: integer("regeneration_id").notNull(),
+  discardedJson: text("discarded_json").notNull().default(""),
+  messageCount: integer("message_count").notNull().default(0),
+  batchCount: integer("batch_count").notNull().default(0),
+  createdAt: createdAtCol(),
 });
 
 // 戻し下書き（設計書 v1.4）: リクエストが failed に確定した時、対象だった利用者発言を

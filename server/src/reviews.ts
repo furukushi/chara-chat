@@ -1,0 +1,166 @@
+import { z } from "@hatch/space-sdk";
+import { and, eq, sql } from "drizzle-orm";
+import * as schema from "./schema";
+import { TEN_MIN_MS } from "./core";
+import type { Db, CharacterRow } from "./core";
+import { parseRevisionDiff, diffEntryOut } from "./diff";
+import { failReviewRow } from "./failures";
+import { profileToParts, uniqueDisplayName } from "./profile";
+
+
+// ------------------------------------------------------- reviews (v1.5)
+
+/**
+ * 見直しの「変更なし」応答のマーカー行。変更が無い場合、見直しAIは設定JSONを
+ * 再送せず、この行と「===改訂の意図===」以降の変更しなかった理由だけを返す
+ * （プロンプト側の出力ルールと completeReview の受理判定で共用する）。
+ */
+export const NO_CHANGE_MARKER = "===変更なし===";
+/** 改訂の意図の区切り行（生成出力の形式）。プロンプト文面と completeReview の分離判定で共用する。 */
+export const INTENT_MARKER = "===改訂の意図===";
+
+/** 開始から10分を超えた processing のレビューを failed(timeout) に確定する。 */
+export async function sweepReviewTimeouts(db: Db) {
+  const cutoff = Date.now() - TEN_MIN_MS;
+  const stale = await db
+    .select()
+    .from(schema.reviews)
+    .where(
+      and(
+        eq(schema.reviews.status, "processing"),
+        sql`${schema.reviews.startedAt} IS NOT NULL AND ${schema.reviews.startedAt} < ${cutoff}`,
+      ),
+    );
+  for (const r of stale) {
+    await failReviewRow(
+      db,
+      r,
+      "timeout",
+      "見直し開始（processing）から10分を超えても完了しなかったため、タイムアウトとして失敗に確定しました。",
+      {
+        fromStatuses: ["processing"],
+        logResult: "結果: 見直しがタイムアウトしました（10分以内に終わりませんでした）。設定は変更されていません。",
+      },
+    );
+  }
+}
+
+/**
+ * プロファイルJSONをキャラへ適用する（設定本文・関係の再変換は importCharacter の
+ * 再取り込みと同一経路）。会話履歴・画像には触れない。更新後の行を返す。
+ * opts.extraSet: あわせて書き換える追加カラム（取り込み時の source_profile_id
+ * 付け替えを、別の update に分けず同じ更新で済ませるため）。
+ */
+export async function applyProfileToCharacter(
+  db: Db,
+  existing: CharacterRow,
+  profile: Record<string, unknown>,
+  jsonStr: string,
+  opts?: { keepDisplayName?: boolean; extraSet?: { sourceProfileId?: string } },
+): Promise<CharacterRow> {
+  const parts = profileToParts(profile);
+  // keepDisplayName: 表示名を名前に合わせて付け直さず、既存の表示名を保持する
+  // （アプリ内の「設定を編集する」は表示名を扱わない設計のため）。
+  const displayName = opts?.keepDisplayName
+    ? existing.displayName
+    : await uniqueDisplayName(db, parts.name, existing.id);
+  const rows = await db
+    .update(schema.characters)
+    .set({
+      name: parts.name,
+      displayName,
+      settingsText: parts.settingsText,
+      relationText: parts.relationText,
+      sourceJson: jsonStr,
+      // 差分取り込みの記録: 適用するJSONに updated_at があれば取り込み時点の
+      // 元プロファイル更新日時として更新する。無ければ既存の記録を保持する。
+      sourceUpdatedAt: parts.sourceUpdatedAt ?? existing.sourceUpdatedAt,
+      themeColor: parts.themeColor || existing.themeColor,
+      ...(opts?.extraSet?.sourceProfileId !== undefined
+        ? { sourceProfileId: opts.extraSet.sourceProfileId }
+        : {}),
+    })
+    .where(eq(schema.characters.id, existing.id))
+    .returning();
+  return rows[0]!;
+}
+
+type RevisionRow = typeof schema.settingRevisions.$inferSelect;
+
+/** 改訂行を応答用の形へ整形する（レビュー履歴・全体ログ本文で共用）。 */
+function revisionOut(rev: RevisionRow) {
+  return {
+    id: rev.id,
+    diff: parseRevisionDiff(rev),
+    before_json: rev.beforeJson,
+    after_json: rev.afterJson,
+    applied_at: rev.createdAt.toISOString(),
+    reverted_at: rev.revertedAt ? rev.revertedAt.toISOString() : null,
+  };
+}
+
+type ReviewRowFull = typeof schema.reviews.$inferSelect;
+
+/** レビュー履歴1件の応答スキーマ（キャラ別履歴・会話別履歴で共用）。 */
+export const reviewHistoryEntryOut = z.object({
+  id: z.number(),
+  // 種別: "manual" = 手動レビュー、"auto" = 自動レビュー、
+  // "rereview" = 再レビュー（parent_review_id が元のレビュー）。
+  review_kind: z.string(),
+  parent_review_id: z.number().nullable(),
+  character_id: z.number(),
+  character_name: z.string(),
+  target_kind: z.string(),
+  target_id: z.number(),
+  // レビュー対象の発言のID。対象の発言が無いレビュー（設定全体・自動）では null。
+  message_id: z.number().nullable(),
+  message_body: z.string(),
+  batch_text: z.string(),
+  prompt_text: z.string(),
+  response_text: z.string(),
+  feedback: z.string(),
+  // グッド／バッドの区別（2026-12-04）: 手動レビューの発言レビューだけが
+  // "good" / "bad" を持ち、それ以外（設定全体・自動・再レビュー・旧記録）は ""。
+  verdict: z.string(),
+  intent: z.string(),
+  status: z.string(),
+  fail_reason: z.string(),
+  fail_detail: z.string(),
+  created_at: z.string(),
+  revision: z
+    .object({
+      id: z.number(),
+      diff: z.array(diffEntryOut),
+      before_json: z.string(),
+      after_json: z.string(),
+      applied_at: z.string(),
+      reverted_at: z.string().nullable(),
+    })
+    .nullable(),
+});
+
+/** レビュー行とその改訂行を履歴表示用の形へ整形する（共用）。 */
+export function reviewHistoryEntry(r: ReviewRowFull, rev: RevisionRow | undefined, characterName: string) {
+  return {
+    id: r.id,
+    review_kind: r.reviewKind,
+    parent_review_id: r.parentReviewId,
+    character_id: r.characterId,
+    character_name: characterName,
+    target_kind: r.targetKind,
+    target_id: r.targetId,
+    message_id: r.messageId,
+    message_body: r.messageBody,
+    batch_text: r.batchText,
+    prompt_text: r.promptText,
+    response_text: r.responseText,
+    feedback: r.feedback,
+    verdict: r.verdict,
+    intent: r.intent,
+    status: r.status,
+    fail_reason: r.failReason,
+    fail_detail: r.failDetail,
+    created_at: r.createdAt.toISOString(),
+    revision: rev ? revisionOut(rev) : null,
+  };
+}
