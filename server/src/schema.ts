@@ -347,7 +347,8 @@ export const replyRequests = sqliteTable("reply_requests", {
   noHistory: noHistoryCol(),
   // auth_wait（2026-12-02）: Claude のログイン切れ（auth_error）で保留中の
   // 状態。失敗として確定せず、再ログイン後に自動で再開する。保留の開始
-  // 時刻は finished_at へ記録し、再開判定（AUTH_HOLD_RETRY_MS）に使う。
+  // 時刻は finished_at へ記録する（記録用。2026-12-04 の修正で再開は
+  // 経過時間によらず signalAll のたびに行うため、判定には使わない）。
   status: text("status", {
     enum: ["pending", "processing", "done", "failed", "cancelled", "auth_wait"],
   })

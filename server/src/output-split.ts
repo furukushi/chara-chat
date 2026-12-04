@@ -95,6 +95,21 @@ function isSpeechLikeChoiceLine(raw: string): boolean {
 }
 
 /**
+ * 行全体が鉤括弧だけの文か（2026-12-04、打ち切り検出の拡張で使用）:
+ * 行（行頭の空白を除いた形）が「…」または『…』の1文だけで構成されて
+ * いれば、その内側の文を返す。そうでなければ null。本文が空の「」は
+ * 対象にしない。利用者本人の台詞行での打ち切り（話者なしの鉤括弧行）と、
+ * 裸行の混入判定（地の文に吸われた発話らしい行の判定）で使う。
+ */
+function quotedOnlyInner(lineStart: string): string | null {
+  const s = lineStart.trim();
+  const m = /^「([^「」]*)」$/.exec(s) ?? /^『([^『』]*)』$/.exec(s);
+  if (!m) return null;
+  const inner = m[1]!.trim();
+  return inner === "" ? null : inner;
+}
+
+/**
  * グループ出力の分割（設計書8章）: 名簿完全一致→新規発言 / 名前形だが名簿外→raw / それ以外→直前の続き。
  * ゲスト・モブ許可時（v1.24、opts.extraSpeakers）は名簿外の名前形も発言として受理する:
  * characterId=null・speakerName=見出しのまま（ゲスト／モブ）として保存する。
@@ -125,7 +140,10 @@ function isSpeechLikeChoiceLine(raw: string): boolean {
  * 鉤括弧だけの選択肢行の救済（2026-11-30）: 自参加で候補が取れていない時、
  * 末尾に連続する narration 行のうち本文の全行が鉤括弧で囲まれた文だけの
  * もの（合計2行まで）を候補として読み替える（マーカー無し救済に吸われた
- * 候補がボタンにならない事故への対処。本文末尾の処理を参照）。
+ * 候補がボタンにならない事故への対処。本文末尾の処理を参照）。ただし
+ * 2026-12-04の打ち切り拡張以降、行全体が鉤括弧だけの独立行はループ側で
+ * 本人台詞の混入として打ち切られるため、この救済が届くのは【ナレーション】
+ * 行の本文など独立行にならなかった場合に限られる。
  * マーカー無しの選択肢行の救済（2026-12-03）: 候補がマーカーも鉤括弧も
  * 無く利用者の台詞そのままの文で出され、同じく narration に吸われた形も
  * 救済する。マーカー由来でない末尾の narration 行で、本文の全行が発話
@@ -143,6 +161,17 @@ function isSpeechLikeChoiceLine(raw: string): boolean {
  * 指定に基づく。あわせて、末尾の narration 行が鉤括弧で始まるのに閉じて
  * いない（候補のつもりで書かれた壊れた行）場合も、ボタン化はせず行ごと
  * 落として会話を終了させる（本文末尾の処理を参照）。
+ * 打ち切り検出の拡張（2026-12-04、12/4の日次分析の改善案1）: 禁止条文が
+ * ありながら、話者行以外の形で本人台詞が再発した事例（全体ログ747:
+ * 話者の無い「」だけの行2行が直前のキャラクター行の本文へ連結されて
+ * 保存され、履歴に残った）を受け、検出対象を広げた。(a) 話者名が無く
+ * 行全体が「…」／『…』だけで囲まれた行は、位置によらず混入とみなして
+ * 打ち切る（ループ側の検出）。(b) 話者名も鉤括弧も無い裸行は、段落先頭で
+ * 地の文（narration）に吸われたもののうち、本文の全行が発話らしい文で
+ * 末尾の選択肢読み替え範囲の外にあるものを打ち切る（本文末尾の処理を
+ * 参照）。打ち切った行は lines に入らないため保存されず、後続生成の
+ * 履歴にも残らない。連結位置の裸行は台詞内の改行と区別できないため
+ * 対象外（鉤括弧だけの行は連結位置でも (a) で打ち切る）。
  * 連続発言（2026-11-30）: 同じキャラクターの「名前：セリフ」行が連続しても、
  * 行ごとに独立した発言として分ける（話者が交互でなければならない前提は無い）。
  * 大声（2026-11-30）: キャラクター行のセリフ先頭に「【大声】」マーカーが
@@ -196,6 +225,22 @@ if (choiceBody) choices.push(choiceBody);
 prevWasBlank = false;
 continue;
 }
+}
+// 利用者本人の台詞行での打ち切り（2026-12-04 拡張・鉤括弧だけの行）:
+// 話者名が無く、行全体が「…」／『…』だけで囲まれた行も、本人台詞の
+// 混入とみなしてその行で打ち切る（全体ログ747: この形の2行が直前の
+// キャラクター行の本文へ連結されて保存され、履歴に残った。話者行の
+// 検出だけでは、コロンの無い行は素通りしてしまう）。位置（段落先頭か、
+// 直前の行への続きか）によらず判定する: 段落先頭の行は地の文への救済、
+// 続きの行は直前行への連結で、どちらも保存されてしまうため。末尾の
+// 鉤括弧行を選択肢へ読み替える救済（本文末尾）より先に効くため、自参加
+// では鉤括弧だけの独立行は候補にならなくなるが、プロンプトの選択肢の
+// 条でも鉤括弧だけの候補は候補として扱わないと明記しており、混入の
+// 防止を優先する（利用者指定の改善案1）。【ナレーション】行はマーカー
+// 判定が先に処理するため、ここには来ない。
+if (selfNorm && quotedOnlyInner(lineStart) !== null) {
+hitSelfLine = true;
+break;
 }
 const colonIdx = (() => {
 const a = line.indexOf("：");
@@ -276,6 +321,47 @@ abnormal = true;
 prevWasBlank = isBlank;
 }
 const cleaned = lines.filter((l) => l.body.trim()!== "" || l.kind === "raw");
+// 利用者本人の台詞行での打ち切り（2026-12-04 拡張・裸行）: 自参加時、
+// 段落先頭の話者なし行として地の文（narration）に吸われた行のうち、
+// マーカー由来でなく、本文の全行が発話らしい文（isSpeechLikeChoiceLine）
+// か鉤括弧だけの文で、その後にまだ内容（キャラクターの発言など）が続く
+// ものは、会話の途中に紛れ込んだ利用者本人の台詞とみなし、その行から
+// 後ろを打ち切る（全体ログ716の裸行型の、末尾以外に現れた形への対策。
+// 末尾に連続する範囲はマーカー無し選択肢救済の読み替え対象で、候補と
+// して扱われ保存されないため、読み替えが実際に働く条件（候補がまだ
+// 無く、合計2行以内）と同じ範囲を対象から外す。読み替えが働かない
+// 場合は末尾の行も保存されてしまうため、対象に含める）。直前の
+// キャラクター行へ連結される裸行は、そのキャラクターの台詞内の改行と
+// 区別できないため対象にしない（鉤括弧だけの行は連結位置でも上の
+// ループ側検出で打ち切る）。
+if (!hitSelfLine && selfNorm) {
+let tailStart = cleaned.length;
+let tailCount = 0;
+let tailOverflow = false;
+while (tailStart > 0) {
+const l = cleaned[tailStart - 1]!;
+if (l.kind !== "narration" || l.narrationMarked) break;
+const bl = l.body.split("\n").map((s) => s.trim()).filter((s) => s !== "");
+if (bl.length === 0 || !bl.every((s) => isSpeechLikeChoiceLine(s) || quotedOnlyInner(s) !== null)) break;
+if (tailCount + bl.length > 2) {
+tailOverflow = true;
+break;
+}
+tailCount += bl.length;
+tailStart -= 1;
+}
+const scanEnd = !tailOverflow && choices.length === 0 ? tailStart : cleaned.length;
+for (let i = 0; i < scanEnd; i++) {
+const l = cleaned[i]!;
+if (l.kind !== "narration" || l.narrationMarked) continue;
+const bl = l.body.split("\n").map((s) => s.trim()).filter((s) => s !== "");
+if (bl.length > 0 && bl.every((s) => isSpeechLikeChoiceLine(s) || quotedOnlyInner(s) !== null)) {
+cleaned.splice(i);
+hitSelfLine = true;
+break;
+}
+}
+}
 // 利用者本人の台詞行で打ち切った回は、選択肢を出さずに会話を終了させる
 // （2026-11-30）。打ち切り前に有効な発言が1件も無い場合は、原文を raw で
 // 残す通常の救済はせず、発言ゼロで返す（崩れた出力を表示しないため）。
@@ -298,7 +384,11 @@ return { lines: [{ kind: "raw", characterId: null, guestCharacterId: null, speak
 // 外して候補として読み替える。地の文のナレーションは全行が鉤括弧で
 // 囲まれることが無いため、通常のナレーションとは区別できる。2行を
 // 超える場合は候補とはみなさず、読み替え自体を行わない。
-if (opts?.selfJoin) {
+// 本人台詞の混入で打ち切った回（hitSelfLine）は対象にしない: 打ち切り
+// 時は選択肢を出さずに会話を終了させる決まりのため、打ち切り位置より
+// 前の末尾行から候補を拾い直すことはしない（2026-12-04 明確化。従来は
+// 打ち切り後も救済が働き、候補が復活し得た）。
+if (opts?.selfJoin && !hitSelfLine) {
 const rescued: string[] = [];
 let cut = cleaned.length;
 let overflow = false;

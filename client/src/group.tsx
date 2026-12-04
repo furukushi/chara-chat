@@ -385,6 +385,9 @@ function GroupMembersSheet({
 }) {
   const queryClient = useQueryClient();
   const home = useQuery({ queryKey: ["home"], queryFn: () => api.listHome({}) });
+  // シートを開いた時点の参加者を固定する。開いた後にチェックを付け外ししても
+  // 並び順はこの集合で決まり、その場では変わらない。
+  const [initialMemberIds] = useState<ReadonlySet<number>>(() => new Set(currentMemberIds));
   const [selected, setSelected] = useState<number[]>(currentMemberIds);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -415,12 +418,20 @@ function GroupMembersSheet({
   const categories: CategoryItem[] = home.data?.categories ?? [];
   // シート内のカテゴリ絞り込み（v1.24、階層対応 v1.26）: グループ作成シートと機能を合わせる。
   // "all" = 未指定（全員）/ "none" = 未分類のみ / 数値 = そのカテゴリ（子孫カテゴリを含む）。
-  // 並びは一覧側の設定に関わらず常に五十音順。絞り込みで隠れたキャラの選択は保持する。
+  // 並びは一覧側の設定に関わらず常に五十音順だが、シートを開いた時点で参加している
+  // キャラを先に並べ、その後に非参加者を並べる（それぞれの中は五十音順）。
+  // 順序は開いた時点の参加者（initialMemberIds）で固定し、チェックの付け外しでは
+  // 変わらない。カテゴリで絞り込んだ時もこの優先順位を保つ。絞り込みで隠れた
+  // キャラの選択は保持する。
   const [catFilter, setCatFilter] = useState<CategoryFilter>("all");
-  const visibleCharacters = sortCharactersBy(
+  const gojuonCharacters = sortCharactersBy(
     characters.filter((c) => charMatchesFilter(c, categories, catFilter)),
     "gojuon",
   );
+  const visibleCharacters = [
+    ...gojuonCharacters.filter((c) => initialMemberIds.has(c.id)),
+    ...gojuonCharacters.filter((c) => !initialMemberIds.has(c.id)),
+  ];
   const roleplayRemoved = roleplayMember != null && !selected.includes(roleplayMember.character_id);
   const submit = () => {
     if (selected.length < 1) { setError(T.groupMembers.minMembersError); return; }
