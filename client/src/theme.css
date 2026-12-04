@@ -45,6 +45,10 @@
      自動の色（--auto-frame）を優先する。 */
   --schedule-frame: #4a7fc1;
   --danger: #c24343;
+  --danger-soft: #fbe7e7;
+  /* レビューのグッドボタン用の緑。バッドは --danger / --danger-soft を使う。 */
+  --good: #2b8a3e;
+  --good-soft: #e6f4ea;
   --radius: 16px;
   /* 区間フレーム（履歴の区切り）: 区間の地は通常の背景色（--bg）と同一にし、
      区間の区別は区切りの帯の裏に敷く更に暗い色（--segment-band）だけで行う。
@@ -75,6 +79,9 @@
     --schedule-frame: #33517a;
     --gold: #e8b34b;
     --danger: #e05d5d;
+    --danger-soft: #3d2429;
+    --good: #40b45c;
+    --good-soft: #1e3a29;
   }
 }
 

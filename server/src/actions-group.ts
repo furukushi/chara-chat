@@ -1,0 +1,735 @@
+import { defineAction, z } from "@hatch/space-sdk";
+import { and, asc, eq, inArray } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
+import * as schema from "./schema";
+import { flavorTitle } from "./flavor";
+import { okResponse } from "./action-shared";
+import { autoReviewOut, autoReviewsForTarget, reviewedMessageIds } from "./auto-review";
+import { getDb, getCharacterOrThrow, getGroupOrThrow, getTargetOrThrow, findCharacter } from "./core";
+import type { CharacterRow } from "./core";
+import { sweepTimeouts } from "./failures";
+import { parseFlavors, registerFlavorHistory, readFlavorHistory } from "./flavor-history";
+import { regenBatchInfo, isRegenLocked } from "./regen";
+import { applyMarkRead, resolveRequestState, resolveInfoAndDraft, activeRequest, guardDestructive, clearDraft } from "./requests";
+import { FLAVOR_TEXT_MAX, FLAVOR_MAX_PER_TARGET } from "./schedule-io";
+import { createRandomGroup } from "./scheduling";
+import { recordUserPost, runSignalAll, finishPost } from "./signal";
+import { requestInfoOut, draftOut, regenBatchOut, groupMemberRows, charImageUrl, unrepliedFromRows, lastDoneUpto, segmentDateLabels } from "./state-builders";
+import { isTopicPending } from "./topics";
+export const groupActions = {
+
+  createGroup: defineAction({
+    description: "1〜8人のキャラクターでグループチャットを作成します（なりきり機能で利用者自身も参加できるため、1人から作成できます）。ゲスト・モブの許可（allow_guests / allow_mobs）とナレーションの許可（allow_narration）も作成時に指定できます。auto_title=true（名前おまかせ）の時は、返信が生成されるたびに、その掛け合いの内容を要約したタイトルがグループ名として代入され直します。",
+    request: z.object({
+      name: z.string().trim().max(60).default(""),
+      character_ids: z.array(z.number().int().positive()).min(1).max(8),
+      allow_guests: z.boolean().default(false),
+      allow_mobs: z.boolean().default(false),
+      allow_narration: z.boolean().default(false),
+      auto_title: z.boolean().default(false),
+    }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      const ids = [...new Set(args.character_ids)];
+      if (ids.length < 1) throw new Error("キャラクターは1人以上選んでください");
+      const chars: CharacterRow[] = [];
+      for (const id of ids) {
+        chars.push(await getCharacterOrThrow(db, id));
+      }
+      const name = args.name || chars.map((c) => c.displayName).join("・").slice(0, 60);
+      const ins = await db
+        .insert(schema.groups)
+        .values({ name, status: "active", allowGuests: args.allow_guests ? 1 : 0, allowMobs: args.allow_mobs ? 1 : 0, allowNarration: args.allow_narration ? 1 : 0, autoTitle: args.auto_title ? 1 : 0 })
+        .returning({ id: schema.groups.id });
+      const gid = ins[0]!.id;
+      for (const id of ids) {
+        await db.insert(schema.groupMembers).values({ groupId: gid, characterId: id });
+      }
+      ctx.invalidateQueries();
+      return { id: gid };
+    },
+  }),
+
+  // 「今すぐランダム作成」（ローカル改善#7改訂: 上流リポジトリには無い）。
+  // スケジュールの新規チャット型と同じサーバ側の共通経路（createRandomGroup）で
+  // グループを作成する。条件はボタン専用に固定: 対象は全キャラ（カテゴリ指定
+  // なし）、人数は3〜8人からランダム、ゲスト/モブ/ナレーションの可否は
+  // ランダム、フレーバーなし。作成のみで、生成（返信リクエスト）は開始しない。
+  createRandomGroupNow: defineAction({
+    description: "登録済みの全キャラクターからランダムに3〜8人を選び、ゲスト/モブ/ナレーションの可否もランダムに決めて、グループチャットをその場で1件作成します（スケジュールの新規チャット型と共通の作成経路）。作成のみで会話の生成は開始しません。キャラクターが3人未満の場合は作成せずエラーを返します。",
+    request: z.object({}),
+    response: z.object({ id: z.number() }),
+    async handler(ctx) {
+      const db = getDb(ctx);
+      const allChars = await db.select().from(schema.characters).orderBy(asc(schema.characters.id));
+      const created = await createRandomGroup(db, {
+        population: allChars,
+        minMembers: 3,
+        maxMembers: 8,
+        allowGuests: Math.random() < 0.5 ? 1 : 0,
+        allowMobs: Math.random() < 0.5 ? 1 : 0,
+        allowNarration: Math.random() < 0.5 ? 1 : 0,
+        flavors: [],
+        name: null,
+      });
+      if (!created) {
+        throw new Error(`グループを自動作成するにはキャラクターが3人以上必要です（現在${allChars.length}人）。キャラを追加してください。`);
+      }
+      ctx.invalidateQueries();
+      return { id: created.groupId };
+    },
+  }),
+
+  getGroupState: defineAction({
+    description: "グループチャットの参加者・ログ・リクエスト状態を返します。members には現在の参加者（in_group=true）に加え、参加者変更で外れた元参加者も in_group=false で含めます（過去の発言の名前・画像の参照用。生成には参加しません）。ゲスト発言のうち、照合集合（その回に送ったゲスト候補と、参加者と同カテゴリの非参加キャラ全員）と名前が一致したものには guest_character_id と、そのキャラの画像URL・テーマカラー（guest_image_url / guest_theme_color）が付きます（アイコン表示用）。",
+    request: z.object({ group_id: z.number().int().positive() }),
+    response: z.object({
+      group: z.object({ id: z.number(), name: z.string(), status: z.string() }),
+      // お気に入り（2026-12-04）: グループ設定メニューの登録／解除の現在値。
+      is_favorite: z.boolean(),
+      // 名前おまかせ: true の時は、返信が生成されるたびに掛け合いの要約
+      // タイトルがグループ名として代入され直す。
+      auto_title: z.boolean(),
+      // フレーバー: このグループで指定されているフレーバー一式（貼られた
+      // テキストそのままの配列）。生成時は全件が絶対のルールとして含まれる。
+      flavors: z.array(z.string()),
+      // なりきり設定（v1.19 / v1.20）: なりきり中のキャラID（未設定は null）と、
+      // 「なりきりキャラの台詞」の扱い（true = AIも演じる / false = 自分だけが演じる）。
+      roleplay_character_id: z.number().nullable(),
+      roleplay_continue: z.boolean(),
+      // 自分も会話に入る（2026-11-30）: なりきり未選択の時だけ効く参加設定。
+      // self_join = 参加する / self_name = 参加者としての名前（空は名前なし）/
+      // self_profile = 参加者としての短い設定（空は設定なし）。
+      self_join: z.boolean(),
+      self_name: z.string(),
+      self_profile: z.string(),
+      // 直近の生成で提示された「次の返事の候補」（最大2件）。利用者が何か
+      // 送信すると消え、次の生成で新しい候補に置き換わる。
+      pending_choices: z.array(z.string()),
+      // ゲスト・モブの許可（v1.24）: true の時、生成で参加者以外のキャラや
+      // 名前のない人々が場面に応じて混じることがある。
+      allow_guests: z.boolean(),
+      allow_mobs: z.boolean(),
+      // ナレーションの許可（v3.1）: true の時、生成で会話の背景説明・場面転換・
+      // 時間経過の説明（ナレーション）が入ることがある。
+      allow_narration: z.boolean(),
+      // 履歴の使用設定（設計書 v3.2）: false の間は生成に過去の履歴を含めない。
+      use_history: z.boolean(),
+      // レビューモードの保持状態（2026-11-28）: 1対1と同じくグループごとに保存された ON/OFF。
+      review_mode: z.boolean(),
+      members: z.array(
+        z.object({
+          character_id: z.number(),
+          name: z.string(),
+          display_name: z.string(),
+          image_url: z.string().nullable(),
+          theme_color: z.string(),
+          // present: キャラ本体がアプリ内にまだ存在するか（削除済みは false）。
+          present: z.boolean(),
+          // in_group: 現在このグループに参加しているか。参加者変更で外れた
+          // 元参加者は false で、過去の発言の名前・画像の参照用にだけ含める。
+          in_group: z.boolean(),
+        }),
+      ),
+      messages: z.array(
+        z.object({
+          id: z.number(),
+          kind: z.string(),
+          character_id: z.number().nullable(),
+          // ゲスト候補のアイコン表示（2026-12-03）: その回の生成で送った
+          // ゲスト候補と名前が一致したゲスト発言に付く登録キャラのIDと、
+          // そのキャラの画像URL・テーマカラー（画像が無いキャラは
+          // guest_image_url が null で、画面では頭文字アバターになる）。
+          // ゲストでない発言・候補に無いゲスト・モブでは全て null / ""。
+          guest_character_id: z.number().nullable(),
+          guest_image_url: z.string().nullable(),
+          guest_theme_color: z.string(),
+          speaker_name: z.string(),
+          body: z.string(),
+          seq: z.number(),
+          // 生成リクエストとの紐付け（自動レビューの結果表示用）: 生成された
+          // 発言はその回のリクエストIDを持ち、利用者の発言は null。
+          request_id: z.number().nullable(),
+          split_status: z.string(),
+          // なりきり発言かどうか（v1.19）: 利用者本人が書いたキャラ発言。
+          user_authored: z.boolean(),
+          // AIが書いた利用者の続き発言かどうか（2026-11-30）: kind="user" の
+          // 行のうち、生成の中でAIが続きとして書いた行。表示は利用者自身の
+          // 発言と同一で、画面側は送信取り消しの対象判定から外すために使う。
+          ai_authored: z.boolean(),
+          // 区間と区切り線（設計書 v3.2）: 1対1と同じ意味。
+          segment_no: z.number(),
+          no_history: z.boolean(),
+          segment_date: z.string().nullable(),
+          created_at: z.string(),
+          // 自動議題の投稿かどうかと、その出所（ローカル改善）。
+          is_topic: z.boolean(),
+          topic_source: z.string(),
+          // 大声の発言かどうか（2026-11-30）: kind="character" の発言だけに付く。
+          is_loud: z.boolean(),
+        }),
+      ),
+      request: requestInfoOut,
+      draft: draftOut,
+      // 自動議題（ローカル改善）: 自動投稿の設定と、議題の準備中かどうか。
+      auto_topic_enabled: z.boolean(),
+      // 関係ない話題の頻度（2026-11-29）: 「自動設定」の現在値。
+      auto_topic_unrelated: z.enum(["none", "sometimes", "often", "always"]),
+      auto_topic_request: z.string(),
+      topic_pending: z.boolean(),
+      // 自動レビュー（2026-11-27）: このグループで走った自動レビューの結果。
+      // 発言の request_id と突き合わせて、その回のバッチの後に結果ボタンを出す。
+      auto_reviews: z.array(autoReviewOut),
+      // レビュー対象になった発言のID一覧（2026-11-30）: 対象の発言の
+      // 吹き出しの下に「レビュー履歴」ボタンを出すために使う。
+      reviewed_message_ids: z.array(z.number()),
+      // 再生成のバッチ情報（再生成機能 設計書 v0.2）: 1対1と同じ。
+      regen_batches: z.array(regenBatchOut),
+    }),
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      await sweepTimeouts(db);
+      const g = await getGroupOrThrow(db, args.group_id);
+      const memberRows = await groupMemberRows(db, g.id);
+      // メンバー要素の組み立て（現参加者・元参加者で共通）。
+      const memberElement = async (characterId: number, c: CharacterRow | null, inGroup: boolean) => ({
+        character_id: characterId,
+        name: c?.name ?? "（削除済み）",
+        display_name: c?.displayName ?? "（削除済み）",
+        image_url: c ? await charImageUrl(ctx, c) : null,
+        theme_color: c?.themeColor ?? "",
+        present: !!c,
+        in_group: inGroup,
+      });
+      const members = [];
+      for (const m of memberRows) {
+        members.push(await memberElement(m.characterId, m.character, true));
+      }
+      const msgs = await db
+        .select()
+        .from(schema.groupMessages)
+        .where(eq(schema.groupMessages.groupId, g.id))
+        .orderBy(asc(schema.groupMessages.seq));
+      // 元参加者の参照（v1.22）: 参加者変更で外れたキャラは会話には参加しないが、
+      // 過去の発言の名前・画像は引き続き参照できるよう、発言履歴に残っている
+      // キャラを in_group=false で members に含める。生成の対象にはならない
+      // （生成材料は groupMemberRows の現在参加者だけから作る）。
+      const knownIds = new Set(members.map((m) => m.character_id));
+      const formerIds: number[] = [];
+      for (const m of msgs) {
+        if (m.characterId != null && !knownIds.has(m.characterId) && !formerIds.includes(m.characterId)) {
+          formerIds.push(m.characterId);
+        }
+      }
+      if (formerIds.length) {
+        const formerChars = await db
+          .select()
+          .from(schema.characters)
+          .where(inArray(schema.characters.id, formerIds));
+        const formerById = new Map(formerChars.map((c) => [c.id, c]));
+        for (const fid of formerIds) {
+          members.push(await memberElement(fid, formerById.get(fid) ?? null, false));
+        }
+      }
+      // ゲスト候補のアイコン表示（2026-12-03）: ゲスト発言に付いた
+      // guest_character_id のキャラの画像・テーマカラーを引けるよう、
+      // 発言に現れるゲストキャラをまとめて解決する。members には含めない
+      // （参加者・元参加者の一覧とは別物として扱うため）。
+      const guestInfoById = new Map<number, { image_url: string | null; theme_color: string }>();
+      const guestIds = [...new Set(msgs.map((m) => m.guestCharacterId).filter((x): x is number => x != null))];
+      if (guestIds.length) {
+        const guestChars = await db
+          .select()
+          .from(schema.characters)
+          .where(inArray(schema.characters.id, guestIds));
+        for (const gc of guestChars) {
+          guestInfoById.set(gc.id, { image_url: await charImageUrl(ctx, gc), theme_color: gc.themeColor });
+        }
+      }
+      // 既読化（設計書 v1.5 / 4.5章）: 1対1と同様、状態取得で既読にする。
+      const maxSeq = msgs.length ? msgs[msgs.length - 1]!.seq : 0;
+      await applyMarkRead(db, "group", g.id, g.lastReadSeq, maxSeq);
+      // 未返信数は、読み込み済みの発言行から数える（同じ表の再読み込みをしない）。
+      // AIが書いた利用者の続き発言は未返信に数えない（groupUnreplied と同じ）。
+      const un = unrepliedFromRows(
+        msgs.filter((m) => m.kind === "user" && m.aiAuthored !== 1),
+        await lastDoneUpto(db, "group", g.id),
+      );
+      const { active, latest } = await resolveRequestState(db, "group", g.id);
+      const { info, draft } = await resolveInfoAndDraft(db, "group", g.id, active, latest, un.count);
+      const segDates = segmentDateLabels(msgs);
+      return {
+        group: { id: g.id, name: g.name, status: g.status },
+        is_favorite: g.isFavorite === 1,
+        auto_title: g.autoTitle === 1,
+        flavors: parseFlavors(g.flavors),
+        roleplay_character_id: g.roleplayCharacterId,
+        roleplay_continue: g.roleplayContinue === 1,
+        self_join: g.selfJoin === 1,
+        self_name: g.selfName,
+        self_profile: g.selfProfile,
+        pending_choices: parseFlavors(g.pendingChoices).slice(0, 2),
+        allow_guests: g.allowGuests === 1,
+        allow_mobs: g.allowMobs === 1,
+        allow_narration: g.allowNarration === 1,
+        use_history: g.useHistory === 1,
+        review_mode: g.reviewMode === 1,
+        members,
+        messages: msgs.map((m) => ({
+          id: m.id,
+          kind: m.kind,
+          character_id: m.characterId,
+          guest_character_id: m.guestCharacterId ?? null,
+          guest_image_url: m.guestCharacterId != null ? (guestInfoById.get(m.guestCharacterId)?.image_url ?? null) : null,
+          guest_theme_color: m.guestCharacterId != null ? (guestInfoById.get(m.guestCharacterId)?.theme_color ?? "") : "",
+          speaker_name: m.speakerName,
+          body: m.body,
+          seq: m.seq,
+          request_id: m.requestId,
+          split_status: m.splitStatus,
+          user_authored: m.userAuthored === 1,
+          ai_authored: m.aiAuthored === 1,
+          segment_no: m.segmentNo,
+          no_history: m.noHistory === 1,
+          segment_date: m.noHistory === 1 ? (segDates.get(m.segmentNo) ?? null) : null,
+          created_at: m.createdAt.toISOString(),
+          is_topic: m.isTopic === 1,
+          topic_source: m.topicSource,
+          is_loud: m.isLoud === 1,
+        })),
+        request: info,
+        draft,
+        auto_topic_enabled: g.autoTopicEnabled === 1,
+        auto_topic_unrelated: g.autoTopicUnrelated,
+        auto_topic_request: g.autoTopicRequest,
+        topic_pending: await isTopicPending(db, "group", g.id),
+        auto_reviews: await autoReviewsForTarget(db, "group", g.id),
+        reviewed_message_ids: await reviewedMessageIds(db, "group", g.id),
+        regen_batches: [
+          ...(await regenBatchInfo(db, "group", g.id, msgs.map((m) => m.requestId).filter((x): x is number => x != null))).entries(),
+        ].map(([request_id, v]) => ({ request_id, can_regenerate: v.can_regenerate, has_history: v.has_history, has_regen: v.has_regen, running: v.running })),
+      };
+    },
+  }),
+
+  setGroupRoleplay: defineAction({
+    description: "グループチャットの「なりきり」設定を保存します。なりきるキャラ（参加中のキャラから選択。null で解除）と、「なりきりキャラの台詞」の扱い（continue_mode=true: AIも演じる＝AIがなりきりキャラの台詞も書いて続ける / false: 自分だけが演じる＝AIは他のキャラだけで返信し、なりきりキャラの台詞は書かない）を設定します。どちらの場合も、利用者が発言したらAIは返信します。あわせて「自分も会話に入る」参加設定（self_join / self_name / self_profile、任意）も保存します: self_join=true の間は、なりきりキャラが未選択の時だけ、利用者の発言が会話の参加者の発言として扱われます（なりきりが優先）。self_name は参加者としての名前（空は名前なし）、self_profile は参加者としての短い設定（生成時に名前と一緒に提示され、キャラクターの返事に影響します）。",
+    request: z.object({
+      group_id: z.number().int().positive(),
+      character_id: z.number().int().positive().nullable(),
+      continue_mode: z.boolean(),
+      // 「自分も会話に入る」（2026-11-30）: なりきり設定シートから一緒に
+      // 保存する。未指定の呼び出し（旧クライアント）では変更しない。
+      self_join: z.boolean().optional(),
+      self_name: z.string().trim().max(30).optional(),
+      self_profile: z.string().trim().max(100).optional(),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      const g = await getGroupOrThrow(db, args.group_id);
+      if (g.status !== "active") throw new Error("解散したグループではなりきり設定を変更できません");
+      if (args.character_id !== null) {
+        // スケジューリングとの相互排他（設計書 v2.0 / B）: 有効なスケジュールの
+        // 対象グループには、なりきりを設定できない。
+        const scheds = await db
+          .select()
+          .from(schema.schedules)
+          .where(
+            and(
+              eq(schema.schedules.targetType, "existing"),
+              eq(schema.schedules.targetGroupId, g.id),
+              eq(schema.schedules.enabled, 1),
+            ),
+          );
+        if (scheds.length) {
+          throw new Error("このグループはスケジューリング（自動生成）の対象になっているため、なりきりを設定できません。スケジュールを無効にするか、対象を変更してからお試しください。");
+        }
+        const links = await db
+          .select()
+          .from(schema.groupMembers)
+          .where(and(eq(schema.groupMembers.groupId, g.id), eq(schema.groupMembers.characterId, args.character_id)));
+        if (!links[0]) throw new Error("そのキャラクターはこのグループに参加していません");
+        await getCharacterOrThrow(db, args.character_id);
+      }
+      await db
+        .update(schema.groups)
+        .set({
+          roleplayCharacterId: args.character_id,
+          roleplayContinue: args.continue_mode ? 1 : 0,
+          ...(args.self_join !== undefined ? { selfJoin: args.self_join ? 1 : 0 } : {}),
+          ...(args.self_name !== undefined ? { selfName: args.self_name } : {}),
+          ...(args.self_profile !== undefined ? { selfProfile: args.self_profile } : {}),
+        })
+        .where(eq(schema.groups.id, g.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  renameGroup: defineAction({
+    description: "グループチャットの名前を変更します。参加者・会話履歴・なりきり設定には影響しません。一覧・グループ画面の表示に即時反映されます。auto_title（名前おまかせ）を渡した場合はその設定も一緒に保存します（おまかせ中は、返信が生成されるたびに掛け合いの要約タイトルで名前が上書きされます）。",
+    request: z.object({
+      group_id: z.number().int().positive(),
+      name: z.string().trim().min(1).max(60),
+      auto_title: z.boolean().optional(),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      const g = await getGroupOrThrow(db, args.group_id);
+      if (g.status !== "active") throw new Error("解散したグループの名前は変更できません");
+      await db
+        .update(schema.groups)
+        .set({ name: args.name, ...(args.auto_title !== undefined ? { autoTitle: args.auto_title ? 1 : 0 } : {}) })
+        .where(eq(schema.groups.id, g.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  updateGroupMembers: defineAction({
+    description: "グループチャットの参加キャラクターを変更します（1〜8人）。会話履歴は保持されます。なりきり中のキャラクターが参加者から外れた場合は、なりきり設定を未選択（解除）にします。返信待ち・生成中は変更できません。",
+    request: z.object({
+      group_id: z.number().int().positive(),
+      character_ids: z.array(z.number().int().positive()).min(1).max(8),
+    }),
+    response: z.object({ ok: z.literal(true), roleplay_cleared: z.boolean() }),
+    async handler(ctx, args): Promise<{ ok: true; roleplay_cleared: boolean }> {
+      const db = getDb(ctx);
+      await sweepTimeouts(db);
+      const g = await getGroupOrThrow(db, args.group_id);
+      if (g.status !== "active") throw new Error("解散したグループの参加者は変更できません");
+      const ids = [...new Set(args.character_ids)];
+      for (const id of ids) {
+        await getCharacterOrThrow(db, id);
+      }
+      const active = await activeRequest(db, "group", g.id);
+      if (active) throw new Error("返信待ち・生成中は参加者を変更できません。返信が届いてからお試しください。");
+      await db.delete(schema.groupMembers).where(eq(schema.groupMembers.groupId, g.id));
+      for (const id of ids) {
+        await db.insert(schema.groupMembers).values({ groupId: g.id, characterId: id });
+      }
+      // なりきり元のキャラが参加者から外れたら、なりきりは未選択に戻す。
+      const roleplayCleared = g.roleplayCharacterId != null && !ids.includes(g.roleplayCharacterId);
+      if (roleplayCleared) {
+        await db.update(schema.groups).set({ roleplayCharacterId: null }).where(eq(schema.groups.id, g.id));
+      }
+      ctx.invalidateQueries();
+      return { ok: true, roleplay_cleared: roleplayCleared };
+    },
+  }),
+
+  setGroupGuestMob: defineAction({
+    description: "グループチャットのゲスト・モブ・ナレーション設定を保存します。allow_guests=true の時は参加者以外のキャラクター（登録済み・未登録を問わない実在の人物名のキャラ）が、allow_mobs=true の時は名前のない一般の人々（住民・生徒・兵士などの一般名詞）が、生成の場面に応じて会話に混じることがあります（混じらないこともあります）。allow_narration=true の時は、会話の背景説明・場面転換・時間経過の説明（ナレーション）が入ることがあります。参加者・会話履歴には影響しません。",
+    request: z.object({
+      group_id: z.number().int().positive(),
+      allow_guests: z.boolean(),
+      allow_mobs: z.boolean(),
+      allow_narration: z.boolean(),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      const g = await getGroupOrThrow(db, args.group_id);
+      if (g.status !== "active") throw new Error("解散したグループの設定は変更できません");
+      await db
+        .update(schema.groups)
+        .set({ allowGuests: args.allow_guests ? 1 : 0, allowMobs: args.allow_mobs ? 1 : 0, allowNarration: args.allow_narration ? 1 : 0 })
+        .where(eq(schema.groups.id, g.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  setFlavors: defineAction({
+    description: "1対1チャット／グループチャットのフレーバー一式を保存します（旧「背景情報」の置き換え）。フレーバーはフレーバーツールの出力テキストをそのまま貼った文字列で、複数指定できます。生成（通常・自動の両方）では全件がシステムプロンプトへ常時含まれ、絶対のルールとして扱われます（過去の掛け合いが沿っていなくても今後は必ず優先され、キャラクター自身は内容を認識しておらず台詞で直接口にしません）。今回の保存で新しく指定されたフレーバー（そのチャットで今まで指定されていなかったもの）は、アプリ全体で共有するフレーバー履歴へ登録されます（最大10件・同一内容は重複登録しません）。",
+    request: z.object({
+      target_kind: z.enum(["chat", "group"]),
+      target_id: z.number().int().positive(),
+      flavors: z.array(z.string().trim().min(1).max(FLAVOR_TEXT_MAX)).max(FLAVOR_MAX_PER_TARGET),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      const next = [...new Set(args.flavors)];
+      const t = await getTargetOrThrow(db, args.target_kind, args.target_id, "解散したグループの設定は変更できません");
+      // 履歴へ登録するのは、このチャットで新しく指定されたものだけ。
+      // すでに指定されていたフレーバーの使い回しでは登録しない。
+      const before = new Set(parseFlavors(t.row.flavors));
+      await db.update(t.table).set({ flavors: JSON.stringify(next) }).where(eq(t.idCol, t.row.id));
+      await registerFlavorHistory(db, next.filter((f) => !before.has(f)));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  getFlavorHistory: defineAction({
+    description: "フレーバー履歴（アプリ全体で共有・最大10件・新しい順）を返します。各項目は貼られたテキスト全文と、その先頭行から作った見出しです。履歴の項目を選ぶと、そのフレーバーをチャットへ追加できます。履歴へ登録されるのは、フレーバーが新しく指定された時だけです。",
+    request: z.object({}),
+    response: z.object({
+      items: z.array(z.object({ text: z.string(), title: z.string() })),
+    }),
+    async handler(ctx) {
+      const db = getDb(ctx);
+      const history = await readFlavorHistory(db);
+      return { items: history.map((text) => ({ text, title: flavorTitle(text) })) };
+    },
+  }),
+
+  setUseHistory: defineAction({
+    description: "1対1チャット／グループチャットの「過去の履歴を使う」設定を保存します（設計書 v3.2）。使う→使わないへ切り替えた時だけ、その時点を境界として記録し（境界はその時点の最大 seq）、新しい区間を開始します（区間番号を +1）。使わない間は生成の文脈に過去の履歴を一切含めません。使うへ戻しても境界・区間はそのままで、参照範囲は境界から今までの発言に限ります。すでに同じ値の場合は何も変えません。",
+    request: z.object({
+      target_kind: z.enum(["chat", "group"]),
+      target_id: z.number().int().positive(),
+      use_history: z.boolean(),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      const t = await getTargetOrThrow(db, args.target_kind, args.target_id, "解散したグループの設定は変更できません");
+      const row = t.row;
+      if ((row.useHistory === 1) === args.use_history) return { ok: true };
+      if (args.use_history) {
+        await db.update(t.table).set({ useHistory: 1 }).where(eq(t.idCol, row.id));
+      } else {
+        await db
+          .update(t.table)
+          .set({
+            useHistory: 0,
+            historyBoundarySeq: Math.max(0, row.nextSeq - 1),
+            currentSegmentNo: row.currentSegmentNo + 1,
+          })
+          .where(eq(t.idCol, row.id));
+      }
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  setReviewMode: defineAction({
+    description: "1対1チャット／グループチャットのレビューモード ON/OFF を保存します（2026-11-28）。レビューモードはチャットごとに保持され、一度 ON にしたら利用者が OFF にするまで ON のままです（画面を離れて戻っても維持されます）。レビューモードは再生成・バッチ削除などの表示条件に使うもので、送信の扱いは ON/OFF で変わりません（送信時の自動レビューは廃止済み）。",
+    request: z.object({
+      target_kind: z.enum(["chat", "group"]),
+      target_id: z.number().int().positive(),
+      review_mode: z.boolean(),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      const t = await getTargetOrThrow(db, args.target_kind, args.target_id, "解散したグループの設定は変更できません");
+      await db
+        .update(t.table)
+        .set({ reviewMode: args.review_mode ? 1 : 0 })
+        .where(eq(t.idCol, t.row.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  markChatRead: defineAction({
+    description: "1対1チャットを、その時点の最新発言まで既読にします。会話画面を開いた時にクライアントが呼び、一覧へ戻った直後から新着バッジが消えた状態で表示されるようにします。",
+    request: z.object({ character_id: z.number().int().positive() }),
+    response: okResponse,
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      const c = await getCharacterOrThrow(db, args.character_id);
+      const msgs = await db
+        .select({ seq: schema.messages.seq })
+        .from(schema.messages)
+        .where(eq(schema.messages.characterId, c.id));
+      const maxSeq = msgs.reduce((m, r) => Math.max(m, r.seq), 0);
+      await applyMarkRead(db, "chat", c.id, c.lastReadSeq, maxSeq);
+      return { ok: true as const };
+    },
+  }),
+
+  markGroupRead: defineAction({
+    description: "グループチャットを、その時点の最新発言まで既読にします。会話画面を開いた時にクライアントが呼び、一覧へ戻った直後から新着バッジが消えた状態で表示されるようにします。",
+    request: z.object({ group_id: z.number().int().positive() }),
+    response: okResponse,
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      const g = await getGroupOrThrow(db, args.group_id);
+      const msgs = await db
+        .select({ seq: schema.groupMessages.seq })
+        .from(schema.groupMessages)
+        .where(eq(schema.groupMessages.groupId, g.id));
+      const maxSeq = msgs.reduce((m, r) => Math.max(m, r.seq), 0);
+      await applyMarkRead(db, "group", g.id, g.lastReadSeq, maxSeq);
+      return { ok: true as const };
+    },
+  }),
+
+  exportChatText: defineAction({
+    description: "1対1チャットの全履歴を、コピーペースト用のプレーンテキスト（発言者名:内容、時系列順）で返します。要約や抜粋はしません。",
+    request: z.object({ character_id: z.number().int().positive() }),
+    response: z.object({ text: z.string() }),
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      const c = await getCharacterOrThrow(db, args.character_id);
+      const msgs = await db
+        .select()
+        .from(schema.messages)
+        .where(eq(schema.messages.characterId, c.id))
+        .orderBy(asc(schema.messages.seq));
+      const lines = msgs.map((m) => `${m.speaker === "user" ? "あなた" : c.displayName}:${m.body}`);
+      return { text: lines.join("\n") };
+    },
+  }),
+
+  exportGroupText: defineAction({
+    description: "グループチャットの全履歴を、コピーペースト用のプレーンテキスト（発言者名:内容、時系列順）で返します。分割できなかった出力も原文のまま含めます。要約や抜粋はしません。",
+    request: z.object({ group_id: z.number().int().positive() }),
+    response: z.object({ text: z.string() }),
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      await getGroupOrThrow(db, args.group_id);
+      const msgs = await db
+        .select()
+        .from(schema.groupMessages)
+        .where(eq(schema.groupMessages.groupId, args.group_id))
+        .orderBy(asc(schema.groupMessages.seq));
+      const lines = msgs.map((m) => {
+        if (m.kind === "user") return `あなた:${m.body}`;
+        if (m.kind === "character") return `${m.speakerName}:${m.body}`;
+        // ナレーション（v3.1）は発言者名を付けず、その文面のまま1行として出す。
+        // raw も原文のまま。
+        return m.body;
+      });
+      return { text: lines.join("\n") };
+    },
+  }),
+
+  postGroupPrompt: defineAction({
+    description: "グループチャットに話題・指示（プロンプト）を投稿します。保存と同一アクションの中で掛け合いリクエストを作成・統合し、signalAll と同一の共通経路（runSignalAll）で生成の仲介を開始します（v1.4: 自動生成 / v1.4.1: 起動経路を signalAll と統一）。戻し下書きがあれば消去します。なりきり設定が有効な時は、投稿はそのキャラの発言（利用者本人が書いた発言として記録）になり、「なりきりキャラの台詞」の設定にかかわらずAIが返信するリクエストを作成します（v1.19 / v1.20）。「自分だけが演じる」で他の参加キャラがいない場合だけ、AIが書けるキャラがいないためリクエストは作成しません。投稿はレビューモードの ON/OFF に関係なく常に同じ扱いで、返信生成が直接始まります（レビューモード中の自動レビューは廃止済み）。",
+    request: z.object({
+      group_id: z.number().int().positive(),
+      body: z.string().trim().min(1).max(2000),
+    }),
+    response: z.object({ seq: z.number(), request_id: z.number() }),
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      await sweepTimeouts(db);
+      const g = await getGroupOrThrow(db, args.group_id);
+      if (g.status !== "active") throw new Error("解散したグループには投稿できません");
+      // 選び直しの適用ロック中は新規生成を受け付けない（再生成機能 設計書 v0.2）。
+      if (await isRegenLocked(db, "group", g.id)) throw new Error("再生成の選び直しを適用中のため投稿できません。少し待ってからお試しください。");
+      // 返信待ち（pending / 生成中）がある間は投稿できない（二重送信の防止）。
+      // ただし pending の自動生成（auto）がある場合は、その auto を取り消して
+      // 通常返信を優先する（設計書 v2.0 / B）。processing 中の auto は取り消さず、
+      // 完了後に通常側が処理される（投稿自体は生成中のため従来通り不可）。
+      let active = await activeRequest(db, "group", g.id);
+      if (active && active.origin === "auto" && active.status === "pending") {
+        const res = await db
+          .update(schema.replyRequests)
+          .set({ status: "cancelled", finishedAt: new Date() })
+          .where(and(eq(schema.replyRequests.id, active.id), eq(schema.replyRequests.status, "pending")))
+          .returning({ id: schema.replyRequests.id });
+        if (res.length) active = null;
+      }
+      if (active) throw new Error("返信待ちの発言があるため投稿できません。掛け合いが届いてから投稿してください。");
+      // なりきり（v1.19 / v1.20）: なりきり中のキャラが設定されていれば、投稿は
+      // 話題ではなくそのキャラ本人の発言として保存する（user_authored=1）。
+      // 「なりきりキャラの台詞」の設定にかかわらず、AIが返信するリクエストを作る。
+      // 違いは生成時にAIがなりきりキャラの台詞まで書くかどうかだけ
+      // （getWorkItems のプロンプトで切り替える）。
+      if (g.roleplayCharacterId != null) {
+        const rc = await findCharacter(db, g.roleplayCharacterId);
+        if (rc) {
+          const seq = g.nextSeq;
+          const stmts: [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]] = [
+            db.insert(schema.groupMessages).values({
+              groupId: g.id,
+              kind: "character",
+              characterId: rc.id,
+              speakerName: rc.displayName,
+              body: args.body,
+              seq,
+              userAuthored: 1,
+              segmentNo: g.currentSegmentNo,
+            }),
+            db
+              .update(schema.groups)
+              // 利用者が発言したら、自動議題の連続自動投稿の数え直しをする（ローカル改善）。
+              // あわせて、前回の生成で提示された返事の選択肢は消す（利用者が
+              // 何か送信したらその回の選択肢は消える。2026-11-30）。
+              .set({ nextSeq: seq + 1, lastReadSeq: Math.max(g.lastReadSeq, seq), autoTopicCount: 0, pendingChoices: "[]" })
+              .where(eq(schema.groups.id, g.id)),
+          ];
+          await db.batch(stmts);
+          await recordUserPost(db, "group", g.id, {
+            title: `送信: グループ「${g.name}」`,
+            body: args.body,
+            relatedType: "group",
+            relatedId: g.id,
+          });
+          let requestId = 0;
+          {
+            const memberRows = await groupMemberRows(db, g.id);
+            const others = memberRows.filter((m) => m.character && m.characterId !== rc.id);
+            // 「AIも演じる」(roleplayContinue=1) ではAIがなりきりキャラの台詞も
+            // 書けるため、他の参加キャラがいなくても（1人グループでも）返信できる。
+            // 「自分だけが演じる」(0) ではAIが書けるのは他のキャラだけなので、
+            // 他の参加キャラがいる時だけリクエストを作る。
+            if (g.roleplayContinue === 1 || others.length > 0) {
+              const ins = await db
+                .insert(schema.replyRequests)
+                .values({ targetKind: "group", targetId: g.id, uptoSeq: seq, status: "pending" })
+                .returning({ id: schema.replyRequests.id });
+              requestId = ins[0]!.id;
+            }
+          }
+          ctx.invalidateQueries();
+          // 直前に pending を作成済みの対象は、runSignalAll での再判定を省略
+          // する（B-2）。このリクエストの upto_seq は最新の発言（なりきり発言
+          // 自身）の seq で、未返信の通常話題の末尾 seq はそれより大きくなら
+          // ないため、全走査の pending 分岐（前進のみ）でも結果は変わらない。
+          // リクエストを作成しない場合（1人グループ＋「自分だけが演じる」）は
+          // 起動する仕事が無いため、合図は実行しない（自動レビュー廃止後は
+          // 単独レビューの登録も無い）。
+          if (requestId) await runSignalAll(ctx, db, { kind: "group", targetId: g.id, requestId });
+          return { seq, request_id: requestId };
+        }
+        // なりきり先のキャラが削除されていたら、設定を解除して通常投稿として扱う。
+        await db.update(schema.groups).set({ roleplayCharacterId: null }).where(eq(schema.groups.id, g.id));
+      }
+      const seq = g.nextSeq;
+      const stmts: [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]] = [
+        db.insert(schema.groupMessages).values({ groupId: g.id, kind: "user", speakerName: "", body: args.body, seq, segmentNo: g.currentSegmentNo }),
+        // 利用者が発言したら、自動議題の連続自動投稿の数え直しをする（ローカル改善）。
+        // あわせて、前回の生成で提示された返事の選択肢は消す（2026-11-30）。
+        db.update(schema.groups).set({ nextSeq: seq + 1, autoTopicCount: 0, pendingChoices: "[]" }).where(eq(schema.groups.id, g.id)),
+      ];
+      await db.batch(stmts);
+      const requestId = await finishPost(ctx, db, "group", g.id, {
+        title: `送信: グループ「${g.name}」`,
+        body: args.body,
+        relatedType: "group",
+        relatedId: g.id,
+      });
+      return { seq, request_id: requestId };
+    },
+  }),
+
+  deleteGroup: defineAction({
+    description: "グループチャットを削除します（ログも消えます）。生成中は実行できません。",
+    request: z.object({ group_id: z.number().int().positive() }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      await sweepTimeouts(db);
+      await guardDestructive(db, "group", args.group_id);
+      await db.delete(schema.groupMessages).where(eq(schema.groupMessages.groupId, args.group_id));
+      await db.delete(schema.groupMembers).where(eq(schema.groupMembers.groupId, args.group_id));
+      await db
+        .delete(schema.replyRequests)
+        .where(and(eq(schema.replyRequests.targetKind, "group"), eq(schema.replyRequests.targetId, args.group_id)));
+      await clearDraft(db, "group", args.group_id);
+      await db.delete(schema.groups).where(eq(schema.groups.id, args.group_id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+};

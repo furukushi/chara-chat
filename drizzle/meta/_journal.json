@@ -281,6 +281,41 @@
       "when": 1796143326859,
       "tag": "0040_add_regenerations_context_snapshots_and_discard_records",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "6",
+      "when": 1796261177716,
+      "tag": "0041_repair_unmarked_choice_lines_into_pending_choices",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "6",
+      "when": 1796305120036,
+      "tag": "0042_add_guest_character_id_to_group_messages",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "6",
+      "when": 1796306397519,
+      "tag": "0043_backfill_guest_character_icons_from_candidate_pool",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "6",
+      "when": 1796306938778,
+      "tag": "0044_cancel_unfinished_auto_reviews",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "6",
+      "when": 1796316899057,
+      "tag": "0045_add_favorites_and_review_verdict",
+      "breakpoints": true
     }
   ]
 }

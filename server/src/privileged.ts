@@ -1,4 +1,4 @@
-// Privileged (host-side) handlers for キャラチャット.
+// Privileged (host-side) handlers for キャラクターチャット.
 //
 // resolveHostAddresses: 取り込み時の画像取得（server/src/actions.ts の
 // fetchImageBytes）が、取得先ホスト名の名前解決を内部アドレス遮断の判定に

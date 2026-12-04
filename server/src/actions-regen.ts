@@ -1,0 +1,900 @@
+import { defineAction, z } from "@hatch/space-sdk";
+import { and, asc, eq, gt, inArray } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
+import * as schema from "./schema";
+import { targetLabel, ensureRegenerationPromptLog, appendRegenerationLog } from "./app-log";
+import { getDb, getCharacterOrThrow, getGroupOrThrow, parseJsonStringArray, findCharacter } from "./core";
+import { sweepTimeouts } from "./failures";
+import { kickMediator } from "./mediator";
+import { notifyAuthFailure } from "./notify";
+import { looksLikeRefusal } from "./output-split";
+import { sweepRegenTimeouts, isRegenLocked, resolveFrozenContext, renderRegenSystemPrompt, ensureOriginalRegeneration, parseRegenOutput, parseSettingsEntries, parseParsedLines, regenBatchInfo, setRegenLock, clearRegenLock } from "./regen";
+import { REPLY_ENGINES, CLAUDE_MODELS, replyAiLabel } from "./reply-ai";
+import { activeRequest } from "./requests";
+import { regenCandidateOut, lastDoneUpto } from "./state-builders";
+export const regenActions = {
+
+  // ----------------------------------------------------- regeneration (設計書 v0.2)
+
+  startRegeneration: defineAction({
+    description: "再生成を開始します: レビューモード中の会話で、対象の生成バッチ（request_id）について、現在のキャラ設定と凍結した元の文脈で、指定した段数（1〜10）・段ごとのAI種別とClaudeモデルで再生成を登録します。結果はチャットへ反映されず、再生成履歴にだけ保存されます（反映は adoptRegeneration）。自動生成・スケジュール生成のバッチも対象です。",
+    request: z.object({
+      target_kind: z.enum(["chat", "group"]),
+      target_id: z.number().int().positive(),
+      request_id: z.number().int().positive(),
+      slots: z
+        .array(z.object({ engine: z.enum(REPLY_ENGINES), model: z.enum(CLAUDE_MODELS) }))
+        .min(1)
+        .max(10),
+    }),
+    response: z.object({ ok: z.boolean(), session_id: z.string(), created: z.number() }),
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      await sweepTimeouts(db);
+      await sweepRegenTimeouts(db);
+      // レビューモードの時だけ実行できる（画面のボタン表示条件と揃える）。
+      let reviewMode = false;
+      if (args.target_kind === "chat") {
+        const c = await getCharacterOrThrow(db, args.target_id);
+        reviewMode = c.reviewMode === 1;
+      } else {
+        const g = await getGroupOrThrow(db, args.target_id);
+        reviewMode = g.reviewMode === 1;
+      }
+      if (!reviewMode) throw new Error("再生成はレビューモードの時だけ実行できます。");
+      if (await isRegenLocked(db, args.target_kind, args.target_id)) {
+        throw new Error("選び直しの適用中のため、再生成できません。少し待ってからお試しください。");
+      }
+      const reqRows = await db.select().from(schema.replyRequests).where(eq(schema.replyRequests.id, args.request_id));
+      const req = reqRows[0];
+      if (!req || req.targetKind !== args.target_kind || req.targetId !== args.target_id || req.status !== "done") {
+        throw new Error("対象の生成バッチが見つかりません。");
+      }
+      // 実行は逐次（同時1セッション）: 同じ会話で実行中の再生成があれば始めない。
+      const running = await db
+        .select({ id: schema.regenerations.id })
+        .from(schema.regenerations)
+        .where(
+          and(
+            eq(schema.regenerations.targetKind, args.target_kind),
+            eq(schema.regenerations.targetId, args.target_id),
+            inArray(schema.regenerations.status, ["pending", "processing", "auth_wait"]),
+          ),
+        );
+      if (running.length) throw new Error("この会話では再生成が実行中です。終わるまでお待ちください。");
+      const active = await activeRequest(db, args.target_kind, args.target_id);
+      if (active) throw new Error("返信の生成中・返信待ちのため、再生成できません。");
+      const frozen = await resolveFrozenContext(db, req);
+      if (!frozen) throw new Error("この生成は文脈を復元できないため、再生成できません。");
+      const rendered = await renderRegenSystemPrompt(db, frozen);
+      if (!rendered) throw new Error("現在の設定でプロンプトを組み直せないため、再生成できません。");
+      const original = await ensureOriginalRegeneration(db, req);
+      if (!original) throw new Error("元の生成の記録を作れないため、再生成できません。");
+      const existingRows = await db
+        .select({ seqNo: schema.regenerations.seqNo })
+        .from(schema.regenerations)
+        .where(eq(schema.regenerations.requestId, req.id));
+      const maxSeq = existingRows.reduce((a, r) => Math.max(a, r.seqNo), 0);
+      const sessionId = `regen-${req.id}-${Date.now()}`;
+      const promptText = `--- システムプロンプト ---\n${rendered.system_prompt}\n\n--- ユーザープロンプト ---\n${frozen.user_prompt}`;
+      const settingsJson = JSON.stringify(rendered.entries);
+      for (let i = 0; i < args.slots.length; i++) {
+        const slot = args.slots[i]!;
+        const modelLabel = replyAiLabel({ engine: slot.engine, model: slot.model });
+        const ins = await db
+          .insert(schema.regenerations)
+          .values({
+            requestId: req.id,
+            targetKind: args.target_kind,
+            targetId: args.target_id,
+            sessionId,
+            seqNo: maxSeq + 1 + i,
+            engine: slot.engine,
+            model: slot.model,
+            modelLabel,
+            nonIsolated: slot.engine === "muse" ? 1 : 0,
+            settingsJson,
+            settingsHash: rendered.settings_hash,
+            contextSnapshotId: frozen.context_snapshot_id,
+            contextHash: frozen.context_hash,
+            contextSource: frozen.context_source,
+            promptText,
+            systemPrompt: rendered.system_prompt,
+            userPrompt: frozen.user_prompt,
+            status: "pending",
+            genParams: "指定なし",
+            templateHash: rendered.template_hash,
+          })
+          .returning({ id: schema.regenerations.id });
+        // 全体ログへ再生成のプロンプトを記録する（2026-12-03 追加: 従来は
+        // 再生成が全体ログへ一切残らず、結果も追えなかった。通常生成と
+        // 同じく、材料が確定したこの時点でサーバ側が記録する）。
+        if (ins[0]) {
+          await ensureRegenerationPromptLog(db, {
+            id: ins[0].id,
+            targetKind: args.target_kind,
+            targetId: args.target_id,
+            modelLabel,
+            promptText,
+          });
+        }
+      }
+      ctx.invalidateQueries();
+      // 仲介の起動は通常生成と同じ kickMediator 経路（再生成専用の dedupeKey で、
+      // 実行中の通常仲介に潰されないようにする。beginRegeneration の原子的
+      // 遷移があるため、二重に処理されることはない）。
+      await kickMediator(ctx, db, 0, { force: true, dedupeKey: `chara-mediator-regen-${sessionId}` });
+      return { ok: true, session_id: sessionId, created: args.slots.length };
+    },
+  }),
+
+  getRegenerationWorkItems: defineAction({
+    description: "仲介用: pending の再生成を最古の1件だけ返します（実行は逐次）。各 item の engine / model はその段で選ばれたAI種別とClaudeモデルで、返信生成と同じ規則で処理してください（claude = 分離Claude Codeで生成し model を --model に渡す / muse = 仲介エージェント自身が材料に従って文を考えて completeRegeneration へ代入する）。結果は completeRegeneration / failRegeneration で書き戻し、通常の completeRequest / failRequest は使わないでください。",
+    request: z.object({}),
+    response: z.object({
+      items: z.array(
+        z.object({
+          regeneration_id: z.number(),
+          request_id: z.number(),
+          target_kind: z.string(),
+          target_name: z.string(),
+          system_prompt: z.string(),
+          user_prompt: z.string(),
+          engine: z.string(),
+          model: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx) {
+      const db = getDb(ctx);
+      await sweepRegenTimeouts(db);
+      const pendings = await db
+        .select()
+        .from(schema.regenerations)
+        .where(eq(schema.regenerations.status, "pending"))
+        .orderBy(asc(schema.regenerations.id))
+        .limit(1);
+      const items = [];
+      for (const r of pendings) {
+        items.push({
+          regeneration_id: r.id,
+          request_id: r.requestId,
+          target_kind: r.targetKind,
+          target_name: await targetLabel(db, r.targetKind, r.targetId, "request"),
+          system_prompt: r.systemPrompt,
+          user_prompt: r.userPrompt,
+          engine: r.engine,
+          model: r.model,
+        });
+      }
+      return { items };
+    },
+  }),
+
+  beginRegeneration: defineAction({
+    description: "仲介用: 再生成の段を pending から processing へ遷移させます（状態を条件にした原子的遷移。二重生成の防止）。",
+    request: z.object({ regeneration_id: z.number().int().positive() }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      const res = await db
+        .update(schema.regenerations)
+        .set({ status: "processing", startedAt: new Date() })
+        .where(and(eq(schema.regenerations.id, args.regeneration_id), eq(schema.regenerations.status, "pending")))
+        .returning({ id: schema.regenerations.id });
+      return { ok: res.length > 0 };
+    },
+  }),
+
+  completeRegeneration: defineAction({
+    description: "仲介用: 再生成の結果の原文を書き戻します。processing の段にだけ受理され、結果はチャットへ反映されず再生成履歴にだけ保存されます（通常の completeRequest の経路は通りません）。解析は通常生成と同じ規則（1対1は段落分割と大声マーカー、グループは表示名分割・ナレーション・選択肢）で行われます。",
+    request: z.object({
+      regeneration_id: z.number().int().positive(),
+      output: z.string().max(100_000),
+    }),
+    response: z.object({ accepted: z.boolean(), saved_messages: z.number() }),
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      const rows = await db.select().from(schema.regenerations).where(eq(schema.regenerations.id, args.regeneration_id));
+      const regen = rows[0];
+      if (!regen || regen.status !== "processing") return { accepted: false, saved_messages: 0 };
+      const output = args.output.trim();
+      const failMark = async (reason: string, detail = "") => {
+        await db
+          .update(schema.regenerations)
+          .set({ status: "failed", error: detail ? `${reason}: ${detail}` : reason, finishedAt: new Date() })
+          .where(eq(schema.regenerations.id, regen.id));
+        await appendRegenerationLog(db, regen, "失敗", detail ? `${reason}: ${detail}` : reason);
+        ctx.invalidateQueries();
+        return { accepted: true, saved_messages: 0 };
+      };
+      if (!output) return failMark("generation_error", "生成コマンドの出力が空でした。");
+      if (looksLikeRefusal(output)) return failMark("generation_error", "生成結果が拒否応答と判定されたため、保存しませんでした。");
+      const parsed = await parseRegenOutput(db, regen, output);
+      if (!parsed || !parsed.lines.length) return failMark("generation_error", "生成結果を発言として解析できませんでした。");
+      await db
+        .update(schema.regenerations)
+        .set({
+          status: "done",
+          rawResponse: output,
+          parsedJson: JSON.stringify(parsed.lines),
+          choicesJson: JSON.stringify(parsed.choices.slice(0, 2)),
+          finishedAt: new Date(),
+        })
+        .where(eq(schema.regenerations.id, regen.id));
+      // 全体ログへ生レスポンスを追記する（プロンプトと同じログへ）。
+      await appendRegenerationLog(db, regen, "生レスポンス", output);
+      ctx.invalidateQueries();
+      return { accepted: true, saved_messages: parsed.lines.length };
+    },
+  }),
+
+  failRegeneration: defineAction({
+    description: "仲介用: 再生成の段の失敗を記録します（理由: timeout / generation_error / rate_limited / auth_error など）。pending・processing の段にだけ受理されます。失敗した段は履歴に「失敗」として残り、他の段は続行されます。auth_error は通常生成と同じくClaudeへ通知されます。ただし理由が auth_error（Claudeのログイン切れ）の場合は失敗として確定せず、その段は保留（ログイン待ち）としてキューに残り、再ログイン後に自動で再開します（他の段はそのまま続行されます）。",
+    request: z.object({
+      regeneration_id: z.number().int().positive(),
+      reason: z.string().trim().min(1).max(100),
+      detail: z.string().max(2000).optional(),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      const rows = await db.select().from(schema.regenerations).where(eq(schema.regenerations.id, args.regeneration_id));
+      const regen = rows[0];
+      if (!regen || (regen.status !== "pending" && regen.status !== "processing")) return { ok: false };
+      const detail = (args.detail ?? "").trim();
+      if (args.reason === "auth_error") {
+        // ログイン切れ保留: 失敗として残さず auth_wait にし、保留の開始
+        // 時刻を finished_at へ記録する（再開判定に使う）。started_at は
+        // 戻す（processing タイムアウトの見張りに掛からないように）。
+        await db
+          .update(schema.regenerations)
+          .set({ status: "auth_wait", error: detail ? `${args.reason}: ${detail}` : args.reason, startedAt: null, finishedAt: new Date() })
+          .where(eq(schema.regenerations.id, regen.id));
+        // 全体ログへ保留を記録する（通常生成の保留記録と同じ扱い）。
+        await appendRegenerationLog(
+          db,
+          regen,
+          "保留",
+          `理由: auth_error（Claudeのログイン切れ）。失敗として確定せず保留し、再ログイン後に自動で再開します。${detail ? `\n詳細: ${detail}` : ""}`,
+        );
+      } else {
+        await db
+          .update(schema.regenerations)
+          .set({ status: "failed", error: detail ? `${args.reason}: ${detail}` : args.reason, finishedAt: new Date() })
+          .where(eq(schema.regenerations.id, regen.id));
+        await appendRegenerationLog(db, regen, "失敗", detail ? `${args.reason}: ${detail}` : args.reason);
+      }
+      if (args.reason === "auth_error") {
+        const name = await targetLabel(db, regen.targetKind, regen.targetId, "request");
+        await notifyAuthFailure(db, `${name}の再生成`);
+      }
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  getRegenerationHistory: defineAction({
+    description: "再生成履歴を返します: 対象バッチの連番0（元の生成）と各再生成候補を、日時・モデル名・状態・採用状態つきで返します。あわせて、選び直した時に破棄される「続き」の発言数・バッチ数と、処理中／待機中の生成があるかどうかも返します（確認ウィンドウの表示判定用）。",
+    request: z.object({
+      target_kind: z.enum(["chat", "group"]),
+      target_id: z.number().int().positive(),
+      request_id: z.number().int().positive(),
+    }),
+    response: z.object({
+      candidates: z.array(regenCandidateOut),
+      following_message_count: z.number(),
+      following_batch_count: z.number(),
+      has_following: z.boolean(),
+      has_active_following_requests: z.boolean(),
+      running: z.boolean(),
+      can_regenerate: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      await sweepRegenTimeouts(db);
+      const reqRows = await db.select().from(schema.replyRequests).where(eq(schema.replyRequests.id, args.request_id));
+      const req = reqRows[0];
+      if (!req || req.targetKind !== args.target_kind || req.targetId !== args.target_id) {
+        throw new Error("対象の生成バッチが見つかりません。");
+      }
+      await ensureOriginalRegeneration(db, req);
+      const rows = await db
+        .select()
+        .from(schema.regenerations)
+        .where(eq(schema.regenerations.requestId, req.id))
+        .orderBy(asc(schema.regenerations.seqNo), asc(schema.regenerations.id));
+      const candidates = rows.map((r) => ({
+        id: r.id,
+        seq_no: r.seqNo,
+        engine: r.engine,
+        model: r.model,
+        model_label: r.modelLabel,
+        non_isolated: r.nonIsolated === 1,
+        status: r.status,
+        error: r.error,
+        created_at: (r.finishedAt ?? r.createdAt).toISOString(),
+        adopted: r.adopted === 1,
+        orphaned: r.orphaned === 1,
+        context_source: r.contextSource,
+        settings_sources: parseSettingsEntries(r.settingsJson).map((e) => e.source),
+        messages: parseParsedLines(r.parsedJson).map((l) => ({
+          kind: l.kind,
+          speaker_name: l.speaker_name,
+          body: l.body,
+          is_loud: l.is_loud,
+        })),
+        choices: parseJsonStringArray(r.choicesJson),
+      }));
+      // 続きの範囲: バッチの最後の発言より後の全発言。
+      let followingMessageCount = 0;
+      let followingBatchCount = 0;
+      let batchEnd = -1;
+      if (args.target_kind === "chat") {
+        const msgs = await db
+          .select()
+          .from(schema.messages)
+          .where(eq(schema.messages.characterId, args.target_id))
+          .orderBy(asc(schema.messages.seq));
+        const batch = msgs.filter((m) => m.requestId === req.id && m.speaker === "character");
+        if (batch.length) batchEnd = batch[batch.length - 1]!.seq;
+        const following = msgs.filter((m) => m.seq > batchEnd);
+        followingMessageCount = following.length;
+        const reqIds = new Set(following.map((m) => m.requestId).filter((x): x is number => x != null));
+        followingBatchCount = reqIds.size;
+      } else {
+        const msgs = await db
+          .select()
+          .from(schema.groupMessages)
+          .where(eq(schema.groupMessages.groupId, args.target_id))
+          .orderBy(asc(schema.groupMessages.seq));
+        const batch = msgs.filter((m) => m.requestId === req.id);
+        if (batch.length) batchEnd = batch[batch.length - 1]!.seq;
+        const following = msgs.filter((m) => m.seq > batchEnd);
+        followingMessageCount = following.length;
+        const reqIds = new Set(following.map((m) => m.requestId).filter((x): x is number => x != null));
+        followingBatchCount = reqIds.size;
+      }
+      const activeFollowing = await db
+        .select({ id: schema.replyRequests.id })
+        .from(schema.replyRequests)
+        .where(
+          and(
+            eq(schema.replyRequests.targetKind, args.target_kind),
+            eq(schema.replyRequests.targetId, args.target_id),
+            gt(schema.replyRequests.id, req.id),
+            inArray(schema.replyRequests.status, ["pending", "processing", "auth_wait"]),
+          ),
+        );
+      const runningRows = await db
+        .select({ id: schema.regenerations.id })
+        .from(schema.regenerations)
+        .where(
+          and(
+            eq(schema.regenerations.targetKind, args.target_kind),
+            eq(schema.regenerations.targetId, args.target_id),
+            inArray(schema.regenerations.status, ["pending", "processing", "auth_wait"]),
+          ),
+        );
+      const info = await regenBatchInfo(db, args.target_kind, args.target_id, [req.id]);
+      return {
+        candidates,
+        following_message_count: followingMessageCount,
+        following_batch_count: followingBatchCount,
+        has_following: followingMessageCount > 0 || activeFollowing.length > 0,
+        has_active_following_requests: activeFollowing.length > 0,
+        running: runningRows.length > 0,
+        can_regenerate: info.get(req.id)?.can_regenerate ?? false,
+      };
+    },
+  }),
+
+  adoptRegeneration: defineAction({
+    description: "再生成候補を選び直します: 対象バッチの発言を、その候補のテキストで丸ごと置き換えます（request_id は変えません）。バッチより後に続きが存在する場合は、その続き（後の利用者発言・自動生成分を含む全て）を破棄します。破棄の前に破棄記録へJSONで残し、続きの範囲の処理中／待機中リクエストは取り消します。続きの範囲のバッチの再生成候補とレビュー記録は削除せず「対象が破棄済み」の印を付けます。再生成・スケジューラ・通知などの副作用は起こしません。",
+    request: z.object({ regeneration_id: z.number().int().positive() }),
+    response: z.object({ ok: z.boolean(), discarded_messages: z.number(), discarded_batches: z.number() }),
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      await sweepTimeouts(db);
+      await sweepRegenTimeouts(db);
+      const rows = await db.select().from(schema.regenerations).where(eq(schema.regenerations.id, args.regeneration_id));
+      const regen = rows[0];
+      if (!regen) throw new Error("再生成の候補が見つかりません。");
+      if (regen.status !== "done") throw new Error("生成が終わっていない候補は選び直せません。");
+      if (regen.orphaned === 1) throw new Error("対象が破棄済みの候補は選び直せません。");
+      const kind = regen.targetKind;
+      const targetId = regen.targetId;
+      // 排他制御: 対象バッチ以降のいずれかで再生成が実行中なら選び直せない
+      // （保守的に、同じ会話の実行中再生成があれば全て不可とする）。
+      const running = await db
+        .select({ id: schema.regenerations.id })
+        .from(schema.regenerations)
+        .where(
+          and(
+            eq(schema.regenerations.targetKind, kind),
+            eq(schema.regenerations.targetId, targetId),
+            inArray(schema.regenerations.status, ["pending", "processing", "auth_wait"]),
+          ),
+        );
+      if (running.length) throw new Error("再生成の実行中は選び直しできません。終わるまでお待ちください。");
+      if (await isRegenLocked(db, kind, targetId)) throw new Error("別の選び直しを適用中です。少し待ってからお試しください。");
+      const reqRows = await db.select().from(schema.replyRequests).where(eq(schema.replyRequests.id, regen.requestId));
+      const req = reqRows[0];
+      if (!req) throw new Error("対象の生成バッチが見つかりません。");
+      const lines = parseParsedLines(regen.parsedJson);
+      if (!lines.length) throw new Error("候補のテキストが空のため、選び直せません。");
+      await setRegenLock(db, kind, targetId);
+      try {
+        // バッチと続きの範囲を確定する。
+        type BatchRow = { id: number; seq: number; createdAt: Date; segmentNo: number; noHistory: number };
+        let allMsgs: { id: number; seq: number; requestId: number | null }[] = [];
+        let batch: BatchRow[] = [];
+        let followingJson: unknown[] = [];
+        let followingIds: number[] = [];
+        let followingReqIds: number[] = [];
+        let batchStart = 0;
+        let batchEnd = -1;
+        if (kind === "chat") {
+          const msgs = await db
+            .select()
+            .from(schema.messages)
+            .where(eq(schema.messages.characterId, targetId))
+            .orderBy(asc(schema.messages.seq));
+          allMsgs = msgs.map((m) => ({ id: m.id, seq: m.seq, requestId: m.requestId }));
+          batch = msgs
+            .filter((m) => m.requestId === req.id && m.speaker === "character")
+            .map((m) => ({ id: m.id, seq: m.seq, createdAt: m.createdAt, segmentNo: m.segmentNo, noHistory: m.noHistory }));
+          if (batch.length) {
+            batchStart = batch[0]!.seq;
+            batchEnd = batch[batch.length - 1]!.seq;
+            const following = msgs.filter((m) => m.seq > batchEnd);
+            followingIds = following.map((m) => m.id);
+            followingReqIds = [...new Set(following.map((m) => m.requestId).filter((x): x is number => x != null))];
+            followingJson = following.map((m) => ({
+              id: m.id, seq: m.seq, speaker: m.speaker, body: m.body, request_id: m.requestId,
+              is_topic: m.isTopic === 1, segment_no: m.segmentNo, created_at: m.createdAt.toISOString(),
+            }));
+          }
+        } else {
+          const msgs = await db
+            .select()
+            .from(schema.groupMessages)
+            .where(eq(schema.groupMessages.groupId, targetId))
+            .orderBy(asc(schema.groupMessages.seq));
+          allMsgs = msgs.map((m) => ({ id: m.id, seq: m.seq, requestId: m.requestId }));
+          batch = msgs
+            .filter((m) => m.requestId === req.id)
+            .map((m) => ({ id: m.id, seq: m.seq, createdAt: m.createdAt, segmentNo: m.segmentNo, noHistory: m.noHistory }));
+          if (batch.length) {
+            batchStart = batch[0]!.seq;
+            batchEnd = batch[batch.length - 1]!.seq;
+            const following = msgs.filter((m) => m.seq > batchEnd);
+            followingIds = following.map((m) => m.id);
+            followingReqIds = [...new Set(following.map((m) => m.requestId).filter((x): x is number => x != null))];
+            followingJson = following.map((m) => ({
+              id: m.id, seq: m.seq, kind: m.kind, character_id: m.characterId, speaker_name: m.speakerName,
+              body: m.body, request_id: m.requestId, user_authored: m.userAuthored === 1,
+              is_topic: m.isTopic === 1, segment_no: m.segmentNo, created_at: m.createdAt.toISOString(),
+            }));
+          }
+        }
+        if (!batch.length) throw new Error("対象バッチの発言が見つかりません。");
+        void allMsgs;
+        // 続きの範囲の処理中／待機中リクエスト（取り消す）。
+        const activeFollowing = await db
+          .select()
+          .from(schema.replyRequests)
+          .where(
+            and(
+              eq(schema.replyRequests.targetKind, kind),
+              eq(schema.replyRequests.targetId, targetId),
+              gt(schema.replyRequests.id, req.id),
+              inArray(schema.replyRequests.status, ["pending", "processing", "auth_wait"]),
+            ),
+          );
+        const discardedBatches = followingReqIds.length;
+        const newEnd = batchStart + lines.length - 1;
+        const choices = parseJsonStringArray(regen.choicesJson).slice(0, 2);
+        const stmts: BatchItem<"sqlite">[] = [];
+        // 破棄記録（破棄対象の発言をJSON化して残す）。
+        stmts.push(
+          db.insert(schema.discardRecords).values({
+            targetKind: kind,
+            targetId,
+            requestId: req.id,
+            regenerationId: regen.id,
+            discardedJson: JSON.stringify({
+              messages: followingJson,
+              cancelled_request_ids: activeFollowing.map((r) => r.id),
+            }),
+            messageCount: followingIds.length,
+            batchCount: discardedBatches,
+          }),
+        );
+        for (const r of activeFollowing) {
+          stmts.push(
+            db
+              .update(schema.replyRequests)
+              .set({ status: "cancelled", finishedAt: new Date() })
+              .where(eq(schema.replyRequests.id, r.id)),
+          );
+        }
+        // 続きの範囲のバッチの再生成候補とレビュー記録は、削除せず
+        // 「対象が破棄済み」の印を付けて残す。
+        if (followingReqIds.length) {
+          stmts.push(
+            db.update(schema.regenerations).set({ orphaned: 1 }).where(inArray(schema.regenerations.requestId, followingReqIds)),
+          );
+        }
+        if (followingIds.length) {
+          stmts.push(
+            db
+              .update(schema.reviews)
+              .set({ orphaned: 1 })
+              .where(
+                and(
+                  eq(schema.reviews.targetKind, kind),
+                  eq(schema.reviews.targetId, targetId),
+                  inArray(schema.reviews.messageId, followingIds),
+                ),
+              ),
+          );
+        }
+        // 続きの発言の物理削除と、バッチ発言の削除。
+        if (kind === "chat") {
+          if (followingIds.length) {
+            stmts.push(db.delete(schema.messages).where(inArray(schema.messages.id, followingIds)));
+          }
+          stmts.push(db.delete(schema.messages).where(inArray(schema.messages.id, batch.map((b) => b.id))));
+          // 入れ替え後の発言: 元バッチの時刻・区間を引き継ぎ、並び順を維持する。
+          lines.forEach((l, i) => {
+            const orig = batch[Math.min(i, batch.length - 1)]!;
+            stmts.push(
+              db.insert(schema.messages).values({
+                characterId: targetId,
+                speaker: "character",
+                body: l.body,
+                isLoud: l.is_loud ? 1 : 0,
+                seq: batchStart + i,
+                requestId: req.id,
+                noHistory: i === 0 ? orig.noHistory : 0,
+                segmentNo: orig.segmentNo,
+                createdAt: orig.createdAt,
+              }),
+            );
+          });
+          const c = await findCharacter(db, targetId);
+          if (c) {
+            const upd: { nextSeq?: number; lastReadSeq?: number } = {};
+            if (newEnd >= c.nextSeq) upd.nextSeq = newEnd + 1;
+            // 既読位置が入れ替えたバッチ内や破棄された続きを指していたら、
+            // 入れ替えたバッチの末尾へ寄せる。
+            if (c.lastReadSeq >= batchStart) upd.lastReadSeq = newEnd;
+            if (Object.keys(upd).length) {
+              stmts.push(db.update(schema.characters).set(upd).where(eq(schema.characters.id, targetId)));
+            }
+          }
+        } else {
+          if (followingIds.length) {
+            stmts.push(db.delete(schema.groupMessages).where(inArray(schema.groupMessages.id, followingIds)));
+          }
+          stmts.push(db.delete(schema.groupMessages).where(inArray(schema.groupMessages.id, batch.map((b) => b.id))));
+          lines.forEach((l, i) => {
+            const orig = batch[Math.min(i, batch.length - 1)]!;
+            stmts.push(
+              db.insert(schema.groupMessages).values({
+                groupId: targetId,
+                kind: (l.kind === "narration" ? "narration" : l.kind === "raw" ? "raw" : "character") as "character" | "raw" | "narration",
+                characterId: l.character_id,
+                // ゲスト候補のアイコン表示（2026-12-03）: 候補の parsed に
+                // 残したゲストのキャラIDもそのまま引き継ぐ（旧候補の
+                // parsed には無いため、その場合は null）。
+                guestCharacterId: l.guest_character_id ?? null,
+                speakerName: l.speaker_name,
+                body: l.body,
+                isLoud: l.is_loud ? 1 : 0,
+                seq: batchStart + i,
+                requestId: req.id,
+                noHistory: i === 0 ? orig.noHistory : 0,
+                segmentNo: orig.segmentNo,
+                createdAt: orig.createdAt,
+              }),
+            );
+          });
+          const grows = await db.select().from(schema.groups).where(eq(schema.groups.id, targetId));
+          const g = grows[0];
+          if (g) {
+            const upd: { nextSeq?: number; lastReadSeq?: number; pendingChoices?: string } = {
+              // 自参加の選択肢は、採用候補の選択肢で置き換える（無ければ消去）。
+              pendingChoices: JSON.stringify(choices),
+            };
+            if (newEnd >= g.nextSeq) upd.nextSeq = newEnd + 1;
+            if (g.lastReadSeq >= batchStart) upd.lastReadSeq = newEnd;
+            stmts.push(db.update(schema.groups).set(upd).where(eq(schema.groups.id, targetId)));
+          }
+        }
+        // 採用フラグの付け替え（同じバッチの他の候補は外す）。
+        stmts.push(
+          db.update(schema.regenerations).set({ adopted: 0 }).where(eq(schema.regenerations.requestId, req.id)),
+          db
+            .update(schema.regenerations)
+            .set({ adopted: 1, adoptedAt: new Date() })
+            .where(eq(schema.regenerations.id, regen.id)),
+        );
+        const [first, ...rest] = stmts;
+        if (first) await db.batch([first, ...rest]);
+        ctx.invalidateQueries();
+        return { ok: true, discarded_messages: followingIds.length, discarded_batches: discardedBatches };
+      } finally {
+        await clearRegenLock(db, kind, targetId);
+      }
+    },
+  }),
+
+  deleteBatchAndFollowing: defineAction({
+    description: "レビューモード用: 対象の生成バッチと、その後の会話をすべて削除します。バッチのきっかけになった利用者発言（そのバッチのリクエスト対象になった送信メッセージ）も含め、その発言以降の全発言（後の利用者発言・自動生成分を含む）を物理削除し、削除の前に破棄記録へJSONで残します（選び直しを伴わない削除のため regeneration_id は 0 を記録します）。自動生成（origin=auto）のバッチにはきっかけの利用者発言が無いため、従来通りバッチ先頭から削除します。範囲より後の処理中／待機中リクエストは取り消し、範囲内のバッチの再生成候補とレビュー記録は削除せず「対象が破棄済み」の印を付けます。グループの自参加の選択肢は消去します。再生成・スケジューラ・通知などの副作用は起こしません。",
+    request: z.object({
+      target_kind: z.enum(["chat", "group"]),
+      target_id: z.number().int().positive(),
+      request_id: z.number().int().positive(),
+    }),
+    response: z.object({ ok: z.boolean(), deleted_messages: z.number(), deleted_batches: z.number() }),
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      await sweepTimeouts(db);
+      await sweepRegenTimeouts(db);
+      const kind = args.target_kind;
+      const targetId = args.target_id;
+      const reqRows = await db.select().from(schema.replyRequests).where(eq(schema.replyRequests.id, args.request_id));
+      const req = reqRows[0];
+      if (!req || req.targetKind !== kind || req.targetId !== targetId) {
+        throw new Error("対象の生成バッチが見つかりません。");
+      }
+      // 排他制御: 選び直しと同じく、同じ会話で再生成が実行中なら削除できない。
+      const running = await db
+        .select({ id: schema.regenerations.id })
+        .from(schema.regenerations)
+        .where(
+          and(
+            eq(schema.regenerations.targetKind, kind),
+            eq(schema.regenerations.targetId, targetId),
+            inArray(schema.regenerations.status, ["pending", "processing", "auth_wait"]),
+          ),
+        );
+      if (running.length) throw new Error("再生成の実行中は削除できません。終わるまでお待ちください。");
+      if (await isRegenLocked(db, kind, targetId)) throw new Error("別の選び直しを適用中です。少し待ってからお試しください。");
+      await setRegenLock(db, kind, targetId);
+      try {
+        // 削除範囲: バッチのきっかけになった利用者発言以降の全発言。
+        // 従来はバッチ先頭（キャラ発言）からだったため、送信した利用者発言
+        // だけが残ってしまっていた。利用者要望により、その送信メッセージ
+        // 自身も含めて削除する。きっかけ発言の特定は、リクエスト対象の
+        // 定義（chatRequestTargets / groupRequestTargets と同じ範囲:
+        // 前回 done の upto_seq より後〜このリクエストの upto_seq まで）を
+        // 正とする。自動生成（origin="auto"）にはきっかけ発言が無いので
+        // 対象にしない。範囲で特定できない場合は、バッチ直前に連続する
+        // 利用者発言をきっかけとみなすフォールバックで補う。
+        let deleteIds: number[] = [];
+        let deleteReqIds: number[] = [];
+        let deleteJson: unknown[] = [];
+        let batchStart = -1;
+        let deleteStart = -1;
+        const prevDoneUpto = await lastDoneUpto(db, kind, targetId, { beforeRequestId: req.id });
+        if (kind === "chat") {
+          const msgs = await db
+            .select()
+            .from(schema.messages)
+            .where(eq(schema.messages.characterId, targetId))
+            .orderBy(asc(schema.messages.seq));
+          const batch = msgs.filter((m) => m.requestId === req.id && m.speaker === "character");
+          if (!batch.length) throw new Error("対象バッチの発言が見つかりません。");
+          batchStart = batch[0]!.seq;
+          deleteStart = batchStart;
+          if (req.origin !== "auto") {
+            const triggers = msgs.filter(
+              (m) => m.speaker === "user" && m.seq > prevDoneUpto && m.seq <= req.uptoSeq && m.seq < batchStart,
+            );
+            if (triggers.length) {
+              deleteStart = Math.min(...triggers.map((m) => m.seq));
+            } else {
+              // フォールバック: バッチ直前に連続する利用者発言。
+              const batchIdx = msgs.findIndex((m) => m.seq === batchStart);
+              let i = batchIdx;
+              while (i > 0) {
+                const prev = msgs[i - 1]!;
+                if (prev.speaker === "user" && prev.requestId == null) {
+                  deleteStart = prev.seq;
+                  i--;
+                } else break;
+              }
+            }
+          }
+          const range = msgs.filter((m) => m.seq >= deleteStart);
+          deleteIds = range.map((m) => m.id);
+          deleteReqIds = [...new Set(range.map((m) => m.requestId).filter((x): x is number => x != null))];
+          deleteJson = range.map((m) => ({
+            id: m.id, seq: m.seq, speaker: m.speaker, body: m.body, request_id: m.requestId,
+            is_topic: m.isTopic === 1, segment_no: m.segmentNo, created_at: m.createdAt.toISOString(),
+          }));
+        } else {
+          const msgs = await db
+            .select()
+            .from(schema.groupMessages)
+            .where(eq(schema.groupMessages.groupId, targetId))
+            .orderBy(asc(schema.groupMessages.seq));
+          const batch = msgs.filter((m) => m.requestId === req.id);
+          if (!batch.length) throw new Error("対象バッチの発言が見つかりません。");
+          batchStart = batch[0]!.seq;
+          deleteStart = batchStart;
+          const isUserOriginated = (m: (typeof msgs)[number]) =>
+            (m.kind === "user" && m.aiAuthored !== 1) || (m.kind === "character" && m.userAuthored === 1);
+          if (req.origin !== "auto") {
+            const triggers = msgs.filter(
+              (m) => isUserOriginated(m) && m.seq > prevDoneUpto && m.seq <= req.uptoSeq && m.seq < batchStart,
+            );
+            if (triggers.length) {
+              deleteStart = Math.min(...triggers.map((m) => m.seq));
+            } else {
+              const batchIdx = msgs.findIndex((m) => m.seq === batchStart);
+              let i = batchIdx;
+              while (i > 0) {
+                const prev = msgs[i - 1]!;
+                if (isUserOriginated(prev) && prev.requestId == null) {
+                  deleteStart = prev.seq;
+                  i--;
+                } else break;
+              }
+            }
+          }
+          const range = msgs.filter((m) => m.seq >= deleteStart);
+          deleteIds = range.map((m) => m.id);
+          deleteReqIds = [...new Set(range.map((m) => m.requestId).filter((x): x is number => x != null))];
+          deleteJson = range.map((m) => ({
+            id: m.id, seq: m.seq, kind: m.kind, character_id: m.characterId, speaker_name: m.speakerName,
+            body: m.body, request_id: m.requestId, user_authored: m.userAuthored === 1,
+            is_topic: m.isTopic === 1, segment_no: m.segmentNo, created_at: m.createdAt.toISOString(),
+          }));
+        }
+        // 範囲より後の処理中／待機中リクエスト（取り消す）。
+        const activeFollowing = await db
+          .select()
+          .from(schema.replyRequests)
+          .where(
+            and(
+              eq(schema.replyRequests.targetKind, kind),
+              eq(schema.replyRequests.targetId, targetId),
+              gt(schema.replyRequests.id, req.id),
+              inArray(schema.replyRequests.status, ["pending", "processing", "auth_wait"]),
+            ),
+          );
+        const stmts: BatchItem<"sqlite">[] = [];
+        // 破棄記録（削除対象の発言をJSON化して残す）。
+        stmts.push(
+          db.insert(schema.discardRecords).values({
+            targetKind: kind,
+            targetId,
+            requestId: req.id,
+            regenerationId: 0,
+            discardedJson: JSON.stringify({
+              messages: deleteJson,
+              cancelled_request_ids: activeFollowing.map((r) => r.id),
+              via: "delete_button",
+            }),
+            messageCount: deleteIds.length,
+            batchCount: deleteReqIds.length,
+          }),
+        );
+        for (const r of activeFollowing) {
+          stmts.push(
+            db
+              .update(schema.replyRequests)
+              .set({ status: "cancelled", finishedAt: new Date() })
+              .where(eq(schema.replyRequests.id, r.id)),
+          );
+        }
+        // 範囲内のバッチの再生成候補とレビュー記録は、削除せず
+        // 「対象が破棄済み」の印を付けて残す。
+        if (deleteReqIds.length) {
+          stmts.push(
+            db.update(schema.regenerations).set({ orphaned: 1 }).where(inArray(schema.regenerations.requestId, deleteReqIds)),
+          );
+        }
+        if (deleteIds.length) {
+          stmts.push(
+            db
+              .update(schema.reviews)
+              .set({ orphaned: 1 })
+              .where(
+                and(
+                  eq(schema.reviews.targetKind, kind),
+                  eq(schema.reviews.targetId, targetId),
+                  inArray(schema.reviews.messageId, deleteIds),
+                ),
+              ),
+          );
+        }
+        // 発言の物理削除と、既読位置・選択肢の後始末。
+        if (kind === "chat") {
+          stmts.push(db.delete(schema.messages).where(inArray(schema.messages.id, deleteIds)));
+          const c = await findCharacter(db, targetId);
+          if (c && c.lastReadSeq >= deleteStart) {
+            stmts.push(
+              db.update(schema.characters).set({ lastReadSeq: deleteStart - 1 }).where(eq(schema.characters.id, targetId)),
+            );
+          }
+        } else {
+          stmts.push(db.delete(schema.groupMessages).where(inArray(schema.groupMessages.id, deleteIds)));
+          const grows = await db.select().from(schema.groups).where(eq(schema.groups.id, targetId));
+          const g = grows[0];
+          if (g) {
+            const upd: { lastReadSeq?: number; pendingChoices: string } = {
+              // 自参加の選択肢は、削除した末尾の生成に属するため消去する。
+              pendingChoices: "[]",
+            };
+            if (g.lastReadSeq >= deleteStart) upd.lastReadSeq = deleteStart - 1;
+            stmts.push(db.update(schema.groups).set(upd).where(eq(schema.groups.id, targetId)));
+          }
+        }
+        const [first, ...rest] = stmts;
+        if (first) await db.batch([first, ...rest]);
+        ctx.invalidateQueries();
+        return { ok: true, deleted_messages: deleteIds.length, deleted_batches: deleteReqIds.length };
+      } finally {
+        await clearRegenLock(db, kind, targetId);
+      }
+    },
+  }),
+
+  exportRegenerations: defineAction({
+    description: "分析用: 再生成の記録（regenerations）をJSONで書き出します。対象（target_kind / target_id）で絞れます。モデル名・設定スナップショットとハッシュ・文脈の出どころ・プロンプト全文・生レスポンス・解析後の発言列・採用状態まで含みます。",
+    request: z.object({
+      target_kind: z.enum(["chat", "group"]).optional(),
+      target_id: z.number().int().positive().optional(),
+    }),
+    response: z.object({ json: z.string(), count: z.number() }),
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      const conds = [];
+      if (args.target_kind) conds.push(eq(schema.regenerations.targetKind, args.target_kind));
+      if (args.target_id) conds.push(eq(schema.regenerations.targetId, args.target_id));
+      const rows = await db
+        .select()
+        .from(schema.regenerations)
+        .where(conds.length ? and(...conds) : undefined)
+        .orderBy(asc(schema.regenerations.id))
+        .limit(1000);
+      const out = rows.map((r) => ({
+        id: r.id,
+        request_id: r.requestId,
+        target_kind: r.targetKind,
+        target_id: r.targetId,
+        session_id: r.sessionId,
+        seq_no: r.seqNo,
+        engine: r.engine,
+        model: r.model,
+        model_label: r.modelLabel,
+        non_isolated: r.nonIsolated === 1,
+        settings: parseSettingsEntries(r.settingsJson),
+        settings_hash: r.settingsHash,
+        context_snapshot_id: r.contextSnapshotId,
+        context_hash: r.contextHash,
+        context_source: r.contextSource,
+        prompt: r.promptText,
+        raw_response: r.rawResponse,
+        parsed: parseParsedLines(r.parsedJson),
+        choices: parseJsonStringArray(r.choicesJson),
+        status: r.status,
+        error: r.error,
+        gen_params: r.genParams,
+        template_hash: r.templateHash,
+        adopted: r.adopted === 1,
+        adopted_at: r.adoptedAt ? r.adoptedAt.toISOString() : null,
+        orphaned: r.orphaned === 1,
+        started_at: r.startedAt ? r.startedAt.toISOString() : null,
+        finished_at: r.finishedAt ? r.finishedAt.toISOString() : null,
+        created_at: r.createdAt.toISOString(),
+      }));
+      return { json: JSON.stringify(out, null, 2), count: out.length };
+    },
+  }),
+};

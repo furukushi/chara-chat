@@ -1,0 +1,645 @@
+import { Fragment, useEffect, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "./api";
+import { TEXTS as T } from "./display-texts";
+import { AutoTopicSheet } from "./auto-topic";
+import { buildAutoReviewBatches, GearIcon, MessageReviewHistoryButton, AutoReviewResultButton, AutoReviewResultSheet, MenuSheet } from "./character-menu";
+import { FlavorSheet } from "./flavor";
+import { useDraftRestore } from "./image-edit";
+import { RegenBatchBar, RegenSheet, RegenHistorySheet, DeleteBatchSheet } from "./regen";
+import type { RegenBatch } from "./regen";
+import { ReviewModeToggle, ReviewPanel, ReviewHistorySheet, ConversationReviewHistorySheet } from "./review";
+import { useLockBodyScroll, errMsg, formatClock, loudBubbleClass, FIELDS, isTouchPrimary } from "./shared";
+import type { ChatState } from "./shared";
+import { groupIntoSegments, SegmentBand, NewMessageDivider, ExportSheet, ConfirmSheet } from "./sheets";
+import { Avatar, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice } from "./widgets";
+
+
+export function ChatView({ characterId, unreadFromSeq, back }: { characterId: number; unreadFromSeq: number | null; back: () => void }) {
+  const queryClient = useQueryClient();
+  useLockBodyScroll();
+  const state = useQuery({
+    queryKey: ["chat", characterId],
+    queryFn: () => api.getChatState({ character_id: characterId }),
+    refetchInterval: 10000,
+  });
+  const [draft, setDraft] = useState("");
+  const [sendError, setSendError] = useState("");
+  const [topicError, setTopicError] = useState("");
+  const [cancelNotice, setCancelNotice] = useState("");
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [showChatMenu, setShowChatMenu] = useState(false);
+  const [showChatAutoTopic, setShowChatAutoTopic] = useState(false);
+  const [showExport, setShowExport] = useState(false);
+  const [showFlavors, setShowFlavors] = useState(false);
+  const [reviewMode, setReviewMode] = useState(false);
+  const [selectedReviewId, setSelectedReviewId] = useState<number | null>(null);
+  const [reviewError, setReviewError] = useState("");
+  const [reviewNotice, setReviewNotice] = useState("");
+  const [showReviewHistory, setShowReviewHistory] = useState(false);
+  // 吹き出し下のボタンから開く、発言ごとのレビュー履歴シートの対象発言。
+  const [reviewMessageId, setReviewMessageId] = useState<number | null>(null);
+  // 再生成シート（作成／履歴）の対象バッチ（設計書 v0.2）。
+  const [regenSheet, setRegenSheet] = useState<{ mode: "create" | "history"; requestId: number } | null>(null);
+  // バッチ削除の確認ダイアログの対象と、削除範囲の件数（表示用に押下時点で数える）。
+  const [deleteSheet, setDeleteSheet] = useState<{ requestId: number; messageCount: number; batchCount: number; hasActive: boolean } | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const dividerRef = useRef<HTMLDivElement | null>(null);
+  const initialScrollDoneRef = useRef(false);
+  const prevMsgCountRef = useRef(0);
+  const msgCount = state.data?.messages.length ?? 0;
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !state.data) return;
+    if (!initialScrollDoneRef.current) {
+      initialScrollDoneRef.current = true;
+      prevMsgCountRef.current = msgCount;
+      // 「新着」区切りがある時は、開いた直後に区切りの位置が見えるようにする。
+      if (unreadFromSeq != null && dividerRef.current) {
+        // scrollIntoView は文書を含む全ての祖先スクロールを動かし画面全体が
+        // ずれるため、このスクロール領域の中だけで区切りが中央に来るよう計算する。
+        const target = dividerRef.current;
+        const delta = target.getBoundingClientRect().top - el.getBoundingClientRect().top;
+        el.scrollTop += delta - (el.clientHeight - target.clientHeight) / 2;
+        return;
+      }
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
+    if (msgCount !== prevMsgCountRef.current) {
+      prevMsgCountRef.current = msgCount;
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [msgCount, state.data, unreadFromSeq]);
+  useDraftRestore(state.data?.draft, setDraft);
+
+  // 開いている間に新しい発言が見えたら、その都度サーバへ既読を明示する。
+  // 一覧の新着バッジは遷移時に楽観的に消してあるが、開いたまま届いた返信も
+  // 既読として確定させ、一覧へ戻った時にバッジが残らないようにする。
+  const latestChatSeq = state.data?.messages[state.data.messages.length - 1]?.seq ?? 0;
+  const markChatRead = useMutation({ mutationFn: async () => await api.markChatRead({ character_id: characterId }) });
+  const markedChatSeqRef = useRef(0);
+  const markChatReadMutate = markChatRead.mutate;
+  useEffect(() => {
+    if (latestChatSeq > markedChatSeqRef.current) {
+      markedChatSeqRef.current = latestChatSeq;
+      markChatReadMutate();
+    }
+  }, [latestChatSeq, markChatReadMutate]);
+
+  // レビューモードはチャットごとにサーバへ保持される。初回の状態取得で
+  // 保持値を取り込み、切り替えのたびに setReviewMode で保存する。送信時の
+  // 自動レビューの起動判定は、サーバ側が保持値で行う。
+  const reviewModeInitRef = useRef(false);
+  useEffect(() => {
+    if (state.data && !reviewModeInitRef.current) {
+      reviewModeInitRef.current = true;
+      setReviewMode(state.data.review_mode);
+    }
+  }, [state.data]);
+  const reviewModeSave = useMutation({
+    mutationFn: async (v: boolean) => await api.setReviewMode({ target_kind: "chat", target_id: characterId, review_mode: v }),
+    onError: () => {
+      // 保存できなかったら、表示も元の状態へ戻す。
+      setReviewMode((v) => !v);
+      setSendError(T.review.reviewModeSaveFailed);
+    },
+  });
+  const toggleReviewMode = () => {
+    const next = !reviewMode;
+    setReviewMode(next);
+    setSelectedReviewId(null);
+    setReviewError("");
+    reviewModeSave.mutate(next);
+  };
+
+  const post = useMutation({
+    mutationFn: async (body: string) => await api.postMessage({ character_id: characterId, body }),
+    onSuccess: () => {
+      setDraft("");
+      setSendError("");
+      setCancelNotice("");
+      queryClient.invalidateQueries({ queryKey: ["chat", characterId] });
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+    },
+    onError: (e) => setSendError(errMsg(e, T.chat.sendFailed)),
+  });
+  // 「自動」ボタン（ローカル改善）: 押すと議題の仲介が起動し、少し遅れて
+  // 議題が投稿される。投稿されれば既存の経路で返信生成が始まる。
+  const topic = useMutation({
+    mutationFn: async () => await api.requestTopic({ target_kind: "chat", target_id: characterId }),
+    onSuccess: () => {
+      setTopicError("");
+      queryClient.invalidateQueries({ queryKey: ["chat", characterId] });
+    },
+    onError: (e) => setTopicError(errMsg(e, T.autoTopic.postFailed)),
+  });
+  const cancelSend = useMutation({
+    mutationFn: async () => await api.cancelPendingSend({ target_kind: "chat", target_id: characterId }),
+    onSuccess: (res) => {
+      if (res.cancelled) {
+        // 取り消した文章を入力欄へ戻す。入力途中の文章があれば、その前に連結する。
+        setDraft((prev) => (prev.trim() ? `${res.restored_text}\n${prev}` : res.restored_text));
+        setSendError("");
+        setCancelNotice(T.chat.cancelDoneNotice);
+      } else {
+        setCancelNotice(T.chat.cancelTooLateNotice);
+      }
+      queryClient.invalidateQueries({ queryKey: ["chat", characterId] });
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+    },
+    onError: (e) => setSendError(errMsg(e, T.chat.cancelFailed)),
+  });
+  const clear = useMutation({
+    mutationFn: async () => await api.clearChatHistory({ character_id: characterId }),
+    onSuccess: () => {
+      setConfirmClear(false);
+      queryClient.invalidateQueries({ queryKey: ["chat", characterId] });
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+    },
+  });
+  // 履歴の使用設定の切り替え（設計書 v3.2）。「使わない」へ切り替えた時点で
+  // サーバ側が境界と新しい区間を記録する。
+  const historyToggle = useMutation({
+    mutationFn: async (v: boolean) => await api.setUseHistory({ target_kind: "chat", target_id: characterId, use_history: v }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["chat", characterId] });
+    },
+    onError: (e) => setSendError(errMsg(e, T.chat.historyChangeFailed)),
+  });
+  // お気に入りの登録／解除（2026-12-04）: チャット内の設定メニューから切り替える。
+  const favoriteToggle = useMutation({
+    mutationFn: async (v: boolean) => await api.setFavorite({ target_kind: "chat", target_id: characterId, is_favorite: v }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["chat", characterId] });
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+    },
+    onError: (e) => setSendError(errMsg(e, T.favorite.saveFailed)),
+  });
+  const submitReview = useMutation({
+    mutationFn: async (args: { message_id: number; feedback: string; verdict: "good" | "bad" }) =>
+      await api.submitReview({ target_kind: "chat", target_id: characterId, message_id: args.message_id, feedback: args.feedback, verdict: args.verdict }),
+    onSuccess: (_res, args) => {
+      setSelectedReviewId(null);
+      setReviewError("");
+      setReviewNotice(args.verdict === "good" ? T.review.goodRegisteredNotice : T.review.registeredNotice);
+      queryClient.invalidateQueries({ queryKey: ["reviewHistory", characterId] });
+    },
+    onError: (e) => setReviewError(errMsg(e, T.review.submitFailed)),
+  });
+
+  const data: ChatState | undefined = state.data;
+  const req = data?.request;
+  const chatSegments = groupIntoSegments(data?.messages ?? []);
+  // 区間フレーム内の発言描画で使うキャラ情報。発言がある時点で data は必ずある。
+  const chatCharacter = data?.character;
+  // 自動レビュー: その回の生成バッチ（request_id が同じ生成発言の並び）の
+  // 最後の発言の後ろに「レビュー結果」ボタンを置く。表示の有無は、その回に
+  // 自動レビューが走ったかどうかだけで決まる（現在の ON/OFF には連動しない）。
+  const [autoReviewRequestId, setAutoReviewRequestId] = useState<number | null>(null);
+  const { map: autoReviewMap, batchEndIds: autoReviewBatchEndIds } = buildAutoReviewBatches(
+    data?.messages ?? [],
+    data?.auto_reviews ?? [],
+  );
+  // レビュー対象になった発言の集合。その発言の吹き出しの下にだけ
+  // 「レビュー履歴」ボタンを出す（ヘッダーには出さない）。
+  const reviewedMessageIds = new Set(data?.reviewed_message_ids ?? []);
+  // 再生成（設計書 v0.2）: バッチ（request_id が同じキャラ発言の並び）の
+  // 先頭発言のID集合と、バッチごとの再生成情報。レビューモードの時だけ、
+  // 先頭発言の上にボタンを出す。
+  const regenBatchMap = new Map((data?.regen_batches ?? []).map((b) => [b.request_id, b]));
+  const regenBatchStartIds = new Set<number>();
+  (data?.messages ?? []).forEach((m, i, arr) => {
+    if (m.speaker === "character" && m.request_id != null) {
+      const prev = arr[i - 1];
+      if (!prev || prev.speaker !== "character" || prev.request_id !== m.request_id) regenBatchStartIds.add(m.id);
+    }
+  });
+  const regenBarBatchByMsgId = new Map<number, RegenBatch>();
+  for (const m of data?.messages ?? []) {
+    if (m.request_id != null && regenBatchStartIds.has(m.id)) {
+      const b = regenBatchMap.get(m.request_id);
+      if (b && (b.can_regenerate || b.has_history)) regenBarBatchByMsgId.set(m.id, b);
+    }
+  }
+  const selectedReviewMsg = data?.messages.find((m) => m.id === selectedReviewId && m.speaker === "character") ?? null;
+
+  // 返信待ち（pending / 生成中）の間は送信できない。取り消しボタンは
+  // 生成が始まる前（pending の間）だけ、未確認の利用者発言の最後の発言の
+  // 下に出す。生成が始まったら（processing）もう取り消せないので出さない。
+  const waiting = req?.status === "pending" || req?.status === "processing";
+  const chatUserMsgs = (data?.messages ?? []).filter((m) => m.speaker === "user");
+  const unrepliedMsgs = req?.status === "pending" && req.origin !== "auto" && req.unreplied_count > 0 ? chatUserMsgs.slice(-req.unreplied_count) : [];
+  const cancelTargetId = unrepliedMsgs.length ? unrepliedMsgs[unrepliedMsgs.length - 1]!.id : null;
+
+  // 送信ボタンと Enter キーで共用する送信処理。
+  const submitDraft = () => {
+    if (post.isPending) return;
+    if (waiting) { setSendError(T.chat.waitingError); return; }
+    if (!draft.trim()) { setSendError(T.chat.emptyMessageError); return; }
+    post.mutate(draft.trim());
+  };
+
+  return (
+    <div
+      className="fixed top-0 right-0 left-0 mx-auto flex w-full max-w-2xl flex-col"
+      style={{ height: "100dvh", background: "var(--bg)" }}
+    >
+      <header className="shrink-0 px-3 pt-safe pb-2" style={{ background: "var(--bg)" }}>
+        <div className="flex items-center gap-3">
+          <button type="button" onClick={back} aria-label={T.common.backToList} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-xl" style={{ background: "var(--surface)", color: "var(--text)" }}>
+            ←
+          </button>
+          {data && (
+            <>
+              <Avatar imageUrl={data.character.image_url} name={data.character.display_name} themeColor={data.character.theme_color} size={40} />
+              <h2 className="font-display min-w-0 flex-1 truncate text-lg font-black" style={{ color: "var(--text)" }}>{data.character.display_name}</h2>
+              <button
+                type="button"
+                onClick={() => setShowChatMenu(true)}
+                aria-label={T.chat.settingsAria}
+                className="flex shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-xs font-bold"
+                style={{ background: "var(--surface)", color: "var(--dim)" }}
+              >
+                <GearIcon />
+                {T.chat.settings}
+              </button>
+            </>
+          )}
+        </div>
+        {data && (
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowChatAutoTopic(true)}
+              aria-pressed={data.auto_topic_enabled}
+              className="shrink-0 rounded-full px-3 py-1.5 text-xs font-bold whitespace-nowrap"
+              style={
+                data.auto_topic_enabled
+                  ? { background: "var(--accent)", color: "#fff" }
+                  : { background: "var(--surface)", color: "var(--dim)" }
+              }
+            >
+              {T.chatMenu.autoTopic}
+            </button>
+            <button
+              type="button"
+              onClick={() => historyToggle.mutate(!data.use_history)}
+              disabled={historyToggle.isPending}
+              aria-pressed={data.use_history}
+              aria-label={T.chat.historyToggleAria}
+              className="shrink-0 rounded-full px-3 py-1.5 text-xs font-bold whitespace-nowrap disabled:opacity-50"
+              style={
+                data.use_history
+                  ? { background: "var(--accent)", color: "#fff" }
+                  : { background: "var(--surface)", color: "var(--dim)" }
+              }
+            >
+              {data.use_history ? T.chat.historyOn : T.chat.historyOff}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowFlavors(true)}
+              aria-label={T.flavors.buttonAria}
+              aria-pressed={data.flavors.length > 0}
+              className="shrink-0 rounded-full px-3 py-1.5 text-xs font-bold whitespace-nowrap"
+              style={
+                data.flavors.length > 0
+                  ? { background: "var(--accent)", color: "#fff" }
+                  : { background: "var(--surface)", color: "var(--dim)" }
+              }
+            >
+              {data.flavors.length > 0 ? T.flavors.buttonWithCount(data.flavors.length) : T.flavors.button}
+            </button>
+            <ReviewModeToggle
+              active={reviewMode}
+              onToggle={toggleReviewMode}
+            />
+          </div>
+        )}
+      </header>
+
+      {reviewMode && (
+        <div className="mx-3 mt-1 flex items-center gap-2 rounded-xl px-3 py-2" style={{ background: "var(--surface)" }} role="status">
+          <p className="min-w-0 flex-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+            {T.review.chatBanner}
+          </p>
+          <button
+            type="button"
+            onClick={() => setShowReviewHistory(true)}
+            className="shrink-0 rounded-full px-3 py-1.5 text-xs font-bold"
+            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+          >
+            {T.review.historyButton}
+          </button>
+        </div>
+      )}
+
+      {req && <RequestBanner request={req} />}
+
+      {data?.topic_pending && (
+        <div className="mx-3 mt-2 rounded-xl px-3 py-2 text-sm" style={{ background: "var(--accent-soft)", color: "var(--text)" }} role="status">
+          {T.autoTopic.pendingBanner}
+        </div>
+      )}
+
+
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-none py-3">
+        {state.isPending && <p className="py-8 text-center text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>}
+        {state.error && <p className="py-8 text-center text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>}
+        {data && data.messages.length === 0 && (
+          <p className="py-8 text-center text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+            {T.chat.emptyLine1}
+            <br />{T.chat.emptyLine2}
+          </p>
+        )}
+        <div className="flex flex-col">
+          {chatSegments.map((seg, segIndex) => (
+            <Fragment key={seg.segmentNo}>
+              {segIndex > 0 && <SegmentBand date={seg.date} />}
+              <div
+                className={`relative z-10 flex flex-col gap-3 px-4 py-3 ${segIndex > 0 ? "rounded-t-3xl" : ""} ${segIndex < chatSegments.length - 1 ? "rounded-b-3xl" : ""}`}
+                style={{ background: "var(--segment)" }}
+              >
+              {seg.messages.map((m) => (
+            <Fragment key={m.id}>
+              {unreadFromSeq != null && m.seq === unreadFromSeq && (
+                <div ref={(el) => { dividerRef.current = el; }}>
+                  <NewMessageDivider />
+                </div>
+              )}
+              {reviewMode && regenBarBatchByMsgId.get(m.id) && (
+                <RegenBatchBar
+                  batch={regenBarBatchByMsgId.get(m.id)!}
+                  onRegen={() => setRegenSheet({ mode: "create", requestId: regenBarBatchByMsgId.get(m.id)!.request_id })}
+                  onHistory={() => setRegenSheet({ mode: "history", requestId: regenBarBatchByMsgId.get(m.id)!.request_id })}
+                  onDelete={() => {
+                    const b = regenBarBatchByMsgId.get(m.id)!;
+                    // 削除範囲はサーバ側（deleteBatchAndFollowing）に合わせ、
+                    // バッチのきっかけになった利用者発言も含める: バッチ先頭の
+                    // 直前に連続する利用者発言まで遡ってから数える。
+                    const allMsgs = data?.messages ?? [];
+                    const batchIdx = allMsgs.findIndex((x) => x.id === m.id);
+                    let startSeq = m.seq;
+                    if (batchIdx > 0) {
+                      let i = batchIdx;
+                      while (i > 0) {
+                        const prev = allMsgs[i - 1]!;
+                        if (prev.speaker === "user" && prev.request_id == null) {
+                          startSeq = prev.seq;
+                          i--;
+                        } else break;
+                      }
+                    }
+                    const range = allMsgs.filter((x) => x.seq >= startSeq);
+                    const batchIds = new Set(range.map((x) => x.request_id).filter((v): v is number => v != null));
+                    setDeleteSheet({
+                      requestId: b.request_id,
+                      messageCount: range.length,
+                      batchCount: batchIds.size,
+                      hasActive: !!req && (req.status === "pending" || req.status === "processing") && req.request_id != null && req.request_id > b.request_id,
+                    });
+                  }}
+                />
+              )}
+              {m.is_topic ? (
+              <div className="flex flex-col items-center">
+                <TopicCard body={m.body} source={m.topic_source} />
+                <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{formatClock(m.created_at)}</span>
+                {m.id === cancelTargetId && (
+                  <CancelSendButton onCancel={() => cancelSend.mutate()} pending={cancelSend.isPending} />
+                )}
+              </div>
+            ) : m.speaker === "user" ? (
+              <div className="flex flex-col items-end">
+                <div className="max-w-[82%] rounded-3xl rounded-br-md px-4 py-2.5 text-base whitespace-pre-wrap text-white" style={{ background: "var(--accent)" }}>
+                  {m.body}
+                </div>
+                <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{formatClock(m.created_at)}</span>
+                {m.id === cancelTargetId && (
+                  <CancelSendButton onCancel={() => cancelSend.mutate()} pending={cancelSend.isPending} />
+                )}
+              </div>
+            ) : (
+              <div className="flex items-start gap-2">
+                <Avatar imageUrl={chatCharacter?.image_url ?? null} name={chatCharacter?.display_name ?? ""} themeColor={chatCharacter?.theme_color ?? ""} size={32} />
+                <div className="flex max-w-[82%] flex-col">
+                  {reviewMode ? (
+                    <button
+                      type="button"
+                      onClick={() => { setSelectedReviewId(m.id); setReviewError(""); setReviewNotice(""); }}
+                      aria-pressed={selectedReviewId === m.id}
+                      aria-label={T.review.selectMessageAria(m.body.slice(0, 40))}
+                      className={`rounded-3xl rounded-bl-md px-4 py-2.5 text-left whitespace-pre-wrap ${loudBubbleClass(m.is_loud, m.body)}`}
+                      style={{
+                        background: selectedReviewId === m.id ? "var(--accent-soft)" : "var(--surface)",
+                        color: "var(--text)",
+                        outline: selectedReviewId === m.id ? "2px solid var(--accent)" : "1.5px dashed var(--border)",
+                        outlineOffset: 2,
+                      }}
+                    >
+                      {m.body}
+                    </button>
+                  ) : (
+                    <div className={`rounded-3xl rounded-bl-md px-4 py-2.5 whitespace-pre-wrap ${loudBubbleClass(m.is_loud, m.body)}`} style={{ background: "var(--surface)", color: "var(--text)" }}>
+                      {m.body}
+                    </div>
+                  )}
+                  <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{formatClock(m.created_at)}</span>
+                  {reviewedMessageIds.has(m.id) && (
+                    <MessageReviewHistoryButton onOpen={() => setReviewMessageId(m.id)} />
+                  )}
+                </div>
+              </div>
+              )}
+              {autoReviewBatchEndIds.has(m.id) && (
+                <AutoReviewResultButton onOpen={() => setAutoReviewRequestId(m.request_id)} />
+              )}
+            </Fragment>
+              ))}
+              </div>
+            </Fragment>
+          ))}
+        </div>
+      </div>
+
+      <div className="shrink-0 px-3 pb-safe" style={{ background: "var(--bg)" }}>
+        {data && !data.use_history && (
+          <p className="mb-2 rounded-xl px-3 py-2 text-sm" style={{ background: "var(--surface)", color: "var(--dim)", border: "1px solid var(--border)" }} role="note">
+            {T.chat.historyOffNote}
+          </p>
+        )}
+        <DismissibleNotice text={reviewNotice} onDismiss={() => setReviewNotice("")} />
+        {reviewMode && selectedReviewMsg && data && (
+          <ReviewPanel
+            speakerName={data.character.display_name}
+            messageBody={selectedReviewMsg.body}
+            busy={submitReview.isPending}
+            error={reviewError}
+            onSubmit={(feedback, verdict) => submitReview.mutate({ message_id: selectedReviewMsg.id, feedback, verdict })}
+            onCancel={() => { setSelectedReviewId(null); setReviewError(""); }}
+            onOpenHistory={() => setShowReviewHistory(true)}
+          />
+        )}
+        <DismissibleNotice text={cancelNotice} onDismiss={() => setCancelNotice("")} />
+        <div className="flex items-end gap-2 pb-2">
+          <button
+            type="button"
+            disabled={waiting || !!data?.topic_pending || topic.isPending}
+            onClick={() => topic.mutate()}
+            aria-label={T.autoTopic.buttonAria}
+            className="shrink-0 rounded-full px-3 py-2.5 text-sm font-bold disabled:opacity-50"
+            style={{ background: "var(--surface)", color: "var(--accent)", border: "1.5px solid var(--accent)" }}
+          >
+            {T.autoTopic.buttonLabel}
+          </button>
+          <label className="sr-only" htmlFor="chat-input">{T.chat.inputLabel}</label>
+          <textarea
+            id="chat-input"
+            {...FIELDS.postMessage.body}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              // PC では Enter で送信、Shift+Enter で改行。スマホでは Enter は
+              // 改行（既定動作）にし、送信は送信ボタンで行う。日本語入力の
+              // 変換確定 Enter では送信しない。
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !isTouchPrimary()) {
+                e.preventDefault();
+                submitDraft();
+              }
+            }}
+            rows={2}
+            placeholder={waiting ? T.chat.waitingPlaceholder : T.chat.inputPlaceholder}
+            className="min-w-0 flex-1 rounded-3xl px-4 py-2.5 text-base"
+            style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+          />
+          <button
+            type="button"
+            disabled={post.isPending || waiting}
+            onClick={submitDraft}
+            className="shrink-0 rounded-full px-5 py-2.5 font-bold text-white disabled:opacity-50"
+            style={{ background: "var(--accent)" }}
+          >
+            {T.chat.send}
+          </button>
+        </div>
+        {sendError && <p className="pb-2 text-sm" style={{ color: "var(--danger)" }}>{sendError}</p>}
+        {topicError && <p className="pb-2 text-sm" style={{ color: "var(--danger)" }}>{topicError}</p>}
+      </div>
+
+      {showExport && data && (
+        <ExportSheet
+          title={T.exportSheet.chatTitle(data.character.display_name)}
+          queryKey={["export-chat", String(characterId)]}
+          fetchText={() => api.exportChatText({ character_id: characterId })}
+          onClose={() => setShowExport(false)}
+        />
+      )}
+
+      {showFlavors && data && (
+        <FlavorSheet
+          targetKind="chat"
+          targetId={characterId}
+          current={data.flavors}
+          onClose={() => setShowFlavors(false)}
+        />
+      )}
+
+      {showReviewHistory && data && (
+        <ReviewHistorySheet
+          characterId={characterId}
+          characterName={data.character.display_name}
+          onClose={() => setShowReviewHistory(false)}
+        />
+      )}
+
+      {reviewMessageId != null && data && (
+        <ConversationReviewHistorySheet
+          targetKind="chat"
+          targetId={characterId}
+          messageId={reviewMessageId}
+          onClose={() => setReviewMessageId(null)}
+        />
+      )}
+
+      {autoReviewRequestId != null && autoReviewMap.get(autoReviewRequestId) && (
+        <AutoReviewResultSheet
+          reviews={autoReviewMap.get(autoReviewRequestId)!}
+          onClose={() => setAutoReviewRequestId(null)}
+        />
+      )}
+
+      {showChatMenu && data && (
+        <MenuSheet
+          title={T.chatMenu.title(data.character.display_name)}
+          ariaLabel={T.chatMenu.menuAria}
+          titleTruncate
+          items={[
+            {
+              label: data.is_favorite ? T.favorite.remove : T.favorite.add,
+              description: data.is_favorite ? T.favorite.removeDesc : T.favorite.addDesc,
+              onSelect: () => { setShowChatMenu(false); favoriteToggle.mutate(!data.is_favorite); },
+            },
+            {
+              label: T.chat.export,
+              description: T.chatMenu.exportDesc,
+              onSelect: () => { setShowChatMenu(false); setShowExport(true); },
+            },
+            {
+              label: T.chatMenu.clearHistory,
+              description: T.chatMenu.clearHistoryDesc,
+              danger: true,
+              onSelect: () => { setShowChatMenu(false); setConfirmClear(true); },
+            },
+          ]}
+          onClose={() => setShowChatMenu(false)}
+        />
+      )}
+
+      {showChatAutoTopic && data && (
+        <AutoTopicSheet
+          targetKind="chat"
+          targetId={characterId}
+          targetName={T.autoTopic.chatTargetName(data.character.display_name)}
+          currentEnabled={data.auto_topic_enabled}
+          currentUnrelated={data.auto_topic_unrelated}
+          currentRequest={data.auto_topic_request}
+          onClose={() => setShowChatAutoTopic(false)}
+        />
+      )}
+
+      {confirmClear && (
+        <ConfirmSheet
+          title={T.chat.clearConfirmTitle}
+          body={T.chat.clearConfirmBody}
+          confirmLabel={T.chat.clearConfirm}
+          busy={clear.isPending}
+          onCancel={() => setConfirmClear(false)}
+          onConfirm={() => clear.mutate()}
+        />
+      )}
+
+      {regenSheet?.mode === "create" && (
+        <RegenSheet
+          target={{ kind: "chat", id: characterId, requestId: regenSheet.requestId }}
+          onClose={() => setRegenSheet(null)}
+        />
+      )}
+      {regenSheet?.mode === "history" && (
+        <RegenHistorySheet
+          target={{ kind: "chat", id: characterId, requestId: regenSheet.requestId }}
+          onClose={() => setRegenSheet(null)}
+        />
+      )}
+      {deleteSheet && (
+        <DeleteBatchSheet
+          target={{ kind: "chat", id: characterId, requestId: deleteSheet.requestId }}
+          messageCount={deleteSheet.messageCount}
+          batchCount={deleteSheet.batchCount}
+          hasActive={deleteSheet.hasActive}
+          onClose={() => setDeleteSheet(null)}
+        />
+      )}
+    </div>
+  );
+}

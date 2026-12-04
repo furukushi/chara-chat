@@ -1,0 +1,1351 @@
+import { Fragment, useEffect, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "./api";
+import { TEXTS as T } from "./display-texts";
+import { GuestMobToggles, AutoTopicSheet } from "./auto-topic";
+import { charMatchesFilter, CategoryFilterSelect } from "./categories";
+import type { CategoryItem, CategoryFilter } from "./categories";
+import { MenuSheet, buildAutoReviewBatches, GearIcon, AutoReviewResultButton, MessageReviewHistoryButton, AutoReviewResultSheet } from "./character-menu";
+import { FlavorSheet } from "./flavor";
+import { useDraftRestore } from "./image-edit";
+import { RegenBatchBar, RegenSheet, RegenHistorySheet, DeleteBatchSheet } from "./regen";
+import type { RegenBatch } from "./regen";
+import { ReviewModeToggle, ReviewPanel, ReviewHistorySheet, ConversationReviewHistorySheet } from "./review";
+import { RenameSheet } from "./settings-form";
+import { errMsg, FIELDS, sortCharactersBy, useLockBodyScroll, formatClock, loudBubbleClass, isTouchPrimary } from "./shared";
+import type { GroupState, CharacterItem } from "./shared";
+import { groupIntoSegments, SegmentBand, NewMessageDivider, ExportSheet, ConfirmSheet } from "./sheets";
+import { Avatar, CharacterCheckList, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice } from "./widgets";
+
+
+// ------------------------------------------------------------------ group chat
+
+/** なりきり設定シート（v1.19 / v1.20 / v1.30）: なりきるキャラの選択（未選択で解除）と、「なりきりキャラの台詞」の扱い（AIも演じる / 自分だけが演じる）を選ぶ。どちらを選んでも、発言したらAIは返信する。台詞の既定値は、なりきり未設定のグループでは「AIも演じる」。すでに保存済みのグループは保存値をそのまま初期値にし、「自分だけが演じる」を選んで保存した選択は変えない。「なりきらない」の下には「自分も会話に入る」（2026-11-30）: なりきりキャラ選択中は無効（なりきりが優先）で、ON の時は名前欄と「あなたの設定」欄も出る。項目はグループごとに保存される。 */
+function RoleplaySheet({
+  groupId,
+  members,
+  currentCharacterId,
+  currentContinue,
+  currentSelfJoin,
+  currentSelfName,
+  currentSelfProfile,
+  onClose,
+}: {
+  groupId: number;
+  members: GroupState["members"];
+  currentCharacterId: number | null;
+  currentContinue: boolean;
+  currentSelfJoin: boolean;
+  currentSelfName: string;
+  currentSelfProfile: string;
+  onClose: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [selected, setSelected] = useState<number | null>(currentCharacterId);
+  // 既定値（v1.30）: なりきり未設定（currentCharacterId が null）のグループで
+  // キャラを新たに選ぶ時は「AIも演じる」を既定にする。保存済みのグループは
+  // 保存値 currentContinue をそのまま初期値にし、既存の選択を勝手に変えない。
+  const [cont, setCont] = useState<boolean>(currentCharacterId == null ? true : currentContinue);
+  // 「自分も会話に入る」一式（2026-11-30）: 保存値を初期値にする。
+  const [selfJoin, setSelfJoin] = useState<boolean>(currentSelfJoin);
+  const [selfName, setSelfName] = useState<string>(currentSelfName);
+  const [selfProfile, setSelfProfile] = useState<string>(currentSelfProfile);
+  const [error, setError] = useState("");
+  const save = useMutation({
+    mutationFn: async () =>
+      await api.setGroupRoleplay({
+        group_id: groupId,
+        character_id: selected,
+        continue_mode: cont,
+        self_join: selfJoin,
+        self_name: selfName.trim(),
+        self_profile: selfProfile.trim(),
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["group", groupId] });
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+      onClose();
+    },
+    onError: (e) => setError(errMsg(e, T.common.saveFailed)),
+  });
+  // なりきりに選べるのは、キャラ本体が存在し、現在も参加しているキャラだけ
+  // （元参加者は過去の発言の参照用に members へ含まれているだけ）。
+  const presentMembers = members.filter((m) => m.present && m.in_group);
+  return (
+    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.roleplay.title}>
+      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+        <h2 className="font-display text-lg font-bold" style={{ color: "var(--text)" }}>{T.roleplay.title}</h2>
+        <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+          {T.roleplay.description}
+        </p>
+        <p className="mt-4 text-sm font-bold" style={{ color: "var(--text)" }}>{T.roleplay.characterHeading}</p>
+        <div className="mt-2 flex flex-col gap-1" role="radiogroup" aria-label={T.roleplay.characterHeading}>
+          <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-2xl px-2 py-1.5" style={{ background: selected === null ? "var(--accent-soft)" : "transparent" }}>
+            <input
+              type="radio"
+              name="roleplay-character"
+              checked={selected === null}
+              onChange={() => setSelected(null)}
+              aria-label={T.roleplay.noneAria}
+              className="h-5 w-5 shrink-0"
+            />
+            <span className="font-bold" style={{ color: "var(--text)" }}>{T.roleplay.noneLabel}</span>
+          </label>
+          {/* 「自分も会話に入る」（2026-11-30）: 「なりきらない」の直下に置く。
+              なりきりキャラを選んでいる間は無効（なりきりが優先）。ON の時
+              だけ、名前欄を出す。 */}
+          <div
+            className="rounded-2xl px-2 py-1.5"
+            style={{
+              background: selfJoin && selected === null ? "var(--accent-soft)" : "transparent",
+              opacity: selected !== null ? 0.5 : 1,
+            }}
+          >
+            <label className="flex min-h-11 cursor-pointer items-center gap-3">
+              <input
+                type="checkbox"
+                checked={selfJoin}
+                disabled={selected !== null}
+                onChange={(e) => setSelfJoin(e.target.checked)}
+                aria-label={T.roleplay.selfJoinAria}
+                className="h-5 w-5 shrink-0"
+              />
+              <span className="font-bold" style={{ color: "var(--text)" }}>{T.roleplay.selfJoinLabel}</span>
+            </label>
+            {selected !== null ? (
+              <p className="pb-1 pl-8 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+                {T.roleplay.selfJoinDisabledNote}
+              </p>
+            ) : selfJoin ? (
+              <div className="pb-1.5 pl-8">
+                <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+                  {T.roleplay.selfJoinDesc}
+                </p>
+                <label className="mt-3 block text-sm font-bold" htmlFor="self-join-name" style={{ color: "var(--text)" }}>
+                  {T.roleplay.selfNameLabel}
+                </label>
+                <input
+                  id="self-join-name"
+                  type="text"
+                  {...FIELDS.setGroupRoleplay.self_name}
+                  value={selfName}
+                  onChange={(e) => setSelfName(e.target.value)}
+                  placeholder={T.roleplay.selfNamePlaceholder}
+                  className="mt-1.5 w-full rounded-2xl px-3 py-2 text-base"
+                  style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+                />
+                <label className="mt-3 block text-sm font-bold" htmlFor="self-join-profile" style={{ color: "var(--text)" }}>
+                  {T.roleplay.selfProfileLabel}
+                </label>
+                <input
+                  id="self-join-profile"
+                  type="text"
+                  {...FIELDS.setGroupRoleplay.self_profile}
+                  value={selfProfile}
+                  onChange={(e) => setSelfProfile(e.target.value)}
+                  placeholder={T.roleplay.selfProfilePlaceholder}
+                  className="mt-1.5 w-full rounded-2xl px-3 py-2 text-base"
+                  style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+                />
+              </div>
+            ) : null}
+          </div>
+          {presentMembers.map((m) => (
+            <label key={m.character_id} className="flex min-h-11 cursor-pointer items-center gap-3 rounded-2xl px-2 py-1.5" style={{ background: selected === m.character_id ? "var(--accent-soft)" : "transparent" }}>
+              <input
+                type="radio"
+                name="roleplay-character"
+                checked={selected === m.character_id}
+                onChange={() => setSelected(m.character_id)}
+                aria-label={T.roleplay.asAria(m.display_name)}
+                className="h-5 w-5 shrink-0"
+              />
+              <Avatar imageUrl={m.image_url} name={m.display_name} themeColor={m.theme_color} size={36} />
+              <span className="font-bold" style={{ color: "var(--text)" }}>{m.display_name}</span>
+            </label>
+          ))}
+        </div>
+        {selected !== null && (
+          <>
+            <p className="mt-4 text-sm font-bold" style={{ color: "var(--text)" }}>{T.roleplay.linesHeading}</p>
+            <div className="mt-2 flex flex-col gap-1" role="radiogroup" aria-label={T.roleplay.linesHeading}>
+              <label className="flex cursor-pointer items-start gap-3 rounded-2xl px-2 py-2" style={{ background: cont ? "var(--accent-soft)" : "transparent" }}>
+                <input
+                  type="radio"
+                  name="roleplay-continue"
+                  checked={cont}
+                  onChange={() => setCont(true)}
+                  aria-label={T.roleplay.aiAlsoLabel}
+                  className="mt-0.5 h-5 w-5 shrink-0"
+                />
+                <span>
+                  <span className="block font-bold" style={{ color: "var(--text)" }}>{T.roleplay.aiAlsoLabel}</span>
+                  <span className="mt-0.5 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.roleplay.aiAlsoDesc}</span>
+                </span>
+              </label>
+              <label className="flex cursor-pointer items-start gap-3 rounded-2xl px-2 py-2" style={{ background: !cont ? "var(--accent-soft)" : "transparent" }}>
+                <input
+                  type="radio"
+                  name="roleplay-continue"
+                  checked={!cont}
+                  onChange={() => setCont(false)}
+                  aria-label={T.roleplay.selfOnlyLabel}
+                  className="mt-0.5 h-5 w-5 shrink-0"
+                />
+                <span>
+                  <span className="block font-bold" style={{ color: "var(--text)" }}>{T.roleplay.selfOnlyLabel}</span>
+                  <span className="mt-0.5 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.roleplay.selfOnlyDesc}</span>
+                </span>
+              </label>
+            </div>
+          </>
+        )}
+        {error && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
+        <div className="mt-4 flex gap-3">
+          <button type="button" onClick={onClose} className="flex-1 rounded-full px-4 py-2.5 font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
+            {T.common.cancel}
+          </button>
+          <button
+            type="button"
+            disabled={save.isPending}
+            onClick={() => save.mutate()}
+            className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
+            style={{ background: "var(--accent)" }}
+          >
+            {save.isPending ? T.common.saving : T.roleplay.apply}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** グループ設定メニュー（グループ画面の「設定」ボタンから開く）。項目は「お気に入りに登録／解除」「名前を変える」「参加者を変える」「生成内容の設定」「全文出力」「グループを削除」。「自動設定」は設定一覧には置かず、グループ画面上部のボタンから直接開く。フレーバーは設定一覧には置かず、グループ画面上部のボタンから開くシートで選ぶ。履歴の使用設定も設定一覧には無く、グループ画面上部のタブで切り替える。 */
+function GroupMenuSheet({
+  groupName,
+  isFavorite,
+  onClose,
+  onToggleFavorite,
+  onRename,
+  onEditMembers,
+  onGuestMob,
+  onExport,
+  onDelete,
+}: {
+  groupName: string;
+  isFavorite: boolean;
+  onClose: () => void;
+  onToggleFavorite: () => void;
+  onRename: () => void;
+  onEditMembers: () => void;
+  onGuestMob: () => void;
+  onExport: () => void;
+  onDelete: () => void;
+}) {
+  const items: { label: string; description: string; danger?: boolean; onSelect: () => void }[] = [
+    {
+      label: isFavorite ? T.favorite.remove : T.favorite.add,
+      description: isFavorite ? T.favorite.removeDesc : T.favorite.addDesc,
+      onSelect: onToggleFavorite,
+    },
+    { label: T.groupMenu.rename, description: T.groupMenu.renameDesc, onSelect: onRename },
+    { label: T.groupMenu.editMembers, description: T.groupMenu.editMembersDesc, onSelect: onEditMembers },
+    { label: T.groupMenu.guestMob, description: T.groupMenu.guestMobDesc, onSelect: onGuestMob },
+    { label: T.group.export, description: T.groupMenu.exportDesc, onSelect: onExport },
+    { label: T.groupMenu.deleteGroup, description: T.groupMenu.deleteGroupDesc, danger: true, onSelect: onDelete },
+  ];
+  return (
+    <MenuSheet
+      title={T.groupMenu.title(groupName)}
+      ariaLabel={T.groupMenu.menuAria}
+      titleTruncate
+      items={items}
+      onClose={onClose}
+    />
+  );
+}
+
+/** 生成内容の設定シート（グループ設定メニューの「生成内容の設定」から開く）。
+ *  オンにすると、生成の場面に応じて参加者以外のキャラ（ゲスト）や名前のない人々
+ *  （モブ）が会話に混じることがある。混じらないこともある。ナレーションは、会話の
+ *  背景説明・場面転換・時間経過の説明が、誰の台詞でもない形で入ることがある。 */
+function GroupGuestMobSheet({
+  groupId,
+  currentGuests,
+  currentMobs,
+  currentNarration,
+  onClose,
+}: {
+  groupId: number;
+  currentGuests: boolean;
+  currentMobs: boolean;
+  currentNarration: boolean;
+  onClose: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [guests, setGuests] = useState(currentGuests);
+  const [mobs, setMobs] = useState(currentMobs);
+  const [narration, setNarration] = useState(currentNarration);
+  const [error, setError] = useState("");
+  const save = useMutation({
+    mutationFn: async () => await api.setGroupGuestMob({ group_id: groupId, allow_guests: guests, allow_mobs: mobs, allow_narration: narration }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["group", groupId] });
+      onClose();
+    },
+    onError: (e) => setError(errMsg(e, T.common.saveFailed)),
+  });
+  return (
+    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.groupGuestMob.title}>
+      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+        <h2 className="font-display text-lg font-bold" style={{ color: "var(--text)" }}>{T.groupGuestMob.title}</h2>
+        <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+          {T.groupGuestMob.intro}
+        </p>
+        <GuestMobToggles
+          containerClassName="mt-4 flex flex-col gap-2"
+          variant="described"
+          value={{ guests, mobs, narration }}
+          onChange={(v) => { setGuests(v.guests); setMobs(v.mobs); setNarration(v.narration); }}
+          labels={{
+            guests: T.groupGuestMob.guestLabel,
+            mobs: T.groupGuestMob.mobLabel,
+            narration: T.groupGuestMob.narrationLabel,
+            guestsDesc: T.groupGuestMob.guestDesc,
+            mobsDesc: T.groupGuestMob.mobDesc,
+            narrationDesc: T.groupGuestMob.narrationDesc,
+          }}
+        />
+        {error && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
+        <div className="mt-4 flex gap-3">
+          <button type="button" onClick={onClose} className="flex-1 rounded-full px-4 py-2.5 font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
+            {T.common.cancel}
+          </button>
+          <button
+            type="button"
+            onClick={() => save.mutate()}
+            disabled={save.isPending}
+            className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
+            style={{ background: "var(--accent)" }}
+          >
+            {save.isPending ? T.common.saving : T.common.save}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** グループ名の変更シート。参加者・会話履歴には影響しない。「名前はおまかせ」の
+ * チェックもここで切り替え、おまかせ中は返信のたびに要約タイトルで名前が
+ * 代入され直す。 */
+function RenameGroupSheet({ groupId, currentName, currentAutoTitle, onClose }: { groupId: number; currentName: string; currentAutoTitle: boolean; onClose: () => void }) {
+  const [autoTitle, setAutoTitle] = useState(currentAutoTitle);
+  return (
+    <RenameSheet
+      texts={T.renameGroup}
+      inputId="rename-group-name"
+      fieldProps={FIELDS.renameGroup.name}
+      currentName={currentName}
+      onSave={async (v) => await api.renameGroup({ group_id: groupId, name: v, auto_title: autoTitle })}
+      invalidateKeys={[["group", groupId], ["home"]]}
+      onClose={onClose}
+      extraChanged={autoTitle !== currentAutoTitle}
+      inputDisabled={autoTitle}
+      extra={
+        <label className="mt-3 flex cursor-pointer items-start gap-2.5 rounded-2xl px-3 py-2.5" style={{ background: "var(--surface-alt)" }}>
+          <input
+            type="checkbox"
+            checked={autoTitle}
+            onChange={(e) => setAutoTitle(e.target.checked)}
+            aria-label={T.renameGroup.autoTitleLabel}
+            className="mt-0.5 h-5 w-5 shrink-0"
+          />
+          <span>
+            <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>{T.renameGroup.autoTitleLabel}</span>
+            <span className="mt-0.5 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.renameGroup.autoTitleDesc}</span>
+          </span>
+        </label>
+      }
+    />
+  );
+}
+
+/** 参加者の変更シート。1〜8人の間で増減できる（1人だけでも保存できる）。なりきり中のキャラを外すと、なりきりは解除される（サーバ側でも未選択に戻す）。 */
+function GroupMembersSheet({
+  groupId,
+  currentMemberIds,
+  roleplayMember,
+  onClose,
+}: {
+  groupId: number;
+  currentMemberIds: number[];
+  roleplayMember: { character_id: number; display_name: string } | null;
+  onClose: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const home = useQuery({ queryKey: ["home"], queryFn: () => api.listHome({}) });
+  const [selected, setSelected] = useState<number[]>(currentMemberIds);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const save = useMutation({
+    mutationFn: async () => await api.updateGroupMembers({ group_id: groupId, character_ids: selected }),
+    onSuccess: (r) => {
+      queryClient.invalidateQueries({ queryKey: ["group", groupId] });
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+      if (r.roleplay_cleared) {
+        setNotice(T.groupMembers.roleplayClearedNotice);
+        // 解除されたことが分かるよう、通知を見せてから閉じられるようにする。
+        setTimeout(onClose, 1200);
+      } else {
+        onClose();
+      }
+    },
+    onError: (e) => setError(errMsg(e, T.common.changeFailed)),
+  });
+  const toggle = (id: number) => {
+    setSelected((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      if (prev.length >= 8) { setError(T.createGroup.maxMembersError); return prev; }
+      setError("");
+      return [...prev, id];
+    });
+  };
+  const characters: CharacterItem[] = home.data?.characters ?? [];
+  const categories: CategoryItem[] = home.data?.categories ?? [];
+  // シート内のカテゴリ絞り込み（v1.24、階層対応 v1.26）: グループ作成シートと機能を合わせる。
+  // "all" = 未指定（全員）/ "none" = 未分類のみ / 数値 = そのカテゴリ（子孫カテゴリを含む）。
+  // 並びは一覧側の設定に関わらず常に五十音順。絞り込みで隠れたキャラの選択は保持する。
+  const [catFilter, setCatFilter] = useState<CategoryFilter>("all");
+  const visibleCharacters = sortCharactersBy(
+    characters.filter((c) => charMatchesFilter(c, categories, catFilter)),
+    "gojuon",
+  );
+  const roleplayRemoved = roleplayMember != null && !selected.includes(roleplayMember.character_id);
+  const submit = () => {
+    if (selected.length < 1) { setError(T.groupMembers.minMembersError); return; }
+    if (selected.length > 8) { setError(T.groupMembers.overMembersError); return; }
+    setError("");
+    save.mutate();
+  };
+  return (
+    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.groupMembers.title}>
+      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+        <h2 className="font-display text-lg font-bold" style={{ color: "var(--text)" }}>{T.groupMembers.title}</h2>
+        <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+          {T.groupMembers.description}
+        </p>
+        <p className="mt-3 text-sm font-bold" style={{ color: "var(--text)" }}>{T.groupMembers.membersHeading(selected.length)}</p>
+        {categories.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <CategoryFilterSelect id="group-members-category-filter" categories={categories} value={catFilter} onChange={setCatFilter} />
+            <span className="text-xs" style={{ color: "var(--dim)" }}>{T.common.selectedCount(selected.length)}</span>
+          </div>
+        )}
+        {home.isPending && <p className="mt-2 text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>}
+        {home.error && (
+          <div className="mt-2">
+            <p className="text-sm" style={{ color: "var(--danger)" }}>{T.groupMembers.charactersLoadFailed}</p>
+            <button type="button" onClick={() => home.refetch()} className="mt-2 rounded-full px-4 py-2 text-sm font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
+              {T.common.reload}
+            </button>
+          </div>
+        )}
+        <CharacterCheckList
+          characters={visibleCharacters}
+          selected={selected}
+          onToggle={toggle}
+          ariaLabel={(c) => T.createGroup.joinAria(c.display_name)}
+          badge={(c) => (currentMemberIds.includes(c.id) ? <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--surface-alt)", color: "var(--dim)" }}>{T.groupMembers.inGroupBadge}</span> : null)}
+          showEmpty={!home.isPending}
+        />
+        {roleplayRemoved && roleplayMember && (
+          <p className="mt-3 rounded-xl px-3 py-2 text-sm" style={{ background: "var(--accent-soft)", color: "var(--danger)" }} role="alert">
+            {T.groupMembers.roleplayRemovedWarning(roleplayMember.display_name)}
+          </p>
+        )}
+        {notice && (
+          <p className="mt-3 rounded-xl px-3 py-2 text-sm" style={{ background: "var(--accent-soft)", color: "var(--text)" }} role="status">
+            {notice}
+          </p>
+        )}
+        {error && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
+        <div className="mt-4 flex gap-3">
+          <button type="button" onClick={onClose} className="flex-1 rounded-full px-4 py-2.5 font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
+            {T.common.cancel}
+          </button>
+          <button
+            type="button"
+            onClick={submit}
+            disabled={save.isPending || selected.length < 1}
+            className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
+            style={{ background: "var(--accent)" }}
+          >
+            {save.isPending ? T.common.saving : T.common.change}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; unreadFromSeq: number | null; back: () => void }) {
+  const queryClient = useQueryClient();
+  useLockBodyScroll();
+  const state = useQuery({
+    queryKey: ["group", groupId],
+    queryFn: () => api.getGroupState({ group_id: groupId }),
+    refetchInterval: 10000,
+  });
+  const [draft, setDraft] = useState("");
+  const [sendError, setSendError] = useState("");
+  const [topicError, setTopicError] = useState("");
+  const [cancelNotice, setCancelNotice] = useState("");
+  const [confirm, setConfirm] = useState<"delete" | null>(null);
+  const [showExport, setShowExport] = useState(false);
+  const [showRoleplay, setShowRoleplay] = useState(false);
+  const [showGroupMenu, setShowGroupMenu] = useState(false);
+  const [showRenameGroup, setShowRenameGroup] = useState(false);
+  const [showEditMembers, setShowEditMembers] = useState(false);
+  const [showGuestMob, setShowGuestMob] = useState(false);
+  const [showFlavors, setShowFlavors] = useState(false);
+  const [showGroupAutoTopic, setShowGroupAutoTopic] = useState(false);
+  const [reviewMode, setReviewMode] = useState(false);
+  const [selectedReviewId, setSelectedReviewId] = useState<number | null>(null);
+  const [reviewError, setReviewError] = useState("");
+  const [reviewNotice, setReviewNotice] = useState("");
+  const [historyChar, setHistoryChar] = useState<{ id: number; name: string } | null>(null);
+  // 吹き出し下のボタンから開く、発言ごとのレビュー履歴シートの対象発言。
+  const [reviewMessageId, setReviewMessageId] = useState<number | null>(null);
+  // 再生成シート（作成／履歴）の対象バッチ（設計書 v0.2）。
+  const [regenSheet, setRegenSheet] = useState<{ mode: "create" | "history"; requestId: number } | null>(null);
+  // バッチ削除の確認ダイアログの対象と、削除範囲の件数（表示用に押下時点で数える）。
+  const [deleteSheet, setDeleteSheet] = useState<{ requestId: number; messageCount: number; batchCount: number; hasActive: boolean } | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const dividerRef = useRef<HTMLDivElement | null>(null);
+  const initialScrollDoneRef = useRef(false);
+  const prevMsgCountRef = useRef(0);
+  const msgCount = state.data?.messages.length ?? 0;
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !state.data) return;
+    if (!initialScrollDoneRef.current) {
+      initialScrollDoneRef.current = true;
+      prevMsgCountRef.current = msgCount;
+      // 「新着」区切りがある時は、開いた直後に区切りの位置が見えるようにする。
+      if (unreadFromSeq != null && dividerRef.current) {
+        // scrollIntoView は文書を含む全ての祖先スクロールを動かし画面全体が
+        // ずれるため、このスクロール領域の中だけで区切りが中央に来るよう計算する。
+        const target = dividerRef.current;
+        const delta = target.getBoundingClientRect().top - el.getBoundingClientRect().top;
+        el.scrollTop += delta - (el.clientHeight - target.clientHeight) / 2;
+        return;
+      }
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
+    if (msgCount !== prevMsgCountRef.current) {
+      prevMsgCountRef.current = msgCount;
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [msgCount, state.data, unreadFromSeq]);
+  useDraftRestore(state.data?.draft, setDraft);
+
+  // 1対1と同様、開いている間に見えた発言まで既読を明示する。
+  const latestGroupSeq = state.data?.messages[state.data.messages.length - 1]?.seq ?? 0;
+  const markGroupRead = useMutation({ mutationFn: async () => await api.markGroupRead({ group_id: groupId }) });
+  const markedGroupSeqRef = useRef(0);
+  const markGroupReadMutate = markGroupRead.mutate;
+  useEffect(() => {
+    if (latestGroupSeq > markedGroupSeqRef.current) {
+      markedGroupSeqRef.current = latestGroupSeq;
+      markGroupReadMutate();
+    }
+  }, [latestGroupSeq, markGroupReadMutate]);
+
+  // レビューモードはグループごとにサーバへ保持される（1対1と同じ仕組み）。
+  // 初回の状態取得で保持値を取り込み、切り替えのたびに setReviewMode で保存する。
+  const reviewModeInitRef = useRef(false);
+  useEffect(() => {
+    if (state.data && !reviewModeInitRef.current) {
+      reviewModeInitRef.current = true;
+      setReviewMode(state.data.review_mode);
+    }
+  }, [state.data]);
+  const reviewModeSave = useMutation({
+    mutationFn: async (v: boolean) => await api.setReviewMode({ target_kind: "group", target_id: groupId, review_mode: v }),
+    onError: () => {
+      // 保存できなかったら、表示も元の状態へ戻す。
+      setReviewMode((v) => !v);
+      setSendError(T.review.reviewModeSaveFailed);
+    },
+  });
+  const toggleReviewMode = () => {
+    const next = !reviewMode;
+    setReviewMode(next);
+    setSelectedReviewId(null);
+    setReviewError("");
+    reviewModeSave.mutate(next);
+  };
+
+  const post = useMutation({
+    mutationFn: async (body: string) => await api.postGroupPrompt({ group_id: groupId, body }),
+    onSuccess: () => {
+      setDraft("");
+      setSendError("");
+      setCancelNotice("");
+      queryClient.invalidateQueries({ queryKey: ["group", groupId] });
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+    },
+    onError: (e) => setSendError(errMsg(e, T.chat.sendFailed)),
+  });
+  // 「自動」ボタン（ローカル改善）: 1対1と同じく、押すと議題の仲介が
+  // 起動し、少し遅れて議題が投稿され、掛け合い生成が始まる。
+  const topic = useMutation({
+    mutationFn: async () => await api.requestTopic({ target_kind: "group", target_id: groupId }),
+    onSuccess: () => {
+      setTopicError("");
+      queryClient.invalidateQueries({ queryKey: ["group", groupId] });
+    },
+    onError: (e) => setTopicError(errMsg(e, T.autoTopic.postFailed)),
+  });
+  const cancelSend = useMutation({
+    mutationFn: async () => await api.cancelPendingSend({ target_kind: "group", target_id: groupId }),
+    onSuccess: (res) => {
+      if (res.cancelled) {
+        // 取り消した文章を入力欄へ戻す。入力途中の文章があれば、その前に連結する。
+        setDraft((prev) => (prev.trim() ? `${res.restored_text}\n${prev}` : res.restored_text));
+        setSendError("");
+        setCancelNotice(T.chat.cancelDoneNotice);
+      } else {
+        setCancelNotice(T.chat.cancelTooLateNotice);
+      }
+      queryClient.invalidateQueries({ queryKey: ["group", groupId] });
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+    },
+    onError: (e) => setSendError(errMsg(e, T.chat.cancelFailed)),
+  });
+  // 履歴の使用設定の切り替え（設計書 v3.2）。上部タブのタップで即時に切り替える。
+  // 「使わない」へ切り替えた時点でサーバ側が境界と新しい区間を記録する。
+  const historyToggle = useMutation({
+    mutationFn: async (v: boolean) => await api.setUseHistory({ target_kind: "group", target_id: groupId, use_history: v }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["group", groupId] });
+    },
+    onError: (e) => setSendError(errMsg(e, T.chat.historyChangeFailed)),
+  });
+  const del = useMutation({
+    mutationFn: async () => await api.deleteGroup({ group_id: groupId }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+      back();
+    },
+  });
+  // お気に入りの登録／解除（2026-12-04）: グループ設定メニューから切り替える。
+  const favoriteToggle = useMutation({
+    mutationFn: async (v: boolean) => await api.setFavorite({ target_kind: "group", target_id: groupId, is_favorite: v }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["group", groupId] });
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+    },
+    onError: (e) => setSendError(errMsg(e, T.favorite.saveFailed)),
+  });
+  const submitReview = useMutation({
+    mutationFn: async (args: { message_id: number; feedback: string; verdict: "good" | "bad" }) =>
+      await api.submitReview({ target_kind: "group", target_id: groupId, message_id: args.message_id, feedback: args.feedback, verdict: args.verdict }),
+    onSuccess: (_res, args) => {
+      setSelectedReviewId(null);
+      setReviewError("");
+      setReviewNotice(args.verdict === "good" ? T.review.goodRegisteredNotice : T.review.registeredNotice);
+      queryClient.invalidateQueries({ queryKey: ["reviewHistory"] });
+    },
+    onError: (e) => setReviewError(errMsg(e, T.review.submitFailed)),
+  });
+
+  const data: GroupState | undefined = state.data;
+  const req = data?.request;
+  const groupSegments = groupIntoSegments(data?.messages ?? []);
+  // 自動レビュー: 1対1と同じく、その回の生成バッチの最後の発言の後ろに
+  // 「レビュー結果」ボタンを置く（表示はその回に自動レビューが走ったか
+  // どうかだけで決まり、現在の ON/OFF には連動しない）。
+  const [autoReviewRequestId, setAutoReviewRequestId] = useState<number | null>(null);
+  const { map: autoReviewMap, batchEndIds: autoReviewBatchEndIds } = buildAutoReviewBatches(
+    data?.messages ?? [],
+    data?.auto_reviews ?? [],
+  );
+  // レビュー対象になった発言の集合。その発言の吹き出しの下にだけ
+  // 「レビュー履歴」ボタンを出す（ヘッダーには出さない）。
+  const reviewedMessageIds = new Set(data?.reviewed_message_ids ?? []);
+  // 再生成（設計書 v0.2）: バッチ（request_id が同じ生成発言の並び）の先頭
+  // 発言のID集合と、バッチごとの再生成情報。生成発言は kind が user 以外で
+  // request_id を持つ発言。レビューモードの時だけ先頭発言の上にボタンを出す。
+  const groupRegenBatchMap = new Map((data?.regen_batches ?? []).map((b) => [b.request_id, b]));
+  const groupRegenStartIds = new Set<number>();
+  (data?.messages ?? []).forEach((m, i, arr) => {
+    if (m.kind !== "user" && m.request_id != null) {
+      const prev = arr[i - 1];
+      if (!prev || prev.kind === "user" || prev.request_id !== m.request_id) groupRegenStartIds.add(m.id);
+    }
+  });
+  const groupRegenBarByMsgId = new Map<number, RegenBatch>();
+  for (const m of data?.messages ?? []) {
+    if (m.request_id != null && groupRegenStartIds.has(m.id)) {
+      const b = groupRegenBatchMap.get(m.request_id);
+      if (b && (b.can_regenerate || b.has_history)) groupRegenBarByMsgId.set(m.id, b);
+    }
+  }
+
+  // 返信待ち（pending / 生成中）の間は投稿できない。取り消しボタンは
+  // 生成が始まる前（pending の間）だけ出す。対象は、未返信の話題がある時は
+  // その最後の話題、なりきり発言への返信待ちの時は最後のなりきり発言。
+  const waiting = req?.status === "pending" || req?.status === "processing";
+  // 自動生成（auto）の開始待ちは送信取り消しの対象外（設計書 v2.0 / B）。
+  const canCancel = req?.status === "pending" && req.origin !== "auto";
+  // AIが書いた利用者の続き発言（ai_authored）は送信取り消しの対象に含めない
+  // （サーバ側の未返信数も続き発言を数えていないため、末尾からの切り出しが
+  // 利用者自身の発言にだけ当たるよう、ここでも除外する）。
+  const groupUserMsgs = (data?.messages ?? []).filter((m) => m.kind === "user" && !m.ai_authored);
+  const unrepliedMsgs = canCancel && req.unreplied_count > 0 ? groupUserMsgs.slice(-req.unreplied_count) : [];
+  const roleplayMsgs = (data?.messages ?? []).filter((m) => m.user_authored);
+  const cancelTargetId =
+    unrepliedMsgs.length
+      ? unrepliedMsgs[unrepliedMsgs.length - 1]!.id
+      : canCancel && roleplayMsgs.length
+        ? roleplayMsgs[roleplayMsgs.length - 1]!.id
+        : null;
+
+  // 投稿ボタンと Enter キーで共用する投稿処理。
+  const submitDraft = () => {
+    if (post.isPending) return;
+    if (waiting) { setSendError(T.group.waitingError); return; }
+    if (!draft.trim()) { setSendError(data?.roleplay_character_id != null ? T.group.emptySpeechError : T.group.emptyTopicError); return; }
+    post.mutate(draft.trim());
+  };
+  const dissolved = data?.group.status === "dissolved";
+  const memberById = new Map((data?.members ?? []).map((m) => [m.character_id, m]));
+  // なりきり中のキャラ（未設定・削除済みの場合は null）。
+  const roleplayMember =
+    data && data.roleplay_character_id != null ? memberById.get(data.roleplay_character_id) ?? null : null;
+  // 名前タグ（2026-11-30）: 「自分も会話に入る」が有効で参加名が設定されて
+  // いる時、利用者の発言（自分で入力した発言と、AIが考えた続き発言の両方）
+  // の吹き出しの上に参加名を小さく出す。判定は表示時点のグループ設定で行う
+  // （発言ごとに当時の設定は保持していない）。なりきり中は利用者の発言が
+  // なりきりキャラの発言としてキャラ名つきで表示されるため対象外で、
+  // 参加名が空の時も出さない。
+  const selfNameTag =
+    data && data.self_join && data.roleplay_character_id == null && data.self_name.trim() !== ""
+      ? data.self_name
+      : null;
+  const selectedReviewMsg = data?.messages.find((m) => m.id === selectedReviewId && m.kind === "character") ?? null;
+
+  return (
+    <div
+      className="fixed top-0 right-0 left-0 mx-auto flex w-full max-w-2xl flex-col"
+      style={{ height: "100dvh", background: "var(--bg)" }}
+    >
+      <header className="shrink-0 px-3 pt-safe pb-2" style={{ background: "var(--bg)" }}>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={back} aria-label={T.common.backToList} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-xl" style={{ background: "var(--surface)", color: "var(--text)" }}>
+            ←
+          </button>
+          <h2 className="font-display min-w-24 flex-1 truncate text-lg font-black" style={{ color: "var(--text)" }}>{data?.group.name ?? T.group.fallbackName}</h2>
+          {data && data.group.status === "active" && (
+            <button
+              type="button"
+              onClick={() => setShowGroupMenu(true)}
+              aria-label={T.group.settingsAria}
+              className="flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-bold"
+              style={{ background: "var(--surface)", color: "var(--dim)" }}
+            >
+              <GearIcon />
+              {T.group.settings}
+            </button>
+          )}
+          {data && data.group.status === "active" && (
+            <button
+              type="button"
+              onClick={() => historyToggle.mutate(!data.use_history)}
+              disabled={historyToggle.isPending}
+              aria-pressed={data.use_history}
+              aria-label={T.chat.historyToggleAria}
+              className="rounded-full px-3 py-1.5 text-xs font-bold disabled:opacity-50"
+              style={
+                data.use_history
+                  ? { background: "var(--accent)", color: "#fff" }
+                  : { background: "var(--surface)", color: "var(--dim)" }
+              }
+            >
+              {T.group.historyTab(data.use_history)}
+            </button>
+          )}
+          {data && data.group.status === "active" && (
+            <button
+              type="button"
+              onClick={() => setShowFlavors(true)}
+              aria-label={T.flavors.buttonAria}
+              aria-pressed={data.flavors.length > 0}
+              className="rounded-full px-3 py-1.5 text-xs font-bold"
+              style={
+                data.flavors.length > 0
+                  ? { background: "var(--accent)", color: "#fff" }
+                  : { background: "var(--surface)", color: "var(--dim)" }
+              }
+            >
+              {data.flavors.length > 0 ? T.flavors.buttonWithCount(data.flavors.length) : T.flavors.button}
+            </button>
+          )}
+          {data && data.group.status === "active" && (
+            <button
+              type="button"
+              onClick={() => setShowGroupAutoTopic(true)}
+              aria-pressed={data.auto_topic_enabled}
+              className="rounded-full px-3 py-1.5 text-xs font-bold"
+              style={
+                data.auto_topic_enabled
+                  ? { background: "var(--accent)", color: "#fff" }
+                  : { background: "var(--surface)", color: "var(--dim)" }
+              }
+            >
+              {T.groupMenu.autoTopic}
+            </button>
+          )}
+          {data && data.group.status === "active" && (
+            <button
+              type="button"
+              onClick={() => setShowRoleplay(true)}
+              aria-pressed={data.roleplay_character_id != null}
+              className="rounded-full px-3 py-1.5 text-xs font-bold"
+              style={
+                data.roleplay_character_id != null
+                  ? { background: "var(--accent)", color: "#fff" }
+                  : { background: "var(--surface)", color: "var(--dim)" }
+              }
+            >
+              {T.group.roleplayButton}
+            </button>
+          )}
+          <ReviewModeToggle
+            active={reviewMode}
+            onToggle={toggleReviewMode}
+          />
+        </div>
+        {data && (
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {/* 参加者一覧には現在の参加者だけを出す（v1.24）。元参加者は
+                members に過去発言の名前・画像の参照用として含まれているだけで、
+                ここには表示しない。参加者が5人以上の時は画面を圧迫しないよう
+                アイコンだけの表示にする（名前は title で残す）。 */}
+            {(() => {
+              const currentMembers = data.members.filter((m) => m.in_group);
+              const iconOnly = currentMembers.length >= 5;
+              return currentMembers.map((m) => (
+                <span
+                  key={m.character_id}
+                  title={m.display_name}
+                  className={`flex items-center gap-1.5 rounded-full py-1 pl-1 text-xs font-bold ${iconOnly ? "pr-1" : "pr-3"}`}
+                  style={{ background: "var(--surface)", color: m.present ? "var(--text)" : "var(--dim)" }}
+                >
+                  <Avatar imageUrl={m.image_url} name={m.display_name} themeColor={m.theme_color} size={22} />
+                  {!iconOnly && <>{m.display_name}{!m.present ? T.group.deletedSuffix : ""}</>}
+                </span>
+              ));
+            })()}
+            {roleplayMember && (
+              <span className="flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold text-white" style={{ background: "var(--accent)" }}>
+                {T.group.roleplayChip(roleplayMember.display_name, data.roleplay_continue ? T.roleplay.aiAlsoLabel : T.roleplay.selfOnlyLabel)}
+              </span>
+            )}
+            {/* 自参加のタグ（2026-11-30）: 「自分も会話に入る」が有効な時は、
+                他の参加者チップや「なりきり中」チップと同じ並びに、自分の
+                参加名（未設定なら「あなた」）のタグを出す。なりきり中は
+                なりきりが優先され自参加は効かないため、その間は出さない
+                （吹き出し上の名前タグ selfNameTag と同じ優先関係）。 */}
+            {data.self_join && data.roleplay_character_id == null && (
+              <span className="flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold text-white" style={{ background: "var(--accent)" }}>
+                {data.self_name.trim() !== "" ? T.group.selfJoinChip(data.self_name) : T.group.selfJoinChipAnon}
+              </span>
+            )}
+          </div>
+        )}
+        {dissolved && (
+          <p className="mt-2 rounded-xl px-3 py-2 text-sm" style={{ background: "var(--accent-soft)", color: "var(--dim)" }}>
+            {T.group.dissolvedNote}
+          </p>
+        )}
+      </header>
+
+      {reviewMode && data && (
+        <div className="mx-3 mt-1 rounded-xl px-3 py-2" style={{ background: "var(--surface)" }} role="status">
+          <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+            {T.review.groupBanner}
+          </p>
+        </div>
+      )}
+
+      {req && <RequestBanner request={req} isGroup />}
+
+      {data?.topic_pending && (
+        <div className="mx-3 mt-2 rounded-xl px-3 py-2 text-sm" style={{ background: "var(--accent-soft)", color: "var(--text)" }} role="status">
+          {T.autoTopic.pendingBanner}
+        </div>
+      )}
+
+
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-none py-3">
+        {state.isPending && <p className="py-8 text-center text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>}
+        {state.error && <p className="py-8 text-center text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>}
+        {data && data.messages.length === 0 && (
+          <p className="py-8 text-center text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+            {T.group.empty}
+          </p>
+        )}
+        <div className="flex flex-col">
+          {groupSegments.map((seg, segIndex) => (
+            <Fragment key={seg.segmentNo}>
+              {segIndex > 0 && <SegmentBand date={seg.date} />}
+              <div
+                className={`relative z-10 flex flex-col gap-3 px-4 py-3 ${segIndex > 0 ? "rounded-t-3xl" : ""} ${segIndex < groupSegments.length - 1 ? "rounded-b-3xl" : ""}`}
+                style={{ background: "var(--segment)" }}
+              >
+              {seg.messages.map((m) => {
+            const divider = unreadFromSeq != null && m.seq === unreadFromSeq ? (
+              <div ref={(el) => { dividerRef.current = el; }}>
+                <NewMessageDivider />
+              </div>
+            ) : null;
+            // 自動レビューが走った回のバッチの最後の発言の後ろに置く結果ボタン。
+            const autoReviewBtn = autoReviewBatchEndIds.has(m.id) ? (
+              <AutoReviewResultButton onOpen={() => setAutoReviewRequestId(m.request_id)} />
+            ) : null;
+            // 再生成ボタン（設計書 v0.2）: レビューモードの時だけ、バッチの
+            // 先頭発言の上に置く。
+            const regenBar = reviewMode && groupRegenBarByMsgId.get(m.id) ? (
+              <RegenBatchBar
+                batch={groupRegenBarByMsgId.get(m.id)!}
+                onRegen={() => setRegenSheet({ mode: "create", requestId: groupRegenBarByMsgId.get(m.id)!.request_id })}
+                onHistory={() => setRegenSheet({ mode: "history", requestId: groupRegenBarByMsgId.get(m.id)!.request_id })}
+                onDelete={() => {
+                  const b = groupRegenBarByMsgId.get(m.id)!;
+                  // 削除範囲はサーバ側（deleteBatchAndFollowing）に合わせ、
+                  // バッチのきっかけになった利用者発言も含める: バッチ先頭の
+                  // 直前に連続する利用者由来の発言（話題・指示、または
+                  // なりきり発言）まで遡ってから数える。AIが書いた利用者の
+                  // 続き発言（ai_authored）は利用者の送信ではないため含めない。
+                  const allMsgs = data?.messages ?? [];
+                  const batchIdx = allMsgs.findIndex((x) => x.id === m.id);
+                  let startSeq = m.seq;
+                  if (batchIdx > 0) {
+                    let i = batchIdx;
+                    while (i > 0) {
+                      const prev = allMsgs[i - 1]!;
+                      const isUserOriginated =
+                        (prev.kind === "user" && !prev.ai_authored) || (prev.kind === "character" && prev.user_authored);
+                      if (isUserOriginated && prev.request_id == null) {
+                        startSeq = prev.seq;
+                        i--;
+                      } else break;
+                    }
+                  }
+                  const range = allMsgs.filter((x) => x.seq >= startSeq);
+                  const batchIds = new Set(range.map((x) => x.request_id).filter((v): v is number => v != null));
+                  setDeleteSheet({
+                    requestId: b.request_id,
+                    messageCount: range.length,
+                    batchCount: batchIds.size,
+                    hasActive: !!req && (req.status === "pending" || req.status === "processing") && req.request_id != null && req.request_id > b.request_id,
+                  });
+                }}
+              />
+            ) : null;
+            if (m.kind === "user" && m.is_topic) {
+              return (
+                <Fragment key={m.id}>
+                  {divider}
+                  <div className="flex flex-col items-center">
+                    <TopicCard body={m.body} source={m.topic_source} />
+                    <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{formatClock(m.created_at)}</span>
+                    {m.id === cancelTargetId && (
+                      <CancelSendButton onCancel={() => cancelSend.mutate()} pending={cancelSend.isPending} />
+                    )}
+                  </div>
+                </Fragment>
+              );
+            }
+            // 区間の区切りはフレームの途切れと帯で示す（設計書 v3.3）。
+            if (m.kind === "user") {
+              return (
+                <Fragment key={m.id}>
+                  {divider}
+                  <div className="flex flex-col items-end">
+                    {/* 自参加時の名前タグ: 他の参加者の名前表示と同じ書式で、
+                        吹き出しの上に小さく出す（AIの続き発言も同じ分岐を通る）。 */}
+                    {selfNameTag && (
+                      <span className="font-display mb-0.5 text-xs font-bold" style={{ color: "var(--dim)" }}>{selfNameTag}</span>
+                    )}
+                    <div className="max-w-[82%] rounded-3xl rounded-br-md px-4 py-2.5 text-base whitespace-pre-wrap text-white" style={{ background: "var(--accent)" }}>
+                      {m.body}
+                    </div>
+                    <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{T.group.topicTime(formatClock(m.created_at))}</span>
+                    {m.id === cancelTargetId && (
+                      <CancelSendButton onCancel={() => cancelSend.mutate()} pending={cancelSend.isPending} />
+                    )}
+                  </div>
+                </Fragment>
+              );
+            }
+            if (m.kind === "narration") {
+              // ナレーション（v3.1）: 吹き出しにせず、アバター・名前なしで
+              // 中央揃えのシステムメッセージ的に表示する。
+              return (
+                <Fragment key={m.id}>
+                  {divider}
+                  {regenBar}
+                  <div className="flex justify-center px-2 py-1">
+                    <p className="max-w-[88%] text-center text-sm leading-relaxed whitespace-pre-wrap" style={{ color: "var(--dim)" }}>
+                      {m.body}
+                    </p>
+                  </div>
+                  {autoReviewBtn}
+                </Fragment>
+              );
+            }
+            if (m.kind === "raw") {
+              return (
+                <Fragment key={m.id}>
+                  {divider}
+                  {regenBar}
+                  <div className="rounded-2xl px-4 py-3" style={{ border: "1.5px dashed var(--danger)", background: "var(--surface)" }}>
+                    <p className="text-xs font-bold" style={{ color: "var(--danger)" }}>{T.group.rawHeading}</p>
+                    <p className="mt-1 text-sm whitespace-pre-wrap" style={{ color: "var(--text)" }}>{m.body}</p>
+                  </div>
+                  {autoReviewBtn}
+                </Fragment>
+              );
+            }
+            const member = m.character_id != null ? memberById.get(m.character_id) : undefined;
+            // ゲスト候補のアイコン表示（2026-12-03）: 参加者・元参加者の発言は
+            // member 側の画像を使い、ゲスト発言（character_id が無い発言）は、
+            // その回の生成で送ったゲスト候補と一致した時にサーバが付けた
+            // guest_image_url / guest_theme_color を使う。どちらも無ければ
+            // Avatar 側で頭文字アバターになる（画像が壊れている場合も
+            // Avatar の onError で頭文字へ落ちる）。
+            const avatarImageUrl = member?.image_url ?? m.guest_image_url;
+            const avatarThemeColor = member?.theme_color ?? m.guest_theme_color;
+            // なりきり発言は、キャラのアイコンと名前の吹き出しにしつつ、
+            // 利用者本人が書いた物だと分かるよう通常の送信と同じ色にする。
+            // 自分で書いた発言はレビュー対象にしない。
+            const isRoleplayLine = m.user_authored;
+            return (
+              <Fragment key={m.id}>
+                {divider}
+                {regenBar}
+                <div className="flex items-start gap-2">
+                <Avatar imageUrl={avatarImageUrl} name={m.speaker_name} themeColor={avatarThemeColor} size={32} />
+                <div className="flex max-w-[82%] flex-col">
+                  <span className="font-display mb-0.5 text-xs font-bold" style={{ color: "var(--dim)" }}>{m.speaker_name}</span>
+                  {reviewMode && m.character_id != null && !isRoleplayLine ? (
+                    <button
+                      type="button"
+                      onClick={() => { setSelectedReviewId(m.id); setReviewError(""); setReviewNotice(""); }}
+                      aria-pressed={selectedReviewId === m.id}
+                      aria-label={T.review.selectMessageAria(m.body.slice(0, 40))}
+                      className={`rounded-3xl rounded-bl-md px-4 py-2.5 text-left whitespace-pre-wrap ${loudBubbleClass(m.is_loud, m.body)}`}
+                      style={{
+                        background: selectedReviewId === m.id ? "var(--accent-soft)" : "var(--surface)",
+                        color: "var(--text)",
+                        outline: selectedReviewId === m.id ? "2px solid var(--accent)" : "1.5px dashed var(--border)",
+                        outlineOffset: 2,
+                      }}
+                    >
+                      {m.body}
+                    </button>
+                  ) : isRoleplayLine ? (
+                    <div className="rounded-3xl rounded-bl-md px-4 py-2.5 text-base whitespace-pre-wrap text-white" style={{ background: "var(--accent)" }}>
+                      {m.body}
+                    </div>
+                  ) : (
+                    <div className={`rounded-3xl rounded-bl-md px-4 py-2.5 whitespace-pre-wrap ${loudBubbleClass(m.is_loud, m.body)}`} style={{ background: "var(--surface)", color: "var(--text)" }}>
+                      {m.body}
+                    </div>
+                  )}
+                  <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{formatClock(m.created_at)}</span>
+                  {reviewedMessageIds.has(m.id) && (
+                    <MessageReviewHistoryButton onOpen={() => setReviewMessageId(m.id)} />
+                  )}
+                  {m.id === cancelTargetId && (
+                    <CancelSendButton onCancel={() => cancelSend.mutate()} pending={cancelSend.isPending} selfStart />
+                  )}
+                </div>
+                </div>
+                {autoReviewBtn}
+              </Fragment>
+            );
+              })}
+              </div>
+            </Fragment>
+          ))}
+          {/* 返事の選択肢（2026-11-30）: 「自分も会話に入る」が有効なグループで、
+              直近の生成が提示した候補を、発言一覧の末尾（最新の生成バッチの
+              直後）に流れの一部として埋め込む。入力欄の上に常時固定表示すると
+              画面を圧迫するため、この形にした。タップするとその文がそのまま
+              返信として送信される。送信待ちの間は出さない（サーバ側でも送信時に
+              消去される）。候補は「押せるボタン」と分かる見た目にする:
+              塗りのある面・枠・下方向の影で立体感を出し、押した時は沈む。 */}
+          {data && !dissolved && data.self_join && data.roleplay_character_id == null && data.pending_choices.length > 0 && !waiting && (
+            <div className="px-4 pt-1 pb-2">
+              <p className="mb-1.5 px-1 text-xs" style={{ color: "var(--dim)" }}>{T.group.choicesLabel}</p>
+              <div className="flex flex-wrap gap-2">
+                {data.pending_choices.map((choice, i) => (
+                  <button
+                    key={`${i}-${choice}`}
+                    type="button"
+                    disabled={post.isPending}
+                    onClick={() => post.mutate(choice)}
+                    className="rounded-2xl px-4 py-3 text-left text-base font-bold shadow-[0_3px_0_var(--accent)] transition active:translate-y-[3px] active:shadow-none disabled:opacity-50"
+                    style={{ background: "var(--accent-soft)", color: "var(--accent)", border: "2px solid var(--accent)" }}
+                  >
+                    {choice}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {!dissolved && (
+        <div className="shrink-0 px-3 pb-safe" style={{ background: "var(--bg)" }}>
+          {data && !data.use_history && (
+            <p className="mb-2 rounded-xl px-3 py-2 text-sm" style={{ background: "var(--surface)", color: "var(--dim)", border: "1px solid var(--border)" }} role="note">
+              {T.group.historyOffNote}
+            </p>
+          )}
+          <DismissibleNotice text={reviewNotice} onDismiss={() => setReviewNotice("")} />
+          {reviewMode && selectedReviewMsg && selectedReviewMsg.character_id != null && (
+            <ReviewPanel
+              speakerName={selectedReviewMsg.speaker_name}
+              messageBody={selectedReviewMsg.body}
+              busy={submitReview.isPending}
+              error={reviewError}
+              onSubmit={(feedback, verdict) => submitReview.mutate({ message_id: selectedReviewMsg.id, feedback, verdict })}
+              onCancel={() => { setSelectedReviewId(null); setReviewError(""); }}
+              onOpenHistory={() => setHistoryChar({ id: selectedReviewMsg.character_id!, name: selectedReviewMsg.speaker_name })}
+            />
+          )}
+          <DismissibleNotice text={cancelNotice} onDismiss={() => setCancelNotice("")} />
+          <div className="flex items-end gap-2 pb-2">
+            <button
+              type="button"
+              disabled={waiting || !!data?.topic_pending || topic.isPending}
+              onClick={() => topic.mutate()}
+              aria-label={T.autoTopic.buttonAria}
+              className="shrink-0 rounded-full px-3 py-2.5 text-sm font-bold disabled:opacity-50"
+              style={{ background: "var(--surface)", color: "var(--accent)", border: "1.5px solid var(--accent)" }}
+            >
+              {T.autoTopic.buttonLabel}
+            </button>
+            <label className="sr-only" htmlFor="group-input">{T.group.inputLabel}</label>
+            <textarea
+              id="group-input"
+              {...FIELDS.postGroupPrompt.body}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                // PC では Enter で投稿、Shift+Enter で改行。スマホでは Enter は
+                // 改行（既定動作）にし、投稿は投稿ボタンで行う。日本語入力の
+                // 変換確定 Enter では投稿しない。
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !isTouchPrimary()) {
+                  e.preventDefault();
+                  submitDraft();
+                }
+              }}
+              rows={2}
+              placeholder={
+                waiting
+                  ? T.group.waitingPlaceholder
+                  : roleplayMember
+                    ? T.group.roleplayPlaceholder(roleplayMember.display_name)
+                    : data?.self_join
+                      ? T.group.selfJoinPlaceholder
+                      : T.group.inputPlaceholder
+              }
+              className="min-w-0 flex-1 rounded-3xl px-4 py-2.5 text-base"
+              style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+            />
+            <button
+              type="button"
+              disabled={post.isPending || waiting}
+              onClick={submitDraft}
+              className="shrink-0 rounded-full px-5 py-2.5 font-bold text-white disabled:opacity-50"
+              style={{ background: "var(--accent)" }}
+            >
+              {roleplayMember ? T.group.speak : T.group.post}
+            </button>
+          </div>
+          {sendError && <p className="pb-2 text-sm" style={{ color: "var(--danger)" }}>{sendError}</p>}
+          {topicError && <p className="pb-2 text-sm" style={{ color: "var(--danger)" }}>{topicError}</p>}
+        </div>
+      )}
+
+      {historyChar && (
+        <ReviewHistorySheet
+          characterId={historyChar.id}
+          characterName={historyChar.name}
+          onClose={() => setHistoryChar(null)}
+        />
+      )}
+
+      {reviewMessageId != null && data && (
+        <ConversationReviewHistorySheet
+          targetKind="group"
+          targetId={groupId}
+          messageId={reviewMessageId}
+          onClose={() => setReviewMessageId(null)}
+        />
+      )}
+
+      {autoReviewRequestId != null && autoReviewMap.get(autoReviewRequestId) && (
+        <AutoReviewResultSheet
+          reviews={autoReviewMap.get(autoReviewRequestId)!}
+          onClose={() => setAutoReviewRequestId(null)}
+        />
+      )}
+
+      {showRoleplay && data && (
+        <RoleplaySheet
+          groupId={groupId}
+          members={data.members}
+          currentCharacterId={data.roleplay_character_id}
+          currentContinue={data.roleplay_continue}
+          currentSelfJoin={data.self_join}
+          currentSelfName={data.self_name}
+          currentSelfProfile={data.self_profile}
+          onClose={() => setShowRoleplay(false)}
+        />
+      )}
+
+      {showGroupMenu && data && (
+        <GroupMenuSheet
+          groupName={data.group.name}
+          isFavorite={data.is_favorite}
+          onClose={() => setShowGroupMenu(false)}
+          onToggleFavorite={() => {
+            setShowGroupMenu(false);
+            favoriteToggle.mutate(!data.is_favorite);
+          }}
+          onRename={() => {
+            setShowGroupMenu(false);
+            setShowRenameGroup(true);
+          }}
+          onEditMembers={() => {
+            setShowGroupMenu(false);
+            setShowEditMembers(true);
+          }}
+          onGuestMob={() => {
+            setShowGroupMenu(false);
+            setShowGuestMob(true);
+          }}
+          onExport={() => {
+            setShowGroupMenu(false);
+            setShowExport(true);
+          }}
+          onDelete={() => {
+            setShowGroupMenu(false);
+            setConfirm("delete");
+          }}
+        />
+      )}
+
+      {showGroupAutoTopic && data && (
+        <AutoTopicSheet
+          targetKind="group"
+          targetId={groupId}
+          targetName={T.autoTopic.groupTargetName(data.group.name)}
+          currentEnabled={data.auto_topic_enabled}
+          currentUnrelated={data.auto_topic_unrelated}
+          currentRequest={data.auto_topic_request}
+          onClose={() => setShowGroupAutoTopic(false)}
+        />
+      )}
+
+      {showFlavors && data && (
+        <FlavorSheet
+          targetKind="group"
+          targetId={groupId}
+          current={data.flavors}
+          onClose={() => setShowFlavors(false)}
+        />
+      )}
+
+      {showGuestMob && data && (
+        <GroupGuestMobSheet
+          groupId={groupId}
+          currentGuests={data.allow_guests}
+          currentMobs={data.allow_mobs}
+          currentNarration={data.allow_narration}
+          onClose={() => setShowGuestMob(false)}
+        />
+      )}
+
+      {showRenameGroup && data && (
+        <RenameGroupSheet
+          groupId={groupId}
+          currentName={data.group.name}
+          currentAutoTitle={data.auto_title}
+          onClose={() => setShowRenameGroup(false)}
+        />
+      )}
+
+      {showEditMembers && data && (
+        <GroupMembersSheet
+          groupId={groupId}
+          currentMemberIds={data.members.filter((m) => m.in_group).map((m) => m.character_id)}
+          roleplayMember={roleplayMember ? { character_id: roleplayMember.character_id, display_name: roleplayMember.display_name } : null}
+          onClose={() => setShowEditMembers(false)}
+        />
+      )}
+
+      {showExport && data && (
+        <ExportSheet
+          title={T.exportSheet.groupTitle(data.group.name)}
+          queryKey={["export-group", String(groupId)]}
+          fetchText={() => api.exportGroupText({ group_id: groupId })}
+          onClose={() => setShowExport(false)}
+        />
+      )}
+
+      {confirm === "delete" && (
+        <ConfirmSheet
+          title={T.group.deleteConfirmTitle}
+          body={T.group.deleteConfirmBody}
+          confirmLabel={T.common.deleteConfirm}
+          busy={del.isPending}
+          onCancel={() => setConfirm(null)}
+          onConfirm={() => del.mutate()}
+        />
+      )}
+
+      {regenSheet?.mode === "create" && (
+        <RegenSheet
+          target={{ kind: "group", id: groupId, requestId: regenSheet.requestId }}
+          onClose={() => setRegenSheet(null)}
+        />
+      )}
+      {regenSheet?.mode === "history" && (
+        <RegenHistorySheet
+          target={{ kind: "group", id: groupId, requestId: regenSheet.requestId }}
+          onClose={() => setRegenSheet(null)}
+        />
+      )}
+      {deleteSheet && (
+        <DeleteBatchSheet
+          target={{ kind: "group", id: groupId, requestId: deleteSheet.requestId }}
+          messageCount={deleteSheet.messageCount}
+          batchCount={deleteSheet.batchCount}
+          hasActive={deleteSheet.hasActive}
+          onClose={() => setDeleteSheet(null)}
+        />
+      )}
+    </div>
+  );
+}
