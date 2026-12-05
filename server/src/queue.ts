@@ -24,7 +24,7 @@ import { topicPendingStartedAt, clearTopicState, topicAuthWaitKey, topicClaimedK
 // （releaseAuthHeld*）が担い、ここでは表示と取りやめだけを行う。
 
 export type QueueItemRow = {
-  kind: "reply" | "review" | "regen" | "topic";
+  kind: "reply" | "review" | "regen" | "topic" | "novel";
   /** reply=リクエストID / review=レビューID / regen=再生成ID / topic=対象ID。 */
   id: number;
   /** reply・regen・topic は対象の種別（chat / group）。review は対象種別
@@ -74,14 +74,21 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
   for (const r of revs) {
     const c = await findCharacter(db, r.characterId);
     const charName = c ? c.displayName : "（削除済みのキャラクター）";
+    let targetLabelForReview: string;
+    if (r.targetKind === "settings") {
+      targetLabelForReview = charName;
+    } else if (r.targetKind === "novel") {
+      const nrows = await db.select().from(schema.novels).where(eq(schema.novels.id, r.targetId));
+      const n = nrows[0];
+      targetLabelForReview = `小説「${n ? n.title || "（タイトル未定）" : "（削除済みの作品）"}」`;
+    } else {
+      targetLabelForReview = await targetLabel(db, r.targetKind, r.targetId, "request");
+    }
     items.push({
       kind: "review",
       id: r.id,
       target_kind: r.targetKind,
-      target_label:
-        r.targetKind === "settings"
-          ? charName
-          : await targetLabel(db, r.targetKind, r.targetId, "request"),
+      target_label: targetLabelForReview,
       detail: r.targetKind === "settings" ? "settings" : charName,
       status: r.status === "processing" ? "processing" : r.status === "auth_wait" ? "auth_wait" : "pending",
       origin: r.reviewKind === "auto" ? "auto" : "manual",
@@ -145,6 +152,40 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
     });
   }
 
+  // 小説の生成: novel_work_items の pending / processing / auth_wait。
+  const novelWorks = await db
+    .select()
+    .from(schema.novelWorkItems)
+    .where(inArray(schema.novelWorkItems.status, ["pending", "processing", "auth_wait"]))
+    .orderBy(asc(schema.novelWorkItems.id));
+  const novelKindLabels: Record<string, string> = {
+    plan: "構想生成",
+    plan_chapter: "構想生成（章別）",
+    plan_review: "構想の再生成",
+    research: "リサーチ",
+    material: "執筆用資料",
+    scene: "シーン生成",
+    summary: "要約生成",
+    polish_overall: "推敲（全体チェック）",
+    polish_style: "推敲（文体チェック）",
+    blurb: "紹介文の生成",
+    cover: "表紙画像の生成",
+  };
+  for (const w of novelWorks) {
+    const nrows = await db.select().from(schema.novels).where(eq(schema.novels.id, w.novelId));
+    const n = nrows[0];
+    items.push({
+      kind: "novel",
+      id: w.id,
+      target_kind: "novel",
+      target_label: `小説「${n ? n.title || "（タイトル未定）" : "（削除済みの作品）"}」`,
+      detail: novelKindLabels[w.kind] ?? w.kind,
+      status: w.status === "processing" ? "processing" : w.status === "auth_wait" ? "auth_wait" : "pending",
+      origin: "manual",
+      created_at: w.createdAt.toISOString(),
+    });
+  }
+
   items.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0));
   return items;
 }
@@ -168,8 +209,21 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
  */
 export async function cancelQueueItem(
   db: Db,
-  ref: { kind: "reply" | "review" | "regen" | "topic"; id: number; target_kind: string },
+  ref: { kind: "reply" | "review" | "regen" | "topic" | "novel"; id: number; target_kind: string },
 ): Promise<boolean> {
+  if (ref.kind === "novel") {
+    const res = await db
+      .update(schema.novelWorkItems)
+      .set({ status: "cancelled", finishedAt: new Date() })
+      .where(
+        and(
+          eq(schema.novelWorkItems.id, ref.id),
+          inArray(schema.novelWorkItems.status, ["pending", "processing", "auth_wait"]),
+        ),
+      )
+      .returning({ id: schema.novelWorkItems.id });
+    return res.length > 0;
+  }
   if (ref.kind === "reply") {
     const rows = await db.select().from(schema.replyRequests).where(eq(schema.replyRequests.id, ref.id));
     const req = rows[0];

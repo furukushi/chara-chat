@@ -206,7 +206,7 @@ export const adminActions = {
     response: z.object({
       items: z.array(
         z.object({
-          kind: z.enum(["reply", "review", "regen", "topic"]),
+          kind: z.enum(["reply", "review", "regen", "topic", "novel"]),
           id: z.number(),
           target_kind: z.string(),
           target_label: z.string(),
@@ -226,7 +226,7 @@ export const adminActions = {
   cancelQueueItem: defineAction({
     description: "生成待ちキューの1項目を取りやめます（キュー画面の項目ごとのキャンセルボタン用）。kind と id（topic の場合は target_kind と対象ID）で項目を指定します。返信生成を取りやめた場合は「送信を取り消す」と同じ扱いで、対象の利用者発言を取り除いて本文を戻し下書きへ保存します（処理中だった場合は生成結果は破棄され反映されません）。レビュー・再生成・議題作成の取りやめは、その仕事を取りやめるだけで会話データには影響しません。既に終わっていた項目では cancelled=false を返します。",
     request: z.object({
-      kind: z.enum(["reply", "review", "regen", "topic"]),
+      kind: z.enum(["reply", "review", "regen", "topic", "novel"]),
       id: z.number().int().positive(),
       target_kind: z.string().max(10),
     }),

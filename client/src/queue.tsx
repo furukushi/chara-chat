@@ -51,6 +51,10 @@ export function QueueView({ back }: { back: () => void }) {
       // 設定全体レビューは対象表示名がキャラ名そのものなので、種別を補う。
       return it.detail === "settings" ? T.queue.settingsReviewNote : it.detail;
     }
+    if (it.kind === "novel") {
+      // 小説: detail は生成種別（構想生成・シーン生成など）がそのまま入る。
+      return it.detail;
+    }
     if (it.kind === "regen") {
       const seq = Number(it.detail);
       return Number.isFinite(seq) && seq > 0 ? T.queue.regenDetail(seq) : "";

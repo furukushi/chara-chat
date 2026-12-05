@@ -1,5 +1,5 @@
 import type { Ctx } from "@hatch/space-sdk";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { addAppLog } from "./app-log";
 import type { Db } from "./core";
@@ -11,6 +11,8 @@ import { sweepReviewTimeouts } from "./reviews";
 import { evaluateSchedules } from "./scheduling";
 import { chatUnreplied, groupUnreplied } from "./state-builders";
 import { sweepStaleTopics, scanAutoTopics, releaseAuthHeldTopics } from "./topics";
+import { handleWorkFailure, kickWriting, unfinishedWork } from "./novel";
+import { TEN_MIN_MS, PENDING_STALE_MS, PENDING_MAX_KICKS } from "./core";
 
 
 /**
@@ -103,6 +105,101 @@ export async function recordUserPost(
  * 発火・レビューの走査は従来どおり全件行う（v1.4.1 の「signalAll と同一経路」
  * という堅牢性は、投稿対象以外の拾い漏れ防止として維持する）。
  */
+/**
+ * 小説の生成の見張りと発火（小説機能 設計書 v0.5 / 6章・10.3）。
+ * - ログイン待ち（auth_wait）の仕事は合図のたびに pending へ戻す（返信と同じ）。
+ * - processing のまま10分を超えた仕事は timeout として失敗処理へ回す。
+ * - pending のまま3分開始されない仕事は仲介を叩き直し（最大2回）、
+ *   それでも始まらなければ失敗処理へ回す。
+ * - 執筆待ちで次回予定が到来した作品、執筆中・推敲中で仕事が途絶えた作品は、
+ *   kickWriting で次の仕事を入れ直す。
+ * 戻り値は「pending の小説の仕事があるか」（仲介起動の判定用）。
+ */
+async function sweepNovels(ctx: Ctx, db: Db): Promise<boolean> {
+  const now = Date.now();
+  // ログイン待ちの再開。
+  await db
+    .update(schema.novelWorkItems)
+    .set({ status: "pending", startedAt: null })
+    .where(eq(schema.novelWorkItems.status, "auth_wait"));
+  // processing のタイムアウト。
+  const staleProcessing = await db
+    .select()
+    .from(schema.novelWorkItems)
+    .where(
+      and(
+        eq(schema.novelWorkItems.status, "processing"),
+        sql`${schema.novelWorkItems.startedAt} IS NOT NULL AND ${schema.novelWorkItems.startedAt} < ${now - TEN_MIN_MS}`,
+      ),
+    );
+  for (const w of staleProcessing) {
+    await db
+      .update(schema.novelWorkItems)
+      .set({ status: "failed", failReason: "timeout", failDetail: "生成開始から10分を超えても完了しなかったため、タイムアウトとして失敗に確定しました。", finishedAt: new Date() })
+      .where(and(eq(schema.novelWorkItems.id, w.id), eq(schema.novelWorkItems.status, "processing")));
+    const nrows = await db.select().from(schema.novels).where(eq(schema.novels.id, w.novelId));
+    if (nrows[0]) await handleWorkFailure(db, nrows[0], w, "timeout", "生成開始から10分を超えても完了しませんでした。");
+  }
+  // pending 放置の叩き直し。
+  let kickKey = "";
+  const stalePending = await db
+    .select()
+    .from(schema.novelWorkItems)
+    .where(
+      and(
+        eq(schema.novelWorkItems.status, "pending"),
+        sql`${schema.novelWorkItems.createdAt} < ${now - PENDING_STALE_MS}`,
+      ),
+    )
+    .orderBy(asc(schema.novelWorkItems.id));
+  for (const w of stalePending) {
+    const base = Math.max(w.lastKickAt?.getTime() ?? 0, w.createdAt.getTime());
+    if (now - base < PENDING_STALE_MS) continue;
+    if (w.kickCount < PENDING_MAX_KICKS) {
+      const res = await db
+        .update(schema.novelWorkItems)
+        .set({ kickCount: w.kickCount + 1, lastKickAt: new Date(now) })
+        .where(and(eq(schema.novelWorkItems.id, w.id), eq(schema.novelWorkItems.status, "pending")))
+        .returning({ id: schema.novelWorkItems.id });
+      if (res.length && !kickKey) kickKey = `chara-mediator-watchdog-novel-${w.id}-${w.kickCount + 1}`;
+    } else {
+      await db
+        .update(schema.novelWorkItems)
+        .set({ status: "failed", failReason: "pending_timeout", failDetail: "生成が開始されないまま時間が過ぎたため、失敗として確定しました。", finishedAt: new Date() })
+        .where(and(eq(schema.novelWorkItems.id, w.id), eq(schema.novelWorkItems.status, "pending")));
+      const nrows = await db.select().from(schema.novels).where(eq(schema.novels.id, w.novelId));
+      if (nrows[0]) await handleWorkFailure(db, nrows[0], w, "pending_timeout", "生成が開始されませんでした。");
+    }
+  }
+  if (kickKey) {
+    await kickMediator(ctx, db, 0, { force: true, dedupeKey: kickKey });
+  }
+  // 発火と連鎖の回復。
+  const novelRows = await db.select().from(schema.novels).orderBy(asc(schema.novels.id));
+  for (const n of novelRows) {
+    if (n.needsAttention === 1) continue;
+    // 失敗の自動再試行待ち（failStage が残り status=waiting で次回予定が
+    // 再試行時刻になっている作品）は、予定到来で発火させる。それ以外の
+    // 失敗が残る作品は連鎖の回復対象にしない。
+    if (n.failStage !== "" && n.status !== "waiting") continue;
+    if (n.status === "waiting" && n.nextRunAt && n.nextRunAt.getTime() <= now) {
+      if (!(await unfinishedWork(db, n.id))) {
+        await db.update(schema.novels).set({ status: "writing", nextRunAt: null }).where(eq(schema.novels.id, n.id));
+        const fresh = (await db.select().from(schema.novels).where(eq(schema.novels.id, n.id)))[0];
+        if (fresh) await kickWriting(db, fresh);
+      }
+    } else if (n.status === "writing" || n.status === "polishing") {
+      if (!(await unfinishedWork(db, n.id))) await kickWriting(db, n);
+    }
+  }
+  const pendingNovel = await db
+    .select({ id: schema.novelWorkItems.id })
+    .from(schema.novelWorkItems)
+    .where(eq(schema.novelWorkItems.status, "pending"))
+    .limit(1);
+  return pendingNovel.length > 0;
+}
+
 export async function runSignalAll(
   ctx: Ctx,
   db: Db,
@@ -130,6 +227,7 @@ export async function runSignalAll(
   // fail 系が再び保留へ戻すだけで、仕事は消費されない。議題は専用の
   // 蹴り直しで再開する。
   await releaseAuthHeldRequestsAndReviews(db);
+  const novelPending = await sweepNovels(ctx, db);
   await releaseAuthHeldRegenerations(db);
   await releaseAuthHeldTopics(ctx, db);
   const targets: string[] = [];
@@ -236,7 +334,7 @@ export async function runSignalAll(
     .limit(1);
   // 通知（notify_outbox）の配送は v2.3 から専用の配送cronが担い、仲介は
   // 通知に触れないため、未送信の通知だけが残っている場合は仲介を起動しない。
-  if (targets.length || reviewTargets.length || pendingRegens.length) {
+  if (targets.length || reviewTargets.length || pendingRegens.length || novelPending) {
     ctx.invalidateQueries();
     await kickMediator(ctx, db, firstRequestId);
   }

@@ -66,7 +66,7 @@ export async function readNotifyOutbox(db: Db): Promise<PendingNotification[]> {
 }
 
 /** 通知文を未送信キューへ積む。同じ id の通知が既にあれば差し替える（重複防止）。 */
-async function enqueueNotification(db: Db, id: string, text: string) {
+export async function enqueueNotification(db: Db, id: string, text: string) {
   const items = (await readNotifyOutbox(db)).filter((x) => x.id !== id);
   items.push({ id, text, at: Date.now() });
   await setMeta(db, NOTIFY_OUTBOX_KEY, JSON.stringify(items.slice(-NOTIFY_OUTBOX_LIMIT)));
@@ -82,6 +82,26 @@ export async function maybeNotifyReply(db: Db, req: RequestRow) {
     if (srows[0]) extra = `（スケジュール「${srows[0].name}」の自動生成）`;
   }
   await enqueueNotification(db, `reply-${req.id}`, `【キャラクターチャット】${name}から返信が届きました${extra}。アプリを開くと読めます。`);
+}
+
+/** 小説: 構想の確認待ちの通知（全体設定が ON の時だけ。スキップ作品では送らない）。 */
+export async function notifyNovelPlanReady(db: Db, novelId: number, title: string) {
+  if ((await getMeta(db, "pref_notify_reply")) !== "1") return;
+  await enqueueNotification(
+    db,
+    `novel-plan-${novelId}`,
+    `【キャラクターチャット】小説「${title}」の構想ができました。アプリで確認して、確定するかレビューで指摘してください。`,
+  );
+}
+
+/** 小説: 作品の完成の通知（全体設定が ON の時だけ）。 */
+export async function notifyNovelCompleted(db: Db, novelId: number, title: string) {
+  if ((await getMeta(db, "pref_notify_reply")) !== "1") return;
+  await enqueueNotification(
+    db,
+    `novel-done-${novelId}`,
+    `【キャラクターチャット】小説「${title}」が完成しました。アプリで読めます。`,
+  );
 }
 
 /** Claude のログイン切れ（auth_error）による失敗の通知。全体設定にかかわらず送る（30分に1回まで）。 */

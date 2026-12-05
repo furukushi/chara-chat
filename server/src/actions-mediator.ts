@@ -21,6 +21,41 @@ import { sweepReviewTimeouts, INTENT_MARKER, NO_CHANGE_MARKER, applyProfileToCha
 import { runSignalAll, finishPost } from "./signal";
 import { groupMemberRows, groupMessageLine, lastDoneUpto, chatRequestTargets, historyRange, groupRequestTargets, guestPromptCandidateRows, guestSummaryCard } from "./state-builders";
 import { isTopicPending, kickTopic, topicPendingStartedAt, topicClaimedKey, todayJstLabel, topicAutoKey, extractProfileItems, topicScheduleIdKey, topicScheduleUnrelatedKey, topicScheduleRequestKey, clearTopicState, failTopicPending, holdTopicPending } from "./topics";
+
+/** 小説作品レビュー（target_kind=novel）で対象シーンが選ばれている場合に、
+ * そのシーンの情報を材料として組み立てる。novel_work_reviews を
+ * linked_review_id で引き、シーンの設計・要約・本文（長ければ末尾を切る）
+ * を返す。シーン未選択（作品全体への指摘）や記録が無い場合は空配列。 */
+async function novelSceneContextLines(db: ReturnType<typeof getDb>, reviewId: number): Promise<string[]> {
+  const workRows = await db
+    .select()
+    .from(schema.novelWorkReviews)
+    .where(eq(schema.novelWorkReviews.linkedReviewId, reviewId));
+  const work = workRows[0];
+  if (!work || work.sceneId == null) return [];
+  const sceneRows = await db.select().from(schema.novelScenes).where(eq(schema.novelScenes.id, work.sceneId));
+  const scene = sceneRows[0];
+  const sceneNo = work.sceneNo ?? scene?.sceneNo ?? null;
+  if (!scene) {
+    return [`対象シーン: シーン${sceneNo ?? "?"}（シーンの詳細は取得できませんでした）`];
+  }
+  let design: Record<string, unknown> = {};
+  try {
+    design = JSON.parse(scene.designJson || "{}") as Record<string, unknown>;
+  } catch { design = {}; }
+  const lines = [`対象シーン: シーン${scene.sceneNo}`];
+  if (typeof design.purpose === "string" && design.purpose) lines.push(`シーンの目的: ${design.purpose}`);
+  if (Array.isArray(design.characters) && design.characters.length) lines.push(`登場キャラ: ${(design.characters as string[]).join("、")}`);
+  if (typeof design.place_time === "string" && design.place_time) lines.push(`場所と時間: ${design.place_time}`);
+  if (typeof design.turning_point === "string" && design.turning_point) lines.push(`転換点: ${design.turning_point}`);
+  if (scene.summary) lines.push(`シーンの要約: ${scene.summary}`);
+  if (scene.body) {
+    const body = scene.body.length > 3000 ? `${scene.body.slice(0, 3000)}…（以下省略）` : scene.body;
+    lines.push(`シーンの本文:\n${body}`);
+  }
+  return lines;
+}
+
 export const mediatorActions = {
 
   signalAll: defineAction({
@@ -1502,9 +1537,16 @@ export const mediatorActions = {
               : "（前回のレビューは「変更なし」で、設定JSONは返されませんでした）";
           // 対象の発言: 設定全体レビューには発言が無い。自動レビューが親の
           // 場合は、その回の利用者のメッセージ（batch_text）が対象。
+          // 小説作品が親の場合は、対象シーンが選ばれていればその情報も含める。
+          const parentSceneLines = parent.targetKind === "novel" ? await novelSceneContextLines(db, parent.id) : [];
           const parentTargetLines =
             parent.targetKind === "settings"
               ? ["（前回のレビューは特定の発言ではなく、キャラクターの設定全体に対する指摘でした。対象の発言はありません）"]
+              : parent.targetKind === "novel"
+                ? [
+                    `（前回のレビューは完成した小説作品からの指摘でした。対象作品: ${parent.messageBody}。対象の発言はありません）`,
+                    ...(parentSceneLines.length ? ["", "--- 対象シーンの情報 ---", ...parentSceneLines] : []),
+                  ]
               : parent.reviewKind === "auto"
                 ? parent.batchText.trim()
                   ? parent.batchText.split("\n")
@@ -1581,6 +1623,15 @@ export const mediatorActions = {
         let contextLines: string[] = [];
         if (rev.targetKind === "settings") {
           contextLines = ["（このレビューは特定の発言ではなく、キャラクターの設定全体に対する指摘です。対象の発言はありません）"];
+        } else if (rev.targetKind === "novel") {
+          // 小説作品からのレビュー: 対象は完成した小説作品での登場の仕方で、
+          // 特定の発言は無い。作品タイトルは message_body の複写を使う。
+          // 対象シーンが選ばれている場合は、そのシーンの情報も材料に含める。
+          const sceneLines = await novelSceneContextLines(db, rev.id);
+          contextLines = [
+            `（このレビューは完成した小説作品からの指摘です。対象作品: ${rev.messageBody}。その作品での登場の仕方を踏まえた、キャラクターの設定に対する指摘として扱ってください。対象の発言はありません）`,
+            ...(sceneLines.length ? ["", "--- 対象シーンの情報 ---", ...sceneLines] : ["対象シーン: 作品全体（特定のシーンは選ばれていません）"]),
+          ];
         } else if (rev.targetKind === "chat") {
           const msgs = await db
             .select()
@@ -1635,7 +1686,7 @@ export const mediatorActions = {
           "--- このキャラクターの過去のレビュー（指摘と見直し結果の要約） ---",
           ...(pastLines.length ? pastLines : ["（過去のレビューはありません）"]),
           "",
-          rev.targetKind === "settings" ? "--- レビューの対象（設定全体） ---" : "--- 対象の発言と前後の会話 ---",
+          rev.targetKind === "settings" ? "--- レビューの対象（設定全体） ---" : rev.targetKind === "novel" ? "--- レビューの対象（小説作品） ---" : "--- 対象の発言と前後の会話 ---",
           ...contextLines,
           "",
           "--- 今回の指摘（設定と異なっている点） ---",

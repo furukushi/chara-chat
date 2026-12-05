@@ -24,6 +24,17 @@ export type View =
   // 到着した返信では区切り位置が動かないようにする。未読が無ければ null。
   | { kind: "chat"; characterId: number; unreadFromSeq: number | null }
   | { kind: "group"; groupId: number; unreadFromSeq: number | null }
+  // 小説の新規作成画面（小説機能 設計書 v0.5）。入口はホームの小説タブ。
+  | { kind: "novel-create" }
+  // 小説の作品画面。
+  | { kind: "novel"; novelId: number }
+  // 小説の目次ページ（第何章から読むか選ぶページ）。一覧で執筆開始済みの
+  // 作品を開いた時と、作品画面の「本文を読む」から遷移する。from は
+  // 戻り先（一覧／作品画面）の区別。
+  | { kind: "novel-toc"; novelId: number; from: "list" | "novel" }
+  // 小説の本文ページ（1章分だけを読むページ）。chapterNo は章番号、
+  // 章が無い作品では null で全体を1つのまとまりとして読む。
+  | { kind: "novel-read"; novelId: number; chapterNo: number | null; from: "list" | "novel" }
   // 全体ログ（履歴ページ、設計書 v2.0 / D）。入口はホーム下部の目立たないリンク。
   | { kind: "logs" }
   // 生成待ちキュー（2026-12-02）。入口は全体ログ画面のボタン。
@@ -79,7 +90,7 @@ export function loudBubbleClass(isLoud: boolean, body: string): string {
 
 // ひらがなとカタカナを区別しない検索用に、ひらがなをカタカナへ寄せて
 // 小文字化した文字列を返す。検索語とキャラ名の両方に適用して照合すると、
-// ひらがなの検索語でもカタカナの名前が一致し、その逆も一致する。
+// 「あるキャラ」で「あるキャラ」が、「あるキャラ」で「あるキャラ」を含む名前が一致する。
 export function normalizeKanaForSearch(s: string): string {
   return s
     .toLowerCase()
