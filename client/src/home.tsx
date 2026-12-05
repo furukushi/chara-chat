@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
+import { NovelListSection } from "./novel";
 import { charMatchesFilter, CategoryFilterSelect, CategoryManageSheet, CategoryAssignSheet } from "./categories";
 import type { CategoryItem, CategoryFilter } from "./categories";
 import { MenuSheet, GearIcon, CharacterMenuSheet } from "./character-menu";
@@ -34,7 +35,7 @@ let sessionGroupPage = 0;
 
 // 一覧上部のタブ（個人 / グループ）。選択中タブのチャットだけを一覧に表示する。
 // 画面遷移で失われないようセッション内に保持する。
-let sessionHomeTab: "personal" | "group" = "personal";
+let sessionHomeTab: "personal" | "group" | "novel" = "personal";
 
 /** グループ一覧の各行から開く小さなメニュー（ローカル改善: 上流リポジトリには無い）。
  * 控えめなボトムシートで、赤字の「削除」だけを置く。実際の削除は呼び出し側が
@@ -300,8 +301,8 @@ export function HomeView({ go }: { go: (v: View) => void }) {
   const [sortDir, setSortDir] = useState<CharSortDir>(() => sessionSortDir ?? "asc");
   const [compact, setCompact] = useState<boolean>(() => sessionCompact ?? false);
   // 一覧上部のタブ: 個人（キャラとの1対1）/ グループ。選んだ方のチャットだけ表示する。
-  const [homeTab, setHomeTab] = useState<"personal" | "group">(sessionHomeTab);
-  const changeHomeTab = (t: "personal" | "group") => {
+  const [homeTab, setHomeTab] = useState<"personal" | "group" | "novel">(sessionHomeTab);
+  const changeHomeTab = (t: "personal" | "group" | "novel") => {
     sessionHomeTab = t;
     setHomeTab(t);
   };
@@ -619,6 +620,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
           [
             { key: "personal", label: T.home.tabPersonal },
             { key: "group", label: T.home.tabGroup },
+            { key: "novel", label: T.home.tabNovel },
           ] as const
         ).map((t) => (
           <button
@@ -991,6 +993,8 @@ export function HomeView({ go }: { go: (v: View) => void }) {
       <p className="mt-10 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
         {T.home.footerNote}
       </p>
+
+      {homeTab === "novel" && <NovelListSection go={go} />}
 
       {/* 全体設定（v2.1）: 返信到着時のClaudeへの通知 ON/OFF。 */}
       <section aria-label={T.home.globalSettingsAria} className="mt-10">

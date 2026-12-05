@@ -94,7 +94,7 @@ function LogBody({ id }: { id: number }) {
 /** 全体ログ（履歴ページ）。見出しのみの一覧で、タップした行だけ本文を個別に読み込んで開閉表示する。
  *  上部のチップで種別（タグ）ごとに絞り込める。絞り込みはサーバ側（listAppLogs の kind）で行う。 */
 export function LogsView({ back, openQueue }: { back: () => void; openQueue: () => void }) {
-  const LOG_KINDS = ["user_send", "generation", "regeneration", "review", "settings", "auto", "import"] as const;
+  const LOG_KINDS = ["user_send", "generation", "regeneration", "review", "settings", "auto", "import", "novel"] as const;
   type LogKind = (typeof LOG_KINDS)[number];
   const [kindFilter, setKindFilter] = useState<LogKind | "all">("all");
   const logs = useQuery({

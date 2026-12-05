@@ -42,6 +42,8 @@ import { homeActions } from "./actions-home";
 import { importActions } from "./actions-import";
 import { mediatorActions } from "./actions-mediator";
 import { regenActions } from "./actions-regen";
+import { novelActions } from "./actions-novel";
+import { novelMediatorActions } from "./actions-novel-mediator";
 import { reviewActions } from "./actions-review";
 
 export const Actions = {
@@ -53,4 +55,6 @@ export const Actions = {
   ...mediatorActions,
   ...adminActions,
   ...regenActions,
+  ...novelActions,
+  ...novelMediatorActions,
 } satisfies ActionsModule;

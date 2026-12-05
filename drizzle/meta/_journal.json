@@ -316,6 +316,48 @@
       "when": 1796316899057,
       "tag": "0045_add_favorites_and_review_verdict",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "6",
+      "when": 1796448447291,
+      "tag": "0046_add_novel_feature_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "6",
+      "when": 1796450971601,
+      "tag": "0047_reset_pending_novel_work_kicks",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "6",
+      "when": 1796453254357,
+      "tag": "0048_add_novel_work_reviews",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "6",
+      "when": 1796453809833,
+      "tag": "0049_add_scene_to_novel_work_reviews",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "6",
+      "when": 1796461715896,
+      "tag": "0050_add_novel_blurb",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "6",
+      "when": 1796478634283,
+      "tag": "0051_add_novel_cover_image",
+      "breakpoints": true
     }
   ]
 }

@@ -571,7 +571,7 @@ function ReviewHistoryEntry({ r, showCharacterName = false }: { r: ReviewHistory
     <article className="rounded-2xl p-3" style={{ background: "var(--surface-alt)" }} aria-label={T.reviewHistory.articleAria(formatDateTime(r.created_at))}>
       <div className="flex flex-wrap items-center gap-2">
         <ReviewStatusBadge status={r.status} labels={T.review.statusLabels} />
-        <span className="text-xs" style={{ color: "var(--dim)" }}>{formatDateTime(r.created_at)}・{r.target_kind === "group" ? T.reviewHistory.groupMessage : r.target_kind === "settings" ? T.reviewHistory.settingsMessage : T.reviewHistory.chatMessage}</span>
+        <span className="text-xs" style={{ color: "var(--dim)" }}>{formatDateTime(r.created_at)}・{r.target_kind === "group" ? T.reviewHistory.groupMessage : r.target_kind === "settings" ? T.reviewHistory.settingsMessage : r.target_kind === "novel" ? T.reviewHistory.novelMessage : T.reviewHistory.chatMessage}</span>
         {showCharacterName && (
           <span className="text-xs font-bold" style={{ color: "var(--text)" }}>{r.character_name}</span>
         )}
@@ -591,8 +591,8 @@ function ReviewHistoryEntry({ r, showCharacterName = false }: { r: ReviewHistory
           <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--surface)", color: "var(--danger)" }}>{T.reviewHistory.revertedBadge}</span>
         )}
       </div>
-      <p className="mt-2 text-xs font-bold" style={{ color: "var(--dim)" }}>{r.batch_text.trim() && r.target_kind !== "settings" ? T.reviewHistory.autoTargetHeading : T.reviewHistory.targetHeading}</p>
-      <p className="mt-0.5 line-clamp-4 text-sm whitespace-pre-wrap" style={{ color: "var(--text)" }}>{r.target_kind === "settings" ? T.reviewHistory.settingsTargetBody : r.batch_text.trim() ? r.batch_text : r.message_body}</p>
+      <p className="mt-2 text-xs font-bold" style={{ color: "var(--dim)" }}>{r.target_kind === "novel" ? T.novel.workReviewTargetHeading : r.batch_text.trim() && r.target_kind !== "settings" ? T.reviewHistory.autoTargetHeading : T.reviewHistory.targetHeading}</p>
+      <p className="mt-0.5 line-clamp-4 text-sm whitespace-pre-wrap" style={{ color: "var(--text)" }}>{r.target_kind === "settings" ? T.reviewHistory.settingsTargetBody : r.target_kind === "novel" ? T.reviewHistory.novelTargetBody(r.message_body) : r.batch_text.trim() ? r.batch_text : r.message_body}</p>
       <p className="mt-2 text-xs font-bold" style={{ color: "var(--dim)" }}>{r.verdict === "good" ? T.reviewHistory.goodFeedbackHeading : r.review_kind === "auto" ? T.reviewHistory.autoFeedbackHeading : r.review_kind === "rereview" ? T.reviewHistory.rereviewFeedbackHeading : T.reviewHistory.feedbackHeading}</p>
       <p className="mt-0.5 text-sm whitespace-pre-wrap" style={{ color: "var(--text)" }}>{r.verdict === "good" && !r.feedback.trim() ? T.reviewHistory.goodNoReason : r.feedback}</p>
       <ReviewOutcome status={r.status} failReason={r.fail_reason} failDetail={r.fail_detail} intent={r.intent} />

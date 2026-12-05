@@ -9,7 +9,7 @@ import type { ReplyAiSettings } from "./reply-ai";
 // ------------------------------------------------------- 全体ログ（設計書 v2.0 / D）
 
 // 全体ログの種別の値集合の正（スキーマの enum と同じ値）。型と検証（zod enum）はここを参照する。
-export const APP_LOG_KINDS = ["user_send", "generation", "regeneration", "review", "settings", "auto", "import"] as const;
+export const APP_LOG_KINDS = ["user_send", "generation", "regeneration", "review", "settings", "auto", "import", "novel"] as const;
 type AppLogKind = (typeof APP_LOG_KINDS)[number];
 export const APP_LOG_LIMIT = 500;
 

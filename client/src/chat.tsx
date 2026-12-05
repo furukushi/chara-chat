@@ -242,8 +242,8 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
 
   return (
     <div
-      className="fixed top-0 right-0 left-0 mx-auto flex w-full max-w-2xl flex-col"
-      style={{ height: "100dvh", background: "var(--bg)" }}
+      className="fixed right-0 left-0 mx-auto flex w-full max-w-2xl flex-col"
+      style={{ top: "var(--header-height, 0px)", height: "calc(100dvh - var(--header-height, 0px))", background: "var(--bg)" }}
     >
       <header className="shrink-0 px-3 pt-safe pb-2" style={{ background: "var(--bg)" }}>
         <div className="flex items-center gap-3">

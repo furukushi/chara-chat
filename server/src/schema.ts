@@ -398,7 +398,11 @@ export const reviews = sqliteTable("reviews", {
   // 元になったレビューのID。見直しの材料（レスポンス・意図・変更内容）は
   // 親レビューとその改訂行から組み立て時に引く。
   parentReviewId: integer("parent_review_id"),
-  targetKind: text("target_kind", { enum: ["chat", "group", "settings"] }).notNull(),
+  // target_kind: chat / group = その会話の発言、settings = 設定全体、
+  // novel = 完成した小説作品からのレビュー（target_id は作品ID、
+  // message_id は null、message_body は作品タイトルの複写）。
+  // DB側に CHECK 制約は無く、値集合はこの enum が正。
+  targetKind: text("target_kind", { enum: ["chat", "group", "settings", "novel"] }).notNull(),
   targetId: integer("target_id").notNull(),
   messageId: integer("message_id"),
   messageBody: text("message_body").notNull(),
@@ -537,7 +541,7 @@ export const schedules = sqliteTable("schedules", {
 // 開閉時に個別取得する。
 export const appLogs = sqliteTable("app_logs", {
   id: integer("id").primaryKey({ autoIncrement: true }),
-  kind: text("kind", { enum: ["user_send", "generation", "regeneration", "review", "settings", "auto", "import"] }).notNull(),
+  kind: text("kind", { enum: ["user_send", "generation", "regeneration", "review", "settings", "auto", "import", "novel"] }).notNull(),
   title: text("title").notNull(),
   body: text("body").notNull().default(""),
   relatedType: text("related_type"),
@@ -668,6 +672,314 @@ export const discardRecords = sqliteTable("discard_records", {
   messageCount: integer("message_count").notNull().default(0),
   batchCount: integer("batch_count").notNull().default(0),
   createdAt: createdAtCol(),
+});
+
+// ------------------------------------------------------- 小説機能（設計書 v0.5）
+//
+// 作品（novels）を中心に、構想の版（novel_plans）・登場キャラ（novel_plan_characters）・
+// 構想レビュー（novel_plan_reviews）・章（novel_chapters）・シーン（novel_scenes）・
+// 作品メモの版（novel_memos）・推敲履歴（novel_polish_records）・破棄記録
+// （novel_discards）・生成条件スナップショット（novel_snapshots）・生成キュー
+// （novel_work_items）を持つ。生成は既存の仲介（Muse エージェント＋分離
+// Claude Code）へ novel_work_items 経由で載せ、チャット返信より低優先度で処理する。
+// 表紙画像の生成（kind = "cover"）も同じキューに載せる: 仲介エージェント
+// 自身が画像生成ツールで表紙を作り、completeNovelCover で書き戻す
+// （分離Claude Codeは画像を作れないため、リサーチと同じく仲介自身が担う）。
+// 作品の状態: planning（構想中）/ researching（リサーチ中）/ reviewing（レビュー中）/
+// waiting（執筆待ち）/ writing（執筆中）/ paused（一時停止）/ polishing（推敲中）/
+// done（完成）。失敗は状態にせず、novels の fail_* と needs_attention で表す。
+export const novels = sqliteTable("novels", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  title: text("title").notNull().default(""),
+  // タイトルを利用者が書き直したか（1 の時、構想の再生成では上書きしない）。
+  titleEdited: integer("title_edited").notNull().default(0),
+  status: text("status", {
+    enum: ["planning", "researching", "reviewing", "waiting", "writing", "paused", "polishing", "done"],
+  })
+    .notNull()
+    .default("planning"),
+  // 一時停止前の状態（再開時の復帰先）。paused の時だけ意味を持つ。
+  pausedFrom: text("paused_from").notNull().default(""),
+  lengthTier: text("length_tier", { enum: ["scene", "short", "medium", "long"] }).notNull().default("short"),
+  // 自由な文字数指定（併用可・上限なし）。null は段階の目安に従う。
+  targetChars: integer("target_chars"),
+  theme: text("theme").notNull().default(""),
+  seed: text("seed").notNull().default(""),
+  stylePreset: text("style_preset").notNull().default("objective"),
+  // 作成時の視点指定（初版の構想へ渡す）。視点キャラは名前で保持する。
+  viewpointName: text("viewpoint_name").notNull().default(""),
+  viewpointPerson: text("viewpoint_person", { enum: ["first", "third"] }).notNull().default("third"),
+  skipReview: integer("skip_review").notNull().default(0),
+  // 一度でも構想を確定したか（自動確定は初回のみ、の判定）。
+  everConfirmed: integer("ever_confirmed").notNull().default(0),
+  // 自動確定を無効化したか（版の復帰・「構想に戻す」を経た作品は自動確定しない）。
+  autoConfirmDisabled: integer("auto_confirm_disabled").notNull().default(0),
+  // 作品ごとのAI指定。"" は全体設定に従う。
+  engine: text("engine").notNull().default(""),
+  model: text("model").notNull().default(""),
+  // 生成間隔: immediate = 都度生成 / minutes = 時間単位（interval_minutes）/
+  // weekly = 曜日・時刻指定（weekly_weekdays は 0=日曜〜6=土曜の JSON 配列、
+  // weekly_time は "HH:MM" JST）。シーン級は一括生成のため間隔を持たない。
+  intervalKind: text("interval_kind", { enum: ["immediate", "minutes", "weekly"] }).notNull().default("immediate"),
+  intervalMinutes: integer("interval_minutes"),
+  weeklyWeekdays: text("weekly_weekdays").notNull().default("[]"),
+  weeklyTime: text("weekly_time").notNull().default(""),
+  nextRunAt: integer("next_run_at", { mode: "timestamp_ms" }),
+  currentPlanId: integer("current_plan_id"),
+  confirmedPlanId: integer("confirmed_plan_id"),
+  // 執筆用資料（作品メモの要約）。material_memo_version は生成元のメモ版番号。
+  materialText: text("material_text").notNull().default(""),
+  materialMemoVersion: integer("material_memo_version").notNull().default(0),
+  // 完成時に生成する紹介文（本の帯・裏表紙のような売り文句を兼ねた
+  // あらすじ）。完成の直後に紹介文生成の仕事（kind = "blurb"）で作り、
+  // 完成済みで未生成の作品は generateBlurb で後から作れる。未生成は ""。
+  blurb: text("blurb").notNull().default(""),
+  // 表紙画像の実体（ctx.blobs）のキー。未設定は null。利用者が自分の
+  // 画像をアップロードして設定するか、生成の仕事（kind = "cover"）で
+  // 仲介が生成して設定する。一覧では Kindle のライブラリのように
+  // 縦長（2:3）の表紙として並べる。
+  coverBlobKey: text("cover_blob_key"),
+  // 推敲の進み具合: polish_stage = "" / overall / style / fix / done。
+  // polish_data は JSON（overall の章別進捗・問題点一覧・修正待ちシーン列）。
+  polishStage: text("polish_stage").notNull().default(""),
+  polishData: text("polish_data").notNull().default("{}"),
+  // 失敗の記録（工程・対象・理由）。成功した時点で消す。
+  failStage: text("fail_stage").notNull().default(""),
+  failTarget: text("fail_target").notNull().default(""),
+  failReason: failReasonCol(),
+  failDetail: failDetailCol(),
+  // 手動待ち（要対応）の印。自動再試行が予定されている間は 0 で、
+  // 作品一覧・作品画面では fail_* と合わせて「再試行待ち／要対応」を出す。
+  needsAttention: integer("needs_attention").notNull().default(0),
+  isFavorite: isFavoriteCol(),
+  lastViewedAt: integer("last_viewed_at", { mode: "timestamp_ms" }),
+  createdAt: createdAtCol(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  finishedAt: finishedAtCol(),
+});
+
+// 作品のメインキャラ（利用者が指定した登録キャラ。並び順つき）。
+export const novelMainCharacters = sqliteTable(
+  "novel_main_characters",
+  {
+    novelId: integer("novel_id").notNull(),
+    characterId: integer("character_id").notNull(),
+    sortOrder: integer("sort_order").notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.novelId, t.characterId] })],
+);
+
+// 構想（版管理）。chapters_json / scenes_json は構造化出力の JSON 文字列。
+// scenes_json の各要素: { chapter: 章番号|null, purpose, characters: 名前の配列,
+// place_time, turning_point, target_chars }。
+export const novelPlans = sqliteTable("novel_plans", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  novelId: integer("novel_id").notNull(),
+  version: integer("version").notNull(),
+  titleDraft: text("title_draft").notNull().default(""),
+  synopsis: text("synopsis").notNull().default(""),
+  ending: text("ending").notNull().default(""),
+  chaptersJson: text("chapters_json").notNull().default("[]"),
+  scenesJson: text("scenes_json").notNull().default("[]"),
+  viewpointName: text("viewpoint_name").notNull().default(""),
+  viewpointPerson: text("viewpoint_person", { enum: ["first", "third"] }).notNull().default("third"),
+  missingInfoJson: text("missing_info_json").notNull().default("[]"),
+  memoVersionApplied: integer("memo_version_applied").notNull().default(0),
+  promptText: text("prompt_text").notNull().default(""),
+  rawResponse: text("raw_response").notNull().default(""),
+  createdAt: createdAtCol(),
+});
+
+// 構想の登場キャラ一覧。kind: main = メインキャラ / added = AI追加。
+// character_id は登録キャラの場合のみ（未登録の新規人物は null で、
+// 簡易プロフィールを profile に持つ）。追加理由（reason）は追加キャラで必須。
+export const novelPlanCharacters = sqliteTable("novel_plan_characters", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  planId: integer("plan_id").notNull(),
+  kind: text("kind", { enum: ["main", "added"] }).notNull(),
+  characterId: integer("character_id"),
+  name: text("name").notNull(),
+  role: text("role").notNull().default(""),
+  reason: text("reason").notNull().default(""),
+  profile: text("profile").notNull().default(""),
+});
+
+// 構想レビューの履歴。kind: review = 指摘による再生成 / revert = 旧版への復帰。
+// diff_json は項目単位の機械計算差分（[{item, change, before, after}]）。
+export const novelPlanReviews = sqliteTable("novel_plan_reviews", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  novelId: integer("novel_id").notNull(),
+  kind: text("kind", { enum: ["review", "revert"] }).notNull().default("review"),
+  fromVersion: integer("from_version").notNull(),
+  toVersion: integer("to_version"),
+  feedback: text("feedback").notNull().default(""),
+  intent: text("intent").notNull().default(""),
+  diffJson: text("diff_json").notNull().default("[]"),
+  createdAt: createdAtCol(),
+});
+
+// 完成作品へのレビュー（作品レビュー）: 完成した作品のページから登録する
+// グッド／バッドの記録。グッドと、バッドでキャラを選ばなかった場合は
+// ここに履歴として残るだけで改善処理は行わない。バッドで登録キャラを
+// 選んだ場合は、あわせて通常のキャラ設定レビュー（reviews、
+// target_kind = "novel"）を作成して linked_review_id で紐付け、そちらの
+// 見直し・自動適用・レビュー履歴の流れに乗せる（この小説限りのキャラ＝
+// 登録キャラでないAI追加キャラは character_id を持たないため選択肢に
+// 出さず、ここにも character_id は入らない）。
+// scene_id / scene_no: どのシーンへの指摘か（任意）。未選択は作品全体への
+// 指摘として null。scene_no は登録時点の番号の複写（履歴表示用）。
+export const novelWorkReviews = sqliteTable("novel_work_reviews", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  novelId: integer("novel_id").notNull(),
+  verdict: text("verdict", { enum: ["good", "bad"] }).notNull(),
+  feedback: text("feedback").notNull().default(""),
+  // バッドで選ばれた登録キャラ。グッド・未選択では null。
+  characterId: integer("character_id"),
+  // 登録時点のキャラ表示名の複写（キャラが後で削除・改名されても履歴が読めるように）。
+  characterName: text("character_name").notNull().default(""),
+  // 対象シーン（任意）。未選択＝作品全体への指摘では null。
+  sceneId: integer("scene_id"),
+  sceneNo: integer("scene_no"),
+  // バッドでキャラを選んだ時に作成した通常レビュー（reviews.id）。それ以外は null。
+  linkedReviewId: integer("linked_review_id"),
+  createdAt: createdAtCol(),
+});
+
+// 章（構想確定時に plan から実体化する）。summary は章要約。
+export const novelChapters = sqliteTable("novel_chapters", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  novelId: integer("novel_id").notNull(),
+  planId: integer("plan_id").notNull(),
+  chapterNo: integer("chapter_no").notNull(),
+  title: text("title").notNull().default(""),
+  design: text("design").notNull().default(""),
+  summary: text("summary").notNull().default(""),
+  createdAt: createdAtCol(),
+});
+
+// シーン（構想確定時に plan から実体化する）。design_json はシーン設計の JSON。
+// memo_version / style_preset は生成時点の記録（推敲での検出用）。
+export const novelScenes = sqliteTable("novel_scenes", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  novelId: integer("novel_id").notNull(),
+  planId: integer("plan_id").notNull(),
+  sceneNo: integer("scene_no").notNull(),
+  chapterId: integer("chapter_id"),
+  designJson: text("design_json").notNull().default("{}"),
+  body: text("body").notNull().default(""),
+  summary: text("summary").notNull().default(""),
+  memoVersion: integer("memo_version").notNull().default(0),
+  stylePreset: text("style_preset").notNull().default(""),
+  promptText: text("prompt_text").notNull().default(""),
+  rawResponse: text("raw_response").notNull().default(""),
+  status: text("status", { enum: ["pending", "done"] }).notNull().default("pending"),
+  attempts: integer("attempts").notNull().default(0),
+  createdAt: createdAtCol(),
+  generatedAt: integer("generated_at", { mode: "timestamp_ms" }),
+});
+
+// 作品メモ（版管理）。items_json は [{id, heading, body, source, origin}] の
+// JSON。source は出典欄: 作品ページで確認できるが、執筆用資料の作成や
+// 生成プロンプトなど AI へのインプットには一切含めない（インプットになる
+// のは body だけ）。出典が無い項目では空文字列で、この仕組みより前の
+// 項目では欠けていることがあり、読み側で空文字列に補う。
+// origin: plan（構想の提案）/ research（リサーチ）/ user（直接編集）。
+// AI の提案では origin=user の項目を上書きしない。
+export const novelMemos = sqliteTable("novel_memos", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  novelId: integer("novel_id").notNull(),
+  version: integer("version").notNull(),
+  itemsJson: text("items_json").notNull().default("[]"),
+  changeKind: text("change_kind", {
+    enum: ["plan", "research", "review", "user", "revert"],
+  })
+    .notNull()
+    .default("plan"),
+  intent: text("intent").notNull().default(""),
+  diffSummary: text("diff_summary").notNull().default(""),
+  promptText: text("prompt_text").notNull().default(""),
+  rawResponse: text("raw_response").notNull().default(""),
+  createdAt: createdAtCol(),
+});
+
+// 推敲履歴。stage: overall / style / fix。修正はシーンと1対1で、
+// before_body に修正前の本文を残す。
+export const novelPolishRecords = sqliteTable("novel_polish_records", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  novelId: integer("novel_id").notNull(),
+  stage: text("stage", { enum: ["overall", "style", "fix"] }).notNull(),
+  sceneId: integer("scene_id"),
+  intent: text("intent").notNull().default(""),
+  detail: text("detail").notNull().default(""),
+  beforeBody: text("before_body").notNull().default(""),
+  promptText: text("prompt_text").notNull().default(""),
+  rawResponse: text("raw_response").notNull().default(""),
+  createdAt: createdAtCol(),
+});
+
+// 破棄記録（「構想に戻す」・シーン再生成で破棄した本文の保存先）。
+// 作品の完全削除ではあわせて削除する。
+export const novelDiscards = sqliteTable("novel_discards", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  novelId: integer("novel_id").notNull(),
+  kind: text("kind", { enum: ["return_to_plan", "scene_regen"] }).notNull(),
+  discardedJson: text("discarded_json").notNull().default(""),
+  sceneCount: integer("scene_count").notNull().default(0),
+  createdAt: createdAtCol(),
+});
+
+// 生成条件スナップショット（構想確定時に取る）。settings_json は
+// [{character_id, name, settings_text, relation_text}] の JSON。
+export const novelSnapshots = sqliteTable("novel_snapshots", {
+  novelId: integer("novel_id").primaryKey(),
+  settingsJson: text("settings_json").notNull().default("[]"),
+  engine: text("engine").notNull().default("muse"),
+  model: text("model").notNull().default("sonnet"),
+  createdAt: createdAtCol(),
+});
+
+// 小説の生成キュー。1作品につき未完了（pending / processing / auth_wait）は
+// 最大1件（投入側で保証する）。kind: plan（構想生成）/ plan_chapter（長編の
+// 章別シーン割り）/ plan_review（構想の再生成）/ research（リサーチ・再リサーチ）/
+// material（執筆用資料）/ scene（シーン生成）/ summary（要約の作り直し・章要約）/
+// polish_overall / polish_style / polish_fix / blurb（完成時の紹介文生成。
+// 作品が done になった後にも処理される唯一の仕事）/
+// cover（表紙画像の生成。作品の状態によらず処理される）。
+// payload_json は工程ごとの文脈（対象シーンID・章番号・指摘文など）。
+export const novelWorkItems = sqliteTable("novel_work_items", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  novelId: integer("novel_id").notNull(),
+  kind: text("kind", {
+    enum: [
+      "plan",
+      "plan_chapter",
+      "plan_review",
+      "research",
+      "material",
+      "scene",
+      "summary",
+      "polish_overall",
+      "polish_style",
+      "polish_fix",
+      "blurb",
+      "cover",
+    ],
+  }).notNull(),
+  payloadJson: text("payload_json").notNull().default("{}"),
+  status: text("status", {
+    enum: ["pending", "processing", "done", "failed", "auth_wait", "cancelled"],
+  })
+    .notNull()
+    .default("pending"),
+  failReason: failReasonCol(),
+  failDetail: failDetailCol(),
+  kickCount: kickCountCol(),
+  lastKickAt: lastKickAtCol(),
+  createdAt: createdAtCol(),
+  startedAt: startedAtCol(),
+  finishedAt: finishedAtCol(),
 });
 
 // 戻し下書き（設計書 v1.4）: リクエストが failed に確定した時、対象だった利用者発言を
