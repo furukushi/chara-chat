@@ -236,6 +236,19 @@ export const groups = sqliteTable("groups", {
   reviewMode: integer("review_mode").notNull().default(0),
   // お気に入り（2026-12-04）: characters.is_favorite と同じ意味。
   isFavorite: isFavoriteCol(),
+  // 友好度（2026-12-07）: グループ全体の雰囲気レベル 1〜5（整数）。
+  // 1=殺伐（ギスギス）〜3=ふつう（既定・従来どおり）〜5=和気あいあい。
+  // 生成時は、各メンバーの実効レベル（メンバー別上書き ?? この全体値）に
+  // 応じた雰囲気の指示をシステムプロンプトへ含める。1対1チャットには
+  // 対応する設定は無く、影響しない。
+  friendlinessLevel: integer("friendliness_level").notNull().default(3),
+  // トーン（2026-12-07）: グループ全体のシリアス⇔コメディレベル 1〜5（整数）。
+  // 1=シリアス〜3=ふつう（既定・従来どおり）〜5=コメディ。友好度とは完全に
+  // 独立した第2のゲージで、片方を変えてももう片方には影響しない。生成時は、
+  // 各メンバーの実効レベル（メンバー別上書き ?? この全体値）に応じた運びの
+  // 指示を、友好度とは別のセクションとしてシステムプロンプトへ含める。
+  // 1対1チャットには対応する設定は無く、影響しない。
+  toneLevel: integer("tone_level").notNull().default(3),
   // 自分も会話に入る（2026-11-30）: なりきり設定シートで設定する参加方法。
   // self_join = 1 の間（なりきりキャラ未選択の時だけ有効。なりきりが優先）、
   // 利用者の発言は話題・指示ではなく会話の参加者の発言として扱われ、生成
@@ -275,6 +288,14 @@ export const groupMembers = sqliteTable("group_members", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   groupId: integer("group_id").notNull(),
   characterId: integer("character_id").notNull(),
+  // 友好度のメンバー別上書き（2026-12-07）: 1〜5、または null（未設定）。
+  // 未設定ならグループ全体の friendliness_level に従う。実効レベルは
+  // friendliness_override ?? groups.friendliness_level で決まる。
+  friendlinessOverride: integer("friendliness_override"),
+  // トーンのメンバー別上書き（2026-12-07）: 1〜5、または null（未設定）。
+  // 未設定ならグループ全体の tone_level に従う。実効レベルは
+  // tone_override ?? groups.tone_level で決まる。友好度の上書きとは独立。
+  toneOverride: integer("tone_override"),
 });
 
 export const groupMessages = sqliteTable("group_messages", {
@@ -502,6 +523,27 @@ export const schedules = sqliteTable("schedules", {
   // ナレーション（設計書 v3.1）: 新規チャット型でのみ意味を持ち、作成される
   // グループの allow_narration へ引き継ぐ。既存グループ型はグループ側の設定に従う。
   allowNarration: integer("allow_narration").notNull().default(0),
+  // 友好度（2026-12-07 追加要望）: 新規チャット型でのみ意味を持ち、作成される
+  // グループの friendliness_level へ引き継ぐ全体レベル（1〜5）。既定は 3
+  // （ふつう）で、既存スケジュールも 3 のまま（従来どおり）。既存グループ型は
+  // グループ側の設定に従うため使わない。メンバー別上書きはスケジュール側では
+  // 決まらないため持たない。
+  friendlinessLevel: integer("friendliness_level").notNull().default(3),
+  // トーン（2026-12-07）: 新規チャット型でのみ意味を持ち、作成される
+  // グループの tone_level へ引き継ぐ全体レベル（1〜5）。既定は 3（ふつう）で、
+  // 既存スケジュールも 3 のまま（従来どおり）。友好度の全体レベルとは独立。
+  // 既存グループ型はグループ側の設定に従うため使わない。メンバー別上書きは
+  // スケジュール側では決まらないため持たない。
+  toneLevel: integer("tone_level").notNull().default(3),
+  // ゲージのランダム設定（2026-12-07 変更）: 新規チャット型でのみ意味を持つ。
+  // 1 の時、そのゲージは「ランダム」という設定自体を保持し、発火して
+  // グループを作るたびに 1〜5 を振り直す（friendliness_level / tone_level の
+  // 固定値は保持されるが、ランダム有効中は使われない。ランダムを解除した
+  // 時に戻る固定値として残す）。既定は 0（従来どおり固定値）で、既存
+  // スケジュールは全て 0 のまま影響を受けない。グループ側にはランダム設定は
+  // 保存しない（グループ作成時は作成時点で振って具体値を保存する）。
+  friendlinessRandom: integer("friendliness_random").notNull().default(0),
+  toneRandom: integer("tone_random").notNull().default(0),
   // 冒頭に議題を自動投稿（PR #6 取り込み、2026-11-27）: 1 の時、発火時は
   // 通常の冒頭生成（origin=auto の返信リクエスト作成）の代わりに、「自動」
   // ボタンと同じ議題の処理（kickTopic）を行い、議題の投稿から掛け合いを

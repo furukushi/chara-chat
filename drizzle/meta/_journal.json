@@ -358,6 +358,34 @@
       "when": 1796478634283,
       "tag": "0051_add_novel_cover_image",
       "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "6",
+      "when": 1796571593647,
+      "tag": "0052_add_friendliness_to_groups",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "6",
+      "when": 1796573339944,
+      "tag": "0053_add_friendliness_level_to_schedules",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "6",
+      "when": 1796575673960,
+      "tag": "0054_add_tone_gauge_to_groups_and_schedules",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "6",
+      "when": 1796634648613,
+      "tag": "0055_add_gauge_random_flags_to_schedules",
+      "breakpoints": true
     }
   ]
 }

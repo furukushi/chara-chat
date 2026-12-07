@@ -20,6 +20,8 @@ import { activeRequest, closeOutAutoRequest } from "./requests";
 import { sweepReviewTimeouts, INTENT_MARKER, NO_CHANGE_MARKER, applyProfileToCharacter } from "./reviews";
 import { runSignalAll, finishPost } from "./signal";
 import { groupMemberRows, groupMessageLine, lastDoneUpto, chatRequestTargets, historyRange, groupRequestTargets, guestPromptCandidateRows, guestSummaryCard } from "./state-builders";
+import { effectiveFriendliness, friendlinessPromptSection } from "./friendliness";
+import { effectiveTone, tonePromptSection } from "./tone";
 import { isTopicPending, kickTopic, topicPendingStartedAt, topicClaimedKey, todayJstLabel, topicAutoKey, extractProfileItems, topicScheduleIdKey, topicScheduleUnrelatedKey, topicScheduleRequestKey, clearTopicState, failTopicPending, holdTopicPending } from "./topics";
 
 /** 小説作品レビュー（target_kind=novel）で対象シーンが選ばれている場合に、
@@ -809,10 +811,31 @@ export const mediatorActions = {
           // しておらず台詞で直接口にしない）を全フレーバーへ適用する。
           // フレーバーが無いグループのプロンプトは従来と同一のまま。
           const flavorSection = flavorPromptSection(parseFlavors(g.flavors));
+          // 友好度（2026-12-07）: 参加メンバー全員の実効レベル（メンバー別
+          // 上書き ?? 全体レベル）から雰囲気の指示を組み立てる。全員が
+          // 既定の 3（ふつう）の場合はセクション自体を出さず、プロンプトは
+          // 従来と完全に同一になる。1対1チャット側にはこの処理は無い。
+          const overrideByMemberId = new Map(memberRows.map((m) => [m.characterId, m.friendlinessOverride]));
+          const friendlinessEntries = present.map((m) => ({
+            displayName: m.character!.displayName,
+            effective: effectiveFriendliness(overrideByMemberId.get(m.characterId) ?? null, g.friendlinessLevel),
+          }));
+          const friendlinessSection = friendlinessPromptSection(g.friendlinessLevel, friendlinessEntries);
+          // トーン（2026-12-07）: 友好度とは独立した第2のゲージ。実効レベル
+          // （トーン上書き ?? 全体トーンレベル）から運びの指示を組み立て、
+          // 友好度セクションとは別のセクションとして独立に足す（両方が入る
+          // 場合も互いに打ち消さない）。全員が既定の 3 の場合はセクション
+          // 自体を出さず、プロンプトは従来と完全に同一になる。
+          const toneOverrideByMemberId = new Map(memberRows.map((m) => [m.characterId, m.toneOverride]));
+          const toneEntries = present.map((m) => ({
+            displayName: m.character!.displayName,
+            effective: effectiveTone(toneOverrideByMemberId.get(m.characterId) ?? null, g.toneLevel),
+          }));
+          const toneSection = tonePromptSection(g.toneLevel, toneEntries);
           // ゲスト・モブの材料は、上の3つのプロンプト変種すべてへ末尾に足す（v1.24）。
           // ナレーションのルールも同じく末尾に足す（v3.1）。
           // フレーバーもゲスト・モブもナレーションも無いグループでは systemPromptBase のまま（従来と同一）。
-          const extraSections = [...flavorSection, ...guestMobSections];
+          const extraSections = [...flavorSection, ...guestMobSections, ...friendlinessSection, ...toneSection];
           const systemPrompt =
             extraSections.length || guestMobRules.length || narrationRules.length
               ? `${systemPromptBase}\n\n${[
@@ -900,6 +923,15 @@ export const mediatorActions = {
               // 用のキャラIDを付けるために凍結する。候補はリクエストごとに
               // ランダム抽選されるため、書き戻し側での再計算はしない。
               guest_candidates: guestCandidates.map((c) => ({ character_id: c.id, display_name: c.displayName })),
+              // 友好度（2026-12-07）: その回の生成に使った全体レベルと
+              // メンバーごとの実効レベルを凍結する（記録用。再生成は凍結した
+              // システムプロンプト全文をそのまま使うため、再計算はしない）。
+              friendliness_level: g.friendlinessLevel,
+              friendliness_effective: friendlinessEntries.map((e) => ({ display_name: e.displayName, effective: e.effective })),
+              // トーン（2026-12-07）: 友好度と同様、その回の生成に使った
+              // 全体レベルとメンバーごとの実効レベルを凍結する（記録用）。
+              tone_level: g.toneLevel,
+              tone_effective: toneEntries.map((e) => ({ display_name: e.displayName, effective: e.effective })),
             },
           });
           items.push({ request_id: req.id, target_kind: "group", target_name: g.name, system_prompt: systemPrompt, user_prompt: userPrompt, engine: ai.engine, model: ai.model, auto_title: g.autoTitle === 1 });
