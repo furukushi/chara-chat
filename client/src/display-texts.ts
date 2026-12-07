@@ -1385,6 +1385,9 @@ export const TEXTS = {
     editMembers: "グループチャットの参加者を変える",
     editMembersDesc:
       "参加キャラクターを1〜8人の間で増やしたり減らしたりできます",
+    friendliness: "友好度設定",
+    friendlinessDesc:
+      "グループ全体の友好度と、メンバーごとの上書きをまとめて設定します",
     guestMob: "オプション設定",
     guestMobDesc:
       "会話生成のルールを設定します。",
@@ -1408,6 +1411,67 @@ export const TEXTS = {
     narrationLabel: "ナレーション",
     narrationDesc:
       "背景説明や時間経過の説明が、誰の台詞でもない形で入ることがあります。",
+  // ------------------------------------------------------------ 友好度（2026-12-07）
+  friendliness: {
+    // レベルの短いラベル（1=殺伐 〜 5=和気あいあい）。
+    labels: { 1: "殺伐", 2: "ピリピリ", 3: "ふつう", 4: "和やか", 5: "和気あいあい" } as Record<number, string>,
+    indicatorLabel: (level: number, label: string) => `友好度 ${level} ${label}`,
+    indicatorAria: (level: number, label: string) =>
+      `現在の友好度はレベル${level}（${label}）です。設定から変更できます`,
+    meterAria: (level: number) => `友好度メーター: 5段階中の${level}`,
+    segmentAria: (level: number, label: string) => `友好度レベル${level}（${label}）`,
+    overallHeading: "友好度（全体）",
+    overallDesc:
+      "グループ全体の雰囲気です。数が小さいほどギスギス、大きいほどフレンドリーになります。各キャラクターの性格の範囲内での振れ幅として反映され、性格そのものは変わりません。",
+    overallAria: "グループ全体の友好度",
+    memberHeading: "メンバー別の友好度",
+    memberDesc:
+      "メンバーごとに上書きできます。「未設定」のメンバーは全体の友好度に従います。実効レベルがそのメンバーへの実際の効き方です。",
+    unsetOption: "未設定（全体に従う）",
+    levelOption: (level: number, label: string) => `${level} ${label}`,
+    memberOverrideAria: (name: string) => `${name}の友好度の上書き`,
+    effectiveLabel: (level: number, label: string) => `実効: ${level} ${label}`,
+    saveFailed: "友好度の保存に失敗しました",
+    // スライダー形式（2026-12-07 追加要望）: 番号選択をやめ、1〜5のゲージを
+    // スライドさせる形に統一した。現在値のラベルはスライダーの横に常時出す。
+    currentLabel: (level: number, label: string) => `${level} ${label}`,
+    unsetButton: "未設定に戻す",
+    unsetState: "未設定（全体に従う）",
+    createHeading: "友好度",
+    createDesc:
+    createAria: "作成するグループの友好度",
+    // 有効中は値がまだ決まっていないため、スライダー側のバッジは具体的な
+    // 作成時のメンバー別上書き（2026-12-07 追加要望）: 初期状態は全員
+    // 「未設定（全体に合わせる）」で、スライダーを動かしたメンバーだけが
+    // 上書きとして作成に反映される。「未設定に戻す」で未設定へ戻せる。
+    createMemberHeading: "メンバー別の友好度",
+    createMemberDesc:
+      "参加者ごとに上書きできます。未設定のメンバーは全体の友好度に合わせます。スライダーを動かしたメンバーだけ、上書きとして作成されます。",
+    createMemberUnset: "未設定（全体に合わせる）",
+    createMemberOverrideAria: (name: string) => `${name}の友好度の上書き（作成時）`,
+    // 専用シート「友好度設定」（2026-12-07 追加要望）: 全体レベルとメンバー別
+    // 上書きをここへ一本化した。全体は保存ボタンで確定し、メンバー別は
+    // 動かした時点でその場で保存される（参加者変更シート時代と同じ扱い）。
+    sheetTitle: "友好度設定",
+    sheetDesc:
+      "グループ全体の友好度と、メンバーごとの上書きをここで設定します。全体の変更は「保存する」で確定します。メンバー別の変更は、その場で保存されます。",
+    sheetOverallAria: "グループ全体の友好度（友好度設定）",
+    // スケジュール作成時の全体友好度（2026-12-07 追加要望）: 新規チャット型の
+    // スケジュールが作るグループの全体レベル。メンバーは決まらないため
+    // メンバー別上書きは無い。
+    scheduleHeading: "友好度（作成されるグループ全体）",
+    scheduleDesc:
+    scheduleAria: "スケジュールが作るグループの友好度",
+    scheduleSummary: (level: number, label: string) => `友好度 ${level} ${label}`,
+  },
+
+  // 友好度とは独立した第2のゲージ（シリアス⇔コメディ）。文言の構成は
+  // friendliness 名前空間と対称にし、ラベルだけが異なる。
+      "グループ全体の運びです。数が小さいほどシリアス、大きいほどコメディになります。友好度とは別の軸で、各キャラクターの性格の範囲内での振れ幅として反映され、性格そのものは変わりません。",
+    // 専用シート「雰囲気設定」: 友好度設定シートと対称。全体は保存ボタンで
+    // 確定し、メンバー別は動かした時点でその場で保存される。
+    sheetTitle: "雰囲気設定",
+    sheetDesc:
   },
 
   // ------------------------------------------------------------ フレーバー（旧「背景情報」）

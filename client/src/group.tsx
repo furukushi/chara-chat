@@ -220,7 +220,7 @@ function RoleplaySheet({
   );
 }
 
-/** グループ設定メニュー（グループ画面の「設定」ボタンから開く）。項目は「お気に入りに登録／解除」「名前を変える」「参加者を変える」「生成内容の設定」「全文出力」「グループを削除」。「自動設定」は設定一覧には置かず、グループ画面上部のボタンから直接開く。フレーバーは設定一覧には置かず、グループ画面上部のボタンから開くシートで選ぶ。履歴の使用設定も設定一覧には無く、グループ画面上部のタブで切り替える。 */
+/** グループ設定メニュー（グループ画面の「設定」ボタンから開く）。項目は「お気に入りに登録／解除」「名前を変える」「参加者を変える」「友好度設定」「雰囲気設定」「生成内容の設定（オプション設定）」「全文出力」「グループを削除」。「自動設定」は設定一覧には置かず、グループ画面上部のボタンから直接開く。フレーバーは設定一覧には置かず、グループ画面上部のボタンから開くシートで選ぶ。履歴の使用設定も設定一覧には無く、グループ画面上部のタブで切り替える。 */
 function GroupMenuSheet({
   groupName,
   isFavorite,
@@ -228,6 +228,7 @@ function GroupMenuSheet({
   onToggleFavorite,
   onRename,
   onEditMembers,
+  onFriendliness,
   onGuestMob,
   onExport,
   onDelete,
@@ -238,6 +239,7 @@ function GroupMenuSheet({
   onToggleFavorite: () => void;
   onRename: () => void;
   onEditMembers: () => void;
+  onFriendliness: () => void;
   onGuestMob: () => void;
   onExport: () => void;
   onDelete: () => void;
@@ -250,6 +252,7 @@ function GroupMenuSheet({
     },
     { label: T.groupMenu.rename, description: T.groupMenu.renameDesc, onSelect: onRename },
     { label: T.groupMenu.editMembers, description: T.groupMenu.editMembersDesc, onSelect: onEditMembers },
+    { label: T.groupMenu.friendliness, description: T.groupMenu.friendlinessDesc, onSelect: onFriendliness },
     { label: T.groupMenu.guestMob, description: T.groupMenu.guestMobDesc, onSelect: onGuestMob },
     { label: T.group.export, description: T.groupMenu.exportDesc, onSelect: onExport },
     { label: T.groupMenu.deleteGroup, description: T.groupMenu.deleteGroupDesc, danger: true, onSelect: onDelete },
@@ -263,6 +266,20 @@ function GroupMenuSheet({
       onClose={onClose}
     />
   );
+/** 友好度メーター（2026-12-07）。 */
+export function FriendlinessMeter({ level, size = "md" }: { level: number; size?: "sm" | "md" }) {
+  return <GaugeMeter level={level} size={size} texts={T.friendliness} />;
+}
+
+/** 友好度スライダー（2026-12-07 追加要望）。 */
+export function FriendlinessSlider(props: {
+  value: number;
+  onChange: (level: number) => void;
+  ariaLabel: string;
+  disabled?: boolean;
+}) {
+}
+
 }
 
 /** 生成内容の設定シート（グループ設定メニューの「生成内容の設定」から開く）。
@@ -316,6 +333,154 @@ function GroupGuestMobSheet({
             narrationDesc: T.groupGuestMob.narrationDesc,
           }}
         />
+/** 友好度設定シート（2026-12-07 追加要望で新設し一本化）: グループ設定
+ * メニューの「友好度設定」から開く。全体レベル（共通スライダー、「保存する」で
+ * 確定）とメンバー別上書き（各キャラのスライダー＋「未設定に戻す」、変更は
+ * その場で保存）をここでまとめて扱う。以前は全体が「オプション設定」、
+ * メンバー別が「参加者を変える」画面に分かれていたが、両シートからは
+ * 友好度の操作を外し、このシートへ集約した。実効レベル（上書き ?? 全体）も
+ * メンバーごとに表示する。全体の編集中の値は、メンバー別の実効表示にも
+ * 即時反映する（保存前のプレビューとして）。 */
+function GroupFriendlinessSheet({
+  groupId,
+  currentFriendliness,
+  members,
+  onClose,
+}: {
+  groupId: number;
+  currentFriendliness: number;
+  members: GroupState["members"];
+  onClose: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [friendliness, setFriendliness] = useState(currentFriendliness);
+  const [error, setError] = useState("");
+  const save = useMutation({
+    mutationFn: async () => {
+      if (friendliness !== currentFriendliness) {
+        await api.setGroupFriendliness({ group_id: groupId, level: friendliness });
+      }
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["group", groupId] });
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+      onClose();
+    },
+    onError: (e) => setError(errMsg(e, T.friendliness.saveFailed)),
+  });
+  // メンバー別上書き: 現在の参加者だけが対象で、変更はその場で保存する
+  // （全体レベルの保存ボタンとは独立。旧・参加者変更シート時代と同じ扱い）。
+  const [overrides, setOverrides] = useState<Record<number, number | null>>(() => {
+    const init: Record<number, number | null> = {};
+    for (const m of members) init[m.character_id] = m.friendliness_override;
+    return init;
+  });
+  const [memberError, setMemberError] = useState("");
+  const overrideSave = useMutation({
+    mutationFn: async (args: { characterId: number; override: number | null }) =>
+      await api.setMemberFriendliness({ group_id: groupId, character_id: args.characterId, override: args.override }),
+    onSuccess: () => {
+      setMemberError("");
+      queryClient.invalidateQueries({ queryKey: ["group", groupId] });
+    },
+    onError: (e) => setMemberError(errMsg(e, T.friendliness.saveFailed)),
+  });
+  const changeOverride = (characterId: number, next: number | null) => {
+    setOverrides((prev) => ({ ...prev, [characterId]: next }));
+    overrideSave.mutate({ characterId, override: next });
+  };
+  return (
+    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.friendliness.sheetTitle}>
+      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+        <h2 className="font-display text-lg font-bold" style={{ color: "var(--text)" }}>{T.friendliness.sheetTitle}</h2>
+        <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+          {T.friendliness.sheetDesc}
+        </p>
+        <div className="mt-4">
+          <p className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.friendliness.overallHeading}</p>
+          <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+            {T.friendliness.overallDesc}
+          </p>
+          <div className="mt-3">
+            <FriendlinessSlider value={friendliness} onChange={setFriendliness} ariaLabel={T.friendliness.sheetOverallAria} />
+          </div>
+        </div>
+        {members.length > 0 && (
+          <div className="mt-5 border-t pt-4" style={{ borderColor: "var(--border)" }}>
+            <p className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.friendliness.memberHeading}</p>
+            <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+              {T.friendliness.memberDesc}
+            </p>
+            <div className="mt-3 flex flex-col gap-4">
+              {members.map((m) => {
+                const ov = overrides[m.character_id] ?? null;
+                const effective = ov ?? friendliness;
+                return (
+                  <div key={m.character_id}>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Avatar imageUrl={m.image_url} name={m.display_name} themeColor={m.theme_color} size={32} />
+                      <span className="min-w-20 flex-1 truncate text-sm font-bold" style={{ color: "var(--text)" }}>{m.display_name}</span>
+                      <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--accent-soft)", color: "var(--text)" }}>
+                        {T.friendliness.effectiveLabel(effective, T.friendliness.labels[effective] ?? "")}
+                      </span>
+                      <FriendlinessMeter level={effective} size="sm" />
+                    </div>
+                    <div className="mt-1.5 flex items-center gap-2 pl-10">
+                      <FriendlinessSlider
+                        value={effective}
+                        onChange={(lv) => changeOverride(m.character_id, lv)}
+                        ariaLabel={T.friendliness.memberOverrideAria(m.display_name)}
+                        disabled={overrideSave.isPending}
+                      />
+                    </div>
+                    <div className="mt-1 flex items-center gap-2 pl-10">
+                      {ov === null ? (
+                        <span className="text-xs" style={{ color: "var(--dim)" }}>{T.friendliness.unsetState}</span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => changeOverride(m.character_id, null)}
+                          disabled={overrideSave.isPending}
+                          className="rounded-full px-3 py-1 text-xs font-bold disabled:opacity-50"
+                          style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+                        >
+                          {T.friendliness.unsetButton}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            {memberError && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{memberError}</p>}
+          </div>
+        )}
+        {error && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
+        <div className="mt-4 flex gap-3">
+          <button type="button" onClick={onClose} className="flex-1 rounded-full px-4 py-2.5 font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
+            {T.common.cancel}
+          </button>
+          <button
+            type="button"
+            onClick={() => save.mutate()}
+            disabled={save.isPending}
+            className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
+            style={{ background: "var(--accent)" }}
+          >
+            {save.isPending ? T.common.saving : T.common.save}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 雰囲気設定シート（2026-12-07）: グループ設定メニューの「雰囲気設定」から
+ * ここでまとめて扱う。友好度とは完全に独立しており、このシートの操作は
+ * 友好度には一切影響しない。「参加者を変える」画面や「オプション設定」には
+  // （全体レベルの保存ボタンとは独立。友好度設定シートと同じ扱い）。
+  const [overrides, setOverrides] = useState<Record<number, number | null>>(() => {
+    const init: Record<number, number | null> = {};
         {error && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
         <div className="mt-4 flex gap-3">
           <button type="button" onClick={onClose} className="flex-1 rounded-full px-4 py-2.5 font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
@@ -518,6 +683,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   const [showGroupMenu, setShowGroupMenu] = useState(false);
   const [showRenameGroup, setShowRenameGroup] = useState(false);
   const [showEditMembers, setShowEditMembers] = useState(false);
+  const [showFriendliness, setShowFriendliness] = useState(false);
   const [showGuestMob, setShowGuestMob] = useState(false);
   const [showFlavors, setShowFlavors] = useState(false);
   const [showGroupAutoTopic, setShowGroupAutoTopic] = useState(false);
@@ -876,6 +1042,29 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                 {data.self_name.trim() !== "" ? T.group.selfJoinChip(data.self_name) : T.group.selfJoinChipAnon}
               </span>
             )}
+            {/* 友好度インジケーター（2026-12-07）: グループ全体の現在レベルを
+                ラベルとメーターで常時表示する。変更は設定メニューから行う。 */}
+            <span
+              className="flex items-center gap-2 rounded-full px-3 py-1.5"
+              style={{ background: "var(--surface)" }}
+              aria-label={T.friendliness.indicatorAria(data.friendliness_level, T.friendliness.labels[data.friendliness_level] ?? "")}
+            >
+              <span className="text-xs font-bold" style={{ color: "var(--text)" }}>
+                {T.friendliness.indicatorLabel(data.friendliness_level, T.friendliness.labels[data.friendliness_level] ?? "")}
+              </span>
+              <FriendlinessMeter level={data.friendliness_level} size="sm" />
+            </span>
+              .filter((m) => m.in_group && m.friendliness_override !== null)
+              .map((m) => (
+                <span
+                  key={`f-${m.character_id}`}
+                  className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs"
+                  style={{ background: "var(--surface)", color: "var(--dim)" }}
+                >
+                  {m.display_name}: {T.friendliness.effectiveLabel(m.effective_friendliness, T.friendliness.labels[m.effective_friendliness] ?? "")}
+                </span>
+              ))}
+            {data.members
           </div>
         )}
         {dissolved && (
@@ -1252,6 +1441,10 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
             setShowGroupMenu(false);
             setShowEditMembers(true);
           }}
+          onFriendliness={() => {
+            setShowGroupMenu(false);
+            setShowFriendliness(true);
+          }}
           onGuestMob={() => {
             setShowGroupMenu(false);
             setShowGuestMob(true);
@@ -1313,6 +1506,15 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
           currentMemberIds={data.members.filter((m) => m.in_group).map((m) => m.character_id)}
           roleplayMember={roleplayMember ? { character_id: roleplayMember.character_id, display_name: roleplayMember.display_name } : null}
           onClose={() => setShowEditMembers(false)}
+        />
+      )}
+
+      {showFriendliness && data && (
+        <GroupFriendlinessSheet
+          groupId={groupId}
+          currentFriendliness={data.friendliness_level}
+          members={data.members.filter((m) => m.in_group)}
+          onClose={() => setShowFriendliness(false)}
         />
       )}
 

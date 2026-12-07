@@ -6,7 +6,7 @@ import { charMatchesFilter, CategoryFilterSelect } from "./categories";
 import type { CategoryItem, CategoryFilter } from "./categories";
 import { sortCharactersBy, errMsg, FIELDS } from "./shared";
 import type { CharacterItem, View } from "./shared";
-import { CharacterCheckList } from "./widgets";
+import { Avatar, CharacterCheckList } from "./widgets";
 import { SheetHeader } from "./sheets";
 
 
@@ -15,6 +15,14 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
   const [name, setName] = useState("");
   const [selected, setSelected] = useState<number[]>([]);
   const [autoTitle, setAutoTitle] = useState(false);
+  // 友好度（2026-12-07 追加要望）: 作成時点で全体レベルを指定できる。
+  // （2026-12-07 変更）: 有効にした時点では値は決まらず、グループが作られる
+  // 時点でサーバが 1〜5 を振って決め、グループには具体値が保存される。
+  const [friendliness, setFriendliness] = useState(3);
+  // 友好度のメンバー別上書き（2026-12-07 追加要望）: 初期状態は全員未設定
+  // （キー自体が無い＝全体に合わせる）。スライダーを動かしたメンバーだけ
+  // ここに 1〜5 が入り、作成時に上書きとして送る。「未設定に戻す」でキーを消す。
+  const [memberOverrides, setMemberOverrides] = useState<Record<number, number>>({});
   const [error, setError] = useState("");
   // シート内のカテゴリ絞り込み（v1.23、階層対応 v1.26）: "all" = 未指定（全員）/
   // "none" = 未分類のみ / 数値 = そのカテゴリ（子孫カテゴリを含む）。
@@ -27,7 +35,10 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
   const create = useMutation({
     // ゲスト・モブ・ナレーションは作成時には指定しない（全てオフで作成し、
     // 必要なら作成後にグループ設定から変える）。
-    mutationFn: async () => await api.createGroup({ name: name.trim(), character_ids: selected, allow_guests: false, allow_mobs: false, allow_narration: false, auto_title: autoTitle }),
+        friendliness_level: friendliness,
+        member_friendliness_overrides: selected
+          .filter((id) => memberOverrides[id] !== undefined)
+          .map((id) => ({ character_id: id, level: memberOverrides[id]! })),
     onSuccess: (r) => {
       queryClient.invalidateQueries({ queryKey: ["home"] });
       onClose();
@@ -70,6 +81,34 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
             <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>{T.createGroup.autoTitleLabel}</span>
           </span>
         </label>
+        {/* 友好度（2026-12-07 追加要望）: スライダーで全体レベルを指定する。
+            その値の固定になる。ボタンの再押下でも解除できる。 */}
+        <div className="mt-5">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.friendliness.createHeading}</p>
+            <button
+              type="button"
+              className="rounded-full px-3 py-1.5 text-xs font-bold"
+              style={
+                  ? { background: "var(--accent)", color: "#fff", border: "1px solid var(--accent)" }
+                  : { background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }
+              }
+            >
+            </button>
+          </div>
+          <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+            {T.friendliness.createDesc}
+          </p>
+          <div className="mt-2">
+            <FriendlinessSlider
+              value={friendliness}
+              ariaLabel={T.friendliness.createAria}
+            />
+          </div>
+        </div>
+            指定する。友好度とは独立で、片方を動かしてももう片方は変わらない。
+        <div className="mt-5">
+          <div className="flex items-center justify-between gap-2">
         <p className="mt-4 text-sm font-bold" style={{ color: "var(--text)" }}>{T.createGroup.membersHeading}</p>
         {categories.length > 0 && (
           <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -83,6 +122,65 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
           onToggle={toggle}
           ariaLabel={(c) => T.createGroup.joinAria(c.display_name)}
         />
+        {/* 友好度のメンバー別上書き（2026-12-07 追加要望）: 選んだ参加者ごとに
+            スライダーを出す。初期状態は全員「未設定（全体に合わせる）」で、
+            スライダーは実効レベル（上書き ?? 全体）の位置から始まる。
+            動かした時点でそのメンバーは上書き状態になり、「未設定に戻す」で
+            未設定へ戻せる。全体スライダーを変えると、未設定メンバーの実効
+            レベルだけが追随する。 */}
+        {selectedCharacters.length > 0 && (
+          <div className="mt-5 border-t pt-4" style={{ borderColor: "var(--border)" }}>
+            <p className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.friendliness.createMemberHeading}</p>
+            <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+              {T.friendliness.createMemberDesc}
+            </p>
+            <div className="mt-3 flex flex-col gap-4">
+              {selectedCharacters.map((c) => {
+                const ov = memberOverrides[c.id];
+                const isUnset = ov === undefined;
+                const effective = ov ?? friendliness;
+                return (
+                  <div key={c.id}>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Avatar imageUrl={c.image_url} name={c.display_name} themeColor={c.theme_color} size={32} />
+                      <span className="min-w-20 flex-1 truncate text-sm font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
+                      <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--accent-soft)", color: "var(--text)" }}>
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex items-center gap-2 pl-10">
+                      <FriendlinessSlider
+                        value={effective}
+                        onChange={(lv) => setMemberOverrides((prev) => ({ ...prev, [c.id]: lv }))}
+                        ariaLabel={T.friendliness.createMemberOverrideAria(c.display_name)}
+                      />
+                    </div>
+                    <div className="mt-1 flex items-center gap-2 pl-10">
+                      {isUnset ? (
+                        <span className="text-xs" style={{ color: "var(--dim)" }}>{T.friendliness.createMemberUnset}</span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setMemberOverrides((prev) => {
+                              const next = { ...prev };
+                              delete next[c.id];
+                              return next;
+                            })
+                          }
+                          aria-label={`${c.display_name}: ${T.friendliness.unsetButton}`}
+                          className="rounded-full px-3 py-1 text-xs font-bold"
+                          style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+                        >
+                          {T.friendliness.unsetButton}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
         {error && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
         <div className="mt-4 flex gap-3">
           <button type="button" onClick={onClose} className="flex-1 rounded-full px-4 py-2.5 font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>

@@ -15,6 +15,7 @@ import { FLAVOR_TEXT_MAX, FLAVOR_MAX_PER_TARGET } from "./schedule-io";
 import { createRandomGroup } from "./scheduling";
 import { recordUserPost, runSignalAll, finishPost } from "./signal";
 import { requestInfoOut, draftOut, regenBatchOut, groupMemberRows, charImageUrl, unrepliedFromRows, lastDoneUpto, segmentDateLabels } from "./state-builders";
+import { effectiveFriendliness, rollGaugeLevel } from "./friendliness";
 import { isTopicPending } from "./topics";
 export const groupActions = {
 
@@ -27,6 +28,23 @@ export const groupActions = {
       allow_mobs: z.boolean().default(false),
       allow_narration: z.boolean().default(false),
       auto_title: z.boolean().default(false),
+      // 友好度（2026-12-07）: グループ全体の雰囲気レベル 1〜5。既定 3（ふつう）。
+      friendliness_level: z.number().int().min(1).max(5).default(3),
+      // 使わず、この作成の時点で 1〜5 を振って決めた具体値をグループへ保存
+      // 友好度のメンバー別上書き（2026-12-07 追加要望）: 作成時にメンバーごと
+      // の上書きも受け取る。後方互換のため任意（未指定・空配列なら従来どおり
+      // 全員 friendliness_override=null＝全体に従う）。character_ids に含まれ
+      // ないキャラへの指定は無視し、重複した場合は最後の指定を採用する。
+      member_friendliness_overrides: z
+        .array(
+          z.object({
+            character_id: z.number().int().positive(),
+            level: z.number().int().min(1).max(5),
+          }),
+        )
+        .max(8)
+        .default([]),
+      // 既定 3（ふつう）。友好度とは完全に独立。
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
@@ -43,6 +61,9 @@ export const groupActions = {
         .values({ name, status: "active", allowGuests: args.allow_guests ? 1 : 0, allowMobs: args.allow_mobs ? 1 : 0, allowNarration: args.allow_narration ? 1 : 0, autoTitle: args.auto_title ? 1 : 0 })
         .returning({ id: schema.groups.id });
       const gid = ins[0]!.id;
+      for (const o of args.member_friendliness_overrides) {
+        if (ids.includes(o.character_id)) overrideById.set(o.character_id, o.level);
+      }
       for (const id of ids) {
         await db.insert(schema.groupMembers).values({ groupId: gid, characterId: id });
       }
@@ -88,6 +109,10 @@ export const groupActions = {
       group: z.object({ id: z.number(), name: z.string(), status: z.string() }),
       // お気に入り（2026-12-04）: グループ設定メニューの登録／解除の現在値。
       is_favorite: z.boolean(),
+      // 友好度（2026-12-07）: グループ全体の雰囲気レベル 1〜5（既定 3）。
+      // 画面のインジケーターと設定シートの初期値に使う。
+      friendliness_level: z.number(),
+      // （既定 3）。友好度とは独立。用途は友好度と同じ。
       // 名前おまかせ: true の時は、返信が生成されるたびに掛け合いの要約
       // タイトルがグループ名として代入され直す。
       auto_title: z.boolean(),
@@ -130,6 +155,11 @@ export const groupActions = {
           // in_group: 現在このグループに参加しているか。参加者変更で外れた
           // 元参加者は false で、過去の発言の名前・画像の参照用にだけ含める。
           in_group: z.boolean(),
+          // 友好度のメンバー別上書き（2026-12-07）: 1〜5、未設定は null。
+          // 元参加者（in_group=false）では常に null。
+          friendliness_override: z.number().nullable(),
+          // 実効レベル（上書き ?? 全体レベル）。元参加者では全体レベルを返す。
+          effective_friendliness: z.number(),
         }),
       ),
       messages: z.array(
@@ -201,6 +231,8 @@ export const groupActions = {
         theme_color: c?.themeColor ?? "",
         present: !!c,
         in_group: inGroup,
+        friendliness_override: inGroup ? override : null,
+        effective_friendliness: effectiveFriendliness(inGroup ? override : null, g.friendlinessLevel),
       });
       const members = [];
       for (const m of memberRows) {
@@ -262,6 +294,7 @@ export const groupActions = {
       return {
         group: { id: g.id, name: g.name, status: g.status },
         is_favorite: g.isFavorite === 1,
+        friendliness_level: g.friendlinessLevel,
         auto_title: g.autoTitle === 1,
         flavors: parseFlavors(g.flavors),
         roleplay_character_id: g.roleplayCharacterId,
@@ -407,6 +440,9 @@ export const groupActions = {
       }
       const active = await activeRequest(db, "group", g.id);
       if (active) throw new Error("返信待ち・生成中は参加者を変更できません。返信が届いてからお試しください。");
+      // 友好度のメンバー別上書き（2026-12-07）: 差し替え後も参加し続ける
+      // メンバーの上書きは保持する。外れたメンバーの上書きは行ごと消える。
+      const overrideById = new Map(beforeRows.map((m) => [m.characterId, m.friendlinessOverride]));
       await db.delete(schema.groupMembers).where(eq(schema.groupMembers.groupId, g.id));
       for (const id of ids) {
         await db.insert(schema.groupMembers).values({ groupId: g.id, characterId: id });
@@ -418,6 +454,49 @@ export const groupActions = {
       }
       ctx.invalidateQueries();
       return { ok: true, roleplay_cleared: roleplayCleared };
+  setGroupFriendliness: defineAction({
+    description: "グループチャット全体の友好度レベル（1〜5）を保存します。1=殺伐（ギスギス）、2=ピリピリ、3=ふつう（従来どおり）、4=和やか、5=和気あいあい。メンバー別上書きがあるメンバーには影響しません（実効レベルは上書きが優先）。1対1チャットには影響しません。",
+    request: z.object({
+      group_id: z.number().int().positive(),
+      level: z.number().int().min(1).max(5),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      const g = await getGroupOrThrow(db, args.group_id);
+      if (g.status !== "active") throw new Error("解散したグループの設定は変更できません");
+      await db.update(schema.groups).set({ friendlinessLevel: args.level }).where(eq(schema.groups.id, g.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  setMemberFriendliness: defineAction({
+    description: "グループチャットのメンバー別友好度上書きを保存します。override は 1〜5、または null（未設定＝グループ全体の友好度に従う）。対象はそのグループの現在の参加者だけです。実効レベルは override ?? 全体レベル で決まります。",
+    request: z.object({
+      group_id: z.number().int().positive(),
+      character_id: z.number().int().positive(),
+      override: z.number().int().min(1).max(5).nullable(),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      const g = await getGroupOrThrow(db, args.group_id);
+      if (g.status !== "active") throw new Error("解散したグループの設定は変更できません");
+      const links = await db
+        .select()
+        .from(schema.groupMembers)
+        .where(and(eq(schema.groupMembers.groupId, g.id), eq(schema.groupMembers.characterId, args.character_id)));
+      if (!links[0]) throw new Error("そのキャラクターはこのグループに参加していません");
+      await db
+        .update(schema.groupMembers)
+        .set({ friendlinessOverride: args.override })
+        .where(and(eq(schema.groupMembers.groupId, g.id), eq(schema.groupMembers.characterId, args.character_id)));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
     },
   }),
 

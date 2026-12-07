@@ -93,6 +93,10 @@ type ContextSnapshotData = {
     // 解析でも同じ集合を使うために凍結する。この仕組みより前の
     // スナップショットには無いため、読み側は空として扱う。
     guest_candidates?: { character_id: number; display_name: string }[];
+    // 友好度（2026-12-07）: その回の生成に使った全体レベルとメンバーごとの
+    // 実効レベル。この仕組みより前のスナップショットには無いため任意項目。
+    friendliness_level?: number;
+    friendliness_effective?: { display_name: string; effective: number }[];
   } | null;
 };
 
