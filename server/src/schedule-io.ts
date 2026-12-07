@@ -30,6 +30,8 @@ export const scheduleOutSchema = z.object({
   allow_guests: z.boolean(),
   allow_mobs: z.boolean(),
   allow_narration: z.boolean(),
+  // 友好度（2026-12-07 追加要望）: 新規チャット型で作成されるグループの全体レベル。
+  friendliness_level: z.number(),
   auto_topic_start: z.boolean(),
   auto_topic_unrelated: z.enum(["none", "sometimes", "often", "always"]),
   auto_topic_request: z.string(),
@@ -55,6 +57,7 @@ export function scheduleToOut(s: ScheduleRow, targetGroupName: string | null): z
     allow_guests: s.allowGuests === 1,
     allow_mobs: s.allowMobs === 1,
     allow_narration: s.allowNarration === 1,
+    friendliness_level: s.friendlinessLevel,
     auto_topic_start: s.autoTopicStart === 1,
     auto_topic_unrelated: s.autoTopicUnrelated,
     auto_topic_request: s.autoTopicRequest,
@@ -81,6 +84,11 @@ export const scheduleInputSchema = z.object({
   allow_guests: z.boolean(),
   allow_mobs: z.boolean(),
   allow_narration: z.boolean(),
+  // 友好度（2026-12-07 追加要望）: 新規チャット型で作成されるグループ全体の
+  // 友好度レベル（1〜5）。既定 3。既存グループ型では使わない（保存はする）。
+  // .default(3) により、未指定の呼び出し（旧クライアント等）でも従来どおり 3。
+  friendliness_level: z.number().int().min(1).max(5).default(3),
+  // レベル（1〜5）。既定 3。友好度とは独立。既存グループ型では使わない。
   auto_topic_start: z.boolean(),
   auto_topic_unrelated: z.enum(["none", "sometimes", "often", "always"]),
   auto_topic_request: z.string().trim().max(2000),
@@ -131,6 +139,7 @@ export function scheduleInputToValues(input: ScheduleInput) {
     allowGuests: input.allow_guests ? 1 : 0,
     allowMobs: input.allow_mobs ? 1 : 0,
     allowNarration: input.allow_narration ? 1 : 0,
+    friendlinessLevel: input.friendliness_level,
     autoTopicStart: input.auto_topic_start ? 1 : 0,
     autoTopicUnrelated: input.auto_topic_unrelated,
     autoTopicRequest: input.auto_topic_request,
@@ -154,6 +163,7 @@ export function scheduleRowToInput(s: ScheduleRow): ScheduleInput {
     allow_guests: s.allowGuests === 1,
     allow_mobs: s.allowMobs === 1,
     allow_narration: s.allowNarration === 1,
+    friendliness_level: s.friendlinessLevel,
     auto_topic_start: s.autoTopicStart === 1,
     auto_topic_unrelated: s.autoTopicUnrelated,
     auto_topic_request: s.autoTopicRequest,

@@ -6,6 +6,7 @@ import { addAppLog } from "./app-log";
 import { parseJsonStringArray, parseJsonIntArray, JST_OFFSET_MS, jstParts, pad2 } from "./core";
 import type { ScheduleRow, Db, CharacterRow } from "./core";
 import { parseFlavors } from "./flavor-history";
+import { rollGaugeLevel } from "./friendliness";
 import { isRegenLocked } from "./regen";
 import { activeRequest } from "./requests";
 import { allCategoryRows, categoryIdsByCharacter } from "./state-builders";
@@ -149,6 +150,9 @@ export async function createRandomGroup(
     allowGuests: number;
     allowMobs: number;
     allowNarration: number;
+    // 友好度（2026-12-07 追加要望）: 作成するグループ全体の友好度レベル。
+    // 未指定の呼び出しは従来どおり既定 3（ふつう）。
+    friendlinessLevel?: number;
     flavors: string[];
     name: string | null;
   },
@@ -173,6 +177,7 @@ export async function createRandomGroup(
       allowGuests: opts.allowGuests,
       allowMobs: opts.allowMobs,
       allowNarration: opts.allowNarration,
+      friendlinessLevel: opts.friendlinessLevel ?? 3,
       flavors: JSON.stringify(opts.flavors),
     })
     .returning({ id: schema.groups.id });
@@ -225,6 +230,7 @@ async function fireNewSchedule(ctx: Ctx, db: Db, s: ScheduleRow, slotKey: string
     allowGuests: s.allowGuests,
     allowMobs: s.allowMobs,
     allowNarration: s.allowNarration,
+    friendlinessLevel: firedFriendliness,
     flavors: parseFlavors(s.flavors),
     name: `${s.name} ${stamp}`,
   });

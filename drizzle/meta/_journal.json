@@ -365,6 +365,13 @@
       "when": 1796571593647,
       "tag": "0052_add_friendliness_to_groups",
       "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "6",
+      "when": 1796573339944,
+      "tag": "0053_add_friendliness_level_to_schedules",
+      "breakpoints": true
     }
   ]
 }

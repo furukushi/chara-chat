@@ -128,6 +128,9 @@ export function SchedulingSection({
                 s.allow_guests ? T.schedule.guestsOn : "",
                 s.allow_mobs ? T.schedule.mobsOn : "",
                 s.target_type === "new" && s.allow_narration ? T.schedule.narrationOn : "",
+                    : T.friendliness.scheduleSummary(s.friendliness_level, T.friendliness.labels[s.friendliness_level] ?? "")
+                  : "",
+                s.target_type === "new"
                 s.auto_topic_start ? T.schedule.topicStartOn : "",
               ].filter(Boolean);
               return parts.length ? (
@@ -197,6 +200,11 @@ export function ScheduleEditSheet({
   const [allowGuests, setAllowGuests] = useState(initial?.allow_guests ?? false);
   const [allowMobs, setAllowMobs] = useState(initial?.allow_mobs ?? false);
   const [allowNarration, setAllowNarration] = useState(initial?.allow_narration ?? false);
+  // 友好度（2026-12-07 追加要望）: 新規チャット型で作成されるグループ全体の
+  // 友好度レベル。既定は 3（ふつう）。メンバーはスケジュール側では決まらない
+  // ため、メンバー別上書きは持たない。
+  const [friendlinessLevel, setFriendlinessLevel] = useState(initial?.friendliness_level ?? 3);
+  // 保存され、発火してグループを作るたびに値が振り直される。レベル側は
   const [autoTopicStart, setAutoTopicStart] = useState(initial?.auto_topic_start ?? false);
   const [autoTopicUnrelatedIdx, setAutoTopicUnrelatedIdx] = useState(() =>
     Math.max(0, UNRELATED_LEVELS.indexOf((initial?.auto_topic_unrelated ?? "sometimes") as UnrelatedFrequency)),
@@ -225,6 +233,7 @@ export function ScheduleEditSheet({
     allow_guests: allowGuests,
     allow_mobs: allowMobs,
     allow_narration: allowNarration,
+    friendliness_level: friendlinessLevel,
     auto_topic_start: autoTopicStart,
     auto_topic_unrelated: UNRELATED_LEVELS[autoTopicUnrelatedIdx] ?? "sometimes",
     auto_topic_request: autoTopicRequest,
@@ -485,6 +494,31 @@ export function ScheduleEditSheet({
               onChange={(v) => { setAllowGuests(v.guests); setAllowMobs(v.mobs); setAllowNarration(v.narration); }}
               labels={{ guests: T.schedule.guestsOn, mobs: T.schedule.mobsOn, narration: T.schedule.narrationOn }}
             />
+            {/* 友好度（2026-12-07 追加要望）: 新規作成時に全体レベルをスライダーで
+                設定でき、作成されるグループへそのまま引き継がれる。既定は 3。
+                発火してグループを作るたびに 1〜5 が振り直される。有効中は
+                スライダーを手で動かすか、ボタンをもう一度押すと解除される。 */}
+            <div className="mt-4 flex items-center justify-between gap-2">
+              <p className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.friendliness.scheduleHeading}</p>
+              <button
+                type="button"
+                className="shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold"
+                style={
+                    ? { background: "var(--accent)", color: "#fff", border: "1px solid var(--accent)" }
+                    : { background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }
+                }
+              >
+              </button>
+            </div>
+            <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+              {T.friendliness.scheduleDesc}
+            </p>
+            <div className="mt-2">
+              <FriendlinessSlider
+                value={friendlinessLevel}
+                ariaLabel={T.friendliness.scheduleAria}
+              />
+            </div>
             <p className="mt-4 text-sm font-bold" style={{ color: "var(--text)" }}>{T.scheduleEdit.flavorsHeading}</p>
             <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
               {T.scheduleEdit.flavorsNote}
