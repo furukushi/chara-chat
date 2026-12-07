@@ -97,6 +97,11 @@ type ContextSnapshotData = {
     // 実効レベル。この仕組みより前のスナップショットには無いため任意項目。
     friendliness_level?: number;
     friendliness_effective?: { display_name: string; effective: number }[];
+    // トーン（2026-12-07）: 友好度と同じく、その回の生成に使った全体レベルと
+    // メンバーごとの実効レベル。この仕組みより前のスナップショットには無い
+    // ため任意項目。
+    tone_level?: number;
+    tone_effective?: { display_name: string; effective: number }[];
   } | null;
 };
 

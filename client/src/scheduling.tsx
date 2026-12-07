@@ -7,6 +7,7 @@ import type { UnrelatedFrequency } from "./auto-topic";
 import { categoryTreeEntries } from "./categories";
 import type { CategoryItem } from "./categories";
 import { FlavorListEditor } from "./flavor";
+import { FriendlinessSlider, ToneSlider } from "./group";
 import { editInputStyle } from "./settings-form";
 import { errMsg, FIELDS } from "./shared";
 import type { ScheduleItem, SchedulesData } from "./shared";
@@ -128,9 +129,12 @@ export function SchedulingSection({
                 s.allow_guests ? T.schedule.guestsOn : "",
                 s.allow_mobs ? T.schedule.mobsOn : "",
                 s.target_type === "new" && s.allow_narration ? T.schedule.narrationOn : "",
+                s.target_type === "new"
                     : T.friendliness.scheduleSummary(s.friendliness_level, T.friendliness.labels[s.friendliness_level] ?? "")
                   : "",
                 s.target_type === "new"
+                    : T.tone.scheduleSummary(s.tone_level, T.tone.labels[s.tone_level] ?? "")
+                  : "",
                 s.auto_topic_start ? T.schedule.topicStartOn : "",
               ].filter(Boolean);
               return parts.length ? (
@@ -205,6 +209,9 @@ export function ScheduleEditSheet({
   // ため、メンバー別上書きは持たない。
   const [friendlinessLevel, setFriendlinessLevel] = useState(initial?.friendliness_level ?? 3);
   // 保存され、発火してグループを作るたびに値が振り直される。レベル側は
+  // トーン（2026-12-07）: 友好度とは独立した第2のゲージ。全体レベルのみ
+  // （メンバー別はスケジュール側では決まらない）。既定は 3（ふつう）。
+  const [toneLevel, setToneLevel] = useState(initial?.tone_level ?? 3);
   const [autoTopicStart, setAutoTopicStart] = useState(initial?.auto_topic_start ?? false);
   const [autoTopicUnrelatedIdx, setAutoTopicUnrelatedIdx] = useState(() =>
     Math.max(0, UNRELATED_LEVELS.indexOf((initial?.auto_topic_unrelated ?? "sometimes") as UnrelatedFrequency)),
@@ -234,6 +241,7 @@ export function ScheduleEditSheet({
     allow_mobs: allowMobs,
     allow_narration: allowNarration,
     friendliness_level: friendlinessLevel,
+    tone_level: toneLevel,
     auto_topic_start: autoTopicStart,
     auto_topic_unrelated: UNRELATED_LEVELS[autoTopicUnrelatedIdx] ?? "sometimes",
     auto_topic_request: autoTopicRequest,
@@ -517,6 +525,29 @@ export function ScheduleEditSheet({
               <FriendlinessSlider
                 value={friendlinessLevel}
                 ariaLabel={T.friendliness.scheduleAria}
+              />
+            </div>
+            {/* トーン（2026-12-07）: 友好度と対称に、新規作成時に全体レベルを
+                スライダーで設定でき、作成されるグループへ引き継がれる。既定3。
+            <div className="mt-4 flex items-center justify-between gap-2">
+              <p className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.tone.scheduleHeading}</p>
+              <button
+                type="button"
+                className="shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold"
+                style={
+                    ? { background: "var(--accent)", color: "#fff", border: "1px solid var(--accent)" }
+                    : { background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }
+                }
+              >
+              </button>
+            </div>
+            <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+              {T.tone.scheduleDesc}
+            </p>
+            <div className="mt-2">
+              <ToneSlider
+                value={toneLevel}
+                ariaLabel={T.tone.scheduleAria}
               />
             </div>
             <p className="mt-4 text-sm font-bold" style={{ color: "var(--text)" }}>{T.scheduleEdit.flavorsHeading}</p>

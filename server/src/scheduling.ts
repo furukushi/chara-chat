@@ -153,6 +153,9 @@ export async function createRandomGroup(
     // 友好度（2026-12-07 追加要望）: 作成するグループ全体の友好度レベル。
     // 未指定の呼び出しは従来どおり既定 3（ふつう）。
     friendlinessLevel?: number;
+    // トーン（2026-12-07）: 作成するグループ全体のトーンレベル。友好度とは
+    // 独立。未指定の呼び出しは従来どおり既定 3（ふつう）。
+    toneLevel?: number;
     flavors: string[];
     name: string | null;
   },
@@ -178,6 +181,7 @@ export async function createRandomGroup(
       allowMobs: opts.allowMobs,
       allowNarration: opts.allowNarration,
       friendlinessLevel: opts.friendlinessLevel ?? 3,
+      toneLevel: opts.toneLevel ?? 3,
       flavors: JSON.stringify(opts.flavors),
     })
     .returning({ id: schema.groups.id });
@@ -221,6 +225,7 @@ async function fireNewSchedule(ctx: Ctx, db: Db, s: ScheduleRow, slotKey: string
   }
   const jp = jstParts(nowMs);
   const stamp = `${jp.month}/${jp.day} ${pad2(jp.hours)}:${pad2(jp.minutes)}`;
+  // 保存されているゲージは、発火のたびにこの回用に 1〜5 を振り直す。
   // 作成そのものは「今すぐランダム作成」と共通の経路（createRandomGroup）に寄せる。
   // 生成キック（返信リクエストの作成）はスケジュール側だけの処理としてここに残す。
   const created = await createRandomGroup(db, {
@@ -230,7 +235,11 @@ async function fireNewSchedule(ctx: Ctx, db: Db, s: ScheduleRow, slotKey: string
     allowGuests: s.allowGuests,
     allowMobs: s.allowMobs,
     allowNarration: s.allowNarration,
+    // 振り直した値）を、作成されるグループへ引き継ぐ。グループ側には
+    // 決まった具体値だけが保存される。
     friendlinessLevel: firedFriendliness,
+    // トーン: 友好度とは独立に、同じ規則で引き継ぐ。
+    toneLevel: firedTone,
     flavors: parseFlavors(s.flavors),
     name: `${s.name} ${stamp}`,
   });
@@ -261,7 +270,7 @@ async function fireNewSchedule(ctx: Ctx, db: Db, s: ScheduleRow, slotKey: string
       db,
       "auto",
       `議題の自動投稿を開始: ${s.name}`,
-      `スケジュール「${s.name}」（${slotKey} JST）が発火し、新しいグループ「${name}」を作成して冒頭に議題を自動投稿します。議題が投稿されると、そこから掛け合いが始まります。抽選結果: ${picked.map((c) => c.displayName).join("・")}`,
+      `スケジュール「${s.name}」（${slotKey} JST）が発火し、新しいグループ「${name}」を作成して冒頭に議題を自動投稿します。議題が投稿されると、そこから掛け合いが始まります。抽選結果: ${picked.map((c) => c.displayName).join("・")}／この回のゲージ: 友好度 ${firedFriendliness}・トーン ${firedTone}`,
       "schedule",
       s.id,
     );
@@ -279,7 +288,7 @@ async function fireNewSchedule(ctx: Ctx, db: Db, s: ScheduleRow, slotKey: string
     db,
     "auto",
     `自動生成を開始: ${s.name}`,
-    `スケジュール「${s.name}」（${slotKey} JST）が発火し、新しいグループ「${name}」を作成して自動生成を開始しました。抽選結果: ${picked.map((c) => c.displayName).join("・")}`,
+    `スケジュール「${s.name}」（${slotKey} JST）が発火し、新しいグループ「${name}」を作成して自動生成を開始しました。抽選結果: ${picked.map((c) => c.displayName).join("・")}／この回のゲージ: 友好度 ${firedFriendliness}・トーン ${firedTone}`,
     "schedule",
     s.id,
   );

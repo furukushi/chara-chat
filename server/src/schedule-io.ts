@@ -32,6 +32,8 @@ export const scheduleOutSchema = z.object({
   allow_narration: z.boolean(),
   // 友好度（2026-12-07 追加要望）: 新規チャット型で作成されるグループの全体レベル。
   friendliness_level: z.number(),
+  // トーン（2026-12-07）: 新規チャット型で作成されるグループの全体レベル。
+  tone_level: z.number(),
   auto_topic_start: z.boolean(),
   auto_topic_unrelated: z.enum(["none", "sometimes", "often", "always"]),
   auto_topic_request: z.string(),
@@ -58,6 +60,7 @@ export function scheduleToOut(s: ScheduleRow, targetGroupName: string | null): z
     allow_mobs: s.allowMobs === 1,
     allow_narration: s.allowNarration === 1,
     friendliness_level: s.friendlinessLevel,
+    tone_level: s.toneLevel,
     auto_topic_start: s.autoTopicStart === 1,
     auto_topic_unrelated: s.autoTopicUnrelated,
     auto_topic_request: s.autoTopicRequest,
@@ -88,7 +91,11 @@ export const scheduleInputSchema = z.object({
   // 友好度レベル（1〜5）。既定 3。既存グループ型では使わない（保存はする）。
   // .default(3) により、未指定の呼び出し（旧クライアント等）でも従来どおり 3。
   friendliness_level: z.number().int().min(1).max(5).default(3),
+  // トーン（2026-12-07）: 新規チャット型で作成されるグループ全体のトーン
   // レベル（1〜5）。既定 3。友好度とは独立。既存グループ型では使わない。
+  tone_level: z.number().int().min(1).max(5).default(3),
+  // .default(false) により、未指定の呼び出し（旧クライアント等）でも
+  // 従来どおり固定値になる。
   auto_topic_start: z.boolean(),
   auto_topic_unrelated: z.enum(["none", "sometimes", "often", "always"]),
   auto_topic_request: z.string().trim().max(2000),
@@ -140,6 +147,7 @@ export function scheduleInputToValues(input: ScheduleInput) {
     allowMobs: input.allow_mobs ? 1 : 0,
     allowNarration: input.allow_narration ? 1 : 0,
     friendlinessLevel: input.friendliness_level,
+    toneLevel: input.tone_level,
     autoTopicStart: input.auto_topic_start ? 1 : 0,
     autoTopicUnrelated: input.auto_topic_unrelated,
     autoTopicRequest: input.auto_topic_request,
@@ -164,6 +172,7 @@ export function scheduleRowToInput(s: ScheduleRow): ScheduleInput {
     allow_mobs: s.allowMobs === 1,
     allow_narration: s.allowNarration === 1,
     friendliness_level: s.friendlinessLevel,
+    tone_level: s.toneLevel,
     auto_topic_start: s.autoTopicStart === 1,
     auto_topic_unrelated: s.autoTopicUnrelated,
     auto_topic_request: s.autoTopicRequest,

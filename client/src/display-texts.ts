@@ -1388,6 +1388,9 @@ export const TEXTS = {
     friendliness: "友好度設定",
     friendlinessDesc:
       "グループ全体の友好度と、メンバーごとの上書きをまとめて設定します",
+    tone: "雰囲気設定",
+    toneDesc:
+      "グループ全体のトーン（シリアス⇔コメディ）と、メンバーごとの上書きをまとめて設定します",
     guestMob: "オプション設定",
     guestMobDesc:
       "会話生成のルールを設定します。",
@@ -1411,6 +1414,8 @@ export const TEXTS = {
     narrationLabel: "ナレーション",
     narrationDesc:
       "背景説明や時間経過の説明が、誰の台詞でもない形で入ることがあります。",
+  },
+
   // ------------------------------------------------------------ 友好度（2026-12-07）
   friendliness: {
     // レベルの短いラベル（1=殺伐 〜 5=和気あいあい）。
@@ -1465,13 +1470,52 @@ export const TEXTS = {
     scheduleSummary: (level: number, label: string) => `友好度 ${level} ${label}`,
   },
 
+  // ------------------------------------------------------------ トーン（2026-12-07）
   // 友好度とは独立した第2のゲージ（シリアス⇔コメディ）。文言の構成は
   // friendliness 名前空間と対称にし、ラベルだけが異なる。
+  tone: {
+    // レベルの短いラベル（1=シリアス 〜 5=コメディ）。
+    labels: { 1: "シリアス", 2: "ややシリアス", 3: "ふつう", 4: "ややコメディ", 5: "コメディ" } as Record<number, string>,
+    indicatorLabel: (level: number, label: string) => `トーン ${level} ${label}`,
+    indicatorAria: (level: number, label: string) =>
+      `現在のトーンはレベル${level}（${label}）です。設定から変更できます`,
+    meterAria: (level: number) => `トーンメーター: 5段階中の${level}`,
+    segmentAria: (level: number, label: string) => `トーンレベル${level}（${label}）`,
+    overallHeading: "トーン（全体）",
+    overallDesc:
       "グループ全体の運びです。数が小さいほどシリアス、大きいほどコメディになります。友好度とは別の軸で、各キャラクターの性格の範囲内での振れ幅として反映され、性格そのものは変わりません。",
+    overallAria: "グループ全体のトーン",
+    memberHeading: "メンバー別のトーン",
+    memberDesc:
+      "メンバーごとに上書きできます。「未設定」のメンバーは全体のトーンに従います。実効レベルがそのメンバーへの実際の効き方です。",
+    unsetOption: "未設定（全体に従う）",
+    levelOption: (level: number, label: string) => `${level} ${label}`,
+    memberOverrideAria: (name: string) => `${name}のトーンの上書き`,
+    effectiveLabel: (level: number, label: string) => `実効: ${level} ${label}`,
+    saveFailed: "トーンの保存に失敗しました",
+    currentLabel: (level: number, label: string) => `${level} ${label}`,
+    unsetButton: "未設定に戻す",
+    unsetState: "未設定（全体に従う）",
+    createHeading: "トーン",
+    createDesc:
+    createAria: "作成するグループのトーン",
+    createMemberHeading: "メンバー別のトーン",
+    createMemberDesc:
+      "参加者ごとに上書きできます。未設定のメンバーは全体のトーンに合わせます。スライダーを動かしたメンバーだけ、上書きとして作成されます。",
+    createMemberUnset: "未設定（全体に合わせる）",
+    createMemberOverrideAria: (name: string) => `${name}のトーンの上書き（作成時）`,
     // 専用シート「雰囲気設定」: 友好度設定シートと対称。全体は保存ボタンで
     // 確定し、メンバー別は動かした時点でその場で保存される。
     sheetTitle: "雰囲気設定",
     sheetDesc:
+      "グループ全体のトーンと、メンバーごとの上書きをここで設定します。全体の変更は「保存する」で確定します。メンバー別の変更は、その場で保存されます。",
+    sheetOverallAria: "グループ全体のトーン（雰囲気設定）",
+    // スケジュール作成時の全体トーン: 新規チャット型のスケジュールが作る
+    // グループの全体レベル。メンバー別上書きは無い。
+    scheduleHeading: "トーン（作成されるグループ全体）",
+    scheduleDesc:
+    scheduleAria: "スケジュールが作るグループのトーン",
+    scheduleSummary: (level: number, label: string) => `トーン ${level} ${label}`,
   },
 
   // ------------------------------------------------------------ フレーバー（旧「背景情報」）

@@ -480,10 +480,10 @@ return unrepliedFromRows(rows, doneUpto);
 
 export async function groupMemberRows(db: Db, groupId: number) {
 const links = await db.select().from(schema.groupMembers).where(eq(schema.groupMembers.groupId, groupId)).orderBy(asc(schema.groupMembers.id));
-if (!links.length) return [] as { characterId: number; character: CharacterRow | null }[];
+if (!links.length) return [] as { characterId: number; character: CharacterRow | null; friendlinessOverride: number | null; toneOverride: number | null }[];
 const chars = await db.select().from(schema.characters).where(inArray(schema.characters.id, links.map((l) => l.characterId)));
 const byId = new Map(chars.map((c) => [c.id, c]));
-return links.map((link) => ({ characterId: link.characterId, character: byId.get(link.characterId) ?? null }));
+return links.map((link) => ({ characterId: link.characterId, character: byId.get(link.characterId) ?? null, friendlinessOverride: link.friendlinessOverride ?? null, toneOverride: link.toneOverride ?? null }));
 }
 
 /** 文字列の先頭1行だけを取り出す（前後の空白は除く）。 */

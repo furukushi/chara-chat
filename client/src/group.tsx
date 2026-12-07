@@ -229,6 +229,7 @@ function GroupMenuSheet({
   onRename,
   onEditMembers,
   onFriendliness,
+  onTone,
   onGuestMob,
   onExport,
   onDelete,
@@ -240,6 +241,7 @@ function GroupMenuSheet({
   onRename: () => void;
   onEditMembers: () => void;
   onFriendliness: () => void;
+  onTone: () => void;
   onGuestMob: () => void;
   onExport: () => void;
   onDelete: () => void;
@@ -253,6 +255,7 @@ function GroupMenuSheet({
     { label: T.groupMenu.rename, description: T.groupMenu.renameDesc, onSelect: onRename },
     { label: T.groupMenu.editMembers, description: T.groupMenu.editMembersDesc, onSelect: onEditMembers },
     { label: T.groupMenu.friendliness, description: T.groupMenu.friendlinessDesc, onSelect: onFriendliness },
+    { label: T.groupMenu.tone, description: T.groupMenu.toneDesc, onSelect: onTone },
     { label: T.groupMenu.guestMob, description: T.groupMenu.guestMobDesc, onSelect: onGuestMob },
     { label: T.group.export, description: T.groupMenu.exportDesc, onSelect: onExport },
     { label: T.groupMenu.deleteGroup, description: T.groupMenu.deleteGroupDesc, danger: true, onSelect: onDelete },
@@ -266,9 +269,108 @@ function GroupMenuSheet({
       onClose={onClose}
     />
   );
+}
+
+/** ゲージ共通の文言（友好度とトーンで同じ形）。 */
+type GaugeTexts = {
+  labels: Record<number, string>;
+  meterAria: (level: number) => string;
+  segmentAria: (level: number, label: string) => string;
+  currentLabel: (level: number, label: string) => string;
+};
+
+/** ゲージメーター: 5本の段階バーでレベルを示す表示専用部品。
+ * バーはレベル以下の段までアクセント色、それより上は薄色にする。 */
+function GaugeMeter({ level, size = "md", texts }: { level: number; size?: "sm" | "md"; texts: GaugeTexts }) {
+  const h = size === "sm" ? "h-2.5" : "h-3.5";
+  return (
+    <span className="flex items-end gap-1" role="img" aria-label={texts.meterAria(level)}>
+      {[1, 2, 3, 4, 5].map((i) => (
+        <span
+          key={i}
+          className={`${h} w-2 rounded-full`}
+          style={{
+            background: i <= level ? "var(--accent)" : "var(--surface-alt)",
+            border: "1px solid var(--border)",
+            height: size === "sm" ? `${6 + i * 2}px` : `${8 + i * 2.5}px`,
+          }}
+        />
+      ))}
+    </span>
+  );
+}
+
 /** 友好度メーター（2026-12-07）。 */
 export function FriendlinessMeter({ level, size = "md" }: { level: number; size?: "sm" | "md" }) {
   return <GaugeMeter level={level} size={size} texts={T.friendliness} />;
+}
+
+/** トーンメーター（2026-12-07）: 友好度メーターと同じ見た目で、トーン用。 */
+export function ToneMeter({ level, size = "md" }: { level: number; size?: "sm" | "md" }) {
+  return <GaugeMeter level={level} size={size} texts={T.tone} />;
+}
+
+/** ゲージスライダー: 番号を選ぶ形式ではなく、1〜5のゲージをスライドさせる
+ * 形に統一した部品。全体レベル・メンバー別上書き・グループ作成画面の
+ * 全てでこれを使う。現在値のラベル（例: 4 和やか）はスライダーの右に
+ * 常時表示し、下には目盛り 1〜5 を出す。 */
+function GaugeSlider({
+  value,
+  onChange,
+  ariaLabel,
+  disabled = false,
+  texts,
+}: {
+  value: number;
+  onChange: (level: number) => void;
+  ariaLabel: string;
+  disabled?: boolean;
+  texts: GaugeTexts;
+  // 固定に切り替える。
+}) {
+  return (
+    <div className="min-w-0 flex-1">
+      <div className="flex items-center gap-3">
+        <input
+          type="range"
+          min={1}
+          max={5}
+          step={1}
+          value={value}
+          disabled={disabled}
+          aria-label={ariaLabel}
+          onChange={(e) => onChange(Number(e.target.value))}
+          className="min-w-0 flex-1 disabled:opacity-50"
+          style={{ accentColor: "var(--accent)" }}
+        />
+        <span
+          className="shrink-0 rounded-full px-2.5 py-1 text-xs font-bold"
+          style={{ background: "var(--accent-soft)", color: "var(--text)" }}
+        >
+          {currentText}
+        </span>
+      </div>
+      {/* 目盛り（2026-12-07 修正）: 以前は目盛り行がバッジ込みの全幅へ
+          justify-between で広がり、スライダー本体（バッジ分だけ短い）より
+          目盛りが外側へ広がって停止位置とズレていた。目盛り行も入力行と
+          同じ並び（本体＋見えないバッジの控え）にし、数字は本体の幅の中で
+          つまみの中心位置（両端はつまみ幅の半分だけ内側）へ絶対配置する。 */}
+      <div className="flex gap-3" aria-hidden="true">
+        <div className="relative mt-0.5 h-4 min-w-0 flex-1">
+          {[1, 2, 3, 4, 5].map((lv) => (
+            <span
+              key={lv}
+              className="absolute top-0 -translate-x-1/2 text-[10px] leading-none font-bold"
+              style={{ left: `calc(8px + (100% - 16px) * ${(lv - 1) / 4})`, color: "var(--dim)" }}
+            >
+              {lv}
+            </span>
+          ))}
+        </div>
+        <span className="invisible shrink-0 px-2.5 text-xs font-bold">{currentText}</span>
+      </div>
+    </div>
+  );
 }
 
 /** 友好度スライダー（2026-12-07 追加要望）。 */
@@ -280,6 +382,13 @@ export function FriendlinessSlider(props: {
 }) {
 }
 
+/** トーンスライダー（2026-12-07）: 友好度スライダーと同じ操作感で、トーン用。 */
+export function ToneSlider(props: {
+  value: number;
+  onChange: (level: number) => void;
+  ariaLabel: string;
+  disabled?: boolean;
+}) {
 }
 
 /** 生成内容の設定シート（グループ設定メニューの「生成内容の設定」から開く）。
@@ -305,9 +414,12 @@ function GroupGuestMobSheet({
   const [narration, setNarration] = useState(currentNarration);
   const [error, setError] = useState("");
   const save = useMutation({
-    mutationFn: async () => await api.setGroupGuestMob({ group_id: groupId, allow_guests: guests, allow_mobs: mobs, allow_narration: narration }),
+    mutationFn: async () => {
+      await api.setGroupGuestMob({ group_id: groupId, allow_guests: guests, allow_mobs: mobs, allow_narration: narration });
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["group", groupId] });
+      queryClient.invalidateQueries({ queryKey: ["home"] });
       onClose();
     },
     onError: (e) => setError(errMsg(e, T.common.saveFailed)),
@@ -333,6 +445,26 @@ function GroupGuestMobSheet({
             narrationDesc: T.groupGuestMob.narrationDesc,
           }}
         />
+        {error && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
+        <div className="mt-4 flex gap-3">
+          <button type="button" onClick={onClose} className="flex-1 rounded-full px-4 py-2.5 font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
+            {T.common.cancel}
+          </button>
+          <button
+            type="button"
+            onClick={() => save.mutate()}
+            disabled={save.isPending}
+            className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
+            style={{ background: "var(--accent)" }}
+          >
+            {save.isPending ? T.common.saving : T.common.save}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** 友好度設定シート（2026-12-07 追加要望で新設し一本化）: グループ設定
  * メニューの「友好度設定」から開く。全体レベル（共通スライダー、「保存する」で
  * 確定）とメンバー別上書き（各キャラのスライダー＋「未設定に戻す」、変更は
@@ -476,11 +608,126 @@ function GroupFriendlinessSheet({
 }
 
 /** 雰囲気設定シート（2026-12-07）: グループ設定メニューの「雰囲気設定」から
+ * 開く、トーン（シリアス⇔コメディ）専用のシート。構成は友好度設定シートと
+ * 対称で、全体レベル（共通スライダー、「保存する」で確定）とメンバー別
+ * 上書き（各キャラのスライダー＋「未設定に戻す」、変更はその場で保存）を
  * ここでまとめて扱う。友好度とは完全に独立しており、このシートの操作は
  * 友好度には一切影響しない。「参加者を変える」画面や「オプション設定」には
+ * トーンの操作は置かない（友好度と同じ方針）。 */
+function GroupToneSheet({
+  groupId,
+  currentTone,
+  members,
+  onClose,
+}: {
+  groupId: number;
+  currentTone: number;
+  members: GroupState["members"];
+  onClose: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [tone, setTone] = useState(currentTone);
+  const [error, setError] = useState("");
+  const save = useMutation({
+    mutationFn: async () => {
+      if (tone !== currentTone) {
+        await api.setGroupTone({ group_id: groupId, level: tone });
+      }
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["group", groupId] });
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+      onClose();
+    },
+    onError: (e) => setError(errMsg(e, T.tone.saveFailed)),
+  });
+  // メンバー別上書き: 現在の参加者だけが対象で、変更はその場で保存する
   // （全体レベルの保存ボタンとは独立。友好度設定シートと同じ扱い）。
   const [overrides, setOverrides] = useState<Record<number, number | null>>(() => {
     const init: Record<number, number | null> = {};
+    for (const m of members) init[m.character_id] = m.tone_override;
+    return init;
+  });
+  const [memberError, setMemberError] = useState("");
+  const overrideSave = useMutation({
+    mutationFn: async (args: { characterId: number; override: number | null }) =>
+      await api.setMemberTone({ group_id: groupId, character_id: args.characterId, override: args.override }),
+    onSuccess: () => {
+      setMemberError("");
+      queryClient.invalidateQueries({ queryKey: ["group", groupId] });
+    },
+    onError: (e) => setMemberError(errMsg(e, T.tone.saveFailed)),
+  });
+  const changeOverride = (characterId: number, next: number | null) => {
+    setOverrides((prev) => ({ ...prev, [characterId]: next }));
+    overrideSave.mutate({ characterId, override: next });
+  };
+  return (
+    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.tone.sheetTitle}>
+      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+        <h2 className="font-display text-lg font-bold" style={{ color: "var(--text)" }}>{T.tone.sheetTitle}</h2>
+        <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+          {T.tone.sheetDesc}
+        </p>
+        <div className="mt-4">
+          <p className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.tone.overallHeading}</p>
+          <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+            {T.tone.overallDesc}
+          </p>
+          <div className="mt-3">
+            <ToneSlider value={tone} onChange={setTone} ariaLabel={T.tone.sheetOverallAria} />
+          </div>
+        </div>
+        {members.length > 0 && (
+          <div className="mt-5 border-t pt-4" style={{ borderColor: "var(--border)" }}>
+            <p className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.tone.memberHeading}</p>
+            <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+              {T.tone.memberDesc}
+            </p>
+            <div className="mt-3 flex flex-col gap-4">
+              {members.map((m) => {
+                const ov = overrides[m.character_id] ?? null;
+                const effective = ov ?? tone;
+                return (
+                  <div key={m.character_id}>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Avatar imageUrl={m.image_url} name={m.display_name} themeColor={m.theme_color} size={32} />
+                      <span className="min-w-20 flex-1 truncate text-sm font-bold" style={{ color: "var(--text)" }}>{m.display_name}</span>
+                      <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--accent-soft)", color: "var(--text)" }}>
+                        {T.tone.effectiveLabel(effective, T.tone.labels[effective] ?? "")}
+                      </span>
+                      <ToneMeter level={effective} size="sm" />
+                    </div>
+                    <div className="mt-1.5 flex items-center gap-2 pl-10">
+                      <ToneSlider
+                        value={effective}
+                        onChange={(lv) => changeOverride(m.character_id, lv)}
+                        ariaLabel={T.tone.memberOverrideAria(m.display_name)}
+                        disabled={overrideSave.isPending}
+                      />
+                    </div>
+                    <div className="mt-1 flex items-center gap-2 pl-10">
+                      {ov === null ? (
+                        <span className="text-xs" style={{ color: "var(--dim)" }}>{T.tone.unsetState}</span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => changeOverride(m.character_id, null)}
+                          disabled={overrideSave.isPending}
+                          className="rounded-full px-3 py-1 text-xs font-bold disabled:opacity-50"
+                          style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+                        >
+                          {T.tone.unsetButton}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            {memberError && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{memberError}</p>}
+          </div>
+        )}
         {error && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
         <div className="mt-4 flex gap-3">
           <button type="button" onClick={onClose} className="flex-1 rounded-full px-4 py-2.5 font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
@@ -684,6 +931,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   const [showRenameGroup, setShowRenameGroup] = useState(false);
   const [showEditMembers, setShowEditMembers] = useState(false);
   const [showFriendliness, setShowFriendliness] = useState(false);
+  const [showTone, setShowTone] = useState(false);
   const [showGuestMob, setShowGuestMob] = useState(false);
   const [showFlavors, setShowFlavors] = useState(false);
   const [showGroupAutoTopic, setShowGroupAutoTopic] = useState(false);
@@ -1042,6 +1290,10 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                 {data.self_name.trim() !== "" ? T.group.selfJoinChip(data.self_name) : T.group.selfJoinChipAnon}
               </span>
             )}
+          </div>
+        )}
+        {data && (
+          <div className="mt-2 flex flex-wrap items-center gap-2">
             {/* 友好度インジケーター（2026-12-07）: グループ全体の現在レベルを
                 ラベルとメーターで常時表示する。変更は設定メニューから行う。 */}
             <span
@@ -1054,6 +1306,20 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               </span>
               <FriendlinessMeter level={data.friendliness_level} size="sm" />
             </span>
+            {/* トーンインジケーター（2026-12-07）: 友好度と並べて、グループ
+                全体のトーンレベルを常時表示する。友好度とは独立した別軸。 */}
+            <span
+              className="flex items-center gap-2 rounded-full px-3 py-1.5"
+              style={{ background: "var(--surface)" }}
+              aria-label={T.tone.indicatorAria(data.tone_level, T.tone.labels[data.tone_level] ?? "")}
+            >
+              <span className="text-xs font-bold" style={{ color: "var(--text)" }}>
+                {T.tone.indicatorLabel(data.tone_level, T.tone.labels[data.tone_level] ?? "")}
+              </span>
+              <ToneMeter level={data.tone_level} size="sm" />
+            </span>
+            {/* メンバー別上書きがある場合は、そのメンバーの実効レベルも小さく出す。 */}
+            {data.members
               .filter((m) => m.in_group && m.friendliness_override !== null)
               .map((m) => (
                 <span
@@ -1065,6 +1331,16 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                 </span>
               ))}
             {data.members
+              .filter((m) => m.in_group && m.tone_override !== null)
+              .map((m) => (
+                <span
+                  key={`t-${m.character_id}`}
+                  className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs"
+                  style={{ background: "var(--surface)", color: "var(--dim)" }}
+                >
+                  {m.display_name}: {T.tone.effectiveLabel(m.effective_tone, T.tone.labels[m.effective_tone] ?? "")}
+                </span>
+              ))}
           </div>
         )}
         {dissolved && (
@@ -1445,6 +1721,10 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
             setShowGroupMenu(false);
             setShowFriendliness(true);
           }}
+          onTone={() => {
+            setShowGroupMenu(false);
+            setShowTone(true);
+          }}
           onGuestMob={() => {
             setShowGroupMenu(false);
             setShowGuestMob(true);
@@ -1515,6 +1795,15 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
           currentFriendliness={data.friendliness_level}
           members={data.members.filter((m) => m.in_group)}
           onClose={() => setShowFriendliness(false)}
+        />
+      )}
+
+      {showTone && data && (
+        <GroupToneSheet
+          groupId={groupId}
+          currentTone={data.tone_level}
+          members={data.members.filter((m) => m.in_group)}
+          onClose={() => setShowTone(false)}
         />
       )}
 

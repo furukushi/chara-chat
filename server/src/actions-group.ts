@@ -16,6 +16,7 @@ import { createRandomGroup } from "./scheduling";
 import { recordUserPost, runSignalAll, finishPost } from "./signal";
 import { requestInfoOut, draftOut, regenBatchOut, groupMemberRows, charImageUrl, unrepliedFromRows, lastDoneUpto, segmentDateLabels } from "./state-builders";
 import { effectiveFriendliness, rollGaugeLevel } from "./friendliness";
+import { effectiveTone } from "./tone";
 import { isTopicPending } from "./topics";
 export const groupActions = {
 
@@ -44,7 +45,21 @@ export const groupActions = {
         )
         .max(8)
         .default([]),
+      // トーン（2026-12-07）: グループ全体のシリアス⇔コメディレベル 1〜5。
       // 既定 3（ふつう）。友好度とは完全に独立。
+      tone_level: z.number().int().min(1).max(5).default(3),
+      // true の時は作成時点で 1〜5 を振って決めた具体値を保存する。
+      // トーンのメンバー別上書き（2026-12-07）: 友好度の上書きと同形式。
+      // 未指定・空配列なら全員 tone_override=null＝全体に従う。
+      member_tone_overrides: z
+        .array(
+          z.object({
+            character_id: z.number().int().positive(),
+            level: z.number().int().min(1).max(5),
+          }),
+        )
+        .max(8)
+        .default([]),
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
@@ -56,16 +71,24 @@ export const groupActions = {
         chars.push(await getCharacterOrThrow(db, id));
       }
       const name = args.name || chars.map((c) => c.displayName).join("・").slice(0, 60);
+      // 決める。グループへは決まった具体値だけを保存する（従来どおり）。
       const ins = await db
         .insert(schema.groups)
-        .values({ name, status: "active", allowGuests: args.allow_guests ? 1 : 0, allowMobs: args.allow_mobs ? 1 : 0, allowNarration: args.allow_narration ? 1 : 0, autoTitle: args.auto_title ? 1 : 0 })
+        .values({ name, status: "active", allowGuests: args.allow_guests ? 1 : 0, allowMobs: args.allow_mobs ? 1 : 0, allowNarration: args.allow_narration ? 1 : 0, autoTitle: args.auto_title ? 1 : 0, friendlinessLevel, toneLevel })
         .returning({ id: schema.groups.id });
       const gid = ins[0]!.id;
+      // メンバー別上書きの解決: 参加メンバーへの指定だけを採用する。
+      const overrideById = new Map<number, number>();
       for (const o of args.member_friendliness_overrides) {
         if (ids.includes(o.character_id)) overrideById.set(o.character_id, o.level);
       }
+      // トーンのメンバー別上書きも同じ規則で解決する（友好度とは独立）。
+      const toneOverrideById = new Map<number, number>();
+      for (const o of args.member_tone_overrides) {
+        if (ids.includes(o.character_id)) toneOverrideById.set(o.character_id, o.level);
+      }
       for (const id of ids) {
-        await db.insert(schema.groupMembers).values({ groupId: gid, characterId: id });
+        await db.insert(schema.groupMembers).values({ groupId: gid, characterId: id, friendlinessOverride: overrideById.get(id) ?? null, toneOverride: toneOverrideById.get(id) ?? null });
       }
       ctx.invalidateQueries();
       return { id: gid };
@@ -77,6 +100,7 @@ export const groupActions = {
   // グループを作成する。条件はボタン専用に固定: 対象は全キャラ（カテゴリ指定
   // なし）、人数は3〜8人からランダム、ゲスト/モブ/ナレーションの可否は
   // ランダム、フレーバーなし。作成のみで、生成（返信リクエスト）は開始しない。
+  // （従来は未指定で既定 3 固定だった）。トーン（2026-12-07）も同様に
   createRandomGroupNow: defineAction({
     description: "登録済みの全キャラクターからランダムに3〜8人を選び、ゲスト/モブ/ナレーションの可否もランダムに決めて、グループチャットをその場で1件作成します（スケジュールの新規チャット型と共通の作成経路）。作成のみで会話の生成は開始しません。キャラクターが3人未満の場合は作成せずエラーを返します。",
     request: z.object({}),
@@ -112,7 +136,9 @@ export const groupActions = {
       // 友好度（2026-12-07）: グループ全体の雰囲気レベル 1〜5（既定 3）。
       // 画面のインジケーターと設定シートの初期値に使う。
       friendliness_level: z.number(),
+      // トーン（2026-12-07）: グループ全体のシリアス⇔コメディレベル 1〜5
       // （既定 3）。友好度とは独立。用途は友好度と同じ。
+      tone_level: z.number(),
       // 名前おまかせ: true の時は、返信が生成されるたびに掛け合いの要約
       // タイトルがグループ名として代入され直す。
       auto_title: z.boolean(),
@@ -160,6 +186,9 @@ export const groupActions = {
           friendliness_override: z.number().nullable(),
           // 実効レベル（上書き ?? 全体レベル）。元参加者では全体レベルを返す。
           effective_friendliness: z.number(),
+          // トーンのメンバー別上書き（2026-12-07）: 友好度と同形式。
+          tone_override: z.number().nullable(),
+          effective_tone: z.number(),
         }),
       ),
       messages: z.array(
@@ -223,7 +252,13 @@ export const groupActions = {
       const g = await getGroupOrThrow(db, args.group_id);
       const memberRows = await groupMemberRows(db, g.id);
       // メンバー要素の組み立て（現参加者・元参加者で共通）。
-      const memberElement = async (characterId: number, c: CharacterRow | null, inGroup: boolean) => ({
+      const memberElement = async (
+        characterId: number,
+        c: CharacterRow | null,
+        inGroup: boolean,
+        override: number | null = null,
+        toneOv: number | null = null,
+      ) => ({
         character_id: characterId,
         name: c?.name ?? "（削除済み）",
         display_name: c?.displayName ?? "（削除済み）",
@@ -233,10 +268,12 @@ export const groupActions = {
         in_group: inGroup,
         friendliness_override: inGroup ? override : null,
         effective_friendliness: effectiveFriendliness(inGroup ? override : null, g.friendlinessLevel),
+        tone_override: inGroup ? toneOv : null,
+        effective_tone: effectiveTone(inGroup ? toneOv : null, g.toneLevel),
       });
       const members = [];
       for (const m of memberRows) {
-        members.push(await memberElement(m.characterId, m.character, true));
+        members.push(await memberElement(m.characterId, m.character, true, m.friendlinessOverride, m.toneOverride));
       }
       const msgs = await db
         .select()
@@ -295,6 +332,7 @@ export const groupActions = {
         group: { id: g.id, name: g.name, status: g.status },
         is_favorite: g.isFavorite === 1,
         friendliness_level: g.friendlinessLevel,
+        tone_level: g.toneLevel,
         auto_title: g.autoTitle === 1,
         flavors: parseFlavors(g.flavors),
         roleplay_character_id: g.roleplayCharacterId,
@@ -442,10 +480,13 @@ export const groupActions = {
       if (active) throw new Error("返信待ち・生成中は参加者を変更できません。返信が届いてからお試しください。");
       // 友好度のメンバー別上書き（2026-12-07）: 差し替え後も参加し続ける
       // メンバーの上書きは保持する。外れたメンバーの上書きは行ごと消える。
+      // トーンのメンバー別上書き（2026-12-07）も同じ規則で保持する。
+      const beforeRows = await groupMemberRows(db, g.id);
       const overrideById = new Map(beforeRows.map((m) => [m.characterId, m.friendlinessOverride]));
+      const toneOverrideById = new Map(beforeRows.map((m) => [m.characterId, m.toneOverride]));
       await db.delete(schema.groupMembers).where(eq(schema.groupMembers.groupId, g.id));
       for (const id of ids) {
-        await db.insert(schema.groupMembers).values({ groupId: g.id, characterId: id });
+        await db.insert(schema.groupMembers).values({ groupId: g.id, characterId: id, friendlinessOverride: overrideById.get(id) ?? null, toneOverride: toneOverrideById.get(id) ?? null });
       }
       // なりきり元のキャラが参加者から外れたら、なりきりは未選択に戻す。
       const roleplayCleared = g.roleplayCharacterId != null && !ids.includes(g.roleplayCharacterId);
@@ -454,6 +495,9 @@ export const groupActions = {
       }
       ctx.invalidateQueries();
       return { ok: true, roleplay_cleared: roleplayCleared };
+    },
+  }),
+
   setGroupFriendliness: defineAction({
     description: "グループチャット全体の友好度レベル（1〜5）を保存します。1=殺伐（ギスギス）、2=ピリピリ、3=ふつう（従来どおり）、4=和やか、5=和気あいあい。メンバー別上書きがあるメンバーには影響しません（実効レベルは上書きが優先）。1対1チャットには影響しません。",
     request: z.object({
@@ -497,6 +541,46 @@ export const groupActions = {
     },
   }),
 
+  setGroupTone: defineAction({
+    description: "グループチャット全体のトーンレベル（1〜5）を保存します。1=シリアス、2=ややシリアス、3=ふつう（従来どおり）、4=ややコメディ、5=コメディ。友好度とは独立した第2のゲージで、友好度には影響しません。メンバー別上書きがあるメンバーには影響しません（実効レベルは上書きが優先）。1対1チャットには影響しません。",
+    request: z.object({
+      group_id: z.number().int().positive(),
+      level: z.number().int().min(1).max(5),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      const g = await getGroupOrThrow(db, args.group_id);
+      if (g.status !== "active") throw new Error("解散したグループの設定は変更できません");
+      await db.update(schema.groups).set({ toneLevel: args.level }).where(eq(schema.groups.id, g.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  setMemberTone: defineAction({
+    description: "グループチャットのメンバー別トーン上書きを保存します。override は 1〜5、または null（未設定＝グループ全体のトーンに従う）。対象はそのグループの現在の参加者だけです。実効レベルは override ?? 全体レベル で決まります。友好度の上書きとは独立です。",
+    request: z.object({
+      group_id: z.number().int().positive(),
+      character_id: z.number().int().positive(),
+      override: z.number().int().min(1).max(5).nullable(),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      const g = await getGroupOrThrow(db, args.group_id);
+      if (g.status !== "active") throw new Error("解散したグループの設定は変更できません");
+      const links = await db
+        .select()
+        .from(schema.groupMembers)
+        .where(and(eq(schema.groupMembers.groupId, g.id), eq(schema.groupMembers.characterId, args.character_id)));
+      if (!links[0]) throw new Error("そのキャラクターはこのグループに参加していません");
+      await db
+        .update(schema.groupMembers)
+        .set({ toneOverride: args.override })
+        .where(and(eq(schema.groupMembers.groupId, g.id), eq(schema.groupMembers.characterId, args.character_id)));
+      ctx.invalidateQueries();
+      return { ok: true };
     },
   }),
 

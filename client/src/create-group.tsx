@@ -8,6 +8,7 @@ import { sortCharactersBy, errMsg, FIELDS } from "./shared";
 import type { CharacterItem, View } from "./shared";
 import { Avatar, CharacterCheckList } from "./widgets";
 import { SheetHeader } from "./sheets";
+import { FriendlinessMeter, FriendlinessSlider, ToneMeter, ToneSlider } from "./group";
 
 
 export function CreateGroupSheet({ characters, categories, onClose, go }: { characters: CharacterItem[]; categories: CategoryItem[]; onClose: () => void; go: (v: View) => void }) {
@@ -23,6 +24,9 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
   // （キー自体が無い＝全体に合わせる）。スライダーを動かしたメンバーだけ
   // ここに 1〜5 が入り、作成時に上書きとして送る。「未設定に戻す」でキーを消す。
   const [memberOverrides, setMemberOverrides] = useState<Record<number, number>>({});
+  // トーン（2026-12-07）: 友好度とは独立した第2のゲージ。全体レベル（初期値3、
+  const [tone, setTone] = useState(3);
+  const [memberToneOverrides, setMemberToneOverrides] = useState<Record<number, number>>({});
   const [error, setError] = useState("");
   // シート内のカテゴリ絞り込み（v1.23、階層対応 v1.26）: "all" = 未指定（全員）/
   // "none" = 未分類のみ / 数値 = そのカテゴリ（子孫カテゴリを含む）。
@@ -35,10 +39,25 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
   const create = useMutation({
     // ゲスト・モブ・ナレーションは作成時には指定しない（全てオフで作成し、
     // 必要なら作成後にグループ設定から変える）。
+    // メンバー別上書きは、スライダーを動かした（＝ memberOverrides にある）
+    // メンバー分だけを送る。未設定のメンバーは送らない（サーバ側で null）。
+    mutationFn: async () =>
+      await api.createGroup({
+        name: name.trim(),
+        character_ids: selected,
+        allow_guests: false,
+        allow_mobs: false,
+        allow_narration: false,
+        auto_title: autoTitle,
         friendliness_level: friendliness,
         member_friendliness_overrides: selected
           .filter((id) => memberOverrides[id] !== undefined)
           .map((id) => ({ character_id: id, level: memberOverrides[id]! })),
+        tone_level: tone,
+        member_tone_overrides: selected
+          .filter((id) => memberToneOverrides[id] !== undefined)
+          .map((id) => ({ character_id: id, level: memberToneOverrides[id]! })),
+      }),
     onSuccess: (r) => {
       queryClient.invalidateQueries({ queryKey: ["home"] });
       onClose();
@@ -48,12 +67,32 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
   });
   const toggle = (id: number) => {
     setSelected((prev) => {
-      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      if (prev.includes(id)) {
+        // 参加者から外れたメンバーの上書きは破棄する（再選択時は未設定から）。
+        // トーンの上書きも同じ規則で破棄する。
+        setMemberOverrides((ov) => {
+          if (ov[id] === undefined) return ov;
+          const next = { ...ov };
+          delete next[id];
+          return next;
+        });
+        setMemberToneOverrides((ov) => {
+          if (ov[id] === undefined) return ov;
+          const next = { ...ov };
+          delete next[id];
+          return next;
+        });
+        return prev.filter((x) => x !== id);
+      }
       if (prev.length >= 8) { setError(T.createGroup.maxMembersError); return prev; }
       setError("");
       return [...prev, id];
     });
   };
+  // 選択中のメンバーを、選択した順に解決する（設定欄の並び用）。
+  const selectedCharacters = selected
+    .map((id) => characters.find((c) => c.id === id))
+    .filter((c): c is CharacterItem => c !== undefined);
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.createGroup.title}>
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
@@ -106,9 +145,31 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
             />
           </div>
         </div>
+        {/* トーン（2026-12-07）: 友好度と対称に、全体レベルをスライダーで
             指定する。友好度とは独立で、片方を動かしてももう片方は変わらない。
         <div className="mt-5">
           <div className="flex items-center justify-between gap-2">
+            <p className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.tone.createHeading}</p>
+            <button
+              type="button"
+              className="rounded-full px-3 py-1.5 text-xs font-bold"
+              style={
+                  ? { background: "var(--accent)", color: "#fff", border: "1px solid var(--accent)" }
+                  : { background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }
+              }
+            >
+            </button>
+          </div>
+          <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+            {T.tone.createDesc}
+          </p>
+          <div className="mt-2">
+            <ToneSlider
+              value={tone}
+              ariaLabel={T.tone.createAria}
+            />
+          </div>
+        </div>
         <p className="mt-4 text-sm font-bold" style={{ color: "var(--text)" }}>{T.createGroup.membersHeading}</p>
         {categories.length > 0 && (
           <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -172,6 +233,62 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
                           style={{ background: "var(--surface-alt)", color: "var(--text)" }}
                         >
                           {T.friendliness.unsetButton}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+        {/* トーンのメンバー別上書き（2026-12-07）: 友好度のメンバー別上書きと
+            対称。初期状態は全員「未設定（全体に合わせる）」で、スライダーを
+            動かしたメンバーだけが上書きとして作成に反映される。 */}
+        {selectedCharacters.length > 0 && (
+          <div className="mt-5 border-t pt-4" style={{ borderColor: "var(--border)" }}>
+            <p className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.tone.createMemberHeading}</p>
+            <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+              {T.tone.createMemberDesc}
+            </p>
+            <div className="mt-3 flex flex-col gap-4">
+              {selectedCharacters.map((c) => {
+                const ov = memberToneOverrides[c.id];
+                const isUnset = ov === undefined;
+                const effective = ov ?? tone;
+                return (
+                  <div key={c.id}>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Avatar imageUrl={c.image_url} name={c.display_name} themeColor={c.theme_color} size={32} />
+                      <span className="min-w-20 flex-1 truncate text-sm font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
+                      <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--accent-soft)", color: "var(--text)" }}>
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex items-center gap-2 pl-10">
+                      <ToneSlider
+                        value={effective}
+                        onChange={(lv) => setMemberToneOverrides((prev) => ({ ...prev, [c.id]: lv }))}
+                        ariaLabel={T.tone.createMemberOverrideAria(c.display_name)}
+                      />
+                    </div>
+                    <div className="mt-1 flex items-center gap-2 pl-10">
+                      {isUnset ? (
+                        <span className="text-xs" style={{ color: "var(--dim)" }}>{T.tone.createMemberUnset}</span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setMemberToneOverrides((prev) => {
+                              const next = { ...prev };
+                              delete next[c.id];
+                              return next;
+                            })
+                          }
+                          aria-label={`${c.display_name}: ${T.tone.unsetButton}`}
+                          className="rounded-full px-3 py-1 text-xs font-bold"
+                          style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+                        >
+                          {T.tone.unsetButton}
                         </button>
                       )}
                     </div>
