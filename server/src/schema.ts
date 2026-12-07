@@ -535,9 +535,15 @@ export const schedules = sqliteTable("schedules", {
   // 既存グループ型はグループ側の設定に従うため使わない。メンバー別上書きは
   // スケジュール側では決まらないため持たない。
   toneLevel: integer("tone_level").notNull().default(3),
+  // ゲージのランダム設定（2026-12-07 変更）: 新規チャット型でのみ意味を持つ。
+  // 1 の時、そのゲージは「ランダム」という設定自体を保持し、発火して
   // グループを作るたびに 1〜5 を振り直す（friendliness_level / tone_level の
+  // 固定値は保持されるが、ランダム有効中は使われない。ランダムを解除した
   // 時に戻る固定値として残す）。既定は 0（従来どおり固定値）で、既存
+  // スケジュールは全て 0 のまま影響を受けない。グループ側にはランダム設定は
   // 保存しない（グループ作成時は作成時点で振って具体値を保存する）。
+  friendlinessRandom: integer("friendliness_random").notNull().default(0),
+  toneRandom: integer("tone_random").notNull().default(0),
   // 冒頭に議題を自動投稿（PR #6 取り込み、2026-11-27）: 1 の時、発火時は
   // 通常の冒頭生成（origin=auto の返信リクエスト作成）の代わりに、「自動」
   // ボタンと同じ議題の処理（kickTopic）を行い、議題の投稿から掛け合いを

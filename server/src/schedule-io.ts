@@ -34,6 +34,11 @@ export const scheduleOutSchema = z.object({
   friendliness_level: z.number(),
   // トーン（2026-12-07）: 新規チャット型で作成されるグループの全体レベル。
   tone_level: z.number(),
+  // ゲージのランダム設定（2026-12-07 変更）: true の間はそのゲージは
+  // 「ランダム」として保存され、発火のたびに 1〜5 を振り直す。
+  // friendliness_level / tone_level はランダム解除時に戻る固定値として保持。
+  friendliness_random: z.boolean(),
+  tone_random: z.boolean(),
   auto_topic_start: z.boolean(),
   auto_topic_unrelated: z.enum(["none", "sometimes", "often", "always"]),
   auto_topic_request: z.string(),
@@ -61,6 +66,8 @@ export function scheduleToOut(s: ScheduleRow, targetGroupName: string | null): z
     allow_narration: s.allowNarration === 1,
     friendliness_level: s.friendlinessLevel,
     tone_level: s.toneLevel,
+    friendliness_random: s.friendlinessRandom === 1,
+    tone_random: s.toneRandom === 1,
     auto_topic_start: s.autoTopicStart === 1,
     auto_topic_unrelated: s.autoTopicUnrelated,
     auto_topic_request: s.autoTopicRequest,
@@ -94,8 +101,13 @@ export const scheduleInputSchema = z.object({
   // トーン（2026-12-07）: 新規チャット型で作成されるグループ全体のトーン
   // レベル（1〜5）。既定 3。友好度とは独立。既存グループ型では使わない。
   tone_level: z.number().int().min(1).max(5).default(3),
+  // ゲージのランダム設定（2026-12-07 変更）: true の間はそのゲージは
+  // 「ランダム」として保存され、発火してグループを作るたびに 1〜5 を
+  // 振り直す。レベル側はランダム解除時に戻る固定値として保持される。
   // .default(false) により、未指定の呼び出し（旧クライアント等）でも
   // 従来どおり固定値になる。
+  friendliness_random: z.boolean().default(false),
+  tone_random: z.boolean().default(false),
   auto_topic_start: z.boolean(),
   auto_topic_unrelated: z.enum(["none", "sometimes", "often", "always"]),
   auto_topic_request: z.string().trim().max(2000),
@@ -148,6 +160,8 @@ export function scheduleInputToValues(input: ScheduleInput) {
     allowNarration: input.allow_narration ? 1 : 0,
     friendlinessLevel: input.friendliness_level,
     toneLevel: input.tone_level,
+    friendlinessRandom: input.friendliness_random ? 1 : 0,
+    toneRandom: input.tone_random ? 1 : 0,
     autoTopicStart: input.auto_topic_start ? 1 : 0,
     autoTopicUnrelated: input.auto_topic_unrelated,
     autoTopicRequest: input.auto_topic_request,
@@ -173,6 +187,8 @@ export function scheduleRowToInput(s: ScheduleRow): ScheduleInput {
     allow_narration: s.allowNarration === 1,
     friendliness_level: s.friendlinessLevel,
     tone_level: s.toneLevel,
+    friendliness_random: s.friendlinessRandom === 1,
+    tone_random: s.toneRandom === 1,
     auto_topic_start: s.autoTopicStart === 1,
     auto_topic_unrelated: s.autoTopicUnrelated,
     auto_topic_request: s.autoTopicRequest,

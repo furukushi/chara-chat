@@ -225,7 +225,11 @@ async function fireNewSchedule(ctx: Ctx, db: Db, s: ScheduleRow, slotKey: string
   }
   const jp = jstParts(nowMs);
   const stamp = `${jp.month}/${jp.day} ${pad2(jp.hours)}:${pad2(jp.minutes)}`;
+  // ゲージのランダム設定（2026-12-07 変更）: スケジュールにランダム設定が
   // 保存されているゲージは、発火のたびにこの回用に 1〜5 を振り直す。
+  // ランダムでないゲージは保存されている固定値をそのまま使う。
+  const firedFriendliness = s.friendlinessRandom === 1 ? rollGaugeLevel() : s.friendlinessLevel;
+  const firedTone = s.toneRandom === 1 ? rollGaugeLevel() : s.toneLevel;
   // 作成そのものは「今すぐランダム作成」と共通の経路（createRandomGroup）に寄せる。
   // 生成キック（返信リクエストの作成）はスケジュール側だけの処理としてここに残す。
   const created = await createRandomGroup(db, {
@@ -235,6 +239,7 @@ async function fireNewSchedule(ctx: Ctx, db: Db, s: ScheduleRow, slotKey: string
     allowGuests: s.allowGuests,
     allowMobs: s.allowMobs,
     allowNarration: s.allowNarration,
+    // 友好度: スケジュールに設定した全体レベル（ランダム設定時はこの回に
     // 振り直した値）を、作成されるグループへ引き継ぐ。グループ側には
     // 決まった具体値だけが保存される。
     friendlinessLevel: firedFriendliness,

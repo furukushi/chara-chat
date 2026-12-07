@@ -1444,8 +1444,16 @@ export const TEXTS = {
     unsetState: "未設定（全体に従う）",
     createHeading: "友好度",
     createDesc:
+      "グループ全体の雰囲気です。数が小さいほどギスギス、大きいほどフレンドリーになります。あとから設定で変更できます。ランダムを有効にすると、値は作成する時点で決まります。",
     createAria: "作成するグループの友好度",
+    randomButton: "🎲 ランダム",
+    randomAria: "友好度のランダムを有効／解除する",
+    // ランダム有効中の表示（2026-12-07 変更）: ランダムは「有効化」のトグルで、
     // 有効中は値がまだ決まっていないため、スライダー側のバッジは具体的な
+    // 数字ではなく「ランダム」と出す。スケジュール一覧の要約でも同じ語を使う。
+    randomBadge: "ランダム",
+    randomEffectiveLabel: "実効: ランダム",
+    scheduleRandomSummary: "友好度 ランダム",
     // 作成時のメンバー別上書き（2026-12-07 追加要望）: 初期状態は全員
     // 「未設定（全体に合わせる）」で、スライダーを動かしたメンバーだけが
     // 上書きとして作成に反映される。「未設定に戻す」で未設定へ戻せる。
@@ -1466,6 +1474,7 @@ export const TEXTS = {
     // メンバー別上書きは無い。
     scheduleHeading: "友好度（作成されるグループ全体）",
     scheduleDesc:
+      "このスケジュールが作るグループ全体の雰囲気です。数が小さいほどギスギス、大きいほどフレンドリーになります。ランダムを有効にすると、発火してグループを作るたびに値が振り直されます。",
     scheduleAria: "スケジュールが作るグループの友好度",
     scheduleSummary: (level: number, label: string) => `友好度 ${level} ${label}`,
   },
@@ -1498,7 +1507,14 @@ export const TEXTS = {
     unsetState: "未設定（全体に従う）",
     createHeading: "トーン",
     createDesc:
+      "グループ全体の運びです。数が小さいほどシリアス、大きいほどコメディになります。友好度とは別の軸です。あとから設定で変更できます。ランダムを有効にすると、値は作成する時点で決まります。",
     createAria: "作成するグループのトーン",
+    randomButton: "🎲 ランダム",
+    randomAria: "トーンのランダムを有効／解除する",
+    // ランダム有効中の表示（2026-12-07 変更）: 友好度と同じ規則。
+    randomBadge: "ランダム",
+    randomEffectiveLabel: "実効: ランダム",
+    scheduleRandomSummary: "トーン ランダム",
     createMemberHeading: "メンバー別のトーン",
     createMemberDesc:
       "参加者ごとに上書きできます。未設定のメンバーは全体のトーンに合わせます。スライダーを動かしたメンバーだけ、上書きとして作成されます。",
@@ -1514,6 +1530,7 @@ export const TEXTS = {
     // グループの全体レベル。メンバー別上書きは無い。
     scheduleHeading: "トーン（作成されるグループ全体）",
     scheduleDesc:
+      "このスケジュールが作るグループ全体の運びです。数が小さいほどシリアス、大きいほどコメディになります。ランダムを有効にすると、発火してグループを作るたびに値が振り直されます。",
     scheduleAria: "スケジュールが作るグループのトーン",
     scheduleSummary: (level: number, label: string) => `トーン ${level} ${label}`,
   },

@@ -130,9 +130,13 @@ export function SchedulingSection({
                 s.allow_mobs ? T.schedule.mobsOn : "",
                 s.target_type === "new" && s.allow_narration ? T.schedule.narrationOn : "",
                 s.target_type === "new"
+                  ? s.friendliness_random
+                    ? T.friendliness.scheduleRandomSummary
                     : T.friendliness.scheduleSummary(s.friendliness_level, T.friendliness.labels[s.friendliness_level] ?? "")
                   : "",
                 s.target_type === "new"
+                  ? s.tone_random
+                    ? T.tone.scheduleRandomSummary
                     : T.tone.scheduleSummary(s.tone_level, T.tone.labels[s.tone_level] ?? "")
                   : "",
                 s.auto_topic_start ? T.schedule.topicStartOn : "",
@@ -208,10 +212,15 @@ export function ScheduleEditSheet({
   // 友好度レベル。既定は 3（ふつう）。メンバーはスケジュール側では決まらない
   // ため、メンバー別上書きは持たない。
   const [friendlinessLevel, setFriendlinessLevel] = useState(initial?.friendliness_level ?? 3);
+  // ゲージのランダム設定（2026-12-07 変更）: ランダムボタンは有効化のトグル。
+  // 有効のまま保存すると、スケジュールには「ランダム」という設定自体が
   // 保存され、発火してグループを作るたびに値が振り直される。レベル側は
+  // ランダム解除時に戻る固定値として保持される。既定はどちらも無効。
+  const [friendlinessRandom, setFriendlinessRandom] = useState(initial?.friendliness_random ?? false);
   // トーン（2026-12-07）: 友好度とは独立した第2のゲージ。全体レベルのみ
   // （メンバー別はスケジュール側では決まらない）。既定は 3（ふつう）。
   const [toneLevel, setToneLevel] = useState(initial?.tone_level ?? 3);
+  const [toneRandom, setToneRandom] = useState(initial?.tone_random ?? false);
   const [autoTopicStart, setAutoTopicStart] = useState(initial?.auto_topic_start ?? false);
   const [autoTopicUnrelatedIdx, setAutoTopicUnrelatedIdx] = useState(() =>
     Math.max(0, UNRELATED_LEVELS.indexOf((initial?.auto_topic_unrelated ?? "sometimes") as UnrelatedFrequency)),
@@ -241,7 +250,9 @@ export function ScheduleEditSheet({
     allow_mobs: allowMobs,
     allow_narration: allowNarration,
     friendliness_level: friendlinessLevel,
+    friendliness_random: friendlinessRandom,
     tone_level: toneLevel,
+    tone_random: toneRandom,
     auto_topic_start: autoTopicStart,
     auto_topic_unrelated: UNRELATED_LEVELS[autoTopicUnrelatedIdx] ?? "sometimes",
     auto_topic_request: autoTopicRequest,
@@ -504,18 +515,26 @@ export function ScheduleEditSheet({
             />
             {/* 友好度（2026-12-07 追加要望）: 新規作成時に全体レベルをスライダーで
                 設定でき、作成されるグループへそのまま引き継がれる。既定は 3。
+                ランダムボタンは有効化のトグル（2026-12-07 変更）: 有効のまま
+                保存すると「ランダム」という設定自体がスケジュールに保存され、
                 発火してグループを作るたびに 1〜5 が振り直される。有効中は
+                スライダー側のバッジが「ランダム」になり、特定の数字は出ない。
                 スライダーを手で動かすか、ボタンをもう一度押すと解除される。 */}
             <div className="mt-4 flex items-center justify-between gap-2">
               <p className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.friendliness.scheduleHeading}</p>
               <button
                 type="button"
+                aria-label={T.friendliness.randomAria}
+                aria-pressed={friendlinessRandom}
+                onClick={() => setFriendlinessRandom((v) => !v)}
                 className="shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold"
                 style={
+                  friendlinessRandom
                     ? { background: "var(--accent)", color: "#fff", border: "1px solid var(--accent)" }
                     : { background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }
                 }
               >
+                {T.friendliness.randomButton}
               </button>
             </div>
             <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
@@ -524,21 +543,29 @@ export function ScheduleEditSheet({
             <div className="mt-2">
               <FriendlinessSlider
                 value={friendlinessLevel}
+                onChange={(lv) => { setFriendlinessLevel(lv); setFriendlinessRandom(false); }}
                 ariaLabel={T.friendliness.scheduleAria}
+                isRandom={friendlinessRandom}
               />
             </div>
             {/* トーン（2026-12-07）: 友好度と対称に、新規作成時に全体レベルを
                 スライダーで設定でき、作成されるグループへ引き継がれる。既定3。
+                ランダムボタンも友好度と同じ有効化トグル。 */}
             <div className="mt-4 flex items-center justify-between gap-2">
               <p className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.tone.scheduleHeading}</p>
               <button
                 type="button"
+                aria-label={T.tone.randomAria}
+                aria-pressed={toneRandom}
+                onClick={() => setToneRandom((v) => !v)}
                 className="shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold"
                 style={
+                  toneRandom
                     ? { background: "var(--accent)", color: "#fff", border: "1px solid var(--accent)" }
                     : { background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }
                 }
               >
+                {T.tone.randomButton}
               </button>
             </div>
             <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
@@ -547,7 +574,9 @@ export function ScheduleEditSheet({
             <div className="mt-2">
               <ToneSlider
                 value={toneLevel}
+                onChange={(lv) => { setToneLevel(lv); setToneRandom(false); }}
                 ariaLabel={T.tone.scheduleAria}
+                isRandom={toneRandom}
               />
             </div>
             <p className="mt-4 text-sm font-bold" style={{ color: "var(--text)" }}>{T.scheduleEdit.flavorsHeading}</p>

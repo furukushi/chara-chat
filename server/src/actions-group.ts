@@ -21,7 +21,7 @@ import { isTopicPending } from "./topics";
 export const groupActions = {
 
   createGroup: defineAction({
-    description: "1〜8人のキャラクターでグループチャットを作成します（なりきり機能で利用者自身も参加できるため、1人から作成できます）。ゲスト・モブの許可（allow_guests / allow_mobs）とナレーションの許可（allow_narration）も作成時に指定できます。auto_title=true（名前おまかせ）の時は、返信が生成されるたびに、その掛け合いの内容を要約したタイトルがグループ名として代入され直します。",
+    description: "1〜8人のキャラクターでグループチャットを作成します（なりきり機能で利用者自身も参加できるため、1人から作成できます）。ゲスト・モブの許可（allow_guests / allow_mobs）とナレーションの許可（allow_narration）も作成時に指定できます。auto_title=true（名前おまかせ）の時は、返信が生成されるたびに、その掛け合いの内容を要約したタイトルがグループ名として代入され直します。member_friendliness_overrides を渡すと、作成と同時にメンバー別の友好度上書き（1〜5）も保存できます（未指定のメンバーは全体レベルに従います）。tone_level / member_tone_overrides も同様に、友好度とは独立した第2のゲージ「トーン（シリアス⇔コメディ）」の全体レベルとメンバー別上書きを作成時に保存できます。friendliness_random / tone_random=true のゲージは、レベル指定を使わず作成時点で 1〜5 を振って決めた具体値を保存します。",
     request: z.object({
       name: z.string().trim().max(60).default(""),
       character_ids: z.array(z.number().int().positive()).min(1).max(8),
@@ -31,7 +31,10 @@ export const groupActions = {
       auto_title: z.boolean().default(false),
       // 友好度（2026-12-07）: グループ全体の雰囲気レベル 1〜5。既定 3（ふつう）。
       friendliness_level: z.number().int().min(1).max(5).default(3),
+      // 友好度のランダム（2026-12-07 変更）: true の時は friendliness_level を
       // 使わず、この作成の時点で 1〜5 を振って決めた具体値をグループへ保存
+      // する（グループ側にランダム設定自体は残らない）。未指定は false。
+      friendliness_random: z.boolean().default(false),
       // 友好度のメンバー別上書き（2026-12-07 追加要望）: 作成時にメンバーごと
       // の上書きも受け取る。後方互換のため任意（未指定・空配列なら従来どおり
       // 全員 friendliness_override=null＝全体に従う）。character_ids に含まれ
@@ -48,7 +51,9 @@ export const groupActions = {
       // トーン（2026-12-07）: グループ全体のシリアス⇔コメディレベル 1〜5。
       // 既定 3（ふつう）。友好度とは完全に独立。
       tone_level: z.number().int().min(1).max(5).default(3),
+      // トーンのランダム（2026-12-07 変更）: 友好度のランダムと同じ規則。
       // true の時は作成時点で 1〜5 を振って決めた具体値を保存する。
+      tone_random: z.boolean().default(false),
       // トーンのメンバー別上書き（2026-12-07）: 友好度の上書きと同形式。
       // 未指定・空配列なら全員 tone_override=null＝全体に従う。
       member_tone_overrides: z
@@ -71,7 +76,10 @@ export const groupActions = {
         chars.push(await getCharacterOrThrow(db, id));
       }
       const name = args.name || chars.map((c) => c.displayName).join("・").slice(0, 60);
+      // ランダム有効のゲージは、グループが作られるこの時点で 1〜5 を振って
       // 決める。グループへは決まった具体値だけを保存する（従来どおり）。
+      const friendlinessLevel = args.friendliness_random ? rollGaugeLevel() : args.friendliness_level;
+      const toneLevel = args.tone_random ? rollGaugeLevel() : args.tone_level;
       const ins = await db
         .insert(schema.groups)
         .values({ name, status: "active", allowGuests: args.allow_guests ? 1 : 0, allowMobs: args.allow_mobs ? 1 : 0, allowNarration: args.allow_narration ? 1 : 0, autoTitle: args.auto_title ? 1 : 0, friendlinessLevel, toneLevel })
@@ -100,9 +108,11 @@ export const groupActions = {
   // グループを作成する。条件はボタン専用に固定: 対象は全キャラ（カテゴリ指定
   // なし）、人数は3〜8人からランダム、ゲスト/モブ/ナレーションの可否は
   // ランダム、フレーバーなし。作成のみで、生成（返信リクエスト）は開始しない。
+  // 友好度（2026-12-07 追加要望）: 全体レベルも 1〜5 からランダムに決める
   // （従来は未指定で既定 3 固定だった）。トーン（2026-12-07）も同様に
+  // 1〜5 からランダムに決める（友好度とは独立に振る）。
   createRandomGroupNow: defineAction({
-    description: "登録済みの全キャラクターからランダムに3〜8人を選び、ゲスト/モブ/ナレーションの可否もランダムに決めて、グループチャットをその場で1件作成します（スケジュールの新規チャット型と共通の作成経路）。作成のみで会話の生成は開始しません。キャラクターが3人未満の場合は作成せずエラーを返します。",
+    description: "登録済みの全キャラクターからランダムに3〜8人を選び、ゲスト/モブ/ナレーションの可否と全体の友好度（1〜5）、全体のトーン（1〜5）もランダムに決めて、グループチャットをその場で1件作成します（スケジュールの新規チャット型と共通の作成経路）。作成のみで会話の生成は開始しません。キャラクターが3人未満の場合は作成せずエラーを返します。",
     request: z.object({}),
     response: z.object({ id: z.number() }),
     async handler(ctx) {
@@ -115,6 +125,8 @@ export const groupActions = {
         allowGuests: Math.random() < 0.5 ? 1 : 0,
         allowMobs: Math.random() < 0.5 ? 1 : 0,
         allowNarration: Math.random() < 0.5 ? 1 : 0,
+        friendlinessLevel: 1 + Math.floor(Math.random() * 5),
+        toneLevel: 1 + Math.floor(Math.random() * 5),
         flavors: [],
         name: null,
       });

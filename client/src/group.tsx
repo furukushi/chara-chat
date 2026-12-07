@@ -320,14 +320,22 @@ function GaugeSlider({
   ariaLabel,
   disabled = false,
   texts,
+  isRandom = false,
+  randomBadge = "",
 }: {
   value: number;
   onChange: (level: number) => void;
   ariaLabel: string;
   disabled?: boolean;
   texts: GaugeTexts;
+  // ランダム有効中（2026-12-07 変更）: 値はまだ決まっていないため、現在値の
+  // バッジには具体的な数字を出さず「ランダム」と出す。スライダーを手で
+  // 動かすと onChange が呼ばれ、呼び出し側がランダムを解除してその値の
   // 固定に切り替える。
+  isRandom?: boolean;
+  randomBadge?: string;
 }) {
+  const currentText = isRandom ? randomBadge : texts.currentLabel(value, texts.labels[value] ?? "");
   return (
     <div className="min-w-0 flex-1">
       <div className="flex items-center gap-3">
@@ -339,6 +347,7 @@ function GaugeSlider({
           value={value}
           disabled={disabled}
           aria-label={ariaLabel}
+          aria-valuetext={isRandom ? randomBadge : texts.segmentAria(value, texts.labels[value] ?? "")}
           onChange={(e) => onChange(Number(e.target.value))}
           className="min-w-0 flex-1 disabled:opacity-50"
           style={{ accentColor: "var(--accent)" }}
@@ -379,7 +388,9 @@ export function FriendlinessSlider(props: {
   onChange: (level: number) => void;
   ariaLabel: string;
   disabled?: boolean;
+  isRandom?: boolean;
 }) {
+  return <GaugeSlider {...props} texts={T.friendliness} randomBadge={T.friendliness.randomBadge} />;
 }
 
 /** トーンスライダー（2026-12-07）: 友好度スライダーと同じ操作感で、トーン用。 */
@@ -388,7 +399,9 @@ export function ToneSlider(props: {
   onChange: (level: number) => void;
   ariaLabel: string;
   disabled?: boolean;
+  isRandom?: boolean;
 }) {
+  return <GaugeSlider {...props} texts={T.tone} randomBadge={T.tone.randomBadge} />;
 }
 
 /** 生成内容の設定シート（グループ設定メニューの「生成内容の設定」から開く）。
