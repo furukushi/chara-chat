@@ -6,6 +6,7 @@ import type { Db} from "./core";
 import { notifyNovelCompleted, notifyNovelPlanReady} from "./notify";
 import { readReplyAiSettings, replyAiLabel} from "./reply-ai";
 import type { ReplyAiSettings} from "./reply-ai";
+import { rateLimitResumeAt} from "./rate-limit";
 
 
 // ------------------------------------------------------- 小説機能（設計書 v0.5）の中核
@@ -53,7 +54,10 @@ instruction: "情景描写と感情の機微を豊かに描く感情的・叙情
 subjective: {
 label: "主観的・一人称的",
 description: "視点キャラの内面と感覚に密着した文章。そのキャラがどう感じ、どう受け取ったかを中心に進む",
-instruction: "視点キャラの内面と感覚に密着した主観的・一人称的な文体で書くこと。そのキャラがどう感じ、どう受け取ったかを中心に進めること。",
+// 文体指示の書き換え（2026-12-07、Claude レビューの修正文案）: 内面・感覚への
+// 密着と受け取り方の中心化を求める旧指示が、身体感覚の多用・推測の濁し・
+// 意味の解説を誘発していたため、注目と発話へ寄せた文面へ置き換えた。
+instruction: "視点キャラの一人称で書くこと。そのキャラの目に何が入り、何に引っかかり、何を言いたくなったかを、そのキャラの口調と偏りのまま書くこと。感情は説明するより、何に注目し何を言うかで滲ませること。",
 },
 minimal: {
 label: "ミニマル・簡素",
@@ -321,6 +325,28 @@ const rows = await db
 return rows[rows.length - 1]?? null;
 }
 
+/** 指定した版番号の作品メモを返す（無ければ null）。 */
+export async function getMemoByVersion(db: Db, novelId: number, version: number) {
+const rows = await db
+.select()
+.from(schema.novelMemos)
+.where(and(eq(schema.novelMemos.novelId, novelId), eq(schema.novelMemos.version, version)));
+return rows[0]?? null;
+}
+
+/**
+ * 確定前メモ（確定時に凍結したメモ）の項目を返す。未凍結の作品では null。
+ * 凍結版番号が 0（確定時点でメモが無かった）や該当版が無い場合は空配列。
+ * 確定前メモは表示（「確定時のメモ」）と複製の引き継ぎ専用で、生成・
+ * 執筆用資料などの参照には使わない（それらは最新版＝確定後メモを使う）。
+ */
+export async function frozenMemoItems(db: Db, novel: NovelRow): Promise<MemoItem[] | null> {
+if (novel.frozenMemoVersion == null) return null;
+if (novel.frozenMemoVersion <= 0) return [];
+const row = await getMemoByVersion(db, novel.id, novel.frozenMemoVersion);
+return memoItemsOf(row);
+}
+
 export function memoItemsOf(memo: { itemsJson: string} | null): MemoItem[] {
 if (!memo) return [];
 return parseJsonArraySafe<MemoItem>(memo.itemsJson)
@@ -472,11 +498,40 @@ const rows = await db
 .where(
 and(
 eq(schema.novelWorkItems.novelId, novelId),
-inArray(schema.novelWorkItems.status, ["pending", "processing", "auth_wait"]),
+inArray(schema.novelWorkItems.status, ["pending", "processing", "auth_wait", "rate_wait"]),
 ),
 )
 .orderBy(asc(schema.novelWorkItems.id));
 return rows[0]?? null;
+}
+
+/**
+ * 使用量上限の制限待ち（rate_wait、2026-12-08）中の小説の仕事のうち、
+ * 再開予定時刻（失敗の詳細のリセット時刻。解釈できなければ保留から
+ * 60分後）を過ぎたものを pending へ戻す。signal.ts の見張り
+ * （sweepNovels）と仲介の仕事取得（getNovelWorkItems）の両方から呼び、
+ * 戻した件数を返す。全工程（構想・リサーチ・資料・シーン・要約・推敲・
+ * 紹介文・表紙）共通で、制限待ちは工程ごとの失敗規則（自動再試行の
+ * 回数）には数えない。
+ */
+export async function releaseDueRateHeldNovelWork(db: Db): Promise<number> {
+const now = Date.now();
+const held = await db
+.select()
+.from(schema.novelWorkItems)
+.where(eq(schema.novelWorkItems.status, "rate_wait"));
+let released = 0;
+for (const w of held) {
+const heldAt = (w.finishedAt ?? w.createdAt).getTime();
+if (now < rateLimitResumeAt(w.failDetail, heldAt)) continue;
+const res = await db
+.update(schema.novelWorkItems)
+.set({ status: "pending", startedAt: null})
+.where(and(eq(schema.novelWorkItems.id, w.id), eq(schema.novelWorkItems.status, "rate_wait")))
+.returning({ id: schema.novelWorkItems.id});
+released += res.length;
+}
+return released;
 }
 
 /** 仕事を1件だけ投入する。未完了の仕事が既にあれば投入せず null を返す。 */
@@ -502,7 +557,7 @@ await db
 .where(
 and(
 eq(schema.novelWorkItems.novelId, novelId),
-inArray(schema.novelWorkItems.status, ["pending", "processing", "auth_wait"]),
+inArray(schema.novelWorkItems.status, ["pending", "processing", "auth_wait", "rate_wait"]),
 ),
 );
 }
@@ -685,20 +740,24 @@ changed.push(`削除: ${p.heading}`);
 return { items: next, changed};
 }
 
-/** 作品メモの新しい版を作る。変更が無ければ null。 */
+/** 作品メモの新しい版を作る。変更が無ければ null。
+ * force=true の時は内容が最新版と同じでも新しい版を作る（構想確定時の
+ * 確定後メモへの複製で使う: 内容が同一でも「確定後の初版」として版を
+ * 分ける必要があるため）。 */
 export async function createMemoVersion(
 db: Db,
 novelId: number,
 items: MemoItem[],
-changeKind: "plan" | "research" | "review" | "user" | "revert",
+changeKind: "plan" | "research" | "review" | "user" | "revert" | "confirm",
 intent: string,
 diffSummary: string,
 promptText = "",
 rawResponse = "",
+force = false,
 ): Promise<number | null> {
 const latest = await getLatestMemo(db, novelId);
 const latestItems = memoItemsOf(latest);
-if (JSON.stringify(latestItems) === JSON.stringify(items) && latest) return latest.version;
+if (!force && JSON.stringify(latestItems) === JSON.stringify(items) && latest) return latest.version;
 const version = (latest?.version?? 0) + 1;
 await db.insert(schema.novelMemos).values({
 novelId,
@@ -796,8 +855,9 @@ await db
  * 分離Claude Codeは検索できないため、エンジンが claude の作品でも
  * リサーチを省略せず、research の仕事を投入する（仕事の engine は
  * buildWorkPrompt が research の時だけ muse に固定する）。
- * 検索が本当に失敗した場合のみ、finishResearch が「不足情報（未調査）」
- * として作品メモへ残し、その旨が分かるようにしてから先へ進める。 */
+ * 検索が本当に失敗した場合は、finishResearch が作品メモを変更せず、
+ * 記録を全体ログにだけ残して先へ進める（非結果をメモ項目にしない、
+ * 2026-12-08）。 */
 export async function startResearchOrAdvance(db: Db, novel: NovelRow, opts: { phase: "initial" | "revert"}) {
 const plan = await getPlanById(db, novel.currentPlanId);
 const missing = plan? parseJsonArraySafe<string>(plan.missingInfoJson): [];
@@ -889,9 +949,34 @@ designJson: JSON.stringify(s),
 status: "pending",
 });
 }
+// 作品メモの確定前／確定後分離（2026-12-08）: この時点の最新メモを
+// 確定前メモとして凍結し（版番号を frozen_memo_version に記録。以後その
+// 版は上書きしない）、全内容をコピーした新しい版を確定後メモとして作る。
+// 以後の生成・執筆用資料・表示編集・リサーチ追記は全て最新版（確定後
+// メモ）に対して行い、確定前メモは参照にも使わない。既に凍結済みの
+// 作品（通常は起きない）では凍結し直さない。
+let frozenMemoVersion = novel.frozenMemoVersion;
+if (frozenMemoVersion == null) {
+const latestMemo = await getLatestMemo(db, novel.id);
+frozenMemoVersion = latestMemo?.version?? 0;
+if (latestMemo) {
+await createMemoVersion(
+db,
+novel.id,
+memoItemsOf(latestMemo),
+"confirm",
+"構想確定: 確定時のメモを凍結し、確定後メモとして複製した",
+"",
+"",
+"",
+true,
+);
+}
+}
 await clearNovelFail(db, novel.id);
 await updateNovel(db, novel.id, {
 confirmedPlanId: plan.id,
+frozenMemoVersion,
 everConfirmed: 1,
 status: "writing",
 nextRunAt: null,
@@ -909,6 +994,14 @@ problems: { scene_no: number; issue: string}[];
 overall_chapters_done: number[];
 fix_queue: number[];
 research_done: boolean;
+// 再推敲（完成後の推敲のやり直し）の時に利用者が入力した指示。初回の
+// 推敲では空文字列。各段のプロンプトへ渡し、指示に関わる問題点の
+// 洗い出しと修正に使わせる。
+user_instruction: string;
+// 章を指定した再推敲の対象章番号。0 は作品全体（章を指定しない）。
+// 指定がある間は全体チェック・文体チェック・修正の対象をその章の
+// シーンだけに絞る。初回の推敲では常に 0。
+target_chapter_no: number;
 };
 
 export function polishDataOf(novel: NovelRow): PolishData {
@@ -924,6 +1017,9 @@ overall_chapters_done: Array.isArray(o.overall_chapters_done)
 : [],
 fix_queue: Array.isArray(o.fix_queue)? (o.fix_queue as number[]).filter((x) => typeof x === "number"): [],
 research_done: o.research_done === true,
+user_instruction: typeof o.user_instruction === "string"? o.user_instruction: "",
+target_chapter_no:
+typeof o.target_chapter_no === "number" && o.target_chapter_no > 0? o.target_chapter_no: 0,
 };
 }
 
@@ -999,7 +1095,19 @@ let stage = novel.polishStage;
 if (!stage) {
 // シーン級は軽量版（全体チェック・文体チェックを省き、本文への修正のみ）。
 stage = novel.lengthTier === "scene"? "fix": "overall";
-const fixQueue = novel.lengthTier === "scene"? scenes.map((s) => s.id): data.fix_queue;
+let fixQueue = data.fix_queue;
+if (novel.lengthTier === "scene") {
+fixQueue = scenes.map((s) => s.id);
+// 章を指定した再推敲では、その章のシーンだけを修正対象にする。
+if (data.target_chapter_no > 0) {
+const chapters = await db
+.select()
+.from(schema.novelChapters)
+.where(eq(schema.novelChapters.novelId, novel.id));
+const targetChapter = chapters.find((c) => c.chapterNo === data.target_chapter_no);
+if (targetChapter) fixQueue = scenes.filter((s) => s.chapterId === targetChapter.id).map((s) => s.id);
+}
+}
 await updateNovel(db, novel.id, {
 polishStage: stage,
 polishData: JSON.stringify({...data, fix_queue: fixQueue}),
@@ -1007,15 +1115,23 @@ polishData: JSON.stringify({...data, fix_queue: fixQueue}),
 novel = await getNovelOrThrow(db, novel.id);
 }
 if (stage === "overall") {
+const target = data.target_chapter_no;
 if (novel.lengthTier === "long" && chapterCount > 1) {
 const chapters = await db
 .select()
 .from(schema.novelChapters)
 .where(eq(schema.novelChapters.novelId, novel.id))
 .orderBy(asc(schema.novelChapters.chapterNo));
-const nextChapter = chapters.find((c) =>!data.overall_chapters_done.includes(c.chapterNo));
+// 章指定がある時は、その章だけを全体チェックの対象にする。
+const candidates = target > 0? chapters.filter((c) => c.chapterNo === target): chapters;
+const nextChapter = candidates.find((c) =>!data.overall_chapters_done.includes(c.chapterNo));
 if (nextChapter) {
 await enqueueNovelWork(db, novel.id, "polish_overall", { chapter_no: nextChapter.chapterNo});
+return;
+}
+} else if (target > 0) {
+if (!data.overall_chapters_done.includes(target)) {
+await enqueueNovelWork(db, novel.id, "polish_overall", { chapter_no: target});
 return;
 }
 } else {
@@ -1107,9 +1223,9 @@ await setNovelFail(db, novel.id, "plan_review", stageLabel, reason, detail, true
 return;
 }
 case "research": {
-// リサーチの失敗は不足のまま先へ進める（止まらない）。ただし失敗した
-// ことが分かるよう、finishResearch が「不足情報（未調査）」を作品メモ
-// へ残す（failureDetail に理由を渡す）。
+// リサーチの失敗は不足のまま先へ進める（止まらない）。失敗の記録は
+// finishResearch が全体ログにだけ残し、作品メモへは項目を追加しない
+// （failureDetail に理由を渡す）。
 await finishResearch(db, novel, work, null, "", "", [reason, detail].filter(Boolean).join(": "));
 return;
 }
@@ -1165,9 +1281,14 @@ return;
 
 /** リサーチの完了（成功・失敗共通の後処理）。
  * items が null の場合は検索が本当に失敗した（または結果を解釈できなかった）
- * ケースとして扱い、既存のリサーチ項目は保持したまま「不足情報（未調査）」
- * を作品メモへ残して、その旨が分かるようにしてから先へ進める。
- * failureDetail には失敗理由（あれば）を渡す。 */
+ * ケースとして扱い、作品メモは変更せず、記録を全体ログ（その回のリサーチ
+ * 報告）にだけ残して先へ進める。
+ * 「調べられなかった／確認できなかった」という非結果は作品メモの項目に
+ * しない（2026-12-08）: 従来は成功時の note が「リサーチで調べ切れなかった
+ * 点」、失敗時に「不足情報（未調査）」という項目としてメモに残り、執筆用
+ * 資料へ流れ続けていた。note は成功時にメモ版の履歴要約（diffSummary）へ
+ * 含める形でのみ残す。
+ * failureDetail には失敗理由（あれば）を、note には調べ切れなかった点を渡す。 */
 export async function finishResearch(
 db: Db,
 novel: NovelRow,
@@ -1176,6 +1297,7 @@ items: MemoItem[] | null,
 promptText: string,
 rawResponse: string,
 failureDetail = "",
+note = "",
 ) {
 const payload = parseJsonObjectSafe(work.payloadJson);
 const phase = typeof payload.phase === "string"? payload.phase: "initial";
@@ -1188,30 +1310,17 @@ novel.id,
 [...kept,...items],
 "research",
 phase === "initial"? "構想の不足情報をWeb検索で調べた": "再リサーチで作品メモを更新した",
-items.map((i) => `調査: ${i.heading}`).join("／"),
+[...items.map((i) => `調査: ${i.heading}`), ...(note? [`調べ切れなかった点: ${note}`]: [])].join("／"),
 promptText,
 rawResponse,
 );
 } else {
-const topics = Array.isArray(payload.topics) ? (payload.topics as unknown[]).filter((x): x is string => typeof x === "string") : [];
-const latest = await getLatestMemo(db, novel.id);
-const existing = memoItemsOf(latest).filter((i) => i.heading !== "不足情報（未調査）");
-existing.push({
-id: newMemoItemId(),
-heading: "不足情報（未調査）",
-body: `Web検索によるリサーチが失敗したため、次は未調査です。必要なら作品メモへ直接書き足すか、再リサーチを依頼してください。${failureDetail ? `\n失敗の理由: ${failureDetail}` : ""}${topics.length ? `\n${topics.map((x) => `- ${x}`).join("\n")}` : ""}`,
-source: "",
-origin: "research",
-});
-await createMemoVersion(
+const topics = Array.isArray(payload.topics)? (payload.topics as unknown[]).filter((x): x is string => typeof x === "string"): [];
+await appendNovelWorkLog(
 db,
-novel.id,
-existing,
-"research",
-"Web検索が失敗したため、不足情報を未調査として残した",
-"不足情報（未調査）を追加",
-promptText,
-rawResponse,
+work,
+"リサーチ未完了",
+`リサーチが完了しなかったため、作品メモは変更していません。${failureDetail? `\n理由: ${failureDetail}`: ""}${topics.length? `\n対象:\n${topics.map((x) => `- ${x}`).join("\n")}`: ""}`,
 );
 }
 const fresh = await getNovelOrThrow(db, novel.id);

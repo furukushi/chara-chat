@@ -56,7 +56,16 @@ export const RULE_CONSECUTIVE_SPEECH =
 // 本文10文字以内の発言だけを太字・大きめで表示する。利用者の発言と
 // ナレーションには付けない。
 const LOUD_MARKER = "【大声】";
-export const RULE_LOUD_SPEECH = `キャラクターが大声で叫ぶ短い発言（10文字以内が目安で、強調すべき発言の時だけ）には、セリフの先頭に「${LOUD_MARKER}」を付けること（例: 「${LOUD_MARKER}えええぇ！？」「${LOUD_MARKER}どいてどいてー！！」「${LOUD_MARKER}おーい！！」）。長い文や通常の発言には付けないこと`;
+// 例文の示し方（2026-12-08、Claude相談の書き換え案のうち問題1対応）:
+// 例文を「」で包んで示すと、その形自体が台詞全体の「」包みの手本になる
+// ため、例文は出力する行の形（マーカーを先頭に付けた、そのままの行）で
+// 示す。プロンプト内の他の例文（連続発言・ナレーション・選択肢）も同じ
+// 方針で、台詞を「」で包んで示す書き方はしない。
+export const RULE_LOUD_SPEECH = `キャラクターが大声で叫ぶ短い発言（10文字以内が目安で、強調すべき発言の時だけ）には、セリフの先頭に「${LOUD_MARKER}」を付けること。例（出力する行の形で示す）:
+${LOUD_MARKER}えええぇ！？
+${LOUD_MARKER}どいてどいてー！！
+${LOUD_MARKER}おーい！！
+長い文や通常の発言には付けないこと`;
 
 /**
  * 大声マーカーの取り除き（2026-11-30）: 本文の先頭に LOUD_MARKER があれば
@@ -67,6 +76,44 @@ export function stripLoudMarker(body: string): { body: string; loud: boolean } {
   const t = body.replace(/^[\s　]+/, "");
   if (!t.startsWith(LOUD_MARKER)) return { body, loud: false };
   return { body: t.slice(LOUD_MARKER.length).replace(/^[：: 　]/, ""), loud: true };
+}
+
+/**
+ * 台詞本文の「」包み除去（2026-12-08、12/8の日次分析の改善案1）:
+ * 台詞全体が「」で包まれた行（例: 名前：「待ってください！！」）が保存
+ * されると、履歴に同型の行が残り、次の生成がその形を真似て「」包みを
+ * 再発させる（履歴汚染。あるグループで8生成連続発生）。
+ * 使い道は2つで、どちらも保存データの本文そのものは対象にしない判定だけ
+ * を行う純関数として共有する。
+ * (1) 履歴組み立て時（state-builders の groupMessageLine）: 保存済み台詞を
+ * プロンプト材料へ渡す時に外側の「」を取り除き、汚染の連鎖を断つ。
+ * (2) 出力側（output-split の splitGroupOutput と、1対1の取り込み）:
+ * 生成結果を保存する時に、台詞行の本文全体が「」で包まれていれば外側の
+ * 「」を取り除いてから保存する（(1) と対になる処理。2026-12-08 に
+ * Claude相談の書き換え案（問題1）を受けて追加）。1対1の取り込みと
+ * 再生成の解析では、段落分割の前に返答全体へも本関数を適用し、複数
+ * 段落にまたがる返答全体の包みも外す（2026-12-08、監査指摘への対応）。
+ * 本文全体が包まれている場合だけを対象とし、先頭の「」が途中で閉じる行
+ * （引用を含む通常の台詞）は触らない。
+ */
+export function stripDialogueQuoteWrap(body: string): string {
+  // 保存本文には末尾の改行が残っている場合があるため、前後の空白・改行を除いて判定する。
+  const trimmed = body.replace(/^[\s　]+/, "").replace(/[\s　]+$/, "");
+  if (trimmed.length < 2 || !trimmed.startsWith("「") || !trimmed.endsWith("」")) return body;
+  // 先頭の「」が末尾の「」と対応する（＝本文全体が包まれている）かを確認する。
+  let depth = 0;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch === "「") depth++;
+    else if (ch === "」") {
+      depth--;
+      if (depth < 0) return body;
+      if (depth === 0 && i < trimmed.length - 1) return body;
+    }
+  }
+  if (depth !== 0) return body;
+  const inner = trimmed.slice(1, -1);
+  return inner.length ? inner : body;
 }
 
 export function getDb(ctx: Ctx) {

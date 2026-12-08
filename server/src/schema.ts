@@ -370,8 +370,11 @@ export const replyRequests = sqliteTable("reply_requests", {
   // 状態。失敗として確定せず、再ログイン後に自動で再開する。保留の開始
   // 時刻は finished_at へ記録する（記録用。2026-12-04 の修正で再開は
   // 経過時間によらず signalAll のたびに行うため、判定には使わない）。
+  // rate_wait（2026-12-08）: Claude の使用量上限（rate_limited）で保留中の
+  // 状態。auth_wait と同じく失敗として確定せず、失敗の詳細から求めた
+  // リセット時刻（再開予定時刻）を過ぎたら自動で再開する（rate-limit.ts）。
   status: text("status", {
-    enum: ["pending", "processing", "done", "failed", "cancelled", "auth_wait"],
+    enum: ["pending", "processing", "done", "failed", "cancelled", "auth_wait", "rate_wait"],
   })
     .notNull()
     .default("pending"),
@@ -462,11 +465,12 @@ export const reviews = sqliteTable("reviews", {
   // この機能より前のレビューや、意図が出力されなかった場合は空。
   intent: text("intent").notNull().default(""),
   // auth_wait（2026-12-02）: reply_requests と同じログイン切れ保留。
+  // rate_wait（2026-12-08）: reply_requests と同じ使用量上限の制限待ち。
   // cancelled（2026-12-02）: キュー画面から利用者が取りやめた状態。
   // good（2026-12-04）: グッド評価の記録専用レビューの完了状態。登録時点で
   // この状態になり、見直し処理の対象にはならない（pending を経由しない）。
   status: text("status", {
-    enum: ["pending", "processing", "done", "no_change", "failed", "auth_wait", "cancelled", "good"],
+    enum: ["pending", "processing", "done", "no_change", "failed", "auth_wait", "rate_wait", "cancelled", "good"],
   })
     .notNull()
     .default("pending"),
@@ -687,7 +691,8 @@ export const regenerations = sqliteTable("regenerations", {
   choicesJson: text("choices_json").notNull().default("[]"),
   // auth_wait / cancelled（2026-12-02）: reply_requests と同じログイン切れ
   // 保留と、キュー画面からの取りやめ。
-  status: text("status", { enum: ["pending", "processing", "done", "failed", "auth_wait", "cancelled"] })
+  // rate_wait（2026-12-08）: reply_requests と同じ使用量上限の制限待ち。
+  status: text("status", { enum: ["pending", "processing", "done", "failed", "auth_wait", "rate_wait", "cancelled"] })
     .notNull()
     .default("pending"),
   error: text("error").notNull().default(""),
@@ -769,9 +774,21 @@ export const novels = sqliteTable("novels", {
   nextRunAt: integer("next_run_at", { mode: "timestamp_ms" }),
   currentPlanId: integer("current_plan_id"),
   confirmedPlanId: integer("confirmed_plan_id"),
+  // 作品メモの確定前／確定後の分離（2026-12-08）: 構想確定の時点で、その
+  // 時点の最新メモ版番号をここへ記録して「確定前メモ」として凍結する
+  // （その版の行は以後上書きしない）。同時に全内容をコピーした次の版を
+  // 「確定後メモ」とし、確定後の参照・書き換えは全て最新版（確定後メモ）
+  // に対して行う。null は未凍結（確定前は単一のメモとして扱う）。
+  // 0 は「確定時点でメモが無かった」ことを表す（確定前メモは空）。
+  // 「構想に戻す」では確定後メモの版を削除し、この値を null へ戻す。
+  frozenMemoVersion: integer("frozen_memo_version"),
   // 執筆用資料（作品メモの要約）。material_memo_version は生成元のメモ版番号。
   materialText: text("material_text").notNull().default(""),
   materialMemoVersion: integer("material_memo_version").notNull().default(0),
+  // 文体見本（P2 文体アンカー、2026-12-07）: 利用者が用意した文章を
+  // シーン生成プロンプトにだけ「文体の手本」として渡す（先頭1,200字まで）。
+  // 要約・構想・推敲のプロンプトには入れない。空欄が既定。
+  styleSample: text("style_sample").notNull().default(""),
   // 完成時に生成する紹介文（本の帯・裏表紙のような売り文句を兼ねた
   // あらすじ）。完成の直後に紹介文生成の仕事（kind = "blurb"）で作り、
   // 完成済みで未生成の作品は generateBlurb で後から作れる。未生成は ""。
@@ -795,6 +812,10 @@ export const novels = sqliteTable("novels", {
   needsAttention: integer("needs_attention").notNull().default(0),
   isFavorite: isFavoriteCol(),
   lastViewedAt: integer("last_viewed_at", { mode: "timestamp_ms" }),
+  // 最後に本文ページで開いた章の番号（2026-12-08）。作品ページの本文欄に
+  // 「最後に読んだ章」を出すために、本文ページを開くたびに記録する。
+  // 章の無い作品（シーン級など）や未読の作品は null。
+  lastReadChapterNo: integer("last_read_chapter_no"),
   createdAt: createdAtCol(),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
@@ -929,13 +950,17 @@ export const novelScenes = sqliteTable("novel_scenes", {
 // 項目では欠けていることがあり、読み側で空文字列に補う。
 // origin: plan（構想の提案）/ research（リサーチ）/ user（直接編集）。
 // AI の提案では origin=user の項目を上書きしない。
+// 確定前／確定後の分離（2026-12-08）: novels.frozen_memo_version が指す版が
+// 確定前メモ（凍結・読み取り専用）、それより大きい版が確定後メモ。
+// change_kind = "confirm" の版は、確定時に凍結した版の全内容をコピーして
+// 作った確定後メモの初版。
 export const novelMemos = sqliteTable("novel_memos", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   novelId: integer("novel_id").notNull(),
   version: integer("version").notNull(),
   itemsJson: text("items_json").notNull().default("[]"),
   changeKind: text("change_kind", {
-    enum: ["plan", "research", "review", "user", "revert"],
+    enum: ["plan", "research", "review", "user", "revert", "confirm"],
   })
     .notNull()
     .default("plan"),
@@ -947,12 +972,15 @@ export const novelMemos = sqliteTable("novel_memos", {
 });
 
 // 推敲履歴。stage: overall / style / fix。修正はシーンと1対1で、
-// before_body に修正前の本文を残す。
+// before_body に修正前の本文を残す。chapter_no はその記録が対象にした章
+// （章を指定した再推敲の開始記録・その章の全体チェック／文体チェック・
+// 修正対象シーンの属する章）。作品全体が対象で章に紐付かない記録は null。
 export const novelPolishRecords = sqliteTable("novel_polish_records", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   novelId: integer("novel_id").notNull(),
   stage: text("stage", { enum: ["overall", "style", "fix"] }).notNull(),
   sceneId: integer("scene_id"),
+  chapterNo: integer("chapter_no"),
   intent: text("intent").notNull().default(""),
   detail: text("detail").notNull().default(""),
   beforeBody: text("before_body").notNull().default(""),
@@ -982,8 +1010,8 @@ export const novelSnapshots = sqliteTable("novel_snapshots", {
   createdAt: createdAtCol(),
 });
 
-// 小説の生成キュー。1作品につき未完了（pending / processing / auth_wait）は
-// 最大1件（投入側で保証する）。kind: plan（構想生成）/ plan_chapter（長編の
+// 小説の生成キュー。1作品につき未完了（pending / processing / auth_wait /
+// rate_wait）は最大1件（投入側で保証する）。kind: plan（構想生成）/ plan_chapter（長編の
 // 章別シーン割り）/ plan_review（構想の再生成）/ research（リサーチ・再リサーチ）/
 // material（執筆用資料）/ scene（シーン生成）/ summary（要約の作り直し・章要約）/
 // polish_overall / polish_style / polish_fix / blurb（完成時の紹介文生成。
@@ -1010,8 +1038,9 @@ export const novelWorkItems = sqliteTable("novel_work_items", {
     ],
   }).notNull(),
   payloadJson: text("payload_json").notNull().default("{}"),
+  // rate_wait（2026-12-08）: reply_requests と同じ使用量上限の制限待ち。
   status: text("status", {
-    enum: ["pending", "processing", "done", "failed", "auth_wait", "cancelled"],
+    enum: ["pending", "processing", "done", "failed", "auth_wait", "rate_wait", "cancelled"],
   })
     .notNull()
     .default("pending"),

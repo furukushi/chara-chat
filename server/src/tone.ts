@@ -9,9 +9,12 @@
 //
 // 生成への反映: 実効レベルが全員 3（ふつう）のグループでは、プロンプトへ
 // 何も足さない（従来と完全に同一のプロンプトにするための意図的な仕様）。
-// 誰か一人でも 3 以外の実効レベルがあれば、メンバー全員分の実効レベルと
-// トーンの指示、および「性格の範囲内での振れ幅である」旨の崩壊防止文を
-// システムプロンプトへ含める。友好度セクションとは別セクションとして
+// 誰か一人でも 3 以外の実効レベルがあれば、トーンの指示と「性格の範囲内で
+// の振れ幅である」旨の崩壊防止文をシステムプロンプトへ含める。
+// 値 3 は「未指定」として扱う（2026-12-08 利用者要望）: 実効レベルが 3 の
+// メンバーは個別の行自体を含めず、全体レベルが 3 の場合も全体レベルの文を
+// 含めない。3 の項目については「ふつう」等の指定を一切送らない。
+// 友好度セクションとは別セクションとして
 // 独立に入り、互いに打ち消さない（例: 友好度1＋トーン5なら
 // 「ギスギスしているが運びはコメディ」になる）。
 //
@@ -79,6 +82,8 @@ export function effectiveTone(override: number | null | undefined, groupLevel: n
  * グループ生成のシステムプロンプトへ足すトーンセクションを組み立てる。
  * entries は参加メンバー全員分の { displayName, effective }。
  * 全員の実効レベルが 3 の場合は空配列を返す（プロンプトは従来と同一になる）。
+ * 実効レベル 3 のメンバーは「未指定」として行ごと除き、全体レベルが 3 の
+ * 場合は全体レベルの文も含めない（2026-12-08 利用者要望）。
  * 友好度セクションとは独立した別セクションで、両方が入る場合も互いに
  * 打ち消さないよう、トーンは「場の運び」だけを扱う旨を明記する。
  */
@@ -87,11 +92,14 @@ export function tonePromptSection(
   entries: { displayName: string; effective: number }[],
 ): string[] {
   if (!entries.length) return [];
-  if (entries.every((e) => e.effective === 3)) return [];
+  const specified = entries.filter((e) => e.effective !== 3);
+  if (!specified.length) return [];
   const lines = [
     "--- トーン（この会話のシリアス⇔コメディ）の指示 ---",
-    `このグループ全体のトーンレベルは ${groupLevel}（${TONE_LABELS[groupLevel] ?? "ふつう"}）です。各キャラクターは、自分の実効レベルに応じた運びで発言してください。トーンは場の運び（シリアスさ／コメディさ）だけを扱い、メンバー同士の関係性や親しさは友好度の設定に従ってください（トーンと友好度は別の軸で、互いに打ち消しません）。`,
-    ...entries.map(
+    groupLevel === 3
+      ? "各キャラクターは、自分の実効レベルに応じた運びで発言してください。トーンは場の運び（シリアスさ／コメディさ）だけを扱い、メンバー同士の関係性や親しさは友好度の設定に従ってください（トーンと友好度は別の軸で、互いに打ち消しません）。"
+      : `このグループ全体のトーンレベルは ${groupLevel}（${TONE_LABELS[groupLevel] ?? "ふつう"}）です。各キャラクターは、自分の実効レベルに応じた運びで発言してください。トーンは場の運び（シリアスさ／コメディさ）だけを扱い、メンバー同士の関係性や親しさは友好度の設定に従ってください（トーンと友好度は別の軸で、互いに打ち消しません）。`,
+    ...specified.map(
       (e) =>
         `- ${e.displayName}: 実効レベル ${e.effective}（${TONE_LABELS[e.effective] ?? "ふつう"}）— ${TONE_DESCRIPTIONS[e.effective] ?? TONE_DESCRIPTIONS[3]}`,
     ),
@@ -99,7 +107,7 @@ export function tonePromptSection(
   ];
   // 両端（1 / 5）のメンバーがいる場合にだけ、その方向のガード緩和文を足す。
   // 2・4のみのグループでは従来どおりガードのみで、緩和文は含めない。
-  if (entries.some((e) => e.effective === 1)) lines.push(TONE_GUARD_RELAXED_1);
-  if (entries.some((e) => e.effective === 5)) lines.push(TONE_GUARD_RELAXED_5);
+  if (specified.some((e) => e.effective === 1)) lines.push(TONE_GUARD_RELAXED_1);
+  if (specified.some((e) => e.effective === 5)) lines.push(TONE_GUARD_RELAXED_5);
   return lines;
 }

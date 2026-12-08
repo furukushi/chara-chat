@@ -89,7 +89,8 @@ export const AUTO_REVIEW_ROLEPLAY_POLICY_LINES = [
 /**
  * リクエストの終了（送信取り消し・失敗確定・キューからのキャンセル）に
  * 伴い、そのリクエストに紐付く未実行（pending）とログイン切れ保留
- * （auth_wait）の自動レビューを取り除く。材料の発言は取り消し・
+ * （auth_wait）と使用量上限の制限待ち（rate_wait）の自動レビューを
+ * 取り除く。材料の発言は取り消し・
  * 下書きで会話から外れており、その内容で見直しが走るべきではないため。
  * 実行中（processing）の分は取り除かず、completeReview 側で、紐付く
  * リクエストが取り消されていたら適用しないことで対処する。
@@ -101,7 +102,7 @@ export async function deletePendingAutoReviews(db: Db, requestId: number) {
       and(
         eq(schema.reviews.requestId, requestId),
         eq(schema.reviews.reviewKind, "auto"),
-        inArray(schema.reviews.status, ["pending", "auth_wait"]),
+        inArray(schema.reviews.status, ["pending", "auth_wait", "rate_wait"]),
       ),
     );
 }

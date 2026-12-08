@@ -1,5 +1,5 @@
 import { defineAction, z} from "@hatch/space-sdk";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, gt } from "drizzle-orm";
 import * as schema from "./schema";
 import { okResponse} from "./action-shared";
 import { addAppLog } from "./app-log";
@@ -13,6 +13,7 @@ computeNextRunAt,
 clearNovelFail,
 confirmPlan,
 createMemoVersion,
+frozenMemoItems,
 diffPlans,
 enqueueNovelWork,
 getLatestMemo,
@@ -35,6 +36,7 @@ updateNovel,
 import type { MemoItem, NovelRow } from "./novel";
 import { replyAiLabel } from "./reply-ai";
 import { runSignalAll } from "./signal";
+import { rateLimitResumeAt } from "./rate-limit";
 import { validImageMime } from "./images-fetch";
 
 
@@ -172,8 +174,11 @@ if (!/^\d{1,2}:\d{2}$/.test(args.weekly_time)) throw new Error("曜日・時刻�
 export const novelActions = {
 listNovels: defineAction({
 description:
-"小説の作品一覧を返します。各作品に状態・進捗（生成済みシーン数／全シーン数）・次回生成予定・お気に入り・要対応や再試行待ちの印が付きます。構想が出来上がって利用者の確認待ちの作品（status=reviewing で未完了の仕事が無く要対応でもない）には awaiting_confirmation が付きます。執筆が始まった作品（構想確定済みで執筆中・推敲中・完成、または一時停止中で生成済みシーンがある）には writing_started が付きます（一覧から目次ページへ直接遷移する判定に使う）。並び替えは作成順（created）／閲覧順（viewed）で、お気に入りは常に前に並びます。",
-request: z.object({ sort: z.enum(["created", "viewed"]).default("created")}),
+"小説の作品一覧を返します。各作品に状態・進捗（生成済みシーン数／全シーン数）・次回生成予定・お気に入り・要対応や再試行待ちの印が付きます。構想が出来上がって利用者の確認待ちの作品（status=reviewing で未完了の仕事が無く要対応でもない）には awaiting_confirmation が付きます。執筆が始まった作品（構想確定済みで執筆中・推敲中・完成、または一時停止中で生成済みシーンがある）には writing_started が付きます（一覧から目次ページへ直接遷移する判定に使う）。並び替えは作成順（created）／閲覧順（viewed）／名前順（name、タイトルの五十音順）で、sort_dir=desc の時は選んだ並び替えを逆順にします。お気に入りは向きによらず常に前に並びます。",
+request: z.object({
+sort: z.enum(["created", "viewed", "name"]).default("created"),
+sort_dir: z.enum(["asc", "desc"]).default("asc"),
+}),
 response: z.object({
 novels: z.array(
 z.object({
@@ -192,6 +197,7 @@ retry_wait: z.boolean(),
 awaiting_confirmation: z.boolean(),
 writing_started: z.boolean(),
 work_status: z.string(),
+work_resume_at: z.string(),
 cover_url: z.string().nullable(),
 main_character_names: z.array(z.string()),
 created_at: z.string(),
@@ -242,6 +248,12 @@ n.confirmedPlanId!= null ||
 ["waiting", "writing", "polishing", "done"].includes(n.status) ||
 (n.status === "paused" && scenes.some((s) => s.status === "done")),
 work_status: work? work.status: "",
+// 制限待ち（rate_wait）の再開予定時刻。一覧で「制限待ち（◯/◯ ◯:◯◯
+// 再開予定）」と示すために返す。それ以外の状態では空。
+work_resume_at:
+work && work.status === "rate_wait"
+? new Date(rateLimitResumeAt(work.failDetail, (work.finishedAt ?? work.createdAt).getTime())).toISOString()
+: "",
 cover_url: n.coverBlobKey? await ctx.blobs.getUrl(n.coverBlobKey): null,
 main_character_names: names,
 created_at: n.createdAt.toISOString(),
@@ -251,12 +263,22 @@ _created: n.createdAt.getTime(),
 _viewed: n.lastViewedAt?.getTime()?? 0,
 });
 }
+// 並び替え: まず選んだ並び替えの通常順（作成順・閲覧順は新しい順、
+// 名前順はタイトルの五十音順）に並べ、desc の時はその列を逆順にする。
+// お気に入りは向きによらず常に前に寄せる（キャラ一覧の sortCharactersBy
+// と同じ規則: 並べ替えと向き反転を済ませた列を、お気に入りかどうかで
+// 安定分割して前に寄せる）。
 out.sort((a, b) => {
-if (a._fav!== b._fav) return b._fav - a._fav;
+if (args.sort === "name") {
+const byName = a.title.localeCompare(b.title, "ja");
+return byName!== 0? byName: b._created - a._created;
+}
 if (args.sort === "viewed") return b._viewed - a._viewed || b._created - a._created;
 return b._created - a._created;
 });
-return { novels: out.map(({ _fav, _created, _viewed,...rest}) => rest)};
+if (args.sort_dir === "desc") out.reverse();
+const ordered = [...out.filter((n) => n._fav === 1),...out.filter((n) => n._fav!== 1)];
+return { novels: ordered.map(({ _fav, _created, _viewed,...rest}) => rest)};
 },
 }),
 
@@ -362,9 +384,11 @@ needs_attention: z.boolean(),
 retry_wait: z.boolean(),
 polish_stage: z.string(),
 material_text: z.string(),
+style_sample: z.string(),
 blurb: z.string(),
 cover_url: z.string().nullable(),
 body_chars: z.number(),
+last_read_chapter_no: z.number().nullable(),
 created_at: z.string(),
 finished_at: z.string().nullable(),
 }),
@@ -398,6 +422,14 @@ version: z.number(),
 items: z.array(z.object({ id: z.string(), heading: z.string(), body: z.string(), source: z.string(), origin: z.string()})),
 total_chars: z.number(),
 }),
+// 確定時のメモ（確定前メモの凍結版、読み取り専用）。未確定の作品では null。
+frozen_memo: z
+.object({
+version: z.number(),
+items: z.array(z.object({ id: z.string(), heading: z.string(), body: z.string(), source: z.string(), origin: z.string()})),
+total_chars: z.number(),
+})
+.nullable(),
 memo_history: z.array(
 z.object({ version: z.number(), change_kind: z.string(), intent: z.string(), diff_summary: z.string(), created_at: z.string()}),
 ),
@@ -427,6 +459,7 @@ id: z.number(),
 stage: z.string(),
 scene_id: z.number().nullable(),
 scene_no: z.number().nullable(),
+chapter_no: z.number().nullable(),
 intent: z.string(),
 detail: z.string(),
 before_body: z.string(),
@@ -452,7 +485,7 @@ reviewable_characters: z.array(
 z.object({ character_id: z.number(), name: z.string(), kind: z.string()}),
 ),
 work: z
-.object({ id: z.number(), kind: z.string(), status: z.string(), created_at: z.string()})
+.object({ id: z.number(), kind: z.string(), status: z.string(), created_at: z.string(), resume_at: z.string()})
 .nullable(),
 snapshot: z.object({ engine_label: z.string(), character_names: z.array(z.string())}).nullable(),
 }),
@@ -537,11 +570,13 @@ needs_attention: novel.needsAttention === 1,
 retry_wait: novel.needsAttention === 0 && novel.failStage!== "",
 polish_stage: novel.polishStage,
 material_text: novel.materialText,
+style_sample: novel.styleSample,
 blurb: novel.blurb,
 cover_url: novel.coverBlobKey? await ctx.blobs.getUrl(novel.coverBlobKey): null,
 // 本文の実文字数: 生成済みシーンの本文の合計。完成作品の概要で
 // 「中編（n文字）」の形で表示するために返す。
 body_chars: sceneRows.filter((s) => s.status === "done").reduce((a, s) => a + (s.body ?? "").length, 0),
+last_read_chapter_no: novel.lastReadChapterNo,
 created_at: novel.createdAt.toISOString(),
 finished_at: novel.finishedAt? novel.finishedAt.toISOString(): null,
 },
@@ -569,6 +604,17 @@ version: memo?.version?? 0,
 items: memoItems,
 total_chars: memoItems.reduce((a, i) => a + i.heading.length + i.body.length, 0),
 },
+frozen_memo:
+novel.frozenMemoVersion == null
+? null
+: await (async () => {
+const items = (await frozenMemoItems(db, novel))?? [];
+return {
+version: novel.frozenMemoVersion ?? 0,
+items,
+total_chars: items.reduce((a, i) => a + i.heading.length + i.body.length, 0),
+};
+})(),
 memo_history: memoRows.map((m) => ({
 version: m.version,
 change_kind: m.changeKind,
@@ -608,6 +654,7 @@ id: r.id,
 stage: r.stage,
 scene_id: r.sceneId,
 scene_no: r.sceneId!= null? (sceneNoById.get(r.sceneId)?? null): null,
+chapter_no: r.chapterNo,
 intent: r.intent,
 detail: r.detail,
 before_body: r.beforeBody,
@@ -648,7 +695,16 @@ return out;
 })(),
 reviewable_characters: await reviewableCharacters(db, novel),
 work: work
-? { id: work.id, kind: work.kind, status: work.status, created_at: work.createdAt.toISOString()}
+? {
+id: work.id,
+kind: work.kind,
+status: work.status,
+created_at: work.createdAt.toISOString(),
+resume_at:
+work.status === "rate_wait"
+? new Date(rateLimitResumeAt(work.failDetail, (work.finishedAt ?? work.createdAt).getTime())).toISOString()
+: "",
+}
 : null,
 snapshot: snap
 ? {
@@ -734,9 +790,23 @@ return { ok: true};
 },
 }),
 
+markNovelChapterRead: defineAction({
+description: "小説の本文ページで開いた章を「最後に読んだ章」として記録します。作品ページの本文欄に最後に開いた章の名前を表示するために使います。章の無い作品では chapter_no に null を渡します。",
+request: z.object({ novel_id: novelIdArg, chapter_no: z.number().int().positive().nullable()}),
+response: okResponse,
+async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+const db = getDb(ctx);
+const novel = await getNovelOrThrow(db, args.novel_id);
+if (novel.lastReadChapterNo !== args.chapter_no) {
+await updateNovel(db, args.novel_id, { lastReadChapterNo: args.chapter_no});
+}
+return { ok: true};
+},
+}),
+
 updateNovelSettings: defineAction({
 description:
-"小説の作品設定を変更します。生成間隔と文体と作品ごとのAI指定はいつでも変更できます（間隔は次回予定を変更時刻から数え直し、文体は次のシーン生成から反映）。長さ・テーマ・物語の種・メインキャラの変更はレビュー中のみで、構想を作り直します。確定前にキャラが削除されて要対応になった作品では、状態によらずメインキャラを外す／差し替えることができ、その場合も構想を作り直します。",
+"小説の作品設定を変更します。生成間隔と文体と文体見本と作品ごとのAI指定は変更できます（間隔は次回予定を変更時刻から数え直し、文体と文体見本は次のシーン生成から反映）。ただし文体見本は、完成した作品では変更できません。長さ・テーマ・物語の種・メインキャラの変更はレビュー中のみで、構想を作り直します。確定前にキャラが削除されて要対応になった作品では、状態によらずメインキャラを外す／差し替えることができ、その場合も構想を作り直します。",
 request: z.object({
 novel_id: novelIdArg,
 interval_kind: z.enum(["immediate", "minutes", "weekly"]).optional(),
@@ -744,6 +814,9 @@ interval_minutes: z.number().int().positive().max(10080).nullable().optional(),
 weekly_weekdays: z.array(z.number().int().min(0).max(6)).max(7).optional(),
 weekly_time: z.string().max(5).optional(),
 style_preset: z.enum(["objective", "emotional", "subjective", "minimal"]).optional(),
+// 文体見本（P2、2026-12-07）: 構造変更ではないためレビュー中以外でも変更でき、
+// 次のシーン生成から反映される。空文字で見本を消せる。
+style_sample: z.string().max(20000).optional(),
 engine: z.string().max(20).optional(),
 model: z.string().max(20).optional(),
 length_tier: z.enum(["scene", "short", "medium", "long"]).optional(),
@@ -779,6 +852,15 @@ if (merged.interval_kind === "immediate") patch.status = "writing";
 }
 }
 if (args.style_preset!== undefined) patch.stylePreset = args.style_preset;
+if (args.style_sample!== undefined) {
+// 文体見本は完成した作品では変更できない（2026-12-08、利用者要望）。
+// 設定シート側でも完成時は入力欄を無効化しているが、サーバ側でも
+// 現在値と異なる変更を弾く（同値の保存はそのまま通す）。
+if (novel.status === "done" && args.style_sample !== novel.styleSample) {
+throw new Error("完成した作品では文体見本を変更できません");
+}
+patch.styleSample = args.style_sample;
+}
 if (args.engine!== undefined) patch.engine = args.engine === "claude" || args.engine === "muse"? args.engine: "";
 if (args.model!== undefined) patch.model = ["sonnet", "opus", "haiku", "auto"].includes(args.model)? args.model: "";
 const structuralChange =
@@ -1064,6 +1146,10 @@ eq(schema.novelWorkItems.status, "failed"),
 const last = failed[failed.length - 1];
 const payload = last? (JSON.parse(last.payloadJson || "{}") as Record<string, unknown>): {};
 await enqueueNovelWork(db, novel.id, "cover", payload);
+// 表紙の入れ直しも、投入しただけでは仲介が拾うのは定期 sweep 任せに
+// なるため、共通経路で即時に合図する（requestNovelCover と同じ対策。
+// 2026-12-06 の表紙放置事象への対策）。
+await runSignalAll(ctx, db);
 } else {
 throw new Error("再試行できる失敗がありません");
 }
@@ -1084,6 +1170,67 @@ if (novel.status !== "done") throw new Error("完成した作品でだけ紹介�
 if (novel.blurb) throw new Error("紹介文は既に生成されています");
 if (await unfinishedWork(db, novel.id)) throw new Error("生成中です");
 await enqueueNovelWork(db, novel.id, "blurb", {});
+ctx.invalidateQueries();
+return { ok: true};
+},
+}),
+
+requestRePolish: defineAction({
+description:
+"完成した小説について、利用者の指示（直してほしい点）を添えて推敲をもう一度実行します。対象の章（chapter_no）を指定すると、その章だけを推敲の対象にします。指定しない場合は従来通り作品全体が対象です。指示と章の指定は併用でき、どちらか一方だけでも実行できます。作品は推敲中に戻り、推敲の進み具合をリセットして全体チェックからやり直します（シーン級は修正段のみ）。指示は各段の生成に渡され、再推敲の開始・指示・対象の章・各段の結果は推敲履歴に残ります。再推敲が終わると作品は再び完成になり、紹介文も作り直されます。",
+request: z.object({
+novel_id: novelIdArg,
+instruction: z.string().trim().max(2000).default(""),
+chapter_no: z.number().int().positive().nullable().default(null),
+}),
+response: okResponse,
+async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+const db = getDb(ctx);
+const novel = await getNovelOrThrow(db, args.novel_id);
+if (novel.status !== "done") throw new Error("完成した作品でだけ再推敲できます");
+if (novel.needsAttention === 1) throw new Error("要対応の状態です。先に再試行してください");
+if (await unfinishedWork(db, novel.id)) throw new Error("生成中です。終わってからお試しください");
+const instruction = args.instruction.trim();
+const chapterNo = args.chapter_no ?? null;
+if (!instruction && chapterNo == null) throw new Error("直してほしい点を入力するか、対象の章を選んでください");
+if (chapterNo != null) {
+const chapters = await db
+.select()
+.from(schema.novelChapters)
+.where(eq(schema.novelChapters.novelId, novel.id));
+if (!chapters.some((c) => c.chapterNo === chapterNo)) throw new Error("指定された章が見つかりません");
+}
+// 再推敲の開始と利用者の指示・対象の章を推敲履歴に残す（stage は履歴
+// 表示の分類として全体チェックに寄せる）。
+await db.insert(schema.novelPolishRecords).values({
+novelId: novel.id,
+stage: "overall",
+chapterNo,
+intent:
+chapterNo != null
+? instruction
+? `再推敲の開始（第${chapterNo}章のみ・利用者の指示）`
+: `再推敲の開始（第${chapterNo}章のみ）`
+: "再推敲の開始（利用者の指示）",
+detail: instruction,
+});
+await updateNovel(db, novel.id, {
+status: "polishing",
+polishStage: "",
+polishData: JSON.stringify({
+problems: [],
+overall_chapters_done: [],
+fix_queue: [],
+research_done: false,
+user_instruction: instruction,
+target_chapter_no: chapterNo ?? 0,
+}),
+nextRunAt: null,
+});
+await kickWriting(db, await getNovelOrThrow(db, novel.id));
+// 再推敲の開始も共通経路で即時に合図する（requestNovelCover と同じ対策。
+// 投入だけだと定期 sweep 任せになり、開始が遅れて無反応に見える）。
+await runSignalAll(ctx, db);
 ctx.invalidateQueries();
 return { ok: true};
 },
@@ -1142,6 +1289,12 @@ const db = getDb(ctx);
 const novel = await getNovelOrThrow(db, args.novel_id);
 if (await unfinishedWork(db, novel.id)) throw new Error("生成中です。終わってから依頼してください");
 await enqueueNovelWork(db, novel.id, "cover", { request_text: args.request_text});
+// 投入しただけでは仲介への合図が1分間隔の定期 sweep 任せになり、その
+// 通常キックは処理中の仲介タスクへの重複排除で吸収されると、見張りの
+// 強制キック（3分経過後）まで pending のまま残ることがある（2026-12-06
+// 作品8の表紙 id=232: 作成から開始まで約5分半）。他の生成開始と同じく
+// 共通経路（runSignalAll）で即時に合図し、拾われる機会を増やす。
+await runSignalAll(ctx, db);
 ctx.invalidateQueries();
 return { ok: true};
 },
@@ -1305,7 +1458,7 @@ return { migrated: true, version: version ?? latest.version, items_changed: chan
 
 returnToPlan: defineAction({
 description:
-"執筆開始後の作品を「構想に戻す」操作でレビュー中へ戻します。生成済みのシーン・章と章要約・推敲履歴は破棄記録へ保存してから削除し、作品メモは保持します。生成条件スナップショットは破棄し、確定し直した時に取り直します。実行中の生成がある間は実行できません。完成した作品は戻せません。スキップ設定の作品でも、戻した後は自動確定しません。",
+"執筆開始後の作品を「構想に戻す」操作でレビュー中へ戻します。生成済みのシーン・章と章要約・推敲履歴は破棄記録へ保存してから削除します。作品メモは、確定後メモ（確定後に作られた版）を破棄し、確定時に凍結した確定前メモを作業用メモに戻します（再び確定した時点で、その時点の内容で改めて凍結と複製を行います）。生成条件スナップショットは破棄し、確定し直した時に取り直します。実行中の生成がある間は実行できません。完成した作品は戻せません。スキップ設定の作品でも、戻した後は自動確定しません。",
 request: z.object({ novel_id: novelIdArg}),
 response: okResponse,
 async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
@@ -1333,9 +1486,18 @@ await db.delete(schema.novelScenes).where(eq(schema.novelScenes.novelId, novel.i
 await db.delete(schema.novelChapters).where(eq(schema.novelChapters.novelId, novel.id));
 await db.delete(schema.novelPolishRecords).where(eq(schema.novelPolishRecords.novelId, novel.id));
 await db.delete(schema.novelSnapshots).where(eq(schema.novelSnapshots.novelId, novel.id));
+// 作品メモの分離の巻き戻し（2026-12-08）: 確定後メモの版（凍結版より
+// 大きい版番号）を全て破棄し、凍結を解除する。これで確定前メモが最新版＝
+// 作業用メモに戻る。再確定時は confirmPlan が改めて凍結と複製を行う。
+if (novel.frozenMemoVersion != null) {
+await db
+.delete(schema.novelMemos)
+.where(and(eq(schema.novelMemos.novelId, novel.id), gt(schema.novelMemos.version, novel.frozenMemoVersion)));
+}
 await updateNovel(db, novel.id, {
 status: "reviewing",
 confirmedPlanId: null,
+frozenMemoVersion: null,
 autoConfirmDisabled: 1,
 polishStage: "",
 polishData: "{}",
@@ -1352,7 +1514,7 @@ return { ok: true};
 
 duplicateNovelForRewrite: defineAction({
 description:
-"完成した作品を「執筆前に戻して複製」します。元の作品はそのまま残し、同じ作品をもう1つ作って一覧に加えます。複製側には作品設定（テーマ・長さ・視点・文体・生成間隔・AI設定・メインキャラ・物語の種）・構想（全ての版と構想レビュー履歴）・作品メモ（全ての版）を引き継ぎ、本文（章・シーン）・推敲履歴・紹介文・執筆用資料・確定時の生成条件スナップショット・作品レビューは引き継ぎません。複製側の状態は構想レビュー中（reviewing）で、自動確定はしません。複製側で構想を再確定すると、その時点の最新のキャラ設定でスナップショットを取り直して再生成できます。完成した作品だけが複製できます。",
+"完成した作品を「執筆前に戻して複製」します。元の作品はそのまま残し、同じ作品をもう1つ作って一覧に加えます。複製側には作品設定（テーマ・長さ・視点・文体・文体見本・生成間隔・AI設定・メインキャラ・物語の種）・構想（全ての版と構想レビュー履歴）・作品メモのうち確定前メモ（確定時に凍結した版までの履歴）を引き継ぎ、確定後メモ・本文（章・シーン）・推敲履歴・紹介文・執筆用資料・確定時の生成条件スナップショット・作品レビューは引き継ぎません。複製側の状態は構想レビュー中（reviewing）で、自動確定はしません。複製側で構想を再確定すると、その時点の最新のキャラ設定でスナップショットを取り直して再生成できます。完成した作品だけが複製できます。",
 request: z.object({ novel_id: novelIdArg}),
 response: z.object({ novel_id: z.number()}),
 async handler(ctx, args) {
@@ -1371,6 +1533,7 @@ targetChars: src.targetChars,
 theme: src.theme,
 seed: src.seed,
 stylePreset: src.stylePreset,
+styleSample: src.styleSample,
 viewpointName: src.viewpointName,
 viewpointPerson: src.viewpointPerson,
 skipReview: src.skipReview,
@@ -1468,12 +1631,17 @@ diffJson: r.diffJson,
 createdAt: r.createdAt,
 });
 }
-// 作品メモの全ての版（出典欄を含む）。
-const memos = await db
+// 作品メモは確定前メモだけを引き継ぐ（2026-12-08）: 凍結した版までの
+// 履歴を複製側の（確定前の、編集可能な）作品メモとし、確定後メモは
+// 引き継がない。凍結情報が無い作品（移行前のデータ等）では従来通り
+// 全ての版を引き継ぐ。
+const memos = (
+await db
 .select()
 .from(schema.novelMemos)
 .where(eq(schema.novelMemos.novelId, src.id))
-.orderBy(asc(schema.novelMemos.version));
+.orderBy(asc(schema.novelMemos.version))
+).filter((m) => src.frozenMemoVersion == null || m.version <= src.frozenMemoVersion);
 for (const m of memos) {
 await db.insert(schema.novelMemos).values({
 novelId: newId,
@@ -1496,7 +1664,7 @@ await addAppLog(
 db,
 "novel",
 `小説を複製: 「${src.title || "（タイトル未定）"}」`,
-"完成作品を執筆前に戻して複製した。作品設定・構想・作品メモは引き継ぎ、本文・推敲履歴・紹介文・執筆用資料・生成条件スナップショットは引き継がず、構想レビュー中の状態にした。元の作品はそのまま残した。",
+"完成作品を執筆前に戻して複製した。作品設定・構想・作品メモ（確定前メモのみ。確定後メモは引き継がない）は引き継ぎ、本文・推敲履歴・紹介文・執筆用資料・生成条件スナップショットは引き継がず、構想レビュー中の状態にした。元の作品はそのまま残した。",
 "novel",
 newId,
 );
@@ -1551,7 +1719,7 @@ return { filename: `${safeTitle}.${args.format}`, content: parts.join("\n")};
 
 exportNovelJson: defineAction({
 description:
-"完成した作品を、設定・構想・作品メモ（出典欄を含む）・紹介文・本文全文（章・シーン構成と本文・要約）をすべて含むJSON（形式識別子 chara-chat-novel/1.0）で返します。ファイル出力用で、importNovelJson でそのまま取り込んで作品を再現できます。完成した作品だけが出力できます。表紙画像の実体はサーバからは読み出せない（blobs に読み取りAPIが無い）ため、表紙が設定されている作品では cover_url（表紙画像のURL）もあわせて返します。画面側はこのURLから画像を取得して base64 化し、JSON の cover フィールド（mime / data_base64）へ埋め込んでから保存します。表紙が無い作品では cover_url は null で、JSON に cover は含まれません。",
+"完成した作品を、設定・構想・作品メモ（出典欄を含む。確定後メモは memo、確定時に凍結した確定前メモは memo_pre として区別して保持）・紹介文・本文全文（章・シーン構成と本文・要約）をすべて含むJSON（形式識別子 chara-chat-novel/1.0）で返します。ファイル出力用で、importNovelJson でそのまま取り込んで作品を再現できます。完成した作品だけが出力できます。表紙画像の実体はサーバからは読み出せない（blobs に読み取りAPIが無い）ため、表紙が設定されている作品では cover_url（表紙画像のURL）もあわせて返します。画面側はこのURLから画像を取得して base64 化し、JSON の cover フィールド（mime / data_base64）へ埋め込んでから保存します。表紙が無い作品では cover_url は null で、JSON に cover は含まれません。",
 request: z.object({ novel_id: novelIdArg}),
 response: z.object({ filename: z.string(), content: z.string(), cover_url: z.string().nullable()}),
 async handler(ctx, args) {
@@ -1569,6 +1737,9 @@ mainOut.push({ character_id: m.characterId, name: c ? c.displayName : "" });
 }
 const memo = await getLatestMemo(db, novel.id);
 const memoItems = memoItemsOf(memo);
+// 確定前メモ（凍結版）。未確定の作品では null（書き出しは完成作品のみ
+// なので通常は必ず存在する）。
+const frozenItems = await frozenMemoItems(db, novel);
 const chapterRows = await db
 .select()
 .from(schema.novelChapters)
@@ -1601,6 +1772,7 @@ weekly_weekdays: parseJsonArraySafe<number>(novel.weeklyWeekdays),
 weekly_time: novel.weeklyTime,
 blurb: novel.blurb,
 material_text: novel.materialText,
+style_sample: novel.styleSample,
 finished_at: novel.finishedAt ? novel.finishedAt.toISOString() : null,
 },
 main_characters: mainOut,
@@ -1616,9 +1788,14 @@ viewpoint: planData.viewpoint,
 missing_info: planData.missing_info,
 }
 : null,
+// memo は確定後メモ（現在の作業用メモ）、memo_pre は確定前メモ
+// （確定時に凍結した版）。取り込み側はこの区別を保って復元する。
 memo: {
 items: memoItems.map((i) => ({ heading: i.heading, body: i.body, source: i.source, origin: i.origin })),
 },
+memo_pre: frozenItems
+? { items: frozenItems.map((i) => ({ heading: i.heading, body: i.body, source: i.source, origin: i.origin }))}
+: null,
 chapters: chapterRows.map((c) => ({
 chapter_no: c.chapterNo,
 title: c.title,
@@ -1653,7 +1830,7 @@ cover_url: novel.coverBlobKey? await ctx.blobs.getUrl(novel.coverBlobKey).catch(
 
 importNovelJson: defineAction({
 description:
-"exportNovelJson が出力した小説JSON（形式識別子 chara-chat-novel/1.0）を取り込み、完成済みの作品として再現します。作品設定・構想・作品メモ（出典欄を含む）・紹介文・本文全文（章・シーン構成と本文・要約）を復元し、本文・目次・紹介文・メモまで読める状態にします。JSON に表紙画像（cover: { mime, data_base64 }。data URL形式や base64 / image_mime キーでも可）が含まれていれば、検証を通った場合に表紙もそのまま復元します。表紙データが壊れている場合は表紙なしで取り込みます（作品自体の取り込みは失敗させません）。メインキャラと構想の登場キャラは登録キャラと対応付けます（書き出し時のIDが実在し名前も一致する場合にそのIDで、そうでなければ名前の完全一致で照合）。対応付けられなかった登録キャラは unmatched_characters に名前を返し、その作品限りの登場人物として（登録キャラとは紐付けずに）残します。",
+"exportNovelJson が出力した小説JSON（形式識別子 chara-chat-novel/1.0）を取り込み、完成済みの作品として再現します。作品設定・構想・作品メモ（出典欄を含む。確定前メモ memo_pre と確定後メモ memo の区別も保ち、確定前メモは凍結した状態で復元する。区別の無い旧形式では現在のメモを両方に設定する）・紹介文・本文全文（章・シーン構成と本文・要約）を復元し、本文・目次・紹介文・メモまで読める状態にします。JSON に表紙画像（cover: { mime, data_base64 }。data URL形式や base64 / image_mime キーでも可）が含まれていれば、検証を通った場合に表紙もそのまま復元します。表紙データが壊れている場合は表紙なしで取り込みます（作品自体の取り込みは失敗させません）。メインキャラと構想の登場キャラは登録キャラと対応付けます（書き出し時のIDが実在し名前も一致する場合にそのIDで、そうでなければ名前の完全一致で照合）。対応付けられなかった登録キャラは unmatched_characters に名前を返し、その作品限りの登場人物として（登録キャラとは紐付けずに）残します。",
 request: z.object({ json: z.string().min(1).max(30_000_000) }),
 response: z.object({
 novel_id: z.number(),
@@ -1806,6 +1983,7 @@ weeklyWeekdays: JSON.stringify(weeklyWeekdays),
 weeklyTime: strVal(n.weekly_time),
 blurb: strVal(n.blurb),
 materialText: strVal(n.material_text),
+styleSample: strVal(n.style_sample),
 polishStage: "done",
 finishedAt: Number.isNaN(finishedAt.getTime()) ? new Date() : finishedAt,
 })
@@ -1816,12 +1994,12 @@ await db
 .insert(schema.novelMainCharacters)
 .values({ novelId, characterId: mainIds[i]!, sortOrder: i });
 }
-// ---- 作品メモ（出典欄を含む最新版をそのまま1版として復元）
-const memoIn = objRec(root.memo);
-const memoItemsIn = (Array.isArray(memoIn.items) ? memoIn.items : []).map((v) => objRec(v));
-let memoVersion = 0;
-if (memoItemsIn.length) {
-const items: MemoItem[] = memoItemsIn
+// ---- 作品メモ（出典欄を含む。確定前メモ memo_pre と確定後メモ memo を
+// 区別して復元する: 確定前メモを先に版として作って凍結し、確定後メモを
+// その次の版＝作業用メモにする。memo_pre が無い旧形式のJSONでは、
+// 確定後メモの内容をそのまま確定前メモとしても設定する（両方に設定）。
+const toMemoItems = (raw: Record<string, unknown>[]): MemoItem[] =>
+raw
 .filter((i) => strVal(i.heading) || strVal(i.body))
 .map((i) => ({
 id: newMemoItemId(),
@@ -1832,7 +2010,30 @@ origin: (["plan", "research", "user"] as const).includes(strVal(i.origin) as "pl
 ? (strVal(i.origin) as MemoItem["origin"])
 : "user",
 }));
-memoVersion = (await createMemoVersion(db, novelId, items, "user", "JSONから取り込んだ", "")) ?? 0;
+const memoIn = objRec(root.memo);
+const memoItemsIn = toMemoItems((Array.isArray(memoIn.items) ? memoIn.items : []).map((v) => objRec(v)));
+const memoPreIn = objRec(root.memo_pre);
+const memoPreItemsIn = toMemoItems(
+(Array.isArray(memoPreIn.items) ? memoPreIn.items : []).map((v) => objRec(v)),
+);
+let preMemoVersion = 0;
+let memoVersion = 0;
+let frozenMemoVersion = 0;
+if (memoPreItemsIn.length) {
+preMemoVersion =
+(await createMemoVersion(db, novelId, memoPreItemsIn, "user", "JSONから取り込んだ（確定前メモ）", "")) ?? 0;
+frozenMemoVersion = preMemoVersion;
+}
+if (memoItemsIn.length) {
+memoVersion =
+(await createMemoVersion(db, novelId, memoItemsIn, "user", "JSONから取り込んだ", "")) ?? 0;
+if (!memoPreItemsIn.length) {
+// 旧形式（確定前メモの区別が無い）: 現在のメモを両方に設定する。
+preMemoVersion = memoVersion;
+frozenMemoVersion = memoVersion;
+}
+} else if (memoPreItemsIn.length) {
+memoVersion = preMemoVersion;
 }
 // ---- 構想（1版として復元し、現在版かつ確定済みにする）
 const planChapters = (Array.isArray(planIn.chapters) ? planIn.chapters : []).map((v) => {
@@ -1902,7 +2103,8 @@ missingInfoJson: JSON.stringify(
 (x): x is string => typeof x === "string",
 ),
 ),
-memoVersionApplied: memoVersion,
+// 確定時に適用されたメモの版は、復元した確定前メモの版を指す。
+memoVersionApplied: preMemoVersion,
 })
 .returning({ id: schema.novelPlans.id });
 const planId = planIns[0]!.id;
@@ -1917,7 +2119,7 @@ reason: c.reason,
 profile: c.profile,
 });
 }
-await updateNovel(db, novelId, { currentPlanId: planId, confirmedPlanId: planId });
+await updateNovel(db, novelId, { currentPlanId: planId, confirmedPlanId: planId, frozenMemoVersion });
 // ---- 章・シーンの実体化（本文・要約つき）
 const chapterIdByNo = new Map<number, number>();
 for (const c of chaptersIn) {

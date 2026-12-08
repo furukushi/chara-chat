@@ -3,15 +3,15 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { addAppLog } from "./app-log";
 import type { Db } from "./core";
-import { sweepTimeouts, sweepStalePending, releaseAuthHeldRequestsAndReviews } from "./failures";
+import { sweepTimeouts, sweepStalePending, releaseAuthHeldRequestsAndReviews, releaseRateHeldRequestsAndReviews } from "./failures";
 import { kickMediator } from "./mediator";
-import { sweepRegenTimeouts, releaseAuthHeldRegenerations } from "./regen";
+import { sweepRegenTimeouts, releaseAuthHeldRegenerations, releaseRateHeldRegenerations } from "./regen";
 import { activeRequest, clearDraft, latestRequest } from "./requests";
 import { sweepReviewTimeouts } from "./reviews";
 import { evaluateSchedules } from "./scheduling";
 import { chatUnreplied, groupUnreplied } from "./state-builders";
-import { sweepStaleTopics, scanAutoTopics, releaseAuthHeldTopics } from "./topics";
-import { handleWorkFailure, kickWriting, unfinishedWork } from "./novel";
+import { sweepStaleTopics, scanAutoTopics, releaseAuthHeldTopics, releaseRateHeldTopics } from "./topics";
+import { handleWorkFailure, kickWriting, unfinishedWork, releaseDueRateHeldNovelWork } from "./novel";
 import { TEN_MIN_MS, PENDING_STALE_MS, PENDING_MAX_KICKS } from "./core";
 
 
@@ -24,10 +24,10 @@ import { TEN_MIN_MS, PENDING_STALE_MS, PENDING_MAX_KICKS } from "./core";
 async function ensureAutoRequest(db: Db, kind: "chat" | "group", targetId: number): Promise<number> {
   const un = kind === "chat" ? await chatUnreplied(db, targetId) : await groupUnreplied(db, targetId);
   const active = await activeRequest(db, kind, targetId);
-  if (active && active.status === "auth_wait") {
-    // ログイン切れ保留中のリクエストには、新しい発言分を統合して保留の
-    // ままにする（別建ての pending を作ると、保留と並行して生成が試行
-    // されてしまうため）。再開後にまとめて返信が生成される。
+  if (active && (active.status === "auth_wait" || active.status === "rate_wait")) {
+    // ログイン切れ保留中・使用量上限の制限待ち中のリクエストには、新しい
+    // 発言分を統合して保留のままにする（別建ての pending を作ると、保留と
+    // 並行して生成が試行されてしまうため）。再開後にまとめて返信が生成される。
     if (un.lastUserSeq > active.uptoSeq) {
       await db.update(schema.replyRequests).set({ uptoSeq: un.lastUserSeq }).where(eq(schema.replyRequests.id, active.id));
     }
@@ -108,6 +108,7 @@ export async function recordUserPost(
 /**
  * 小説の生成の見張りと発火（小説機能 設計書 v0.5 / 6章・10.3）。
  * - ログイン待ち（auth_wait）の仕事は合図のたびに pending へ戻す（返信と同じ）。
+ * - 制限待ち（rate_wait）の仕事は、再開予定時刻を過ぎたものだけ pending へ戻す。
  * - processing のまま10分を超えた仕事は timeout として失敗処理へ回す。
  * - pending のまま3分開始されない仕事は仲介を叩き直し（最大2回）、
  *   それでも始まらなければ失敗処理へ回す。
@@ -122,6 +123,8 @@ async function sweepNovels(ctx: Ctx, db: Db): Promise<boolean> {
     .update(schema.novelWorkItems)
     .set({ status: "pending", startedAt: null })
     .where(eq(schema.novelWorkItems.status, "auth_wait"));
+  // 制限待ちの再開（再開予定時刻を過ぎたものだけ）。
+  await releaseDueRateHeldNovelWork(db);
   // processing のタイムアウト。
   const staleProcessing = await db
     .select()
@@ -227,9 +230,16 @@ export async function runSignalAll(
   // fail 系が再び保留へ戻すだけで、仕事は消費されない。議題は専用の
   // 蹴り直しで再開する。
   await releaseAuthHeldRequestsAndReviews(db);
+  // 使用量上限の制限待ち（rate_wait、2026-12-08）の再開判定: 再開予定
+  // 時刻（失敗の詳細のリセット時刻。解釈できなければ保留から60分後）を
+  // 過ぎた制限待ちだけを pending へ戻す。予定前のものは残し、次の合図で
+  // 改めて判定する。戻した仕事はこの後の通常の走査がそのまま拾う。
+  await releaseRateHeldRequestsAndReviews(db);
   const novelPending = await sweepNovels(ctx, db);
   await releaseAuthHeldRegenerations(db);
+  await releaseRateHeldRegenerations(db);
   await releaseAuthHeldTopics(ctx, db);
+  await releaseRateHeldTopics(ctx, db);
   const targets: string[] = [];
   let firstRequestId = 0;
   const chars = await db.select().from(schema.characters).orderBy(asc(schema.characters.id));
@@ -245,9 +255,9 @@ export async function runSignalAll(
     const un = await chatUnreplied(db, c.id);
     if (un.count === 0) continue;
     const active = await activeRequest(db, "chat", c.id);
-    // ログイン切れ保留中は対象に含めない（再開は保留の再開判定が担い、
-    // ここで新規リクエストを作ると保留と二重になる）。
-    if (active?.status === "auth_wait") continue;
+    // ログイン切れ保留中・制限待ち中は対象に含めない（再開は保留の再開
+    // 判定が担い、ここで新規リクエストを作ると保留と二重になる）。
+    if (active?.status === "auth_wait" || active?.status === "rate_wait") continue;
     if (active?.status === "processing") continue;
     if (active?.status === "pending") {
       // upto_seq は前進だけさせる（なりきり発言への返信など別経路で進んだ位置を戻さない）。
@@ -278,8 +288,8 @@ export async function runSignalAll(
       continue;
     }
     const active = await activeRequest(db, "group", g.id);
-    // ログイン切れ保留中は対象に含めない（1対1側と同じ）。
-    if (active?.status === "auth_wait") continue;
+    // ログイン切れ保留中・制限待ち中は対象に含めない（1対1側と同じ）。
+    if (active?.status === "auth_wait" || active?.status === "rate_wait") continue;
     if (active?.status === "processing") continue;
     if (active?.status === "pending") {
       // pending があれば対象に含める。なりきり発言への返信リクエストは未返信の

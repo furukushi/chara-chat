@@ -386,6 +386,41 @@
       "when": 1796634648613,
       "tag": "0055_add_gauge_random_flags_to_schedules",
       "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "6",
+      "when": 1796634649613,
+      "tag": "0056_add_chapter_no_to_novel_polish_records",
+      "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "6",
+      "when": 1796721725948,
+      "tag": "0057_add_style_sample_to_novels",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "6",
+      "when": 1796738842714,
+      "tag": "0058_add_rate_wait_status_for_rate_limited_holds",
+      "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "6",
+      "when": 1796743844676,
+      "tag": "0059_add_last_read_chapter_no_to_novels",
+      "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "6",
+      "when": 1796772953233,
+      "tag": "0060_add_frozen_memo_version_for_pre_post_confirm_memo_split",
+      "breakpoints": true
     }
   ]
 }

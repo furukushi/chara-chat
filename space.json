@@ -2,7 +2,7 @@
   "entry": "client/dist/index.html",
   "managedCronJobs": [],
   "name": "キャラクターチャット",
-  "platformVersion": 31,
+  "platformVersion": 33,
   "runtime": "typescript",
   "slug": "kiyaratiyatuto"
 }

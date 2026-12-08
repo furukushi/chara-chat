@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
 import { formatDateTime } from "./review";
+import { useScrollToTopOnMount } from "./shared";
 import type { QueueItem } from "./shared";
 
 
@@ -17,11 +18,16 @@ import type { QueueItem } from "./shared";
  * 状態 auth_wait は「ログイン待ち」: Claude のログイン切れで失敗とせず
  * 保留しているもので、再ログイン後に自動で再開する。通常の待機中・
  * 処理中とはバッジの色と言葉で区別する。
+ * 状態 rate_wait は「制限待ち」（2026-12-08）: Claude の使用量上限で
+ * 失敗とせず保留しているもので、再開予定時刻（resume_at）をあわせて
+ * 示し、その時刻に自動で再開する。
  * キャンセル（2026-12-02）: 項目ごとのキャンセルボタンと、確認を挟む
  * 「全てキャンセル」ボタンを置く。サーバ側の扱いは cancelQueueItem /
  * cancelAllQueueItems（返信生成は「送信を取り消す」と同じ扱いで発言が
  * 下書きへ戻る。処理中のものを取りやめると生成結果は破棄される）。 */
 export function QueueView({ back }: { back: () => void }) {
+  // 全体ログから開く画面も、前のスクロール位置を引き継がず一番上から表示する。
+  useScrollToTopOnMount();
   const queryClient = useQueryClient();
   const [confirmAll, setConfirmAll] = useState(false);
   const queue = useQuery({
@@ -67,7 +73,9 @@ export function QueueView({ back }: { back: () => void }) {
       ? { background: "var(--info-soft)", color: "var(--info)" }
       : status === "auth_wait"
         ? { background: "var(--accent-soft)", color: "var(--accent)" }
-        : { background: "var(--surface)", color: "var(--dim)" };
+        : status === "rate_wait"
+          ? { background: "color-mix(in srgb, var(--gold) 18%, var(--surface))", color: "var(--gold)" }
+          : { background: "var(--surface)", color: "var(--dim)" };
   return (
     <main className="mx-auto w-full max-w-2xl px-4 pb-10">
       <div className="mt-4 flex items-center gap-3">
@@ -133,6 +141,7 @@ export function QueueView({ back }: { back: () => void }) {
                   detail,
                   T.queue.originLabel(T.queue.originLabels[it.origin] ?? it.origin),
                   T.queue.queuedAtLabel(formatDateTime(it.created_at)),
+                  it.status === "rate_wait" && it.resume_at ? T.queue.resumeAtLabel(formatDateTime(it.resume_at)) : "",
                 ]
                   .filter(Boolean)
                   .join("　・　")}

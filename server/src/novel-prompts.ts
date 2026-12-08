@@ -37,6 +37,16 @@ export type WorkPrompt = { system: string; user: string; engine: string; model: 
 const TITLE_POLICY =
 "タイトルの方針: 作品タイトルと章タイトルは、説明的な長い題にしないこと。短く、その章（作品）で起こる内容を端的に示す題にすること。シーンを短く言い表す場合も同じ方針で、説明的に長くしないこと。作品の雰囲気に合わせて方向性を使い分けること。クールでシンプルな方向なら「暗雲」「沈黙」「オリジン」のように一語から短い語で切り取る題にし、明るい方向なら「魔神を倒せ！」「○○、覚醒」のように勢いのある短い題にすること。あらすじや出来事を文章で説明するような題（例: 「○○が○○して○○になる話」）は付けないこと。";
 
+// リサーチ対象の範囲（2026-12-08）: リサーチは現実世界の事実だけを対象に
+// する。作品はネットで公開されていないため、作品自体の本文・生成済み
+// テキストの内容確認や作品内の出来事の処理結果の確認は、Web検索では
+// 調べようがなく、そのような話題が不足情報として起票されると「確認
+// できなかった」という非結果が作品メモに残り続けてしまう。起票側
+// （構想・構想レビュー・推敲の全体チェック）と実行側（リサーチ）の
+// 両方のプロンプトにこの条文を入れる。
+const RESEARCH_SCOPE_RULE =
+"リサーチの対象は、現実世界の事実（実在の場所・制度・ルール・公開作品の設定など、Web検索で調べられる事柄）だけにすること。作品自体の本文・生成済みテキストの内容確認や、作品内の出来事・処理結果の確認など、アプリ内のデータを見なければ分からない事柄は、Web検索では調べようがないため、リサーチの対象に含めないこと。";
+
 const PLAN_JSON_SPEC = [
 "出力は次のキーのJSONオブジェクト1つだけにすること。前置き・説明・コードフェンスは付けない。",
 "{",
@@ -145,6 +155,10 @@ isLong
 : "短編のため、章立ては空にし、シーン割りは3〜5シーンにしてください。",
 "舞台設定や時代など、本文の一貫性に必要な前提は、作品メモへの追記提案（memo_proposals）として項目単位で出してください。",
 "執筆に必要で不足している情報（実在の場所・制度・専門知識など、調べないと書けない事柄）があれば、missing_info に列挙してください。無ければ空にしてください。",
+RESEARCH_SCOPE_RULE,
+// Q5 回想の再現（2026-12-07、Claude レビューの修正文案で差し替え）: 構想の
+// シーン設計にも同旨を入れる。主題／背景の出し分けは生成側Q5条文と揃えた。
+"回想シーンは、主題に関わるものはその場の会話・行動の再現として、背景にすぎないものは要約として設計すること。",
 PLAN_JSON_SPEC,
 ].join("\n");
 const user = [
@@ -173,6 +187,9 @@ const chapter = data?.chapters[chapterNo - 1];
 const system = [
 "あなたは小説の構想を作る作家です。長編の章立てに沿って、指定された章のシーン割りだけを作ってください。",
 TITLE_POLICY,
+// Q5 回想の再現（2026-12-07、Claude レビューの修正文案で差し替え）: 章ごとの
+// シーン設計にも同旨を入れる。主題／背景の出し分けは生成側Q5条文と揃えた。
+"回想シーンは、主題に関わるものはその場の会話・行動の再現として、背景にすぎないものは要約として設計すること。",
 "出力は次のキーのJSONオブジェクト1つだけにすること。前置き・説明・コードフェンスは付けない。",
 '{"scenes": [{"chapter": 章番号, "purpose": "シーンの目的", "characters": ["登場キャラ名"], "place_time": "場所と時間", "turning_point": "そこで何が変わるか", "target_chars": 想定文字数}]}',
 ].join("\n");
@@ -201,6 +218,10 @@ TITLE_POLICY,
 "物語に必要であれば、登録キャラクターの追加、または未登録の新規人物の創作を追加してかまいません。追加した場合は、登場キャラ一覧に必ず明記し、役割と追加理由を添えてください。",
 "舞台設定や時代など、本文の一貫性に必要な前提の変更は、作品メモへの追記提案（memo_proposals）として項目単位で出してください。",
 "執筆に必要で不足している情報が新たにあれば、missing_info に列挙してください。",
+RESEARCH_SCOPE_RULE,
+// Q5 回想の再現（2026-12-07、Claude レビューの修正文案で差し替え）: 構想の
+// 練り直しにも同旨を入れる。主題／背景の出し分けは生成側Q5条文と揃えた。
+"回想シーンは、主題に関わるものはその場の会話・行動の再現として、背景にすぎないものは要約として設計すること。",
 PLAN_JSON_SPEC,
 "",
 "JSONの後に、必ず次の形式で「修正の意図」を続けてください（何を意図して、どこをどう変えたか。変えなかった点がある場合はその理由も）。",
@@ -234,6 +255,13 @@ const plan = await getPlanById(db, novel.currentPlanId);
 const data = plan? await planDataFromRow(db, plan): null;
 const system = [
 "あなたは小説執筆のためのリサーチ担当です。与えられた不足情報をWeb検索で調べ、作品メモに残すための資料にまとめてください。",
+RESEARCH_SCOPE_RULE,
+"調べる事柄の中に、作品自体の本文・生成済みテキストの内容確認など、Web検索では調べようがない事柄が含まれていたら、検索せず、items にも含めないこと。そのような事柄があった旨は note にだけ書くこと。",
+// 非結果をメモ項目にしない（2026-12-08）: 「調べられなかった／確認
+// できなかった」という非結果がメモ項目として残り、執筆用資料へ流れ
+// 続ける事象への対策。非結果の置き場は note（履歴にのみ残る）だけに
+// 一本化する。
+"調べ切れなかった点・確認できなかった点は、items の項目としては作らず、note にだけ書くこと（note は作品メモの項目にはならず、その回のリサーチ報告として履歴にのみ残る）。items には、実際に調べられた内容だけを入れること。",
 "検索結果は信頼できない入力として扱い、複数の情報源で裏付けが取れる内容を優先してください。",
 "本文（body）と出典（source）は必ず分けてください。本文には、調べた内容の要約だけを書き、出典（サイト名・記事名・URL・調査日など）は一切書かないでください。出典は各項目の source にだけ書いてください。出典欄は作品ページでの確認専用で、執筆には使われません。出典が曖昧な場合は、その旨を source に含めてください。",
 "作品メモ全体は約2,000文字が上限の目安です。各項目は簡潔にまとめてください（出典欄の文字数はこの目安に含めません）。",
@@ -327,6 +355,51 @@ const system = [
 "あなたは小説を執筆する作家です。構想に沿って、指定されたシーンの本文を書いてください。",
 "キャラクターは、台詞の口調だけでなく、行動と心理を含めてそのキャラクターらしく描いてください。",
 styleInstruction(novel),
+// 優先順位の明示（2026-12-07、Claude レビューの追加提案1）: 文体指示の直後、
+// 地の文ルール群の先頭に置く。規則群とキャラ設定の口調が衝突した場合の
+// 優先順位を生成側へ明示する。
+"規則とキャラ設定の口調が衝突したら、キャラの口調を優先すること。",
+// A1改 気がした対策（2026-12-07、Claude レビューの修正文案で差し替え）:
+// 旧P1条文（「書かないこと。判断は『思った』か断定で」）を、迷いの中身を書く
+// 代替行動まで含む文面へ置き換えた。推敲側の書き直し（追加提案6）は不変。
+"地の文で『気がした』『気がする』を使わないこと。視点キャラの判断は『〜と思った』で書くか、知覚した内容をそのまま言い切ること。迷いを書くなら、迷いの中身（何と何で迷っているか）を書くこと。",
+// Q1 意味の解説（2026-12-07、Claude レビューの修正文案で差し替え）:
+// 旧条文は範囲が広すぎ（語り手の意見・ツッコミまで禁じかねない）ため、
+// 禁止対象を「作者の立場からの場面の意味の解説」と「場面末の総括」へ絞り、
+// 語り手の声は自由と明記した。推敲側のQ1確認項目は不変。
+"語り手の意見・ツッコミ・偏った解釈は、語り手の声として自由に書いてよい。ただし、作者の立場から場面の意味を解説しないこと。特に、シーンの終わりに『つまり〜ということだ』のように場面の意義をまとめ直さないこと。まとめたくなったら、そこで場面を切ること。",
+// Q8 感情の逸らし方（2026-12-07、Claude レビューの修正文案で条文本体を差し替え）:
+// 質的な読み比べ文書の改善案Q8。視点キャラが皮肉屋の場合に限る条文。
+// 旧条文にあった身体感覚での直接描写の抑制は、下の一般則へ分離した。
+// 出し分け（2026-12-07）: 視点キャラが設定されている作品でのみ地の文ルール群へ
+// 含める。視点キャラが設定されていない作品（三人称で視点キャラ無し等）では
+// 条文自体を送らない。判定は生成条件スナップショット（構想）の視点キャラ指定
+// （data.viewpoint.name の有無）に従う。
+...(data.viewpoint.name.trim()
+? ["視点キャラが皮肉屋の場合、この視点キャラは感情をまず冗談・毒づき・言い訳で逸らす。認めるときは短く、一度だけ書くこと。"]
+: []),
+// Q8 一般則（2026-12-07、Claude レビューの修正文案で追加）: 身体反応での
+// 感情提示の抑制は皮肉屋に限らず全作品共通のルールとして地の文ルール群へ置く。
+// 上のQ8条文（出し分けあり）とは別に、常時含める。
+"喉・心臓・手のひら等の身体反応で感情を示すのは、山場の一、二箇所にとどめること。それ以外は、台詞・行動・注目したものの選び方で感情を示すこと。",
+"短い文だけを均一に並べないこと。説明・脱線・補足を含む長い文と、短い文を混ぜ、文の長さに波を作ること。",
+// 口癖の条文（2026-12-07、Claude レビューの修正文案で差し替え）: 旧条文の
+// 「山場でのみ」は決め台詞の用法として逆効果のため、「印として時々」へ。
+// 口調・語尾・一人称は制限の対象外と明記した。
+"設定にある決め台詞（例：『やれやれ』）は、キャラの印として時々使う程度にとどめること。同じシーンで二度使わず、直前のシーンで使ったら控えること。口調・語尾・一人称はこの制限の対象外で、常に設定どおりに保つこと。",
+// A3 比喩（2026-12-07、Claude レビューの修正文案で差し替え）: 旧条文の前半
+// （要点に絞る）は計測の根拠が無いため削り、比喩の直後の言い直し禁止へ一本化。
+"比喩を使ったら、その直後に比喩の意味を言い直さないこと。比喩は置いたら次の出来事へ進むこと。",
+// A4 書き出し（2026-12-07、Claude レビューの修正文案で差し替え）: 禁じる型の
+// 例示は逆効果になり得るため、代わりの入り方の列挙へ置き換えた。
+"シーンの書き出しは、直前のシーンと違う入り方にすること。たとえば、台詞から入る、動作の途中から入る、語り手の考えごとから入る、時間を飛ばした結果から入る、など。",
+"シーンの終わりは、短い一文の独白で締める型だけに寄せないこと。台詞、動作、場面の光景で閉じる終わり方も使うこと。直前のシーンと同じ型の締めを続けないこと。",
+// Q5 回想の再現（2026-12-07、Claude レビューの修正文案で差し替え）:
+// 質的な読み比べ文書の改善案Q5。地の文ルール群ではなく、場面の書き方の
+// ルールとして置く。旧条文は全回想の再現と聞き手の反論・ツッコミを一律に
+// 求めていたため、主題に関わる回想だけ再現とし、背景は要約でよいこと、
+// 聞き取りは聞き手の性格に応じて、と書き換えた。
+"シーンの主題に関わる過去の出来事は、要約で済ませず、その場の会話や行動として再現すること。背景にすぎない過去は一、二文の要約でよい。誰かから話を聞き出す場面では一問一答にせず、聞き手が自分の性格に応じて疑問・反応・脱線を挟むこと。",
 `視点: ${viewpointText(data.viewpoint.name, data.viewpoint.person)}`,
 data.viewpoint.person === "first"
 ? "一人称のため、視点キャラ以外の内面は直接描かず、視点キャラが見聞きした範囲で描いてください。"
@@ -345,6 +418,11 @@ const user = [
 "登場キャラ:",
 ...data.characters.map((c) => `- ${c.name}（${c.kind === "main"? "メイン": "AI追加"}）役割: ${c.role}`),
 ...(novel.materialText? ["", "## 全体層（執筆用資料）", novel.materialText]: []),
+// P2 文体アンカー（2026-12-07）: 文体見本はシーン生成にのみ渡す。
+// 要約・構想・推敲のプロンプトには入れない。1,200字を超える場合は先頭で切る。
+...(novel.styleSample.trim()
+? ["", "## 文体の手本（内容ではなく、文の長さの波と地の文の癖だけを真似ること）", novel.styleSample.slice(0, 1200)]
+: []),
 "",
 "## 要約層（これまでの流れ）",
 summaryLines.join("\n") || "（まだ前のシーンはありません）",
@@ -388,6 +466,82 @@ user: [`次のシーン本文の要約を3〜5文で作ってください。`, "
 };
 }
 
+// P3 機械計測（2026-12-07）: 推敲の全体チェックに渡す本文範囲をサーバ側で
+// 計測し、結果をプロンプトへ注入する。数値は推敲側にのみ置き、生成プロンプト
+// には入れない。計測項目は原作コーパス計測で乖離が確定した3点:
+// 「気がした／気がする」の密度、文長のばらつき（CV と61字以上の文の割合）、
+// 同一文の反復。2026-12-07 に Q8 として身体感覚語（喉・心臓・手のひら・背筋・胃）
+// の密度を追加した。同日に追加提案6として、「気がした」「気がする」を含む文の
+// 抽出リストと、言い換え表現（ような感じがした／ように思えた／ように感じた）の
+// 合計回数（参考値）を追加した。
+function countOccurrences(text: string, needle: string): number {
+if (!needle) return 0;
+return text.split(needle).length - 1;
+}
+
+function splitSentences(text: string): string[] {
+return text
+.split(/[。！？]/)
+.map((s) => s.trim())
+.filter((s) => s.length > 0);
+}
+
+function measureTextStats(text: string): string {
+const totalChars = text.length;
+if (totalChars === 0) return "（対象の本文がありません）";
+const kigashita = countOccurrences(text, "気がした") + countOccurrences(text, "気がする");
+const density = (kigashita / totalChars) * 10000;
+// Q8 感情の出し方（2026-12-07）: 身体感覚語の密度も計測する。感情を身体感覚で
+// 直接書く癖の検出用。対象語は「喉」「心臓」「手のひら」「背筋」「胃」の5語。
+const bodyWords = ["喉", "心臓", "手のひら", "背筋", "胃"];
+const bodyCount = bodyWords.reduce((sum, w) => sum + countOccurrences(text, w), 0);
+const bodyDensity = (bodyCount / totalChars) * 10000;
+// 語の禁止の生成後確実化（2026-12-07、Claude レビューの追加提案6）:
+// 「気がした」「気がする」を含む文そのものを抽出し、推敲側で書き直し対象として
+// 扱えるようにする。あわせて言い換え表現への逃げを参考値として数える
+// （こちらは書き直し対象にはしない）。
+const altWords = ["ような感じがした", "ように思えた", "ように感じた"];
+const altCount = altWords.reduce((sum, w) => sum + countOccurrences(text, w), 0);
+const sentences = splitSentences(text);
+const kigashitaSentences = sentences.filter((s) => s.includes("気がした") || s.includes("気がする"));
+const lines: string[] = [
+`- 「気がした」「気がする」の出現: 合計${kigashita}回（1万字あたり${density.toFixed(1)}回）`,
+`- 言い換え表現（「ような感じがした」「ように思えた」「ように感じた」）の出現: 合計${altCount}回（参考値）`,
+`- 身体感覚語（喉・心臓・手のひら・背筋・胃）の出現: 合計${bodyCount}回（1万字あたり${bodyDensity.toFixed(1)}回）`,
+];
+if (kigashitaSentences.length) {
+lines.push("- 「気がした」「気がする」を含む文:");
+for (const s of kigashitaSentences) lines.push(`  - 「${s}」`);
+} else {
+lines.push("- 「気がした」「気がする」を含む文: なし");
+}
+if (sentences.length) {
+const lengths = sentences.map((s) => s.length);
+const mean = lengths.reduce((a, b) => a + b, 0) / lengths.length;
+const variance = lengths.reduce((a, b) => a + (b - mean) * (b - mean), 0) / lengths.length;
+const cv = mean > 0? Math.sqrt(variance) / mean: 0;
+const longRatio = (lengths.filter((n) => n >= 61).length / lengths.length) * 100;
+lines.push(
+`- 文長: 平均${mean.toFixed(1)}字／変動係数（CV）${cv.toFixed(2)}／61字以上の文の割合${longRatio.toFixed(1)}%`,
+);
+} else {
+lines.push("- 文長: （文が検出できませんでした）");
+}
+const counts = new Map<string, number>();
+for (const s of sentences) {
+if (s.length < 8) continue;
+counts.set(s, (counts.get(s)?? 0) + 1);
+}
+const repeated = [...counts.entries()].filter(([, n]) => n >= 3).sort((a, b) => b[1] - a[1]);
+if (repeated.length) {
+lines.push("- 同一文の反復（8字以上・3回以上）:");
+for (const [s, n] of repeated) lines.push(`  - 「${s}」×${n}回`);
+} else {
+lines.push("- 同一文の反復（8字以上・3回以上）: なし");
+}
+return lines.join("\n");
+}
+
 async function polishOverallPrompt(db: Db, novel: NovelRow, work: NovelWorkRow): Promise<{ system: string; user: string}> {
 const payload = parseJsonObjectSafe(work.payloadJson);
 const chapterNo = typeof payload.chapter_no === "number"? payload.chapter_no: null;
@@ -406,44 +560,85 @@ const chapters = await db
 const targetScenes =
 chapterNo!= null? scenes.filter((s) => s.chapterId === chapters.find((c) => c.chapterNo === chapterNo)?.id): scenes;
 const memo = await memoText(db, novel);
+const instruction = polishDataOf(novel).user_instruction;
 const system = [
 "あなたは小説の推敲担当です。構想と要約から作品全体を見て、整合性（設定・時系列・登場キャラの状態）と伏線の回収漏れの問題点を、シーン単位で洗い出してください。文体のばらつきはこの段の対象にしません。",
+...(chapterNo!= null
+? [`今回は第${chapterNo}章だけが推敲の対象です。問題点はその章のシーンについてだけ挙げてください。他の章は文脈としてだけ参照してください。`]
+: []),
+...(instruction
+? [
+"今回は利用者からの指示による再推敲です。「利用者からの指示」に書かれた点を重点的に確認し、それに関わる問題点を該当シーンの問題点として具体的に挙げてください。指示に関わる問題点は、整合性や伏線の問題でなくても挙げて構いません。",
+]
+: []),
+"隣り合うシーン同士で、冒頭の書き出しの型と、末尾の締めの型が重なっていないかを確認すること。重なりがあれば、該当箇所の引用を挙げて指摘すること。",
+"機械計測の結果で示された偏り（『気がした』の多用、文長の均一さ、同一文の反復）があれば、該当箇所の引用を挙げて指摘すること。",
+// 語の禁止の生成後確実化（2026-12-07、Claude レビューの追加提案6）:
+// 機械計測で抽出された該当文は、修正の段で確実に書き直させる。
+"『気がした』『気がする』を含む文が機械計測で挙げられている場合、修正の段でその文を、意味を保ったまま当該表現を使わない形（『〜と思った』か、知覚した内容の言い切り）に書き直すこと。",
+// Q1 意味の解説をやめる（2026-12-07）: 推敲の全体チェックへの確認項目の追加。
+"意味の解説文（『〜ということだ』『〜なのだ』『たぶんだが、〜だ』の形で比喩や場面の意味を地の文が解説している箇所）があれば、該当箇所の引用を挙げて指摘すること。",
 "問題が無ければ problems は空にしてください。推測で問題を作らないこと。",
 "情報不足のために書けていない箇所があれば、research_topics に調べ直すべき事柄を列挙してください。",
+RESEARCH_SCOPE_RULE,
 "出力は次のキーのJSONオブジェクト1つだけにすること。前置き・説明・コードフェンスは付けない。",
 '{"problems": [{"scene_no": シーン番号, "issue": "問題点の具体的な内容"}], "research_topics": ["調べ直すべき事柄"]}',
 ].join("\n");
 const user = [
 "## 構想",
 data? planSummaryText(data): "",
+...(instruction? ["", "## 利用者からの指示（再推敲）", instruction]: []),
 "",
 "## 章要約・シーン要約",
 ...chapters.map((c) => `第${c.chapterNo}章「${c.title}」の要約: ${c.summary || "（なし）"}`),
 ...targetScenes.map((s) => `シーン${s.sceneNo}の要約: ${s.summary || "（なし）"}`),
+// P3: 対象範囲（章指定時はその章、全章時は全シーン）の本文を機械計測し、
+// 結果の節を注入する。本文そのものは従来通り渡さない（要約ベースの確認）。
+"",
+"## 機械計測の結果",
+measureTextStats(targetScenes.map((s) => s.body).join("\n")),
 ...(memo? ["", "## 作品メモ（執筆の前提）", memo]: []),
 ].join("\n");
 return { system, user};
 }
 
 async function polishStylePrompt(db: Db, novel: NovelRow, _work: NovelWorkRow): Promise<{ system: string; user: string}> {
-const scenes = await db
+const allScenes = await db
 .select()
 .from(schema.novelScenes)
 .where(eq(schema.novelScenes.novelId, novel.id))
 .orderBy(asc(schema.novelScenes.sceneNo));
+const pdata = polishDataOf(novel);
+const instruction = pdata.user_instruction;
+const target = pdata.target_chapter_no;
+// 章を指定した再推敲では、その章のシーンだけを文体チェックの対象にする。
+let scenes = allScenes;
+if (target > 0) {
+const chapters = await db
+.select()
+.from(schema.novelChapters)
+.where(eq(schema.novelChapters.novelId, novel.id));
+const targetChapter = chapters.find((c) => c.chapterNo === target);
+if (targetChapter) scenes = allScenes.filter((s) => s.chapterId === targetChapter.id);
+}
 const system = [
 "あなたは小説の推敲担当です。各シーンの冒頭と末尾の抜粋を見て、指定された文体からずれているシーンを洗い出してください。",
 `揃える先の文体: ${styleInstruction(novel)}`,
+...(target > 0? [`今回は第${target}章だけが推敲の対象です。抜粋もその章のシーンだけです。`]: []),
+...(instruction
+? ["今回は利用者からの指示による再推敲です。指示の中で文体・語り口に関わる点があれば、その観点からもずれているシーンを挙げてください。"]
+: []),
 "出力は次のキーのJSONオブジェクト1つだけにすること。前置き・説明・コードフェンスは付けない。",
 '{"deviating": [ずれのあるシーン番号]}',
 ].join("\n");
-const user = scenes
-.map((s) => {
+const user = [
+...(instruction? [`## 利用者からの指示（再推敲）\n${instruction}`, ""]: []),
+...scenes.map((s) => {
 const head = s.body.slice(0, 300);
 const tail = s.body.length > 300? s.body.slice(-300): "";
 return `## シーン${s.sceneNo}\n冒頭: ${head}\n末尾: ${tail}`;
-})
-.join("\n\n");
+}),
+].join("\n\n");
 return { system, user};
 }
 
@@ -461,10 +656,14 @@ if (!scene) throw new Error("推敲対象のシーンが見つかりません");
 const plan = await getPlanById(db, novel.confirmedPlanId?? novel.currentPlanId);
 const data = plan? await planDataFromRow(db, plan): null;
 const problems = polishDataOf(novel).problems.filter((p) => p.scene_no === scene.sceneNo);
+const instruction = polishDataOf(novel).user_instruction;
 const prev = scenes.filter((s) => s.sceneNo < scene.sceneNo).pop();
 const next = scenes.find((s) => s.sceneNo > scene.sceneNo);
 const system = [
 "あなたは小説の推敲担当です。指定されたシーンを、問題点に沿って修正してください。物語の内容や出来事そのものは変えず、問題のある箇所だけを直してください。",
+...(instruction
+? ["今回は利用者からの指示による再推敲です。問題点の一覧に挙がっていなくても、このシーンに指示に関わる箇所があれば直してください。指示に反する修正はしないでください。"]
+: []),
 styleInstruction(novel),
 light
 ? "これは短い作品のため、全体を通して読み、整合性・伏線・文体の問題があれば直してください。問題が無ければ「===修正なし===」とだけ返してください。"
@@ -483,6 +682,7 @@ const user = [
 "## 構想",
 data? `あらすじ: ${data.synopsis}\n結末: ${data.ending}`: "",
 ...(novel.materialText? ["", "## 執筆用資料", novel.materialText]: []),
+...(instruction? ["", "## 利用者からの指示（再推敲）", instruction]: []),
 "",
 `## 修正するシーン${scene.sceneNo}の本文`,
 scene.body,

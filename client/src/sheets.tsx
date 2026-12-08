@@ -86,10 +86,11 @@ export function ExportSheet({
 }: {
   title: string;
   queryKey: string[];
-  fetchText: () => Promise<{ text: string }>;
+  fetchText: (showNames: boolean) => Promise<{ text: string }>;
   onClose: () => void;
 }) {
-  const q = useQuery({ queryKey, queryFn: fetchText });
+  const [showNames, setShowNames] = useState(true);
+  const q = useQuery({ queryKey: [...queryKey, showNames ? "names" : "no-names"], queryFn: () => fetchText(showNames) });
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const copyAll = async () => {
@@ -110,6 +111,23 @@ export function ExportSheet({
         <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.exportSheet.description}
         </p>
+        <div className="mt-3 flex items-center gap-2">
+          <span className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.exportSheet.showNames}</span>
+          <button
+            type="button"
+            onClick={() => { setShowNames((v) => !v); setCopied(false); }}
+            aria-pressed={showNames}
+            aria-label={showNames ? T.exportSheet.showNamesOn : T.exportSheet.showNamesOff}
+            className="shrink-0 rounded-full px-3 py-1.5 text-xs font-bold whitespace-nowrap"
+            style={
+              showNames
+                ? { background: "var(--accent)", color: "#fff" }
+                : { background: "var(--surface-alt)", color: "var(--dim)" }
+            }
+          >
+            {showNames ? T.exportSheet.showNamesOn : T.exportSheet.showNamesOff}
+          </button>
+        </div>
         {q.isPending && <p className="mt-3 text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>}
         {q.error && (
           <div className="mt-3">
@@ -188,6 +206,75 @@ export function ConfirmSheet({
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** 作成・編集シート／画面の上部固定アクションバー（2026-12-06）。
+ * 戻る（キャンセル）と主操作（次へ／保存／作成など）を上部に置き、
+ * 本文（キャラ一覧など）をスクロールしても操作ボタンが常に見えるようにする。
+ * シート内では flex レイアウトの先頭に置いて固定し、ページ内では
+ * sticky で使う。stepLabel には「1 / 2 キャラクター選択」のような段階表示を渡す。
+ * 右ボタンが無効（rightDisabled）の時はグレー地＋淡色文字にして、押せない
+ * ことが見て分かるようにする（キャラ選択の最小人数不足など）。 */
+export function TopActionBar({
+  title,
+  stepLabel,
+  leftLabel,
+  onLeft,
+  rightLabel,
+  onRight,
+  rightDisabled,
+  leftAriaLabel,
+  rightAriaLabel,
+}: {
+  title: ReactNode;
+  stepLabel?: string;
+  leftLabel: string;
+  onLeft: () => void;
+  rightLabel?: string;
+  onRight?: () => void;
+  rightDisabled?: boolean;
+  leftAriaLabel?: string;
+  rightAriaLabel?: string;
+}) {
+  return (
+    <div
+      className="flex shrink-0 items-center gap-2 px-4 py-3"
+      style={{ background: "var(--surface)", borderBottom: "1px solid var(--border)" }}
+    >
+      <button
+        type="button"
+        onClick={onLeft}
+        aria-label={leftAriaLabel ?? leftLabel}
+        className="shrink-0 rounded-full px-3 py-2 text-sm font-bold"
+        style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+      >
+        {leftLabel}
+      </button>
+      <div className="min-w-0 flex-1">
+        <h2 className="font-display truncate text-base font-bold" style={{ color: "var(--text)" }}>{title}</h2>
+        {stepLabel ? (
+          <p className="text-xs font-bold" style={{ color: "var(--dim)" }}>{stepLabel}</p>
+        ) : null}
+      </div>
+      {rightLabel && onRight ? (
+        <button
+          type="button"
+          onClick={onRight}
+          disabled={rightDisabled}
+          aria-label={rightAriaLabel ?? rightLabel}
+          aria-disabled={rightDisabled || undefined}
+          className="shrink-0 rounded-full px-4 py-2 text-sm font-bold"
+          style={
+            rightDisabled
+              ? { background: "var(--surface-alt)", color: "var(--dim)" }
+              : { background: "var(--accent)", color: "#fff" }
+          }
+        >
+          {rightLabel}
+        </button>
+      ) : null}
     </div>
   );
 }

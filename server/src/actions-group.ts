@@ -738,8 +738,11 @@ export const groupActions = {
   }),
 
   exportChatText: defineAction({
-    description: "1対1チャットの全履歴を、コピーペースト用のプレーンテキスト（発言者名:内容、時系列順）で返します。要約や抜粋はしません。",
-    request: z.object({ character_id: z.number().int().positive() }),
+    description: "1対1チャットの全履歴を、コピーペースト用のプレーンテキスト（時系列順）で返します。show_names が true（既定）の時は「発言者名:内容」の形、false の時は内容だけを返します。要約や抜粋はしません。",
+    request: z.object({
+      character_id: z.number().int().positive(),
+      show_names: z.boolean().optional(),
+    }),
     response: z.object({ text: z.string() }),
     async handler(ctx, args) {
       const db = getDb(ctx);
@@ -749,14 +752,20 @@ export const groupActions = {
         .from(schema.messages)
         .where(eq(schema.messages.characterId, c.id))
         .orderBy(asc(schema.messages.seq));
-      const lines = msgs.map((m) => `${m.speaker === "user" ? "あなた" : c.displayName}:${m.body}`);
+      const showNames = args.show_names ?? true;
+      const lines = msgs.map((m) =>
+        showNames ? `${m.speaker === "user" ? "あなた" : c.displayName}:${m.body}` : m.body,
+      );
       return { text: lines.join("\n") };
     },
   }),
 
   exportGroupText: defineAction({
-    description: "グループチャットの全履歴を、コピーペースト用のプレーンテキスト（発言者名:内容、時系列順）で返します。分割できなかった出力も原文のまま含めます。要約や抜粋はしません。",
-    request: z.object({ group_id: z.number().int().positive() }),
+    description: "グループチャットの全履歴を、コピーペースト用のプレーンテキスト（時系列順）で返します。show_names が true（既定）の時は「発言者名:内容」の形、false の時は内容だけを返します（ナレーション・原文行はどちらの場合も文面のまま）。分割できなかった出力も原文のまま含めます。要約や抜粋はしません。",
+    request: z.object({
+      group_id: z.number().int().positive(),
+      show_names: z.boolean().optional(),
+    }),
     response: z.object({ text: z.string() }),
     async handler(ctx, args) {
       const db = getDb(ctx);
@@ -766,7 +775,9 @@ export const groupActions = {
         .from(schema.groupMessages)
         .where(eq(schema.groupMessages.groupId, args.group_id))
         .orderBy(asc(schema.groupMessages.seq));
+      const showNames = args.show_names ?? true;
       const lines = msgs.map((m) => {
+        if (!showNames) return m.body;
         if (m.kind === "user") return `あなた:${m.body}`;
         if (m.kind === "character") return `${m.speakerName}:${m.body}`;
         // ナレーション（v3.1）は発言者名を付けず、その文面のまま1行として出す。

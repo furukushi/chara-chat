@@ -33,6 +33,17 @@
 // 発言の取り消し・下書き復元もされない。キュー画面では「ログイン待ち」
 // と表示され、項目ごとのキャンセルと「全てキャンセル」で任意の待ち仕事
 // を取りやめられる（cancelQueueItem / cancelAllQueueItems、queue.ts）。
+//
+// 使用量上限の制限待ち（2026-12-08）: 生成全般（返信・レビュー・再生成・
+// 議題・小説の全工程）が Claude の使用量上限（rate_limited）で失敗した
+// 時も、auth_error と同様に失敗として確定せず状態 rate_wait（議題は
+// meta の topic_rate_wait）でキューに残す。auth_wait との違いは再開
+// 条件で、失敗の詳細に含まれるリセット時刻（解釈できなければ保留から
+// 60分後、rate-limit.ts）を過ぎた制限待ちだけを runSignalAll と小説の
+// 仕事取得が pending へ戻す（releaseRateHeld*）。制限待ちは各工程の
+// 自動再試行の回数に数えず、再び rate_limited になれば回数上限なしに
+// 再度制限待ちに入る。キュー画面と小説一覧では「制限待ち」と再開予定
+// 時刻を表示する。
 
 import type { ActionsModule } from "@hatch/space-sdk";
 import { adminActions } from "./actions-admin";

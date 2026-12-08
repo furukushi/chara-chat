@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
-import { labelFrom, FIELDS, errMsg } from "./shared";
+import { labelFrom, FIELDS, errMsg, useTopScrollRef } from "./shared";
 import { SheetHeader } from "./sheets";
 
 
@@ -642,11 +642,13 @@ export function ReviewHistorySheet({ characterId, characterName, onClose }: { ch
     queryFn: () => api.getReviewHistory({ character_id: characterId }),
     refetchInterval: 10000,
   });
+  // 履歴シートは開くたびにパネルの一番上から表示する。
+  const panelRef = useTopScrollRef<HTMLDivElement>();
 
   const reviews: ReviewHistoryData["reviews"] = history.data?.reviews ?? [];
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.reviewHistory.title(characterName)}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div ref={panelRef} className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.reviewHistory.title(characterName)} closeAria={T.reviewHistory.closeAria} onClose={onClose} size="sm" />
         <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.reviewHistory.description}
@@ -679,9 +681,11 @@ export function ConversationReviewHistorySheet({ targetKind, targetId, messageId
   });
 
   const reviews = (history.data?.reviews ?? []).filter((r) => r.message_id === messageId);
+  // 履歴シートは開くたびにパネルの一番上から表示する。
+  const panelRef = useTopScrollRef<HTMLDivElement>();
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.conversationReviews.messageTitle}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div ref={panelRef} className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.conversationReviews.messageTitle} closeAria={T.conversationReviews.messageCloseAria} onClose={onClose} size="sm" />
         <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.conversationReviews.messageDescription}

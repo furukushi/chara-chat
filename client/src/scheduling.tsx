@@ -8,10 +8,11 @@ import { categoryTreeEntries } from "./categories";
 import type { CategoryItem } from "./categories";
 import { FlavorListEditor } from "./flavor";
 import { FriendlinessSlider, ToneSlider } from "./group";
+import { CollapsibleFrame } from "./widgets";
 import { editInputStyle } from "./settings-form";
 import { errMsg, FIELDS } from "./shared";
 import type { ScheduleItem, SchedulesData } from "./shared";
-import { ConfirmSheet, SheetHeader } from "./sheets";
+import { ConfirmSheet, TopActionBar } from "./sheets";
 
 
 // ------------------------------------------------------------------ scheduling (v2.0 / B)
@@ -232,6 +233,7 @@ export function ScheduleEditSheet({
   const [draftRequest, setDraftRequest] = useState("");
   const [flavors, setFlavors] = useState<string[]>(initial?.flavors ?? []);
   const [error, setError] = useState("");
+  const [step, setStep] = useState<1 | 2>(1);
 
   // 生成時刻は保存用・検証用で同じ整形（空白除去・空欄除去）を使うため1回だけ計算する。
   const cleanedTimes = times.map((t) => t.trim()).filter(Boolean);
@@ -293,13 +295,40 @@ export function ScheduleEditSheet({
     setWeekdays((prev) => (prev.includes(d) ? prev.filter((x) => x !== d) : [...prev, d].sort((a, b) => a - b)));
   const toggleCategory = (id: number) =>
     setCategoryIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  const goNextSchedule = () => {
+    if (targetType === "existing" && targetGroupId == null) { setError(T.scheduleEdit.targetGroupRequired); return; }
+    if (minMembers > maxMembers) { setError(T.scheduleEdit.membersRangeError); return; }
+    setError("");
+    setStep(2);
+  };
 
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={initial ? T.scheduleEdit.titleEdit : T.scheduleEdit.titleCreate}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-        <SheetHeader title={initial ? T.scheduleEdit.titleEdit : T.scheduleEdit.titleCreate} closeAria={T.common.close} onClose={onClose} />
-
-        <label className="mt-4 block text-sm font-bold" style={{ color: "var(--text)" }} htmlFor="schedule-name">
+      <div className="flex max-h-full w-full max-w-md flex-col overflow-hidden rounded-3xl" style={{ background: "var(--surface)" }}>
+        {step === 1 ? (
+          <TopActionBar
+            title={initial ? T.scheduleEdit.titleEdit : T.scheduleEdit.titleCreate}
+            stepLabel={`${T.common.stepIndicator(1, 2)} ${T.scheduleEdit.targetHeading}`}
+            leftLabel={T.common.cancel}
+            onLeft={onClose}
+            rightLabel={T.common.next}
+            onRight={goNextSchedule}
+          />
+        ) : (
+          <TopActionBar
+            title={initial ? T.scheduleEdit.titleEdit : T.scheduleEdit.titleCreate}
+            stepLabel={`${T.common.stepIndicator(2, 2)} ${T.common.stepSettings}`}
+            leftLabel={T.common.back}
+            onLeft={() => setStep(1)}
+            rightLabel={save.isPending ? T.common.saving : initial ? T.common.save : T.scheduleEdit.create}
+            onRight={submit}
+            rightDisabled={save.isPending}
+          />
+        )}
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        {step === 2 && (
+        <>
+        <label className="block text-sm font-bold" style={{ color: "var(--text)" }} htmlFor="schedule-name">
           {T.scheduleEdit.nameLabel}
         </label>
         <input
@@ -391,7 +420,11 @@ export function ScheduleEditSheet({
           )}
         </div>
 
-        <p className="mt-5 text-sm font-bold" style={{ color: "var(--text)" }}>{T.scheduleEdit.targetHeading}</p>
+        </>
+        )}
+        {step === 1 && (
+        <>
+        <p className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.scheduleEdit.targetHeading}</p>
         <div className="mt-2 flex flex-col gap-1" role="radiogroup" aria-label={T.scheduleEdit.targetTypeAria}>
           {(
             [
@@ -433,9 +466,12 @@ export function ScheduleEditSheet({
         )}
 
         {targetType === "new" && (
-          <div className="mt-3">
-            <p className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.scheduleEdit.drawCategoriesHeading}</p>
-            <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+          <div className="mt-3 flex flex-col gap-3">
+            {/* 新規チャット型の設定は4つの開閉枠にまとめる（2026-12-08、
+                利用者要望）: 抽選するカテゴリ／ゲスト・モブ・ナレーション／
+                友好度・トーン／フレーバー。初期状態は全て閉じている。 */}
+            <CollapsibleFrame title={T.scheduleEdit.drawCategoriesTitle}>
+            <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
               {T.scheduleEdit.drawCategoriesNote}
             </p>
             {categories.length === 0 && (
@@ -505,7 +541,11 @@ export function ScheduleEditSheet({
                 ))}
               </select>
             </div>
-            <p className="mt-4 text-sm font-bold" style={{ color: "var(--text)" }}>{T.scheduleEdit.guestMobNarrationHeading}</p>
+            </CollapsibleFrame>
+            <CollapsibleFrame title={T.scheduleEdit.guestMobNarrationTitle}>
+            <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+              {T.scheduleEdit.guestMobNarrationNote}
+            </p>
             <GuestMobToggles
               containerClassName="mt-2 flex flex-col gap-1"
               variant="simple"
@@ -513,6 +553,8 @@ export function ScheduleEditSheet({
               onChange={(v) => { setAllowGuests(v.guests); setAllowMobs(v.mobs); setAllowNarration(v.narration); }}
               labels={{ guests: T.schedule.guestsOn, mobs: T.schedule.mobsOn, narration: T.schedule.narrationOn }}
             />
+            </CollapsibleFrame>
+            <CollapsibleFrame title={T.scheduleEdit.gaugesTitle}>
             {/* 友好度（2026-12-07 追加要望）: 新規作成時に全体レベルをスライダーで
                 設定でき、作成されるグループへそのまま引き継がれる。既定は 3。
                 ランダムボタンは有効化のトグル（2026-12-07 変更）: 有効のまま
@@ -520,7 +562,7 @@ export function ScheduleEditSheet({
                 発火してグループを作るたびに 1〜5 が振り直される。有効中は
                 スライダー側のバッジが「ランダム」になり、特定の数字は出ない。
                 スライダーを手で動かすか、ボタンをもう一度押すと解除される。 */}
-            <div className="mt-4 flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-2">
               <p className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.friendliness.scheduleHeading}</p>
               <button
                 type="button"
@@ -579,17 +621,22 @@ export function ScheduleEditSheet({
                 isRandom={toneRandom}
               />
             </div>
-            <p className="mt-4 text-sm font-bold" style={{ color: "var(--text)" }}>{T.scheduleEdit.flavorsHeading}</p>
-            <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+            </CollapsibleFrame>
+            <CollapsibleFrame title={T.scheduleEdit.flavorsTitle}>
+            <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
               {T.scheduleEdit.flavorsNote}
             </p>
             <div className="mt-2">
               <FlavorListEditor value={flavors} onChange={setFlavors} />
             </div>
+            </CollapsibleFrame>
           </div>
         )}
 
-        <div className="mt-5">
+        </>
+        )}
+        {step === 2 && (
+        <div className="mt-1">
           <label className="flex items-center gap-2 text-sm font-bold" style={{ color: "var(--text)" }}>
             <input type="checkbox" checked={autoTopicStart} onChange={(e) => setAutoTopicStart(e.target.checked)} className="h-5 w-5" style={{ accentColor: "var(--accent)" }} />
             {T.scheduleEdit.autoTopicStartLabel}
@@ -613,6 +660,7 @@ export function ScheduleEditSheet({
             </button>
           )}
         </div>
+        )}
 
         {showAutomationSettings && (
           <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.autoTopic.automationSettingsAria} style={{ zIndex: 60 }}>
@@ -647,19 +695,6 @@ export function ScheduleEditSheet({
         )}
 
         {error && <p className="mt-3 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
-        <div className="mt-4 flex gap-3">
-          <button type="button" onClick={onClose} className="flex-1 rounded-full px-4 py-2.5 font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
-            {T.common.cancel}
-          </button>
-          <button
-            type="button"
-            onClick={submit}
-            disabled={save.isPending}
-            className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
-          >
-            {save.isPending ? T.common.saving : initial ? T.common.save : T.scheduleEdit.create}
-          </button>
         </div>
       </div>
     </div>

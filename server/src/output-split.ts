@@ -1,4 +1,4 @@
-import { stripLoudMarker } from "./core";
+import { stripLoudMarker, stripDialogueQuoteWrap } from "./core";
 
 
 // ------------------------------------------------------- output checks / split
@@ -177,6 +177,12 @@ function quotedOnlyInner(lineStart: string): string | null {
  * 大声（2026-11-30）: キャラクター行のセリフ先頭に「【大声】」マーカーが
  * あれば、取り除いて loud=true で返す。ナレーション・
  * raw には適用しない。
+ * 「」包みの出力側正規化（2026-12-08、Claude相談の書き換え案のうち問題1
+ * 対応）: 分割後のキャラクター行（参加者・ゲスト・モブ）について、本文
+ * 全体が「」で包まれていれば外側の「」を取り除いてから返す。履歴組み立て
+ * 時の正規化（state-builders の groupMessageLine が使う
+ * stripDialogueQuoteWrap）と対になる処理で、包まれた行が保存データに
+ * 残ること自体を防ぐ。ナレーション・raw には適用しない。
  */
 export function splitGroupOutput(
 output: string,
@@ -321,6 +327,13 @@ abnormal = true;
 prevWasBlank = isBlank;
 }
 const cleaned = lines.filter((l) => l.body.trim()!== "" || l.kind === "raw");
+// 「」包みの出力側正規化（2026-12-08）: キャラクター行の本文全体が
+// 「」で包まれていれば、外側の「」を取り除く（docコメント参照）。
+// 続き行の連結まで終わった最終形の本文に対して判定するため、この位置
+// （分割ループの後）で一括して適用する。
+for (const l of cleaned) {
+if (l.kind === "character") l.body = stripDialogueQuoteWrap(l.body);
+}
 // 利用者本人の台詞行での打ち切り（2026-12-04 拡張・裸行）: 自参加時、
 // 段落先頭の話者なし行として地の文（narration）に吸われた行のうち、
 // マーカー由来でなく、本文の全行が発話らしい文（isSpeechLikeChoiceLine）

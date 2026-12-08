@@ -161,6 +161,42 @@ export function TopicCard({ body, source }: { body: string; source: string }) {
   );
 }
 
+/** 開閉できる枠（2026-12-08、利用者要望）: 見出しボタンで本文を開閉する
+ * 枠。作成シート類の長い設定群を畳んでおくために使う。初期状態は閉。
+ * 開閉状態はこの部品の中だけで持ち、呼び出し側は意識しない。 */
+export function CollapsibleFrame({
+  title,
+  children,
+  className = "",
+}: {
+  title: string;
+  children: ReactNode;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={`rounded-2xl ${className}`} style={{ border: "1px solid var(--border)" }}>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        aria-label={T.common.sectionToggleAria(title, open)}
+        className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left"
+      >
+        <span className="text-sm font-bold" style={{ color: "var(--text)" }}>{title}</span>
+        <span
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-sm font-bold"
+          style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+          aria-hidden="true"
+        >
+          {open ? "▾" : "▸"}
+        </span>
+      </button>
+      {open && <div className="px-4 pb-4">{children}</div>}
+    </div>
+  );
+}
+
 /** 閉じるボタンつきの通知帯（チャット画面下部のレビュー結果・送信取り消し
  * 結果の表示で共用）。text が空なら何も表示しない。 */
 export function DismissibleNotice({ text, onDismiss }: { text: string; onDismiss: () => void }) {
@@ -199,6 +235,28 @@ export function CancelSendButton({
     >
       {T.chat.cancelSend}
     </button>
+  );
+}
+
+/** 選択中キャラのアイコン列（キャラ選択ステップの見出しの下に置き、
+ * 誰を選んでいるか一目で分かるようにする。キャラ選択を使う各画面で共用。
+ * 設定ステップ（2ページ目）でも同じ列を表示する）。
+ * アイコンは一覧のアイコン（36px）より一回り小さい 80% 程度（29px）にし、
+ * 目立ちすぎないようにする。
+ * characters は選択順に並んだ選択中キャラ。未選択なら何も表示しない。 */
+export function SelectedCharacterIcons({ characters }: { characters: CharacterItem[] }) {
+  if (characters.length === 0) return null;
+  return (
+    <div className="mt-2 flex flex-wrap gap-2" role="list" aria-label={T.common.selectedCount(characters.length)}>
+      {characters.map((c) => (
+        <div key={c.id} role="listitem" className="flex w-12 flex-col items-center gap-1">
+          <Avatar imageUrl={c.image_url} name={c.display_name} themeColor={c.theme_color} size={29} />
+          <span className="w-full truncate text-center text-[10px] leading-tight" style={{ color: "var(--dim)" }}>
+            {c.display_name}
+          </span>
+        </div>
+      ))}
+    </div>
   );
 }
 

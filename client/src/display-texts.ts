@@ -66,6 +66,18 @@ export const TEXTS = {
       "まだカテゴリが登録されていません。「その他」メニューの「カテゴリ管理」から先にカテゴリを追加してください。",
     categoryAria: (name: string) => `カテゴリ「${name}」`,
     categoryFilterGroupAria: "カテゴリの選択（複数選択可）",
+    // キャラ選択を使う作成・編集画面のステップ分けと上部固定バー（2026-12-06）。
+    // 一覧をスクロールしても戻る／次へ／保存などの操作は上部に残る。
+    next: "次へ",
+    back: "戻る",
+    stepIndicator: (current: number, total: number) => `${current} / ${total}`,
+    stepCharacters: "キャラクター選択",
+    stepSettings: "設定",
+    stepOutput: "出力の設定",
+    // 開閉できる枠（CollapsibleFrame）の見出しボタンの読み上げ名。
+    sectionToggleAria: (title: string, open: boolean) => `「${title}」を${open ? "閉じる" : "開く"}`,
+    selectedSummary: (names: string[], count: number) =>
+      count === 0 ? "まだ選ばれていません" : names.length ? names.join("、") : `${count}人を選択中`,
   },
 
   // ------------------------------------------------------------ 失敗通知（setFailureNoticeText）
@@ -128,12 +140,15 @@ export const TEXTS = {
   exportSheet: {
     closeAria: "全文出力を閉じる",
     description:
-      "このチャットの全履歴を「発言者名:内容」の形で時系列順に並べたプレーンテキストです。",
+      "このチャットの全履歴を時系列順に並べたプレーンテキストです。「キャラ名表示」をOFFにすると、各行の発言者名が外れて文章だけになります。",
     textLabel: "チャット全文",
     copyFailed:
       "コピーできませんでした。上のテキストを長押し（または全選択）してコピーしてください。",
     copy: "全文をコピー",
     copied: "コピーしました",
+    showNames: "キャラ名表示",
+    showNamesOn: "キャラ名表示 ON",
+    showNamesOff: "キャラ名表示 OFF",
     chatTitle: (name: string) => `${name}とのチャット全文`,
     groupTitle: (name: string) => `グループ「${name}」の全文`,
   },
@@ -142,14 +157,18 @@ export const TEXTS = {
   imageEdit: {
     title: (name: string) => `${name}の画像を変更`,
     description:
-      "画像ファイルを選んで正方形にトリミングして保存すると、一覧・チャット・グループの表示にすぐ反映されます。",
+      "画像ファイルを選ぶか、画像URLを指定して取得し、正方形にトリミングして保存すると、一覧・チャット・グループの表示にすぐ反映されます。",
     fileInputAria: "画像ファイルを選ぶ",
     chooseFile: "画像ファイルを選ぶ",
     chooseAnother: "別の画像を選ぶ",
-    refetchFromUrl: "元のURLから再取得",
-    refetching: "元のURLから取得中…",
-    refetchedName: "元のURLから再取得した画像",
-    refetchFailed: "元のURLから画像を取得できませんでした。",
+    urlLabel: "画像URLから取得",
+    urlPlaceholder: "https://…",
+    urlInputAria: "画像URL",
+    fetchFromUrl: "URLから取得",
+    fetchingFromUrl: "URLから取得中…",
+    fetchedFromUrlName: "URLから取得した画像",
+    fetchFromUrlFailed: "URLから画像を取得できませんでした。",
+    urlEmpty: "画像URLを入力してください。",
     cropAreaAria: "トリミング範囲。ドラッグで位置を調整できます",
     croppingAlt: "トリミング中の画像",
     zoom: "拡大・縮小",
@@ -555,6 +574,7 @@ export const TEXTS = {
     pendingLabel: "生成待ち",
     processingLabel: "生成中",
     authWaitLabel: "ログイン待ち（Claudeのログイン切れで保留中。再ログイン後に自動で再開します）",
+    rateWaitLabel: "制限待ち（Claudeの使用量上限で保留中。リセット後に自動で再開します）",
     cancelledLabel: "キャンセル",
     nonIsolatedNote: "（分離されていない生成）",
     contextSnapshot: "文脈: スナップショット",
@@ -607,7 +627,7 @@ export const TEXTS = {
     sortDirLabel: "並び順の向き",
     sortAsc: "昇順",
     sortDesc: "降順",
-    compactToggle: (on: boolean) => (on ? "簡易表示 ON" : "簡易表示"),
+    compactToggle: (on: boolean) => (on ? "簡易表示" : "通常表示"),
     openChatAria: (name: string, unread: number) =>
       `${name}とのチャットを開く${unread > 0 ? `（未読の返信${unread}件）` : ""}`,
     favoriteMarkAria: "お気に入り",
@@ -741,7 +761,10 @@ export const TEXTS = {
       "なりきり設定が有効なグループは対象にできません。フレーバーはグループ側の設定を使います。",
     targetGroupUnavailable: (name: string) => `${name}（現在は対象に選べません）`,
     unknownGroup: "（不明なグループ）",
-    drawCategoriesHeading: "抽選するカテゴリ（複数選択可・任意）",
+    // 新規チャット型の設定は4つの開閉枠にまとめる（2026-12-08、利用者要望）。
+    // 枠の見出しは短い名前にし、補足は枠の中の説明文で出す。
+    drawCategoriesTitle: "抽選するカテゴリ",
+    gaugesTitle: "友好度・トーン",
     drawCategoriesNote:
       "指定なし＝全キャラが対象です。カテゴリを選んだ場合は、そのカテゴリ（子カテゴリを含む）に属するキャラクターの中から抽選します。",
     noCategorySelected: "指定なし＝全キャラが対象です",
@@ -752,8 +775,9 @@ export const TEXTS = {
     autoTopicStartNote:
       "オンにすると、発火したとき通常の冒頭生成の代わりに、会話の冒頭で「自動」ボタンが押されたときと同じ処理を行います。議題を生成して投稿します。",
     automationSettingsButton: "自動化の設定",
-    guestMobNarrationHeading: "ゲスト・モブ・ナレーション（作成されるグループに引き継がれます）",
-    flavorsHeading: "フレーバー（作成されるグループに引き継がれます）",
+    guestMobNarrationTitle: "ゲスト・モブ・ナレーション",
+    guestMobNarrationNote: "作成されるグループに引き継がれます。",
+    flavorsTitle: "フレーバー",
     flavorsNote:
       "ここで指定したフレーバー一式が正で、作成されるグループへそのまま引き継がれます。",
     nameRequired: "スケジュール名を入力してください。",
@@ -772,6 +796,10 @@ export const TEXTS = {
     sortLabel: "並び替え",
     sortCreated: "作成順",
     sortViewed: "閲覧順",
+    sortName: "名前順",
+    sortDirLabel: "並び順の向き",
+    sortAsc: "昇順",
+    sortDesc: "降順",
     empty: "まだ作品がありません。「新規作成」から最初の作品を作れます。",
     listLoadFailed: "作品一覧の読み込みに失敗しました。",
     statusLabels: {
@@ -800,8 +828,14 @@ export const TEXTS = {
     } as Record<string, string>,
     workStatus: (label: string) => `生成中: ${label}`,
     workAuthWait: (label: string) => `ログイン待ち: ${label}（再ログイン後に自動で再開します）`,
+    workRateWait: (label: string, when: string) =>
+      when ? `制限待ち: ${label}（${when}に自動で再開します）` : `制限待ち: ${label}（使用量上限のリセット後に自動で再開します）`,
     workPending: (label: string) => `生成待ち: ${label}`,
+    rateWaitList: (when: string) => `制限待ち（${when} 再開予定）`,
     progress: (done: number, total: number) => `${done} / ${total} シーン`,
+    // 完成した作品では全シーンが揃っているため、進捗ではなくシーン数
+    // だけを示す（一覧・作品ページの本文欄で使う）。
+    progressDone: (total: number) => `${total} シーン`,
     nextRun: (label: string) => `次回生成: ${label}`,
     needsAttention: "要対応",
     retryWait: "再試行待ち",
@@ -897,8 +931,13 @@ export const TEXTS = {
     confirming: "確定中…",
     generateNowButton: "次のシーンを今すぐ生成",
     pauseButton: "一時停止",
-    resumeButton: "再開",
+    resumeButton: "生成を再開",
     planHeading: "構想",
+    // 構想の中の開閉項目の見出し。最初の項目はタイトル案から登場キャラ
+    // 一覧までの範囲をまとめたもので、見出しは「概要」とだけ出す
+    // （2026-12-08 利用者要望。章立て・シーン割りは既存の
+    // chaptersHeading / scenesHeading を使う）。
+    planOverviewHeading: "概要",
     planVersion: (v: number, when: string) => `第${v}版（${when}）`,
     planTitleDraft: "タイトル案",
     synopsis: "あらすじ",
@@ -963,8 +1002,19 @@ export const TEXTS = {
     memoItemAdd: "項目を追加",
     memoItemDelete: "削除",
     memoHistoryHeading: "作品メモの履歴",
-    memoChangeKinds: { plan: "構想の提案", research: "リサーチ", review: "レビュー経由", user: "直接編集", revert: "版の復帰" } as Record<string, string>,
+    memoChangeKinds: { plan: "構想の提案", research: "リサーチ", review: "レビュー経由", user: "直接編集", revert: "版の復帰", confirm: "構想確定" } as Record<string, string>,
+    memoViewLabel: "表示するメモ",
+    memoViewAfter: "確定後",
+    memoViewBefore: "確定前",
+    frozenMemoHeading: "確定時のメモ",
+    frozenMemoDesc: "構想を確定した時点の作品メモです。読み取り専用で、生成には使われません。",
+    frozenMemoEmpty: "確定時のメモはありません。",
     materialHeading: "執筆用資料",
+    styleSample: "文体見本（任意）",
+    styleSampleDesc: "真似てほしい文章を貼ると、シーン生成の時だけ手本として渡します。参考にするのは文の長さの波と地の文の癖（文体）だけで、内容や固有名詞は真似ません。本文の文体が見本に寄って変化します。使われるのは先頭1,200字までなので、目安は1,200字以内です。",
+    styleSamplePlaceholder: "手本にしたい文章（原作の試し読みなど）",
+    styleSampleHeading: "文体見本",
+    styleSampleEmpty: "文体見本は未設定です。「作品の設定」から設定できます。",
     blurbHeading: "紹介文",
     blurbGenerateButton: "紹介文を生成する",
     blurbEmpty: "紹介文はまだ生成されていません。",
@@ -977,7 +1027,8 @@ export const TEXTS = {
     coverSheetDesc: "表紙は縦長（2:3）の画像です。自分の画像を選んで設定するか、生成をリクエストできます。",
     coverUploadButton: "画像を選んで設定",
     coverUploading: "設定中…",
-    coverUploadNote: "選んだ画像は、中央を縦長（2:3）に切り取って設定します。",
+    coverUploadNote: "選んだ画像は、切り取る範囲を指定してから縦長（2:3）で設定します。",
+    coverCropConfirm: "この範囲で設定",
     coverRemoveButton: "表紙を外す",
     coverGenerateHeading: "表紙の生成をリクエスト",
     coverGenerateDesc: "作品の概要（あらすじ・テーマ・登場キャラなど）も一緒に送るので、要望を書かなくても作品のイメージに合う表紙が生成されます。タイトルは後から変わる可能性があるため、画像にタイトルなどの文字は入りません。",
@@ -994,7 +1045,12 @@ export const TEXTS = {
     bodyEmpty: "本文はまだ生成されていません。",
     readBodyButton: "本文を読む",
     readBodyDesc: (done: number, total: number) => `生成済み ${done} / ${total} シーン。本文は専用ページで読めます。`,
-    readerBackToNovel: "作品ページへ戻る",
+    // 作品ページの本文欄に出す、最後に本文ページで開いた章の表示。
+    lastReadChapter: (title: string) => `最後に読んだ章："${title}"`,
+    // 目次ページの戻るボタンの aria-label（作品ページから入った時）。
+    // 「作品ページに移動」ボタンは廃止し、戻るボタンで戻る形にした
+    // （2026-12-08 利用者要望）ため、文言も「戻る」に合わせる。
+    readerBackToNovel: "作品ページに戻る",
     // 目次ページ・本文ページ（章単位の閲覧）
     tocHeading: "目次",
     tocBackToToc: "目次へ戻る",
@@ -1007,12 +1063,11 @@ export const TEXTS = {
     nextChapterButton: "次の章に進む",
     generateNextSceneButton: "次のシーンを生成する",
     generatingScene: "生成中…",
-    backToNovelPageButton: "作品ページに戻る",
     // 生成設定（生成間隔とAIだけを後から変更するシート）
     genSettingsButton: "生成設定",
     genSettingsTitle: "生成設定",
     genSettingsDesc: "生成間隔と生成に使うAIを変更できます。変更は次の生成から反映されます。",
-    completedSettingsNote: "完成した作品では、生成間隔・文体・生成に使うAIは変更できません。",
+    completedSettingsNote: "完成した作品では、生成間隔・文体・文体見本・生成に使うAIは変更できません。",
     readerTitleFallback: "本文",
     sectionToggleAria: (title: string, open: boolean) => `「${title}」を${open ? "閉じる" : "開く"}`,
     expandLabel: "開く",
@@ -1028,6 +1083,24 @@ export const TEXTS = {
     polishDetail: "内容",
     polishBeforeBody: "修正前の本文",
     polishScene: (no: number) => `シーン${no}`,
+    polishChapter: (no: number) => `第${no}章`,
+    // 再推敲（完成後に指示を添えて推敲をやり直す。章の指定もできる）
+    rePolishHeading: "再推敲",
+    rePolishDesc: "直してほしい点を書いて送信すると、その指示を踏まえて全体チェックから推敲をやり直します。章を選ぶと、その章だけが推敲の対象になります（指示と併用できます）。指示・対象の章・再推敲の結果は推敲履歴に残ります。",
+    rePolishPlaceholder: "例: 終盤の会話が説明的になっているので、もっと自然なやり取りにしてほしい",
+    rePolishSubmit: "この指示で再推敲する",
+    rePolishSubmitChapterOnly: "この章だけ再推敲する",
+    rePolishChapterLabel: "対象の章",
+    rePolishChapterAll: "作品全体",
+    rePolishChapterOption: (no: number, title: string) => `第${no}章「${title}」`,
+    // 未完了の生成仕事がある間は再推敲を開始できない。その理由を
+    // 再推敲フォームの中に表示する（ボタンも無効化する）。
+    rePolishBlocked: (label: string) => `${label}中です。終わってから再推敲できます。`,
+    rePolishBlockedAuthWait: (label: string) => `${label}がログイン待ちです。再ログインして、その作業が終わってから再推敲できます。`,
+    rePolishBlockedRateWait: (label: string, when: string) =>
+      when
+        ? `${label}が制限待ちです。${when}に再開して、その作業が終わってから再推敲できます。`
+        : `${label}が制限待ちです。再開して、その作業が終わってから再推敲できます。`,
     // 完成作品へのレビュー（作品レビュー）
     workReviewHeading: "作品レビュー",
     workReviewDesc: "完成した作品へのレビューを残せます。これにより作品内容が書き換わる事はありません。",
@@ -1065,6 +1138,7 @@ export const TEXTS = {
     settingsEditButton: "設定を変更する",
     settingsTitle: "作品の設定",
     settingsStructuralNote: "長さ・テーマ・物語の種・メインキャラの変更は、構想のレビュー中だけできます。変更すると構想を作り直します。",
+    settingsRebuildPlanNote: "保存すると構想が作り直されます。",
     snapshotLabel: (engine: string, names: string) => `生成条件スナップショット: ${engine}／キャラ: ${names}`,
     returnToPlanButton: "構想に戻す",
     returnToPlanTitle: "構想に戻しますか",
@@ -1145,7 +1219,7 @@ export const TEXTS = {
   queue: {
     title: "生成待ちキュー",
     description:
-      "いま生成を待っている・生成の途中のものの一覧です。古い順に並びます。終わったものは自動で消えます。「ログイン待ち」はClaudeのログイン切れで止まっているもので、再ログイン後に自動で再開します。各項目はキャンセルできます（返信生成をキャンセルすると、対象の発言は下書きに戻ります）。",
+      "いま生成を待っている・生成の途中のものの一覧です。古い順に並びます。終わったものは自動で消えます。「ログイン待ち」はClaudeのログイン切れで止まっているもので、再ログイン後に自動で再開します。「制限待ち」はClaudeの使用量上限で止まっているもので、表示の時刻に自動で再開します。各項目はキャンセルできます（返信生成をキャンセルすると、対象の発言は下書きに戻ります）。",
     empty: "いま生成待ちのものはありません。",
     kindLabels: {
       reply: "返信生成",
@@ -1163,6 +1237,7 @@ export const TEXTS = {
       pending: "待機中",
       processing: "処理中",
       auth_wait: "ログイン待ち",
+      rate_wait: "制限待ち",
     } as Record<string, string>,
     originLabels: {
       manual: "手動",
@@ -1171,6 +1246,7 @@ export const TEXTS = {
     } as Record<string, string>,
     originLabel: (origin: string) => `由来: ${origin}`,
     queuedAtLabel: (when: string) => `投入: ${when}`,
+    resumeAtLabel: (when: string) => `再開予定: ${when}`,
     scheduleDetail: (name: string) => `スケジュール「${name}」`,
     regenDetail: (seq: number) => `候補 ${seq}`,
     settingsReviewNote: "設定全体のレビュー",
@@ -1254,6 +1330,10 @@ export const TEXTS = {
     selectRequired: "キャラクターを1人以上選んでください。",
     createFailed: "作成に失敗しました",
     create: "作成する",
+    // 作成2ページ目の開閉枠の見出し（2026-12-08、利用者要望）: 全体の
+    // ゲージとメンバー別のゲージを2つの枠に分ける。
+    overallSettingsHeading: "グループ全体の設定",
+    memberSettingsHeading: "メンバー別の設定",
   },
 
   // ------------------------------------------------------------ ゲスト・モブ許可の共通ラベル
@@ -1386,11 +1466,9 @@ export const TEXTS = {
     editMembersDesc:
       "参加キャラクターを1〜8人の間で増やしたり減らしたりできます",
     friendliness: "友好度設定",
-    friendlinessDesc:
-      "グループ全体の友好度と、メンバーごとの上書きをまとめて設定します",
+    friendlinessDesc: "グループの友好度を設定します",
     tone: "雰囲気設定",
-    toneDesc:
-      "グループ全体のトーン（シリアス⇔コメディ）と、メンバーごとの上書きをまとめて設定します",
+    toneDesc: "グループのトーン(シリアス⇔コメディ)を設定します",
     guestMob: "オプション設定",
     guestMobDesc:
       "会話生成のルールを設定します。",
@@ -1418,16 +1496,18 @@ export const TEXTS = {
 
   // ------------------------------------------------------------ 友好度（2026-12-07）
   friendliness: {
-    // レベルの短いラベル（1=殺伐 〜 5=和気あいあい）。
-    labels: { 1: "殺伐", 2: "ピリピリ", 3: "ふつう", 4: "和やか", 5: "和気あいあい" } as Record<number, string>,
+    // レベルの短いラベル（1=殺伐 〜 5=和気あいあい）。3 は「未指定」として
+    // 扱うため（2026-12-08 利用者要望）、設定画面の現在値バッジ等では
+    // 「ふつう(未指定)」と出す。グループ画面の常時表示インジケーターと
+    // メンバー別バッジでは、3 の項目自体を表示しない。
+    labels: { 1: "殺伐", 2: "ピリピリ", 3: "ふつう(未指定)", 4: "和やか", 5: "和気あいあい" } as Record<number, string>,
     indicatorLabel: (level: number, label: string) => `友好度 ${level} ${label}`,
     indicatorAria: (level: number, label: string) =>
       `現在の友好度はレベル${level}（${label}）です。設定から変更できます`,
     meterAria: (level: number) => `友好度メーター: 5段階中の${level}`,
     segmentAria: (level: number, label: string) => `友好度レベル${level}（${label}）`,
     overallHeading: "友好度（全体）",
-    overallDesc:
-      "グループ全体の雰囲気です。数が小さいほどギスギス、大きいほどフレンドリーになります。各キャラクターの性格の範囲内での振れ幅として反映され、性格そのものは変わりません。",
+    overallDesc: "グループの友好度を設定します",
     overallAria: "グループ全体の友好度",
     memberHeading: "メンバー別の友好度",
     memberDesc:
@@ -1443,8 +1523,7 @@ export const TEXTS = {
     unsetButton: "未設定に戻す",
     unsetState: "未設定（全体に従う）",
     createHeading: "友好度",
-    createDesc:
-      "グループ全体の雰囲気です。数が小さいほどギスギス、大きいほどフレンドリーになります。あとから設定で変更できます。ランダムを有効にすると、値は作成する時点で決まります。",
+    createDesc: "グループの友好度を設定します",
     createAria: "作成するグループの友好度",
     randomButton: "🎲 ランダム",
     randomAria: "友好度のランダムを有効／解除する",
@@ -1458,23 +1537,22 @@ export const TEXTS = {
     // 「未設定（全体に合わせる）」で、スライダーを動かしたメンバーだけが
     // 上書きとして作成に反映される。「未設定に戻す」で未設定へ戻せる。
     createMemberHeading: "メンバー別の友好度",
+    // 説明文は1行に省略（2026-12-08、利用者指定）。
     createMemberDesc:
-      "参加者ごとに上書きできます。未設定のメンバーは全体の友好度に合わせます。スライダーを動かしたメンバーだけ、上書きとして作成されます。",
+      "未設定のメンバーは全体の友好度に合わせます。",
     createMemberUnset: "未設定（全体に合わせる）",
     createMemberOverrideAria: (name: string) => `${name}の友好度の上書き（作成時）`,
     // 専用シート「友好度設定」（2026-12-07 追加要望）: 全体レベルとメンバー別
     // 上書きをここへ一本化した。全体は保存ボタンで確定し、メンバー別は
     // 動かした時点でその場で保存される（参加者変更シート時代と同じ扱い）。
     sheetTitle: "友好度設定",
-    sheetDesc:
-      "グループ全体の友好度と、メンバーごとの上書きをここで設定します。全体の変更は「保存する」で確定します。メンバー別の変更は、その場で保存されます。",
+    sheetDesc: "グループの友好度を設定します",
     sheetOverallAria: "グループ全体の友好度（友好度設定）",
     // スケジュール作成時の全体友好度（2026-12-07 追加要望）: 新規チャット型の
     // スケジュールが作るグループの全体レベル。メンバーは決まらないため
     // メンバー別上書きは無い。
     scheduleHeading: "友好度（作成されるグループ全体）",
-    scheduleDesc:
-      "このスケジュールが作るグループ全体の雰囲気です。数が小さいほどギスギス、大きいほどフレンドリーになります。ランダムを有効にすると、発火してグループを作るたびに値が振り直されます。",
+    scheduleDesc: "グループの友好度を設定します",
     scheduleAria: "スケジュールが作るグループの友好度",
     scheduleSummary: (level: number, label: string) => `友好度 ${level} ${label}`,
   },
@@ -1483,16 +1561,16 @@ export const TEXTS = {
   // 友好度とは独立した第2のゲージ（シリアス⇔コメディ）。文言の構成は
   // friendliness 名前空間と対称にし、ラベルだけが異なる。
   tone: {
-    // レベルの短いラベル（1=シリアス 〜 5=コメディ）。
-    labels: { 1: "シリアス", 2: "ややシリアス", 3: "ふつう", 4: "ややコメディ", 5: "コメディ" } as Record<number, string>,
+    // レベルの短いラベル（1=シリアス 〜 5=コメディ）。3 は友好度と同じく
+    // 「ふつう(未指定)」と出す（2026-12-08 利用者要望）。
+    labels: { 1: "シリアス", 2: "ややシリアス", 3: "ふつう(未指定)", 4: "ややコメディ", 5: "コメディ" } as Record<number, string>,
     indicatorLabel: (level: number, label: string) => `トーン ${level} ${label}`,
     indicatorAria: (level: number, label: string) =>
       `現在のトーンはレベル${level}（${label}）です。設定から変更できます`,
     meterAria: (level: number) => `トーンメーター: 5段階中の${level}`,
     segmentAria: (level: number, label: string) => `トーンレベル${level}（${label}）`,
     overallHeading: "トーン（全体）",
-    overallDesc:
-      "グループ全体の運びです。数が小さいほどシリアス、大きいほどコメディになります。友好度とは別の軸で、各キャラクターの性格の範囲内での振れ幅として反映され、性格そのものは変わりません。",
+    overallDesc: "グループのトーン(シリアス⇔コメディ)を設定します",
     overallAria: "グループ全体のトーン",
     memberHeading: "メンバー別のトーン",
     memberDesc:
@@ -1506,8 +1584,7 @@ export const TEXTS = {
     unsetButton: "未設定に戻す",
     unsetState: "未設定（全体に従う）",
     createHeading: "トーン",
-    createDesc:
-      "グループ全体の運びです。数が小さいほどシリアス、大きいほどコメディになります。友好度とは別の軸です。あとから設定で変更できます。ランダムを有効にすると、値は作成する時点で決まります。",
+    createDesc: "グループのトーン(シリアス⇔コメディ)を設定します",
     createAria: "作成するグループのトーン",
     randomButton: "🎲 ランダム",
     randomAria: "トーンのランダムを有効／解除する",
@@ -1516,23 +1593,41 @@ export const TEXTS = {
     randomEffectiveLabel: "実効: ランダム",
     scheduleRandomSummary: "トーン ランダム",
     createMemberHeading: "メンバー別のトーン",
+    // 説明文は1行に省略（2026-12-08、利用者指定）。
     createMemberDesc:
-      "参加者ごとに上書きできます。未設定のメンバーは全体のトーンに合わせます。スライダーを動かしたメンバーだけ、上書きとして作成されます。",
+      "未設定のメンバーは全体のトーンに合わせます。",
     createMemberUnset: "未設定（全体に合わせる）",
     createMemberOverrideAria: (name: string) => `${name}のトーンの上書き（作成時）`,
     // 専用シート「雰囲気設定」: 友好度設定シートと対称。全体は保存ボタンで
     // 確定し、メンバー別は動かした時点でその場で保存される。
     sheetTitle: "雰囲気設定",
-    sheetDesc:
-      "グループ全体のトーンと、メンバーごとの上書きをここで設定します。全体の変更は「保存する」で確定します。メンバー別の変更は、その場で保存されます。",
+    sheetDesc: "グループのトーン(シリアス⇔コメディ)を設定します",
     sheetOverallAria: "グループ全体のトーン（雰囲気設定）",
     // スケジュール作成時の全体トーン: 新規チャット型のスケジュールが作る
     // グループの全体レベル。メンバー別上書きは無い。
     scheduleHeading: "トーン（作成されるグループ全体）",
-    scheduleDesc:
-      "このスケジュールが作るグループ全体の運びです。数が小さいほどシリアス、大きいほどコメディになります。ランダムを有効にすると、発火してグループを作るたびに値が振り直されます。",
+    scheduleDesc: "グループのトーン(シリアス⇔コメディ)を設定します",
     scheduleAria: "スケジュールが作るグループのトーン",
     scheduleSummary: (level: number, label: string) => `トーン ${level} ${label}`,
+  },
+
+  // ------------------------------------------------------------ メンバー別ゲージの簡潔表示（2026-12-07 変更要望）
+  // キャラごとの友好度・トーンは、アイコンの横に [友:3 ト:3] の形式で
+  // 実効レベルを並べる小さなバッジで出す（以前の「名前: 実効: 3 和やか」
+  // チップやメーターは場所を取り、スマホで隠れやすかったための変更）。
+  // グループ全体の表示は従来どおりで、このバッジはメンバー別表示専用。
+  // 値 3 の項目は「未指定」として出さず、両方 3 ならバッジ自体を出さない
+  // （2026-12-08 利用者要望）。
+  memberGauge: {
+    badge: (friendliness: string, tone: string) => `[友:${friendliness} ト:${tone}]`,
+    // 値 3 は「未指定」としてその項目を出さない（2026-12-08 利用者要望）。
+    // 片方だけが 3 の時は、残る片方だけのバッジになる。両方 3 なら
+    // バッジ自体を出さない（MemberGaugeBadge が null を返す）。
+    badgeFriendlinessOnly: (friendliness: string) => `[友:${friendliness}]`,
+    badgeToneOnly: (tone: string) => `[ト:${tone}]`,
+    aria: (name: string, parts: string[]) => `${name}の実効レベル: ${parts.join("、")}`,
+    friendlinessRandomPart: "友好度はランダム",
+    toneRandomPart: "トーンはランダム",
   },
 
   // ------------------------------------------------------------ フレーバー（旧「背景情報」）

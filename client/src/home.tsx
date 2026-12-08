@@ -13,8 +13,8 @@ import { SchedulingSection, ScheduleEditSheet } from "./scheduling";
 import { CharacterCreateSheet, CharacterSettingsEditSheet, RenameCharacterSheet } from "./settings-form";
 import { sortCharactersBy, saveFile, exportFolderName, imageExtFromMime, buildZipBlob, errMsg, useImportStatus, normalizeKanaForSearch, formatElapsed, elapsedSecondsSince, FIELDS } from "./shared";
 import type { CharSort, CharSortDir, GroupItem, CharacterItem, SaveFileResult, View, ScheduleItem, GlobalSettings, Home } from "./shared";
-import { SheetHeader, ConfirmSheet } from "./sheets";
-import { CharacterCheckList, autoFrameActive, Avatar, UnreadBadge, AutoRemainingBadge, CategoryChips, StatusBadge, UnrepliedBadge } from "./widgets";
+import { ConfirmSheet, TopActionBar } from "./sheets";
+import { CharacterCheckList, SelectedCharacterIcons, autoFrameActive, Avatar, UnreadBadge, AutoRemainingBadge, CategoryChips, StatusBadge, UnrepliedBadge } from "./widgets";
 
 
 // 並び替え・簡易表示の選択の保持は「サーバ保存値（meta）＋セッション内
@@ -78,6 +78,7 @@ function OtherMenuSheet({ onClose, onExportCharacters, onCategoryManage }: { onC
  * 他のキャラ選択画面と同じカテゴリ絞り込みも持つ。絞り込みで隠れたキャラの
  * 選択状態は保持する（selected は表示対象とは独立に保持される）。 */
 function CharacterExportSheet({ characters, categories, sort, sortDir, onClose }: { characters: CharacterItem[]; categories: CategoryItem[]; sort: CharSort; sortDir: CharSortDir; onClose: () => void }) {
+  const [step, setStep] = useState<1 | 2>(1);
   const [selected, setSelected] = useState<number[]>([]);
   const [includeImages, setIncludeImages] = useState(false);
   const [error, setError] = useState("");
@@ -164,110 +165,143 @@ function CharacterExportSheet({ characters, categories, sort, sortDir, onClose }
     },
     onError: (e) => setError(errMsg(e, T.characterExport.failed)),
   });
+  const doExport = () => {
+    if (selected.length < 1) { setError(T.characterExport.selectRequired); setStep(1); return; }
+    setError("");
+    setFallbackJson(null);
+    setCopyMsg("");
+    runExport.mutate();
+  };
+  const goNext = () => {
+    if (selected.length < 1) { setError(T.characterExport.selectRequired); return; }
+    setError("");
+    setStep(2);
+  };
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.characterExport.title}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-        <SheetHeader title={T.characterExport.title} closeAria={T.common.close} onClose={onClose} />
-        <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
-          {T.characterExport.description}
-        </p>
-        <div className="mt-3 flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setSelected((prev) => [...new Set([...prev, ...visibleCharacters.map((c) => c.id)])])}
-            className="rounded-full px-3 py-1.5 text-sm font-bold"
-            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-          >
-            {T.characterExport.selectAll}
-          </button>
-          <button
-            type="button"
-            onClick={() => setSelected([])}
-            className="rounded-full px-3 py-1.5 text-sm font-bold"
-            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-          >
-            {T.characterExport.clearAll}
-          </button>
-          <span className="text-xs" style={{ color: "var(--dim)" }}>{T.common.selectedCount(selected.length)}</span>
-        </div>
-        {categories.length > 0 && (
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <CategoryFilterSelect id="char-export-category-filter" categories={categories} value={catFilter} onChange={setCatFilter} />
-          </div>
-        )}
-        <CharacterCheckList
-          characters={visibleCharacters}
-          selected={selected}
-          onToggle={toggle}
-          ariaLabel={(c) => T.characterExport.selectAria(c.display_name)}
-          badge={(c) => (!c.image_url ? <span className="text-xs" style={{ color: "var(--dim)" }}>{T.characterExport.noImageNote}</span> : null)}
-        />
-        <label className="mt-3 flex cursor-pointer items-start gap-2.5 rounded-2xl px-3 py-2.5" style={{ background: "var(--surface-alt)" }}>
-          <input
-            type="checkbox"
-            checked={includeImages}
-            onChange={(e) => setIncludeImages(e.target.checked)}
-            aria-label={T.characterExport.includeImages}
-            className="mt-0.5 h-5 w-5 shrink-0"
+      <div className="flex max-h-full w-full max-w-md flex-col overflow-hidden rounded-3xl" style={{ background: "var(--surface)" }}>
+        {step === 1 ? (
+          <TopActionBar
+            title={T.characterExport.title}
+            stepLabel={`${T.common.stepIndicator(1, 2)} ${T.common.stepCharacters}`}
+            leftLabel={T.common.cancel}
+            onLeft={onClose}
+            rightLabel={T.common.next}
+            onRight={goNext}
+            rightDisabled={selected.length < 1}
           />
-          <span>
-            <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>{T.characterExport.includeImages}</span>
-            <span className="mt-0.5 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.characterExport.includeImagesDesc}</span>
-          </span>
-        </label>
-        {error && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
-        {fallbackJson !== null && (
-          <div className="mt-3 rounded-2xl p-3" style={{ background: "var(--surface-alt)" }}>
-            <p className="text-sm leading-relaxed" style={{ color: "var(--text)" }}>{T.characterExport.exportFallbackNote}</p>
-            <textarea
-              readOnly
-              value={fallbackJson}
-              aria-label={T.characterExport.exportTextAria}
-              rows={10}
-              className="mt-2 w-full rounded-xl p-2 text-xs leading-relaxed"
-              style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
-              onFocus={(e) => e.target.select()}
-            />
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void copyFallback()}
-                className="rounded-full px-4 py-2 text-sm font-bold"
-                style={{ background: "var(--accent)", color: "#fff" }}
-              >
-                {T.characterExport.exportCopyButton}
-              </button>
-              <button
-                type="button"
-                onClick={() => { setFallbackJson(null); setCopyMsg(""); }}
-                className="rounded-full px-4 py-2 text-sm font-bold"
-                style={{ background: "var(--surface)", color: "var(--text)" }}
-              >
-                {T.common.close}
-              </button>
-              {copyMsg && <span className="text-sm" style={{ color: "var(--dim)" }}>{copyMsg}</span>}
-            </div>
-          </div>
+        ) : (
+          <TopActionBar
+            title={T.characterExport.title}
+            stepLabel={`${T.common.stepIndicator(2, 2)} ${T.common.stepOutput}`}
+            leftLabel={T.common.back}
+            onLeft={() => setStep(1)}
+            rightLabel={runExport.isPending ? T.characterExport.preparing : T.characterExport.exportButton(selected.length)}
+            onRight={doExport}
+            rightDisabled={runExport.isPending}
+          />
         )}
-        <div className="mt-4 flex gap-3">
-          <button type="button" onClick={onClose} className="flex-1 rounded-full px-4 py-2.5 font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
-            {T.common.cancel}
-          </button>
-          <button
-            type="button"
-            disabled={runExport.isPending}
-            onClick={() => {
-              if (selected.length < 1) { setError(T.characterExport.selectRequired); return; }
-              setError("");
-              setFallbackJson(null);
-              setCopyMsg("");
-              runExport.mutate();
-            }}
-            className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
-          >
-            {runExport.isPending ? T.characterExport.preparing : T.characterExport.exportButton(selected.length)}
-          </button>
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          {step === 1 ? (
+            <>
+              <p className="text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+                {T.characterExport.description}
+              </p>
+              <SelectedCharacterIcons
+                characters={selected
+                  .map((id) => characters.find((c) => c.id === id))
+                  .filter((c): c is CharacterItem => c != null)}
+              />
+              <div className="mt-3 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelected((prev) => [...new Set([...prev, ...visibleCharacters.map((c) => c.id)])])}
+                  className="rounded-full px-3 py-1.5 text-sm font-bold"
+                  style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+                >
+                  {T.characterExport.selectAll}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelected([])}
+                  className="rounded-full px-3 py-1.5 text-sm font-bold"
+                  style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+                >
+                  {T.characterExport.clearAll}
+                </button>
+                <span className="text-xs" style={{ color: "var(--dim)" }}>{T.common.selectedCount(selected.length)}</span>
+              </div>
+              {categories.length > 0 && (
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <CategoryFilterSelect id="char-export-category-filter" categories={categories} value={catFilter} onChange={setCatFilter} />
+                </div>
+              )}
+              <CharacterCheckList
+                characters={visibleCharacters}
+                selected={selected}
+                onToggle={toggle}
+                ariaLabel={(c) => T.characterExport.selectAria(c.display_name)}
+                badge={(c) => (!c.image_url ? <span className="text-xs" style={{ color: "var(--dim)" }}>{T.characterExport.noImageNote}</span> : null)}
+              />
+            </>
+          ) : (
+            <>
+              <p className="text-xs font-bold" style={{ color: "var(--dim)" }}>{T.common.stepCharacters}</p>
+              <p className="mt-1 text-sm" style={{ color: "var(--text)" }}>{T.common.selectedCount(selected.length)}</p>
+              <SelectedCharacterIcons
+                characters={selected
+                  .map((id) => characters.find((c) => c.id === id))
+                  .filter((c): c is CharacterItem => c != null)}
+              />
+              <label className="mt-4 flex cursor-pointer items-start gap-2.5 rounded-2xl px-3 py-2.5" style={{ background: "var(--surface-alt)" }}>
+                <input
+                  type="checkbox"
+                  checked={includeImages}
+                  onChange={(e) => setIncludeImages(e.target.checked)}
+                  aria-label={T.characterExport.includeImages}
+                  className="mt-0.5 h-5 w-5 shrink-0"
+                />
+                <span>
+                  <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>{T.characterExport.includeImages}</span>
+                  <span className="mt-0.5 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.characterExport.includeImagesDesc}</span>
+                </span>
+              </label>
+              {fallbackJson !== null && (
+                <div className="mt-3 rounded-2xl p-3" style={{ background: "var(--surface-alt)" }}>
+                  <p className="text-sm leading-relaxed" style={{ color: "var(--text)" }}>{T.characterExport.exportFallbackNote}</p>
+                  <textarea
+                    readOnly
+                    value={fallbackJson}
+                    aria-label={T.characterExport.exportTextAria}
+                    rows={10}
+                    className="mt-2 w-full rounded-xl p-2 text-xs leading-relaxed"
+                    style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+                    onFocus={(e) => e.target.select()}
+                  />
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void copyFallback()}
+                      className="rounded-full px-4 py-2 text-sm font-bold"
+                      style={{ background: "var(--accent)", color: "#fff" }}
+                    >
+                      {T.characterExport.exportCopyButton}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setFallbackJson(null); setCopyMsg(""); }}
+                      className="rounded-full px-4 py-2 text-sm font-bold"
+                      style={{ background: "var(--surface)", color: "var(--text)" }}
+                    >
+                      {T.common.close}
+                    </button>
+                    {copyMsg && <span className="text-sm" style={{ color: "var(--dim)" }}>{copyMsg}</span>}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+          {error && <p className="mt-3 text-sm" role="alert" style={{ color: "var(--danger)" }}>{error}</p>}
         </div>
       </div>
     </div>
@@ -734,8 +768,8 @@ export function HomeView({ go }: { go: (v: View) => void }) {
               aria-pressed={compact}
               className="rounded-full px-3 py-1.5 text-sm font-bold"
               style={{
-                background: compact ? "var(--accent-soft)" : "var(--surface)",
-                color: compact ? "var(--accent)" : "var(--text)",
+                background: "var(--surface)",
+                color: "var(--text)",
                 border: "1px solid var(--border)",
               }}
             >
@@ -990,9 +1024,13 @@ export function HomeView({ go }: { go: (v: View) => void }) {
       </>
       )}
 
-      <p className="mt-10 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
-        {T.home.footerNote}
-      </p>
+      {/* 返信の仕組みの説明文は小説タブでは出さない（2026-12-08、利用者要望:
+          小説タブの一番上にこの説明は不要）。 */}
+      {homeTab !== "novel" && (
+        <p className="mt-10 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+          {T.home.footerNote}
+        </p>
+      )}
 
       {homeTab === "novel" && <NovelListSection go={go} />}
 

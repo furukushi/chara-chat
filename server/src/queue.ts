@@ -5,7 +5,8 @@ import { deletePendingAutoReviews } from "./auto-review";
 import { findCharacter, getMeta, getMetaMany } from "./core";
 import type { Db } from "./core";
 import { materializeFailedDraft } from "./requests";
-import { topicPendingStartedAt, clearTopicState, topicAuthWaitKey, topicClaimedKey, topicAutoKey, topicScheduleIdKey } from "./topics";
+import { topicPendingStartedAt, clearTopicState, topicAuthWaitKey, topicRateWaitKey, topicClaimedKey, topicAutoKey, topicScheduleIdKey } from "./topics";
+import { rateLimitResumeAt } from "./rate-limit";
 
 
 // ------------------------------------------------------- 生成待ちキュー（2026-12-02）
@@ -13,15 +14,19 @@ import { topicPendingStartedAt, clearTopicState, topicAuthWaitKey, topicClaimedK
 // キュー画面（listQueue / cancelQueueItem / cancelAllQueueItems）で共用する
 // 一覧の組み立てとキャンセル処理。待ちの正は既存の各テーブル・meta で、
 // 新規テーブルは持たない。
-// - reply: reply_requests の pending / processing / auth_wait
-// - review: reviews の pending / processing / auth_wait（自動レビュー含む）
-// - regen: regenerations の pending / processing / auth_wait（候補 seq>=1）
-// - topic: meta の topic_pending が立っている対象（保留は topic_auth_wait）
+// - reply: reply_requests の pending / processing / auth_wait / rate_wait
+// - review: reviews の pending / processing / auth_wait / rate_wait（自動レビュー含む）
+// - regen: regenerations の pending / processing / auth_wait / rate_wait（候補 seq>=1）
+// - topic: meta の topic_pending が立っている対象（保留は topic_auth_wait、
+//   制限待ちは topic_rate_wait）
 //
 // auth_wait（2026-12-02）: Claude のログイン切れ（auth_error）で失敗と
 // せず保留している状態。キュー画面では「ログイン待ち」として通常の
 // 待機中・処理中と区別して表示する。再開は runSignalAll の保留再開判定
 // （releaseAuthHeld*）が担い、ここでは表示と取りやめだけを行う。
+// rate_wait（2026-12-08）: Claude の使用量上限（rate_limited）で失敗と
+// せず保留している状態。キュー画面では「制限待ち」として区別し、再開
+// 予定時刻（resume_at）も示す。再開は releaseRateHeld* が担う。
 
 export type QueueItemRow = {
   kind: "reply" | "review" | "regen" | "topic" | "novel";
@@ -32,10 +37,22 @@ export type QueueItemRow = {
   target_kind: string;
   target_label: string;
   detail: string;
-  status: "pending" | "processing" | "auth_wait";
+  status: "pending" | "processing" | "auth_wait" | "rate_wait";
   origin: "manual" | "auto" | "schedule";
   created_at: string;
+  /** 制限待ち（rate_wait）の再開予定時刻（ISO文字列）。それ以外は ""。 */
+  resume_at: string;
 };
+
+/** テーブル行の状態をキュー表示の状態へ寄せる。 */
+function queueStatusOf(s: string): QueueItemRow["status"] {
+  return s === "processing" ? "processing" : s === "auth_wait" ? "auth_wait" : s === "rate_wait" ? "rate_wait" : "pending";
+}
+
+/** 制限待ちの再開予定時刻（ISO文字列）。失敗の詳細と保留開始時刻から算出する。 */
+function resumeAtIso(detail: string, finishedAt: Date | null, createdAt: Date): string {
+  return new Date(rateLimitResumeAt(detail, (finishedAt ?? createdAt).getTime())).toISOString();
+}
 
 /** 現在の待ち（pending / processing / auth_wait）を全種別まとめて古い順に返す。 */
 export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
@@ -48,7 +65,7 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
   const reqs = await db
     .select()
     .from(schema.replyRequests)
-    .where(inArray(schema.replyRequests.status, ["pending", "processing", "auth_wait"]))
+    .where(inArray(schema.replyRequests.status, ["pending", "processing", "auth_wait", "rate_wait"]))
     .orderBy(asc(schema.replyRequests.id));
   for (const r of reqs) {
     const fromSchedule = r.scheduleId != null;
@@ -58,9 +75,10 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
       target_kind: r.targetKind,
       target_label: await targetLabel(db, r.targetKind, r.targetId, "request"),
       detail: fromSchedule ? (scheduleName.get(r.scheduleId!) ?? "") : "",
-      status: r.status === "processing" ? "processing" : r.status === "auth_wait" ? "auth_wait" : "pending",
+      status: queueStatusOf(r.status),
       origin: fromSchedule ? "schedule" : r.origin === "auto" ? "auto" : "manual",
       created_at: r.createdAt.toISOString(),
+      resume_at: r.status === "rate_wait" ? resumeAtIso(r.failDetail, r.finishedAt, r.createdAt) : "",
     });
   }
 
@@ -69,7 +87,7 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
   const revs = await db
     .select()
     .from(schema.reviews)
-    .where(inArray(schema.reviews.status, ["pending", "processing", "auth_wait"]))
+    .where(inArray(schema.reviews.status, ["pending", "processing", "auth_wait", "rate_wait"]))
     .orderBy(asc(schema.reviews.id));
   for (const r of revs) {
     const c = await findCharacter(db, r.characterId);
@@ -90,9 +108,10 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
       target_kind: r.targetKind,
       target_label: targetLabelForReview,
       detail: r.targetKind === "settings" ? "settings" : charName,
-      status: r.status === "processing" ? "processing" : r.status === "auth_wait" ? "auth_wait" : "pending",
+      status: queueStatusOf(r.status),
       origin: r.reviewKind === "auto" ? "auto" : "manual",
       created_at: r.createdAt.toISOString(),
+      resume_at: r.status === "rate_wait" ? resumeAtIso(r.failDetail, r.finishedAt, r.createdAt) : "",
     });
   }
 
@@ -100,7 +119,7 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
   const regens = await db
     .select()
     .from(schema.regenerations)
-    .where(inArray(schema.regenerations.status, ["pending", "processing", "auth_wait"]))
+    .where(inArray(schema.regenerations.status, ["pending", "processing", "auth_wait", "rate_wait"]))
     .orderBy(asc(schema.regenerations.id));
   for (const r of regens) {
     if (r.seqNo < 1) continue;
@@ -110,15 +129,18 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
       target_kind: r.targetKind,
       target_label: await targetLabel(db, r.targetKind, r.targetId, "request"),
       detail: String(r.seqNo),
-      status: r.status === "processing" ? "processing" : r.status === "auth_wait" ? "auth_wait" : "pending",
+      status: queueStatusOf(r.status),
       origin: "manual",
       created_at: r.createdAt.toISOString(),
+      resume_at: r.status === "rate_wait" ? resumeAtIso(r.error, r.finishedAt, r.createdAt) : "",
     });
   }
 
   // 議題作成: meta の topic_pending が立っている対象。仲介が着手を
   // 主張済み（topic_claimed あり）なら処理中、未主張なら待機中、
-  // ログイン切れ保留（topic_auth_wait あり）ならログイン待ち。
+  // ログイン切れ保留（topic_auth_wait あり）ならログイン待ち、
+  // 使用量上限の制限待ち（topic_rate_wait あり）なら制限待ち
+  // （topic_rate_wait の値は再開予定時刻そのもの）。
   const pendingRows = await db
     .select()
     .from(schema.meta)
@@ -133,10 +155,12 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
     const state = await getMetaMany(db, [
       topicClaimedKey(kind, targetId),
       topicAuthWaitKey(kind, targetId),
+      topicRateWaitKey(kind, targetId),
       topicAutoKey(kind, targetId),
       topicScheduleIdKey(kind, targetId),
     ]);
     const authWait = Number(state.get(topicAuthWaitKey(kind, targetId)) || "0") > 0;
+    const rateResumeAt = Number(state.get(topicRateWaitKey(kind, targetId)) || "0");
     const claimed = Number(state.get(topicClaimedKey(kind, targetId)) || "0") > 0;
     const scheduleId = Number(state.get(topicScheduleIdKey(kind, targetId)) || "0");
     const fromSchedule = Number.isFinite(scheduleId) && scheduleId > 0;
@@ -146,9 +170,10 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
       target_kind: kind,
       target_label: await targetLabel(db, kind, targetId, "topic"),
       detail: fromSchedule ? (scheduleName.get(scheduleId) ?? "") : "",
-      status: authWait ? "auth_wait" : claimed ? "processing" : "pending",
+      status: rateResumeAt > 0 ? "rate_wait" : authWait ? "auth_wait" : claimed ? "processing" : "pending",
       origin: fromSchedule ? "schedule" : state.get(topicAutoKey(kind, targetId)) === "1" ? "auto" : "manual",
       created_at: new Date(startedAt).toISOString(),
+      resume_at: rateResumeAt > 0 ? new Date(rateResumeAt).toISOString() : "",
     });
   }
 
@@ -156,7 +181,7 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
   const novelWorks = await db
     .select()
     .from(schema.novelWorkItems)
-    .where(inArray(schema.novelWorkItems.status, ["pending", "processing", "auth_wait"]))
+    .where(inArray(schema.novelWorkItems.status, ["pending", "processing", "auth_wait", "rate_wait"]))
     .orderBy(asc(schema.novelWorkItems.id));
   const novelKindLabels: Record<string, string> = {
     plan: "構想生成",
@@ -180,9 +205,10 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
       target_kind: "novel",
       target_label: `小説「${n ? n.title || "（タイトル未定）" : "（削除済みの作品）"}」`,
       detail: novelKindLabels[w.kind] ?? w.kind,
-      status: w.status === "processing" ? "processing" : w.status === "auth_wait" ? "auth_wait" : "pending",
+      status: queueStatusOf(w.status),
       origin: "manual",
       created_at: w.createdAt.toISOString(),
+      resume_at: w.status === "rate_wait" ? resumeAtIso(w.failDetail, w.finishedAt, w.createdAt) : "",
     });
   }
 
@@ -218,7 +244,7 @@ export async function cancelQueueItem(
       .where(
         and(
           eq(schema.novelWorkItems.id, ref.id),
-          inArray(schema.novelWorkItems.status, ["pending", "processing", "auth_wait"]),
+          inArray(schema.novelWorkItems.status, ["pending", "processing", "auth_wait", "rate_wait"]),
         ),
       )
       .returning({ id: schema.novelWorkItems.id });
@@ -234,7 +260,7 @@ export async function cancelQueueItem(
       .where(
         and(
           eq(schema.replyRequests.id, req.id),
-          inArray(schema.replyRequests.status, ["pending", "processing", "auth_wait"]),
+          inArray(schema.replyRequests.status, ["pending", "processing", "auth_wait", "rate_wait"]),
         ),
       )
       .returning({ id: schema.replyRequests.id });
@@ -250,7 +276,7 @@ export async function cancelQueueItem(
       .where(
         and(
           eq(schema.reviews.id, ref.id),
-          inArray(schema.reviews.status, ["pending", "processing", "auth_wait"]),
+          inArray(schema.reviews.status, ["pending", "processing", "auth_wait", "rate_wait"]),
         ),
       )
       .returning({ id: schema.reviews.id });
@@ -263,7 +289,7 @@ export async function cancelQueueItem(
       .where(
         and(
           eq(schema.regenerations.id, ref.id),
-          inArray(schema.regenerations.status, ["pending", "processing", "auth_wait"]),
+          inArray(schema.regenerations.status, ["pending", "processing", "auth_wait", "rate_wait"]),
         ),
       )
       .returning({ id: schema.regenerations.id });
@@ -274,7 +300,8 @@ export async function cancelQueueItem(
   const kind = ref.target_kind;
   const startedAt = await topicPendingStartedAt(db, kind, ref.id);
   const authWait = Number((await getMeta(db, topicAuthWaitKey(kind, ref.id))) || "0") > 0;
-  if (startedAt <= 0 && !authWait) return false;
+  const rateWait = Number((await getMeta(db, topicRateWaitKey(kind, ref.id))) || "0") > 0;
+  if (startedAt <= 0 && !authWait && !rateWait) return false;
   await clearTopicState(db, kind, ref.id);
   return true;
 }

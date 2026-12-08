@@ -32,6 +32,7 @@
   --dim: #7d7189;
   --border: #e2d7c8;
   --accent: #d95f33;
+  --on-accent: #ffffff;
   --accent-soft: #fbe9df;
   /* レビュー中バッジ用の青。一覧の状態表示でのみ使う。 */
   --info: #1d6fd1;
@@ -72,6 +73,7 @@
     --dim: #a79bb8;
     --border: #3a3153;
     --accent: #ff8a5c;
+    --on-accent: #2b2135;
     --accent-soft: #3d2b33;
     --info: #7db8ff;
     --info-soft: #22354d;
@@ -125,4 +127,9 @@ html,
 body {
   overscroll-behavior: none;
   background: var(--bg);
+  /* 長いURLのような空白の無い長い文字列が枠からはみ出し、画面全体が
+     横に広がってしまうのを防ぐ。overflow-wrap は継承されるため、個別に
+     指定していない全てのテキストへ効く（anywhere は min-content 幅の
+     計算にも効くので、flex 行の中でもはみ出さない）。 */
+  overflow-wrap: anywhere;
 }

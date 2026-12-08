@@ -201,7 +201,7 @@ export const adminActions = {
   // ----------------------------------------------------- 生成待ちキュー（2026-12-02）
 
   listQueue: defineAction({
-    description: "現在生成待ち（pending）・処理中（processing）・ログイン待ち（auth_wait）のものを全種別まとめて古い順に返します。対象は返信生成（reply_requests）、レビュー見直し（reviews、自動レビュー含む）、再生成（regenerations の候補 seq>=1）、議題作成（meta の topic_pending）の4種別です。各項目には種別・項目ID（id。topic では対象ID）・対象種別（target_kind）・対象の表示名・状態（pending / processing / auth_wait）・由来（manual / auto / schedule）・投入時刻が入ります。auth_wait はClaudeのログイン切れで失敗とせず保留している状態で、再ログイン後に自動で再開します。待ちが無ければ items は空です。",
+    description: "現在生成待ち（pending）・処理中（processing）・ログイン待ち（auth_wait）・制限待ち（rate_wait）のものを全種別まとめて古い順に返します。対象は返信生成（reply_requests）、レビュー見直し（reviews、自動レビュー含む）、再生成（regenerations の候補 seq>=1）、議題作成（meta の topic_pending）、小説生成（novel_work_items）の5種別です。各項目には種別・項目ID（id。topic では対象ID）・対象種別（target_kind）・対象の表示名・状態（pending / processing / auth_wait / rate_wait）・由来（manual / auto / schedule）・投入時刻・再開予定時刻（resume_at。制限待ちの時だけ入り、それ以外は空）が入ります。auth_wait はClaudeのログイン切れで失敗とせず保留している状態で、再ログイン後に自動で再開します。rate_wait はClaudeの使用量上限で失敗とせず保留している状態で、resume_at の時刻に自動で再開します。待ちが無ければ items は空です。",
     request: z.object({}),
     response: z.object({
       items: z.array(
@@ -211,9 +211,10 @@ export const adminActions = {
           target_kind: z.string(),
           target_label: z.string(),
           detail: z.string(),
-          status: z.enum(["pending", "processing", "auth_wait"]),
+          status: z.enum(["pending", "processing", "auth_wait", "rate_wait"]),
           origin: z.enum(["manual", "auto", "schedule"]),
           created_at: z.string(),
+          resume_at: z.string(),
         }),
       ),
     }),
