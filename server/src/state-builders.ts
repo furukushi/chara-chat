@@ -3,7 +3,7 @@ import type { Ctx } from "@hatch/space-sdk";
 import { and, asc, desc, eq, inArray, lt } from "drizzle-orm";
 import * as schema from "./schema";
 import { pruneAncestorCategoryIds } from "./category-tree";
-import { strVal, objVal, GUEST_CARD_LIMIT, GUEST_CANDIDATE_MAX, HISTORY_LIMIT, jstParts, pad2 } from "./core";
+import { strVal, objVal, GUEST_CARD_LIMIT, GUEST_CANDIDATE_MAX, HISTORY_LIMIT, jstParts, pad2, stripDialogueQuoteWrap } from "./core";
 import type { Db, RequestRow, CharacterRow, GroupRow } from "./core";
 import { NARRATION_MARKER } from "./output-split";
 import { parseAvatarProfile } from "./profile";
@@ -63,7 +63,7 @@ export function stripNarrationLeadMark(body: string): string {
  * それ以外（raw）は話者不明として扱う。 */
 export function groupMessageLine(m: { kind: string; speakerName: string; body: string }): string {
   if (m.kind === "user") return `話題提供: ${m.body}`;
-  if (m.kind === "character") return `${m.speakerName}: ${m.body}`;
+  if (m.kind === "character") return `${m.speakerName}: ${stripDialogueQuoteWrap(m.body)}`;
   if (m.kind === "narration") return `${NARRATION_MARKER}${stripNarrationLeadMark(m.body)}`;
   return `（話者不明）: ${m.body}`;
 }
@@ -98,9 +98,9 @@ name: z.string(),
 display_name: z.string(),
 image_url: z.string().nullable(),
 has_image: z.boolean(),
-// 元の画像URL（画像の再取得用）: 保持JSONの代表画像の file（無ければ url）が
-// http(s) URL の時だけそのURL、URLが残っていないキャラは null。画像変更
-// シートはこの値がある時だけ「元のURLから再取得」を表示する。
+// 保持JSONに入っている画像URL: 代表画像の file が http(s) URL の時だけ
+// そのURL、URLが残っていないキャラは null。画像変更シートでは URL 入力欄の
+// 初期値として使い、「URLから取得」を押すと入力中のURLで上書き保存される。
 source_image_url: z.string().nullable(),
 theme_color: z.string(),
 // お気に入り（2026-12-04）: 一覧の⭐️表示と、お気に入り優先の並び替えに使う。

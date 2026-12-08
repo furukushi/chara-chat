@@ -4,7 +4,7 @@ import { api } from "./api";
 import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
 import { formatDateTime } from "./review";
-import { errMsg } from "./shared";
+import { errMsg, useTopScrollRef } from "./shared";
 import type { ChatState } from "./shared";
 import { SheetHeader } from "./sheets";
 
@@ -241,6 +241,8 @@ export function RegenHistorySheet({ target, onClose }: { target: RegenTarget; on
   });
   const [confirmId, setConfirmId] = useState<number | null>(null);
   const [error, setError] = useState("");
+  // 履歴シートは開くたびにパネルの一番上から表示する。
+  const panelRef = useTopScrollRef<HTMLDivElement>();
   const adopt = useMutation({
     mutationFn: async (id: number) => await api.adoptRegeneration({ regeneration_id: id }),
     onSuccess: () => {
@@ -259,7 +261,7 @@ export function RegenHistorySheet({ target, onClose }: { target: RegenTarget; on
   };
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.regen.historyAria}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div ref={panelRef} className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.regen.historyTitle} closeAria={T.common.close} onClose={onClose} size="sm" />
         {confirmId != null && data ? (
           <div className="mt-4">
@@ -331,6 +333,9 @@ export function RegenHistorySheet({ target, onClose }: { target: RegenTarget; on
                   )}
                   {cand.status === "auth_wait" && (
                     <p className="mt-2 text-sm" style={{ color: "var(--accent)" }}>{T.regen.authWaitLabel}</p>
+                  )}
+                  {cand.status === "rate_wait" && (
+                    <p className="mt-2 text-sm" style={{ color: "var(--gold)" }}>{T.regen.rateWaitLabel}</p>
                   )}
                   {cand.status === "cancelled" && (
                     <p className="mt-2 text-sm" style={{ color: "var(--dim)" }}>{T.regen.cancelledLabel}</p>

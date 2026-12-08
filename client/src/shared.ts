@@ -211,6 +211,36 @@ export function useLockBodyScroll() {
     };
   }, []);
 }
+
+/** ページの一番上へ戻す。このアプリのスクロールはウィンドウではなく
+ * ルート要素（[data-generated-space-root]、position:fixed + overflow:auto）
+ * が担うため、window.scrollTo では効かない。ルート要素を先頭へ戻す。 */
+export function scrollToPageTop() {
+  const root = document.querySelector<HTMLElement>("[data-generated-space-root]");
+  if (root) root.scrollTop = 0;
+  window.scrollTo(0, 0);
+}
+
+/** 画面を開いた時にページの一番上から表示するためのフック（2026-12-06）。
+ * 履歴系の画面（全体ログ・生成待ちキュー・小説の目次など）は、前の画面の
+ * スクロール位置を引き継がず、常に先頭から表示する。 */
+export function useScrollToTopOnMount() {
+  useEffect(() => {
+    scrollToPageTop();
+  }, []);
+}
+
+/** シート内のスクロール領域（overflow-y-auto のパネル）用の ref（2026-12-06）。
+ * 履歴系のシート（レビュー履歴・再生成履歴など）を開いた時に、パネルの
+ * スクロール位置を引き継がず一番上から表示するために使う。シートの
+ * マウント時に一度だけ先頭へ戻す。 */
+export function useTopScrollRef<T extends HTMLElement>() {
+  const ref = useRef<T | null>(null);
+  useEffect(() => {
+    if (ref.current) ref.current.scrollTop = 0;
+  }, []);
+  return ref;
+}
 // ------------------------------------------------------------------ home
 
 export type CharSort = "added" | "gojuon" | "recent";

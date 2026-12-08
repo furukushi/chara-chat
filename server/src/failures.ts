@@ -6,6 +6,7 @@ import { deletePendingAutoReviews } from "./auto-review";
 import { TEN_MIN_MS, PENDING_STALE_MS, PENDING_MAX_KICKS, findCharacter } from "./core";
 import type { Db, RequestRow, ReviewRow } from "./core";
 import { kickMediator } from "./mediator";
+import { rateLimitResumeAt, formatResumeAt } from "./rate-limit";
 import { materializeFailedDraft, closeOutAutoRequest } from "./requests";
 
 
@@ -323,6 +324,121 @@ export async function releaseAuthHeldRequestsAndReviews(db: Db): Promise<number>
       .update(schema.reviews)
       .set({ status: "pending", startedAt: null, finishedAt: null, kickCount: 0, lastKickAt: null })
       .where(and(eq(schema.reviews.id, rev.id), eq(schema.reviews.status, "auth_wait")))
+      .returning({ id: schema.reviews.id });
+    released += res.length;
+  }
+  return released;
+}
+
+// ------------------------------------------------------- 使用量上限の制限待ち（rate_wait、2026-12-08）
+//
+// Claude の使用量上限（rate_limited）で失敗した仕事は、auth_error と同様に
+// 失敗として確定させず、状態 rate_wait（制限待ち）でキューに残す。保留中は
+// 各見張りの対象外で、仕事は消費されず、自動再試行の回数にも数えない。
+// 再開予定時刻は失敗の詳細に含まれるリセット時刻から求め（解釈できなけ
+// れば保留から60分後。rate-limit.ts）、runSignalAll の
+// releaseRateHeldRequestsAndReviews が、予定を過ぎた制限待ちだけを
+// pending へ戻す。戻した仕事が再び rate_limited になれば、fail 系が再び
+// 制限待ちへ戻す（回数上限なし）。保留の開始時刻は auth_wait と同じく
+// finished_at へ記録し、再開予定時刻の算出（詳細の解釈とフォールバック）
+// に使う。
+
+/**
+ * 返信リクエストを使用量上限の制限待ち（rate_wait）にする。失敗確定と
+ * 違い、対象の利用者発言は取り除かず、下書きも作らない（生成待ちのまま
+ * 残る）。状態条件（pending / processing）に合わなければ何もせず false
+ * を返す。
+ */
+export async function holdRequestForRateLimit(db: Db, req: RequestRow, detail: string): Promise<boolean> {
+  const now = Date.now();
+  const resumeAt = rateLimitResumeAt(detail, now);
+  const res = await db
+    .update(schema.replyRequests)
+    .set({
+      status: "rate_wait",
+      failReason: "rate_limited",
+      failDetail: detail,
+      startedAt: null,
+      kickCount: 0,
+      lastKickAt: null,
+      finishedAt: new Date(now),
+    })
+    .where(and(eq(schema.replyRequests.id, req.id), inArray(schema.replyRequests.status, ["pending", "processing"])))
+    .returning({ id: schema.replyRequests.id });
+  if (!res.length) return false;
+  await appendGenerationLog(
+    db,
+    req,
+    "制限待ち",
+    `理由: rate_limited（Claudeの使用量上限）。失敗として確定せず制限待ちにし、${formatResumeAt(resumeAt)}（日本時間）に自動で再開します。${detail ? `\n詳細: ${detail}` : ""}`,
+  );
+  return true;
+}
+
+/** レビューを使用量上限の制限待ち（rate_wait）にする。設定は変更しない。 */
+export async function holdReviewForRateLimit(db: Db, rev: ReviewRow, detail: string): Promise<boolean> {
+  const now = Date.now();
+  const resumeAt = rateLimitResumeAt(detail, now);
+  const res = await db
+    .update(schema.reviews)
+    .set({
+      status: "rate_wait",
+      failReason: "rate_limited",
+      failDetail: detail,
+      startedAt: null,
+      kickCount: 0,
+      lastKickAt: null,
+      finishedAt: new Date(now),
+    })
+    .where(and(eq(schema.reviews.id, rev.id), inArray(schema.reviews.status, ["pending", "processing"])))
+    .returning({ id: schema.reviews.id });
+  if (!res.length) return false;
+  const c = await findCharacter(db, rev.characterId);
+  await addAppLog(
+    db,
+    "review",
+    `レビュー結果: ${c?.displayName ?? "（削除済みのキャラクター）"}（制限待ち）`,
+    `指摘: ${rev.feedback}\n結果: Claudeの使用量上限（rate_limited）のため、失敗として確定せず制限待ちにしました。${formatResumeAt(resumeAt)}（日本時間）に自動で再開します。設定は変更されていません。`,
+    "review",
+    rev.id,
+  );
+  return true;
+}
+
+/**
+ * 制限待ち（rate_wait）中の返信リクエスト／レビューのうち、再開予定時刻
+ * （失敗の詳細のリセット時刻。解釈できなければ保留から60分後）を過ぎた
+ * ものを pending へ戻す。runSignalAll の見張りの後に呼び、戻した件数を
+ * 返す。予定前のものはそのまま残し、次の合図で改めて判定する。
+ */
+export async function releaseRateHeldRequestsAndReviews(db: Db): Promise<number> {
+  const now = Date.now();
+  let released = 0;
+  const heldReqs = await db
+    .select()
+    .from(schema.replyRequests)
+    .where(eq(schema.replyRequests.status, "rate_wait"));
+  for (const req of heldReqs) {
+    const heldAt = (req.finishedAt ?? req.createdAt).getTime();
+    if (now < rateLimitResumeAt(req.failDetail, heldAt)) continue;
+    const res = await db
+      .update(schema.replyRequests)
+      .set({ status: "pending", startedAt: null, finishedAt: null, kickCount: 0, lastKickAt: null })
+      .where(and(eq(schema.replyRequests.id, req.id), eq(schema.replyRequests.status, "rate_wait")))
+      .returning({ id: schema.replyRequests.id });
+    released += res.length;
+  }
+  const heldRevs = await db
+    .select()
+    .from(schema.reviews)
+    .where(eq(schema.reviews.status, "rate_wait"));
+  for (const rev of heldRevs) {
+    const heldAt = (rev.finishedAt ?? rev.createdAt).getTime();
+    if (now < rateLimitResumeAt(rev.failDetail, heldAt)) continue;
+    const res = await db
+      .update(schema.reviews)
+      .set({ status: "pending", startedAt: null, finishedAt: null, kickCount: 0, lastKickAt: null })
+      .where(and(eq(schema.reviews.id, rev.id), eq(schema.reviews.status, "rate_wait")))
       .returning({ id: schema.reviews.id });
     released += res.length;
   }

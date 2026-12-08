@@ -1,13 +1,14 @@
 import { and, asc, eq, inArray } from "drizzle-orm";
 import * as schema from "./schema";
 import { findGenerationLog, appendRegenerationLog } from "./app-log";
-import { findCharacter, getMeta, setMeta, TEN_MIN_MS, stripLoudMarker } from "./core";
+import { findCharacter, getMeta, setMeta, TEN_MIN_MS, stripLoudMarker, stripDialogueQuoteWrap } from "./core";
 import type { Db, RequestRow, CharacterRow } from "./core";
 import { sha256Hex } from "./images-fetch";
 import { splitGroupOutput } from "./output-split";
 import { CLAUDE_MODEL_LABELS, readReplyAiSettings, replyAiLabel, CLAUDE_MODELS } from "./reply-ai";
 import type { ReplyAiSettings } from "./reply-ai";
 import { groupMemberRows, guestCandidatePoolRows } from "./state-builders";
+import { rateLimitResumeAt } from "./rate-limit";
 
 
 // ------------------------------------------------------- 再生成（設計書 v0.2）
@@ -649,7 +650,7 @@ export async function regenBatchInfo(
     if (!e) continue;
     e.has_history = true;
     if (r.seqNo >= 1) e.has_regen = true;
-    if (r.status === "pending" || r.status === "processing" || r.status === "auth_wait") e.running = true;
+    if (r.status === "pending" || r.status === "processing" || r.status === "auth_wait" || r.status === "rate_wait") e.running = true;
   }
   const reqRows = await db.select().from(schema.replyRequests).where(inArray(schema.replyRequests.id, ids));
   for (const req of reqRows) {
@@ -728,6 +729,33 @@ export async function releaseAuthHeldRegenerations(db: Db): Promise<number> {
 }
 
 /**
+ * 使用量上限の制限待ち（rate_wait、2026-12-08）中の再生成の段のうち、
+ * 再開予定時刻（error に残した失敗の詳細のリセット時刻。解釈できなければ
+ * 保留から60分後）を過ぎたものを pending へ戻す。runSignalAll から呼び、
+ * 戻した件数を返す（考え方は failures.ts の
+ * releaseRateHeldRequestsAndReviews と同じ）。
+ */
+export async function releaseRateHeldRegenerations(db: Db): Promise<number> {
+  const now = Date.now();
+  const held = await db
+    .select()
+    .from(schema.regenerations)
+    .where(eq(schema.regenerations.status, "rate_wait"));
+  let released = 0;
+  for (const r of held) {
+    const heldAt = (r.finishedAt ?? r.createdAt).getTime();
+    if (now < rateLimitResumeAt(r.error, heldAt)) continue;
+    const res = await db
+      .update(schema.regenerations)
+      .set({ status: "pending", startedAt: null, finishedAt: null })
+      .where(and(eq(schema.regenerations.id, r.id), eq(schema.regenerations.status, "rate_wait")))
+      .returning({ id: schema.regenerations.id });
+    released += res.length;
+  }
+  return released;
+}
+
+/**
  * 再生成の出力を解析する（completeRequest と同じ規則。通常生成の保存経路には
  * 乗せず、解析結果だけを返す）。グループの分割条件（ゲスト／モブ／ナレーション
  * 許可・自参加の選択肢切り分け）は、文脈スナップショットに残した生成時点の
@@ -740,9 +768,22 @@ export async function parseRegenOutput(
   output: string,
 ): Promise<{ lines: RegenParsedLine[]; choices: string[] } | null> {
   if (regen.targetKind === "chat") {
-    const bubbles = output
+    // 通常生成（completeRequest）と解析規則を揃える: 段落分割・大声
+    // マーカー除去に加え、「」包みの出力側正規化（2026-12-08）も同じ
+    // 手順で適用する。包み判定の順序も通常生成に揃え、段落分割の前に
+    // 返答全体を対象に包み判定・除去を行ってから段落ごとに判定する
+    // （複数段落にまたがる返答全体の包みを外すため。2026-12-08、監査
+    // 指摘への対応）。
+    const wholeUnwrapped = stripDialogueQuoteWrap(output);
+    const bubbles = wholeUnwrapped
       .split(/\r?\n(?:[ \t　]*\r?\n)+/)
-      .map((p) => stripLoudMarker(p.trim()))
+      .map((p) => {
+        const loudSplit = stripLoudMarker(p.trim());
+        const unwrapped = stripDialogueQuoteWrap(loudSplit.body);
+        if (unwrapped === loudSplit.body) return loudSplit;
+        const inner = stripLoudMarker(unwrapped);
+        return { body: inner.body, loud: loudSplit.loud || inner.loud };
+      })
       .filter((p) => p.body !== "");
     if (!bubbles.length) return null;
     const c = await findCharacter(db, regen.targetId);

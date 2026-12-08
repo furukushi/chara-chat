@@ -14,8 +14,8 @@ import { ReviewModeToggle, ReviewPanel, ReviewHistorySheet, ConversationReviewHi
 import { RenameSheet } from "./settings-form";
 import { errMsg, FIELDS, sortCharactersBy, useLockBodyScroll, formatClock, loudBubbleClass, isTouchPrimary } from "./shared";
 import type { GroupState, CharacterItem } from "./shared";
-import { groupIntoSegments, SegmentBand, NewMessageDivider, ExportSheet, ConfirmSheet } from "./sheets";
-import { Avatar, CharacterCheckList, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice } from "./widgets";
+import { groupIntoSegments, SegmentBand, NewMessageDivider, ExportSheet, ConfirmSheet, TopActionBar } from "./sheets";
+import { Avatar, CharacterCheckList, SelectedCharacterIcons, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice } from "./widgets";
 
 
 // ------------------------------------------------------------------ group chat
@@ -73,9 +73,17 @@ function RoleplaySheet({
   const presentMembers = members.filter((m) => m.present && m.in_group);
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.roleplay.title}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-        <h2 className="font-display text-lg font-bold" style={{ color: "var(--text)" }}>{T.roleplay.title}</h2>
-        <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+      <div className="flex max-h-full w-full max-w-md flex-col overflow-hidden rounded-3xl" style={{ background: "var(--surface)" }}>
+        <TopActionBar
+          title={T.roleplay.title}
+          leftLabel={T.common.cancel}
+          onLeft={onClose}
+          rightLabel={save.isPending ? T.common.saving : T.roleplay.apply}
+          onRight={() => save.mutate()}
+          rightDisabled={save.isPending}
+        />
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        <p className="text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.roleplay.description}
         </p>
         <p className="mt-4 text-sm font-bold" style={{ color: "var(--text)" }}>{T.roleplay.characterHeading}</p>
@@ -201,19 +209,6 @@ function RoleplaySheet({
           </>
         )}
         {error && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
-        <div className="mt-4 flex gap-3">
-          <button type="button" onClick={onClose} className="flex-1 rounded-full px-4 py-2.5 font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
-            {T.common.cancel}
-          </button>
-          <button
-            type="button"
-            disabled={save.isPending}
-            onClick={() => save.mutate()}
-            className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
-          >
-            {save.isPending ? T.common.saving : T.roleplay.apply}
-          </button>
         </div>
       </div>
     </div>
@@ -310,10 +305,67 @@ export function ToneMeter({ level, size = "md" }: { level: number; size?: "sm" |
   return <GaugeMeter level={level} size={size} texts={T.tone} />;
 }
 
+/** メンバー別ゲージの簡潔表示（2026-12-07 変更要望）: キャラアイコンの横に
+ * [友:3 ト:3] の形式で、そのメンバーの実効レベル（友好度・トーン）を並べる
+ * 小さなバッジ。以前は「名前: 実効: 3 和やか」のチップやメーターで出して
+ * いたが、場所を取ってスマホで隠れやすかったため、この形式へ統一した。
+ * グループ全体の表示（インジケーターやスライダー）は従来どおりで、この
+ * バッジはメンバー別の表示にだけ使う。作成画面でまだ値が決まっていない
+ * ゲージは "random" を渡し、「ランダム」と出す。
+ * 値 3 は「未指定」として扱い、その項目は出さない（2026-12-08 利用者要望）:
+ * 片方だけ 3 なら残る片方だけのバッジになり、両方 3（未設定で実効値が
+ * 3 の場合を含む）ならバッジ自体を出さない。"random" は 3 ではないので
+ * 常に出す。 */
+export function MemberGaugeBadge({
+  name,
+  friendliness,
+  tone,
+}: {
+  name: string;
+  friendliness: number | "random";
+  tone: number | "random";
+}) {
+  const showFriendliness = friendliness === "random" || friendliness !== 3;
+  const showTone = tone === "random" || tone !== 3;
+  if (!showFriendliness && !showTone) return null;
+  const friendlinessText = friendliness === "random" ? T.friendliness.randomBadge : String(friendliness);
+  const toneText = tone === "random" ? T.tone.randomBadge : String(tone);
+  const parts: string[] = [];
+  if (showFriendliness) {
+    parts.push(
+      friendliness === "random"
+        ? T.memberGauge.friendlinessRandomPart
+        : T.friendliness.segmentAria(friendliness, T.friendliness.labels[friendliness] ?? ""),
+    );
+  }
+  if (showTone) {
+    parts.push(
+      tone === "random" ? T.memberGauge.toneRandomPart : T.tone.segmentAria(tone, T.tone.labels[tone] ?? ""),
+    );
+  }
+  const badgeText =
+    showFriendliness && showTone
+      ? T.memberGauge.badge(friendlinessText, toneText)
+      : showFriendliness
+        ? T.memberGauge.badgeFriendlinessOnly(friendlinessText)
+        : T.memberGauge.badgeToneOnly(toneText);
+  return (
+    <span
+      className="shrink-0 text-xs font-bold whitespace-nowrap tabular-nums"
+      style={{ color: "var(--dim)" }}
+      role="img"
+      aria-label={T.memberGauge.aria(name, parts)}
+    >
+      {badgeText}
+    </span>
+  );
+}
+
 /** ゲージスライダー: 番号を選ぶ形式ではなく、1〜5のゲージをスライドさせる
  * 形に統一した部品。全体レベル・メンバー別上書き・グループ作成画面の
  * 全てでこれを使う。現在値のラベル（例: 4 和やか）はスライダーの右に
- * 常時表示し、下には目盛り 1〜5 を出す。 */
+ * 常時表示し、下には目盛り 1〜5 を出す。ラベルのバッジは固定幅で、
+ * 文言が変わってもスライダー本体の長さは変わらない。 */
 function GaugeSlider({
   value,
   onChange,
@@ -352,8 +404,14 @@ function GaugeSlider({
           className="min-w-0 flex-1 disabled:opacity-50"
           style={{ accentColor: "var(--accent)" }}
         />
+        {/* バッジは固定幅（2026-12-08 修正）: ラベル文言（殺伐／和気あいあい／
+            ややシリアス／ランダム等）の文字数で幅が変わると、flex-1 の
+            スライダー本体の長さが値の変更のたびに揺れてしまう。最も長い
+            ラベルが収まる幅で固定し、スライダーの長さを常に一定にする。
+            幅は「3 ふつう(未指定)」（2026-12-08、値3のラベル変更）が
+            収まる w-32 にしてある。 */}
         <span
-          className="shrink-0 rounded-full px-2.5 py-1 text-xs font-bold"
+          className="w-32 shrink-0 overflow-hidden rounded-full px-2.5 py-1 text-center text-xs font-bold whitespace-nowrap"
           style={{ background: "var(--accent-soft)", color: "var(--text)" }}
         >
           {currentText}
@@ -376,7 +434,7 @@ function GaugeSlider({
             </span>
           ))}
         </div>
-        <span className="invisible shrink-0 px-2.5 text-xs font-bold">{currentText}</span>
+        <span className="invisible w-32 shrink-0 px-2.5 text-xs font-bold">{currentText}</span>
       </div>
     </div>
   );
@@ -565,10 +623,10 @@ function GroupFriendlinessSheet({
                     <div className="flex flex-wrap items-center gap-2">
                       <Avatar imageUrl={m.image_url} name={m.display_name} themeColor={m.theme_color} size={32} />
                       <span className="min-w-20 flex-1 truncate text-sm font-bold" style={{ color: "var(--text)" }}>{m.display_name}</span>
-                      <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--accent-soft)", color: "var(--text)" }}>
-                        {T.friendliness.effectiveLabel(effective, T.friendliness.labels[effective] ?? "")}
-                      </span>
-                      <FriendlinessMeter level={effective} size="sm" />
+                      {/* 実効レベルはアイコン横の簡潔バッジ [友:3 ト:3] で出す
+                          （2026-12-07 変更要望）。トーン側はこのシートでは
+                          変えられないため、開いた時点の実効レベルをそのまま使う。 */}
+                      <MemberGaugeBadge name={m.display_name} friendliness={effective} tone={m.effective_tone} />
                     </div>
                     <div className="mt-1.5 flex items-center gap-2 pl-10">
                       <FriendlinessSlider
@@ -706,10 +764,10 @@ function GroupToneSheet({
                     <div className="flex flex-wrap items-center gap-2">
                       <Avatar imageUrl={m.image_url} name={m.display_name} themeColor={m.theme_color} size={32} />
                       <span className="min-w-20 flex-1 truncate text-sm font-bold" style={{ color: "var(--text)" }}>{m.display_name}</span>
-                      <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--accent-soft)", color: "var(--text)" }}>
-                        {T.tone.effectiveLabel(effective, T.tone.labels[effective] ?? "")}
-                      </span>
-                      <ToneMeter level={effective} size="sm" />
+                      {/* 実効レベルはアイコン横の簡潔バッジ [友:3 ト:3] で出す
+                          （2026-12-07 変更要望）。友好度側はこのシートでは
+                          変えられないため、開いた時点の実効レベルをそのまま使う。 */}
+                      <MemberGaugeBadge name={m.display_name} friendliness={m.effective_friendliness} tone={effective} />
                     </div>
                     <div className="mt-1.5 flex items-center gap-2 pl-10">
                       <ToneSlider
@@ -857,6 +915,9 @@ function GroupMembersSheet({
     ...gojuonCharacters.filter((c) => initialMemberIds.has(c.id)),
     ...gojuonCharacters.filter((c) => !initialMemberIds.has(c.id)),
   ];
+  const selectedCharacters = selected
+    .map((id) => characters.find((c) => c.id === id))
+    .filter((c): c is CharacterItem => c != null);
   const roleplayRemoved = roleplayMember != null && !selected.includes(roleplayMember.character_id);
   const submit = () => {
     if (selected.length < 1) { setError(T.groupMembers.minMembersError); return; }
@@ -866,59 +927,56 @@ function GroupMembersSheet({
   };
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.groupMembers.title}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-        <h2 className="font-display text-lg font-bold" style={{ color: "var(--text)" }}>{T.groupMembers.title}</h2>
-        <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
-          {T.groupMembers.description}
-        </p>
-        <p className="mt-3 text-sm font-bold" style={{ color: "var(--text)" }}>{T.groupMembers.membersHeading(selected.length)}</p>
-        {categories.length > 0 && (
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <CategoryFilterSelect id="group-members-category-filter" categories={categories} value={catFilter} onChange={setCatFilter} />
-            <span className="text-xs" style={{ color: "var(--dim)" }}>{T.common.selectedCount(selected.length)}</span>
-          </div>
-        )}
-        {home.isPending && <p className="mt-2 text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>}
-        {home.error && (
-          <div className="mt-2">
-            <p className="text-sm" style={{ color: "var(--danger)" }}>{T.groupMembers.charactersLoadFailed}</p>
-            <button type="button" onClick={() => home.refetch()} className="mt-2 rounded-full px-4 py-2 text-sm font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
-              {T.common.reload}
-            </button>
-          </div>
-        )}
-        <CharacterCheckList
-          characters={visibleCharacters}
-          selected={selected}
-          onToggle={toggle}
-          ariaLabel={(c) => T.createGroup.joinAria(c.display_name)}
-          badge={(c) => (currentMemberIds.includes(c.id) ? <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--surface-alt)", color: "var(--dim)" }}>{T.groupMembers.inGroupBadge}</span> : null)}
-          showEmpty={!home.isPending}
+      <div className="flex max-h-full w-full max-w-md flex-col overflow-hidden rounded-3xl" style={{ background: "var(--surface)" }}>
+        <TopActionBar
+          title={T.groupMembers.title}
+          stepLabel={T.common.stepCharacters}
+          leftLabel={T.common.cancel}
+          onLeft={onClose}
+          rightLabel={save.isPending ? T.common.saving : T.common.change}
+          onRight={submit}
+          rightDisabled={save.isPending || selected.length < 1}
         />
-        {roleplayRemoved && roleplayMember && (
-          <p className="mt-3 rounded-xl px-3 py-2 text-sm" style={{ background: "var(--accent-soft)", color: "var(--danger)" }} role="alert">
-            {T.groupMembers.roleplayRemovedWarning(roleplayMember.display_name)}
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          <p className="text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+            {T.groupMembers.description}
           </p>
-        )}
-        {notice && (
-          <p className="mt-3 rounded-xl px-3 py-2 text-sm" style={{ background: "var(--accent-soft)", color: "var(--text)" }} role="status">
-            {notice}
-          </p>
-        )}
-        {error && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
-        <div className="mt-4 flex gap-3">
-          <button type="button" onClick={onClose} className="flex-1 rounded-full px-4 py-2.5 font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
-            {T.common.cancel}
-          </button>
-          <button
-            type="button"
-            onClick={submit}
-            disabled={save.isPending || selected.length < 1}
-            className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
-          >
-            {save.isPending ? T.common.saving : T.common.change}
-          </button>
+          <p className="mt-3 text-sm font-bold" style={{ color: "var(--text)" }}>{T.groupMembers.membersHeading(selected.length)}</p>
+          <SelectedCharacterIcons characters={selectedCharacters} />
+          {categories.length > 0 && (
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <CategoryFilterSelect id="group-members-category-filter" categories={categories} value={catFilter} onChange={setCatFilter} />
+              <span className="text-xs" style={{ color: "var(--dim)" }}>{T.common.selectedCount(selected.length)}</span>
+            </div>
+          )}
+          {home.isPending && <p className="mt-2 text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>}
+          {home.error && (
+            <div className="mt-2">
+              <p className="text-sm" style={{ color: "var(--danger)" }}>{T.groupMembers.charactersLoadFailed}</p>
+              <button type="button" onClick={() => home.refetch()} className="mt-2 rounded-full px-4 py-2 text-sm font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
+                {T.common.reload}
+              </button>
+            </div>
+          )}
+          <CharacterCheckList
+            characters={visibleCharacters}
+            selected={selected}
+            onToggle={toggle}
+            ariaLabel={(c) => T.createGroup.joinAria(c.display_name)}
+            badge={(c) => (currentMemberIds.includes(c.id) ? <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--surface-alt)", color: "var(--dim)" }}>{T.groupMembers.inGroupBadge}</span> : null)}
+            showEmpty={!home.isPending}
+          />
+          {roleplayRemoved && roleplayMember && (
+            <p className="mt-3 rounded-xl px-3 py-2 text-sm" style={{ background: "var(--accent-soft)", color: "var(--danger)" }} role="alert">
+              {T.groupMembers.roleplayRemovedWarning(roleplayMember.display_name)}
+            </p>
+          )}
+          {notice && (
+            <p className="mt-3 rounded-xl px-3 py-2 text-sm" style={{ background: "var(--accent-soft)", color: "var(--text)" }} role="status">
+              {notice}
+            </p>
+          )}
+          {error && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
         </div>
       </div>
     </div>
@@ -1280,11 +1338,20 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                 <span
                   key={m.character_id}
                   title={m.display_name}
-                  className={`flex items-center gap-1.5 rounded-full py-1 pl-1 text-xs font-bold ${iconOnly ? "pr-1" : "pr-3"}`}
+                  className={`flex items-center gap-1.5 rounded-full py-1 pl-1 text-xs font-bold ${iconOnly ? "pr-1.5" : "pr-3"}`}
                   style={{ background: "var(--surface)", color: m.present ? "var(--text)" : "var(--dim)" }}
                 >
                   <Avatar imageUrl={m.image_url} name={m.display_name} themeColor={m.theme_color} size={22} />
                   {!iconOnly && <>{m.display_name}{!m.present ? T.group.deletedSuffix : ""}</>}
+                  {/* メンバー別の上書きがあるキャラは、アイコンの横に実効レベルを
+                      [友:3 ト:3] の簡潔表示で出す（2026-12-07 変更要望）。以前は
+                      全体インジケーターの下に名前付きチップで並べていたが、場所を
+                      取ってスマホで隠れやすかったため、参加者チップへ寄せた。
+                      値 3 の項目はバッジ側で出さず、両方 3 ならバッジ自体が
+                      出ない（2026-12-08 利用者要望）。 */}
+                  {(m.friendliness_override !== null || m.tone_override !== null) && (
+                    <MemberGaugeBadge name={m.display_name} friendliness={m.effective_friendliness} tone={m.effective_tone} />
+                  )}
                 </span>
               ));
             })()}
@@ -1305,55 +1372,43 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
             )}
           </div>
         )}
-        {data && (
+        {data && (data.friendliness_level !== 3 || data.tone_level !== 3) && (
           <div className="mt-2 flex flex-wrap items-center gap-2">
             {/* 友好度インジケーター（2026-12-07）: グループ全体の現在レベルを
-                ラベルとメーターで常時表示する。変更は設定メニューから行う。 */}
-            <span
-              className="flex items-center gap-2 rounded-full px-3 py-1.5"
-              style={{ background: "var(--surface)" }}
-              aria-label={T.friendliness.indicatorAria(data.friendliness_level, T.friendliness.labels[data.friendliness_level] ?? "")}
-            >
-              <span className="text-xs font-bold" style={{ color: "var(--text)" }}>
-                {T.friendliness.indicatorLabel(data.friendliness_level, T.friendliness.labels[data.friendliness_level] ?? "")}
+                ラベルとメーターで常時表示する。変更は設定メニューから行う。
+                値 3 は「未指定」として表示しない（2026-12-08 利用者要望）。
+                両ゲージとも 3 の時はこの行自体を出さない。 */}
+            {data.friendliness_level !== 3 && (
+              <span
+                className="flex items-center gap-2 rounded-full px-3 py-1.5"
+                style={{ background: "var(--surface)" }}
+                aria-label={T.friendliness.indicatorAria(data.friendliness_level, T.friendliness.labels[data.friendliness_level] ?? "")}
+              >
+                <span className="text-xs font-bold" style={{ color: "var(--text)" }}>
+                  {T.friendliness.indicatorLabel(data.friendliness_level, T.friendliness.labels[data.friendliness_level] ?? "")}
+                </span>
+                <FriendlinessMeter level={data.friendliness_level} size="sm" />
               </span>
-              <FriendlinessMeter level={data.friendliness_level} size="sm" />
-            </span>
+            )}
             {/* トーンインジケーター（2026-12-07）: 友好度と並べて、グループ
-                全体のトーンレベルを常時表示する。友好度とは独立した別軸。 */}
-            <span
-              className="flex items-center gap-2 rounded-full px-3 py-1.5"
-              style={{ background: "var(--surface)" }}
-              aria-label={T.tone.indicatorAria(data.tone_level, T.tone.labels[data.tone_level] ?? "")}
-            >
-              <span className="text-xs font-bold" style={{ color: "var(--text)" }}>
-                {T.tone.indicatorLabel(data.tone_level, T.tone.labels[data.tone_level] ?? "")}
+                全体のトーンレベルを常時表示する。友好度とは独立した別軸。
+                友好度と同じく、値 3 の時は表示しない（2026-12-08）。 */}
+            {data.tone_level !== 3 && (
+              <span
+                className="flex items-center gap-2 rounded-full px-3 py-1.5"
+                style={{ background: "var(--surface)" }}
+                aria-label={T.tone.indicatorAria(data.tone_level, T.tone.labels[data.tone_level] ?? "")}
+              >
+                <span className="text-xs font-bold" style={{ color: "var(--text)" }}>
+                  {T.tone.indicatorLabel(data.tone_level, T.tone.labels[data.tone_level] ?? "")}
+                </span>
+                <ToneMeter level={data.tone_level} size="sm" />
               </span>
-              <ToneMeter level={data.tone_level} size="sm" />
-            </span>
-            {/* メンバー別上書きがある場合は、そのメンバーの実効レベルも小さく出す。 */}
-            {data.members
-              .filter((m) => m.in_group && m.friendliness_override !== null)
-              .map((m) => (
-                <span
-                  key={`f-${m.character_id}`}
-                  className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs"
-                  style={{ background: "var(--surface)", color: "var(--dim)" }}
-                >
-                  {m.display_name}: {T.friendliness.effectiveLabel(m.effective_friendliness, T.friendliness.labels[m.effective_friendliness] ?? "")}
-                </span>
-              ))}
-            {data.members
-              .filter((m) => m.in_group && m.tone_override !== null)
-              .map((m) => (
-                <span
-                  key={`t-${m.character_id}`}
-                  className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs"
-                  style={{ background: "var(--surface)", color: "var(--dim)" }}
-                >
-                  {m.display_name}: {T.tone.effectiveLabel(m.effective_tone, T.tone.labels[m.effective_tone] ?? "")}
-                </span>
-              ))}
+            )}
+            {/* メンバー別の実効レベルは、上の参加者チップ内でアイコンの横に
+                [友:3 ト:3] で出す（2026-12-07 変更要望。値 3 の項目は出さず、
+                両方 3 ならバッジ自体を出さない。2026-12-08）。ここには全体の
+                インジケーターだけを置く。 */}
           </div>
         )}
         {dissolved && (
@@ -1824,7 +1879,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
         <ExportSheet
           title={T.exportSheet.groupTitle(data.group.name)}
           queryKey={["export-group", String(groupId)]}
-          fetchText={() => api.exportGroupText({ group_id: groupId })}
+          fetchText={(showNames) => api.exportGroupText({ group_id: groupId, show_names: showNames })}
           onClose={() => setShowExport(false)}
         />
       )}

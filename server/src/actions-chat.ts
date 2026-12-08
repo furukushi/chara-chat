@@ -9,8 +9,8 @@ import { autoReviewOut, autoReviewsForTarget, reviewedMessageIds, deletePendingA
 import { getDb, getCharacterOrThrow, objRec, strVal } from "./core";
 import { sweepTimeouts } from "./failures";
 import { parseFlavors } from "./flavor-history";
-import { validImageMime, sha256Hex, fetchImageBytes } from "./images-fetch";
-import { replaceCharacterImage, profileSourceImageFileUrl, insertCharacterFromParts } from "./import-profile";
+import { validImageMime, sha256Hex, fetchImageBytesDetailed } from "./images-fetch";
+import { replaceCharacterImage, withProfileSourceImageUrl, insertCharacterFromParts } from "./import-profile";
 import { parseAvatarProfile, parseJsonRecord, buildExportProfileJson, profileToParts, uniqueDisplayName } from "./profile";
 import { regenBatchInfo, isRegenLocked } from "./regen";
 import { applyMarkRead, resolveRequestState, resolveInfoAndDraft, activeRequest, takeBackRequestMessages, guardDestructive, clearDraft } from "./requests";
@@ -182,7 +182,7 @@ export const chatActions = {
   }),
 
   cancelPendingSend: defineAction({
-    description: "返信待ち（未確認）の送信を取り消します。生成が始まっていない（pending）時と、ログイン切れで保留している（auth_wait）時だけ取り消せて、リクエストを cancelled にし、対象の利用者発言をログから取り除いて本文を返します（画面が入力欄へ戻します）。生成中（processing）の場合は取り消せず、その旨を返します。",
+    description: "返信待ち（未確認）の送信を取り消します。生成が始まっていない（pending）時と、ログイン切れで保留している（auth_wait）時と、使用量上限で制限待ちしている（rate_wait）時だけ取り消せて、リクエストを cancelled にし、対象の利用者発言をログから取り除いて本文を返します（画面が入力欄へ戻します）。生成中（processing）の場合は取り消せず、その旨を返します。",
     request: z.object({
       target_kind: z.enum(["chat", "group"]),
       target_id: z.number().int().positive(),
@@ -200,13 +200,13 @@ export const chatActions = {
       // 自動生成（auto）は送信取り消しの対象外（設計書 v2.0 / B）。
       if (active.origin === "auto") return { cancelled: false, reason: "auto", restored_text: "" };
       if (active.status === "processing") return { cancelled: false, reason: "processing", restored_text: "" };
-      // pending / auth_wait → cancelled の原子的遷移。仲介が先に
-      // beginRequest して processing へ進めていたら 0 件になるので、
+      // pending / auth_wait / rate_wait → cancelled の原子的遷移。仲介が
+      // 先に beginRequest して processing へ進めていたら 0 件になるので、
       // その場合は生成中として扱う。
       const res = await db
         .update(schema.replyRequests)
         .set({ status: "cancelled", finishedAt: new Date() })
-        .where(and(eq(schema.replyRequests.id, active.id), inArray(schema.replyRequests.status, ["pending", "auth_wait"])))
+        .where(and(eq(schema.replyRequests.id, active.id), inArray(schema.replyRequests.status, ["pending", "auth_wait", "rate_wait"])))
         .returning({ id: schema.replyRequests.id });
       if (!res.length) return { cancelled: false, reason: "processing", restored_text: "" };
       const bodies = await takeBackRequestMessages(db, active);
@@ -323,10 +323,11 @@ export const chatActions = {
     },
   }),
 
-  refetchCharacterSourceImage: defineAction({
-    description: "キャラクターの保持JSONに残っている元の画像URLから、サーバ側で画像を再取得して返します（画像変更シートのトリミング用）。取得した画像をそのまま保存はせず、利用者がトリミングして updateCharacterImage で保存するまではキャラの画像は変わりません。保持JSON側の元のURLも変更しません。",
+  fetchCharacterImageFromUrl: defineAction({
+    description: "画像変更シートの「URLから取得」: 指定された画像URLをキャラクターの保持JSON（代表画像の file）へ保存し、同時にサーバ側でその画像を取得して返します（トリミング用）。取得に失敗した場合はURLを保存しません。取得した画像をそのまま保存はせず、利用者がトリミングして updateCharacterImage で保存するまではキャラの表示画像は変わりません。",
     request: z.object({
       character_id: z.number().int().positive(),
+      url: z.string().trim().min(1, "画像URLを入力してください").max(2048),
     }),
     response: z.object({ image_base64: z.string(), image_mime: z.string() }),
     // 画像取得の内部アドレス遮断で、取得先ホスト名の名前解決（privileged）を使う。
@@ -334,13 +335,48 @@ export const chatActions = {
     async handler(ctx, args) {
       const db = getDb(ctx);
       const c = await getCharacterOrThrow(db, args.character_id);
+      let parsed: URL;
+      try {
+        parsed = new URL(args.url);
+      } catch {
+        throw new Error("URLの形式が正しくありません");
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new Error("http / https のURLを指定してください");
+      }
+      const got = await fetchImageBytesDetailed(ctx, args.url);
+      if (!got.ok) {
+        switch (got.reason) {
+          case "blocked_internal":
+            throw new Error("内部アドレスのため取得できませんでした");
+          case "too_large":
+            throw new Error("画像が大きすぎるため取得できませんでした（6MBまで）");
+          case "invalid_image":
+            throw new Error("URL先の内容が画像として読み取れませんでした");
+          case "challenge":
+            throw new Error("アクセス制限のため取得できませんでした");
+          case "timeout":
+            throw new Error("取得が時間切れになりました。もう一度お試しください");
+          case "no_fetchable_url":
+            throw new Error(got.detail || "URLが正しくありません");
+          case "http_status":
+          default:
+            throw new Error(`画像を取得できませんでした（${got.detail}）`);
+        }
+      }
+      // 取得できたので、そのURLをキャラの保持JSONへ保存する（次にシートを
+      // 開いた時の入力欄の初期値になり、再取得の元情報にもなる）。保持JSONが
+      // avatar-profile 形式でないキャラでは保存先が無いため、取得だけを行う。
       const profile = parseAvatarProfile(c.sourceJson);
-      const url = profile ? profileSourceImageFileUrl(profile) : undefined;
-      if (!url) throw new Error("元の画像URLが残っていないため、再取得できません");
-      // 取得は一括取り込み時と同じ経路（fetchImageBytes）: サーバ側で取得し、
-      // 画像であることの検証とサイズ上限（6MB）を満たしたものだけを返す。
-      const got = await fetchImageBytes(ctx, url);
-      if (!got) throw new Error("元のURLから画像を取得できませんでした（リンク切れやアクセス制限の可能性があります）");
+      if (profile) {
+        const updated = withProfileSourceImageUrl(profile, args.url);
+        await db
+          .update(schema.characters)
+          .set({ sourceJson: JSON.stringify(updated, null, 2) })
+          .where(eq(schema.characters.id, c.id));
+        await addAppLog(db, "settings", `キャラ設定を変更: ${c.displayName}`, "画像URLを保存しました。", "character", c.id);
+      }
+      ctx.invalidateQueries();
       return { image_base64: Buffer.from(got.bytes).toString("base64"), image_mime: got.mime };
     },
   }),

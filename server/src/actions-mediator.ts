@@ -5,11 +5,11 @@ import * as schema from "./schema";
 import { okResponse, beginTopicResponse } from "./action-shared";
 import { ensureGenerationPromptLog, findGenerationLog, requestTargetName, addAppLog, appendGenerationLog } from "./app-log";
 import { AUTO_REVIEW_ROLEPLAY_FEEDBACK, AUTO_REVIEW_ROLEPLAY_POLICY_LINES, AUTO_REVIEW_POLICY_LINES, REVIEW_LINE_FORMAT, REVIEW_LINE_NO_RECENCY } from "./auto-review";
-import { getDb, getTargetOrThrow, getMeta, findCharacter, getMetaMany, RULE_CONSECUTIVE_SPEECH, RULE_LOUD_SPEECH, RULE_NO_FABRICATION, RULE_ACCEPT_USER_MEMORY, RULE_NO_DISCLOSURE, stripLoudMarker, setMeta } from "./core";
+import { getDb, getTargetOrThrow, getMeta, findCharacter, getMetaMany, RULE_CONSECUTIVE_SPEECH, RULE_LOUD_SPEECH, RULE_NO_FABRICATION, RULE_ACCEPT_USER_MEMORY, RULE_NO_DISCLOSURE, stripLoudMarker, stripDialogueQuoteWrap, setMeta } from "./core";
 import type { CharacterRow } from "./core";
 import { briefDiff, parseRevisionDiff, collectDiff } from "./diff";
 import type { DiffEntry } from "./diff";
-import { sweepTimeouts, failRequestRow, failReviewRow, markReviewNoChange, holdRequestForAuth, holdReviewForAuth } from "./failures";
+import { sweepTimeouts, failRequestRow, failReviewRow, markReviewNoChange, holdRequestForAuth, holdReviewForAuth, holdRequestForRateLimit, holdReviewForRateLimit } from "./failures";
 import { parseFlavors, flavorPromptSection } from "./flavor-history";
 import { maybeNotifyReply, notifyAuthFailure, readNotifyOutbox, NOTIFY_OUTBOX_KEY } from "./notify";
 import { NARRATION_MARKER, CHOICE_MARKER, looksLikeRefusal, splitGroupOutput } from "./output-split";
@@ -22,7 +22,7 @@ import { runSignalAll, finishPost } from "./signal";
 import { groupMemberRows, groupMessageLine, lastDoneUpto, chatRequestTargets, historyRange, groupRequestTargets, guestPromptCandidateRows, guestSummaryCard } from "./state-builders";
 import { effectiveFriendliness, friendlinessPromptSection } from "./friendliness";
 import { effectiveTone, tonePromptSection } from "./tone";
-import { isTopicPending, kickTopic, topicPendingStartedAt, topicClaimedKey, todayJstLabel, topicAutoKey, extractProfileItems, topicScheduleIdKey, topicScheduleUnrelatedKey, topicScheduleRequestKey, clearTopicState, failTopicPending, holdTopicPending } from "./topics";
+import { isTopicPending, kickTopic, topicPendingStartedAt, topicClaimedKey, todayJstLabel, topicAutoKey, extractProfileItems, topicScheduleIdKey, topicScheduleUnrelatedKey, topicScheduleRequestKey, clearTopicState, failTopicPending, holdTopicPending, holdTopicForRateLimit } from "./topics";
 
 /** 小説作品レビュー（target_kind=novel）で対象シーンが選ばれている場合に、
  * そのシーンの情報を材料として組み立てる。novel_work_reviews を
@@ -383,7 +383,7 @@ export const mediatorActions = {
   }),
 
   failTopic: defineAction({
-    description: "「自動」の仲介用: 議題の投下を断念した時に呼び、「議題を準備中」の表示を消します。reason（諦めた理由の短い語）と detail（経緯）が渡され、準備中だった場合は全体ログへ「議題の生成に失敗」として理由付きで記録します（無言で消さないため）。ただし reason が auth_error（Claudeのログイン切れ）の場合は失敗として確定せず、議題は保留（ログイン待ち）として残り、再ログイン後に自動で再開します（全体ログへは保留として記録します）。",
+    description: "「自動」の仲介用: 議題の投下を断念した時に呼び、「議題を準備中」の表示を消します。reason（諦めた理由の短い語）と detail（経緯）が渡され、準備中だった場合は全体ログへ「議題の生成に失敗」として理由付きで記録します（無言で消さないため）。ただし reason が auth_error（Claudeのログイン切れ）の場合は失敗として確定せず、議題は保留（ログイン待ち）として残り、再ログイン後に自動で再開します（全体ログへは保留として記録します）。reason が rate_limited（Claudeの使用量上限）の場合も失敗として確定せず、議題は制限待ちとして残り、detail のリセット時刻（解釈できなければ1時間後）に自動で再開します（全体ログへは制限待ちとして記録します）。",
     request: z.object({
       target_kind: z.enum(["chat", "group"]),
       target_id: z.number().int().positive(),
@@ -399,6 +399,8 @@ export const mediatorActions = {
         const detail = args.detail?.trim();
         if (reason === "auth_error") {
           await holdTopicPending(db, args.target_kind, args.target_id, detail ?? "");
+        } else if (reason === "rate_limited") {
+          await holdTopicForRateLimit(db, args.target_kind, args.target_id, detail ?? "");
         } else {
           await failTopicPending(
             db,
@@ -491,6 +493,11 @@ export const mediatorActions = {
             ...(chatFlavorSection.length ? ["", ...chatFlavorSection] : [""]),
             "--- 返答のルール ---",
             "- 返答本文だけを返す。前置き、説明、引用、マークダウン、名前の見出しは付けない。",
+            // 「」包みの禁止条文は2026-12-08に削除した（同日追加したばかり
+            // だが、例文から「」を外したことだけで包みが解消できたかを
+            // 計測するため、条文を消した状態で発生率を観測する）。コード側
+            // の正規化（履歴組み立て時・保存時の stripDialogueQuoteWrap）は
+            // 変更せず残す。
             // 本人台詞の禁止（2026-12-03、12/2の日次分析の改善案2の1対1版）:
             // グループ版の「掛け合いのルール」へ先に追加した条文と同一文面。
             // グループ版では「セリフ本文以外の行は出さない」の直後に置いたため、
@@ -504,7 +511,13 @@ export const mediatorActions = {
             // 長くしない。捏造禁止（RULE_NO_FABRICATION）は不変で、緩める
             // のは話題・設定の範囲内で出来事を大きく展開してよい範囲だけ。
             "- 普段は140字程度で、文脈上必要な場合だけ最大500字まで。昔の出来事を語る時、経緯を説明する時、大きな出来事が起きた時など、長く書くことが必要な場面では、躊躇せず長く書いてよい。ただし、日常の短い雑談では従来の短さ（140字程度）を保つこと。",
-            `- ${RULE_CONSECUTIVE_SPEECH}。区切る時は、区切りたい箇所に空行を1行入れて段落を分けること（例: 「う、ううん！ちょっと違うの、えっと…ちょっとびっくりして…」の後に空行を入れて「ふう、落ち着いて、落ち着いて…」と続ける）。段落ごとに別の発言（吹き出し）として表示される。区切る必要が無い時は従来通り1つの発言で返す。`,
+            // 例文の示し方（2026-12-08、問題1対応）: 例文を「」で包む書き方を
+            // やめ、出力する形（空行で区切られた2つの発言）そのもので示す。
+            `- ${RULE_CONSECUTIVE_SPEECH}。区切る時は、区切りたい箇所に空行を1行入れて段落を分けること。例（出力する形で示す）:
+う、ううん！ちょっと違うの、えっと…ちょっとびっくりして…
+
+ふう、落ち着いて、落ち着いて…
+段落ごとに別の発言（吹き出し）として表示される。区切る必要が無い時は従来通り1つの発言で返す。`,
             `- ${RULE_LOUD_SPEECH}。1つの返答を空行で複数の発言に分けた場合は、発言ごとに先頭へ付けること。`,
             `- ${RULE_NO_FABRICATION}。分からないことはキャラクターのまま自然にごまかす。`,
             `- ${RULE_ACCEPT_USER_MEMORY}。`,
@@ -663,7 +676,13 @@ export const mediatorActions = {
           }
           if (allowMobs) {
             guestMobRules.push(
-              "- モブ: 名前のない一般の人々が、場面に応じて発言することがあります。モブの発言は「住民：セリフ」「生徒：セリフ」「兵士：セリフ」「店員：セリフ」のように、個人名ではなく一般名詞を名前の位置に書いてください。",
+              // モブの例（2026-12-08、問題1対応）: 行の形の例を「」で包まず、
+              // 出力する行の形そのもので示す（名前の位置は一般名詞）。
+              `- モブ: 名前のない一般の人々が、場面に応じて発言することがあります。モブの発言は、個人名ではなく一般名詞を名前の位置に書いてください。例（出力する行の形で示す）:
+住民：セリフ
+生徒：セリフ
+兵士：セリフ
+店員：セリフ`,
             );
           }
           // ナレーション（設計書 v3.1）: グループ設定で許可されている時だけ、
@@ -681,7 +700,10 @@ export const mediatorActions = {
           // state-builders の groupMessageLine 側で行う。
           const narrationRules: string[] = allowNarration
             ? [
-                `- ナレーション: 会話の背景説明・場面の転換・時間の経過など、キャラクターに説明させると野暮ったくなる事柄は、誰の台詞でもない「ナレーション」として書けます。形式は、その行だけを「${NARRATION_MARKER}本文」とし、必ず行の先頭に「${NARRATION_MARKER}」を付けてください（例: 「${NARRATION_MARKER}二人は放課後の図書室に来ていた」「${NARRATION_MARKER}3時間後」）。ナレーション行は『${NARRATION_MARKER}』の直後に本文を書くこと。行頭に『▼』『・』などの記号を置いてはいけません。マーカーを付けない地の文・ト書きは出さないでください（マーカーの無い文章は台詞としてもナレーションとしても扱われず、正しく表示されません）。「ナレーション：本文」のように話者名の形で書くこともいけません（「ナレーション」は話者ではありません）。掛け合いのルールの「セリフ本文以外の行は出さない」は、${NARRATION_MARKER}で始まるナレーション行だけが例外です。ナレーションは場面の立ち上げ・転換・時間経過の時だけ控えめに使い（毎回入れる必要はありません）、キャラクター付け（口調・一人称・感情の色付け）はせず、起きた事を簡潔にそのまま記載してください。会話の内容そのものやキャラクターの心情はナレーションに書かず、台詞で表現してください。ただし、過去の出来事を振り返る回想場面では、ナレーションで経緯をまとめて語ってよい。この場合は簡潔さより場面が伝わることを優先してよい。`,
+                `- ナレーション: 会話の背景説明・場面の転換・時間の経過など、キャラクターに説明させると野暮ったくなる事柄は、誰の台詞でもない「ナレーション」として書けます。形式は、その行だけを「${NARRATION_MARKER}本文」とし、必ず行の先頭に「${NARRATION_MARKER}」を付けてください。例（出力する行の形で示す）:
+${NARRATION_MARKER}二人は放課後の図書室に来ていた
+${NARRATION_MARKER}3時間後
+ナレーション行は『${NARRATION_MARKER}』の直後に本文を書くこと。行頭に『▼』『・』などの記号を置いてはいけません。マーカーを付けない地の文・ト書きは出さないでください（マーカーの無い文章は台詞としてもナレーションとしても扱われず、正しく表示されません）。「ナレーション：本文」のように話者名の形で書くこともいけません（「ナレーション」は話者ではありません）。掛け合いのルールの「セリフ本文以外の行は出さない」は、${NARRATION_MARKER}で始まるナレーション行だけが例外です。ナレーションは場面の立ち上げ・転換・時間経過の時だけ控えめに使い（毎回入れる必要はありません）、キャラクター付け（口調・一人称・感情の色付け）はせず、起きた事を簡潔にそのまま記載してください。会話の内容そのものやキャラクターの心情はナレーションに書かず、台詞で表現してください。ただし、過去の出来事を振り返る回想場面では、ナレーションで経緯をまとめて語ってよい。この場合は簡潔さより場面が伝わることを優先してよい。`,
               ]
             : [];
           // グループ用プロンプトは「共通骨格＋モード差分」で組み立てる。モードは
@@ -692,7 +714,7 @@ export const mediatorActions = {
           // (1) 導入文: なりきり時は「掛け合いの続きを書きます」、通常は「掛け合いを書きます」。
           // (2) なりきり対象の扱い2条（rpRules）: 1条目は両モード共通、2条目がモードで変わる。
           // (3) 名前表: 「自分だけが演じる」は対象を除外し、他は全員。
-          // (4) 発言数: なりきり両モードは4〜10（最低1発言の言い回しもモードで変わる）、通常は6〜12。
+          // (4) 発言数: なりきり両モードは6〜15（最低1発言の言い回しもモードで変わる）、通常は9〜18。
           // (5) 話題提供者の条（providerRules）: 通常モードは「登場人物ではない」
           // の条、自参加モードは参加者として提示する条へ
           // 置き換わり、末尾に選択肢の条も付く。なりきり時は置かない。
@@ -709,27 +731,39 @@ export const mediatorActions = {
           // 割り当てる」は、連続発言ルール（下の RULE_CONSECUTIVE_SPEECH の
           // グループ条）の「別のキャラクターがその回の会話に入らなくても
           // 問題ない」と矛盾するため外した。全員が毎回話す必要はない。
-          // 発言数・長さの可変性（2026-11-30）: 通常モードの「合計6〜12発言」は
+          // 発言数・長さの可変性（2026-11-30）: 通常モードの発言数は
           // 固定枠ではなく目安とし、物語を完結させるために必要な場合は発言数・
           // 総量を増やしてよいこと、長く語る場面（回想・独白）では1人の発言を
           // 長くしたり連続発言で複数吹き出しに分けてよいことを明記する。従来は
           // 固定枠のために回想の種が出ても1行へ圧縮され、出力が均一化していた。
-          // 日常の短い雑談では従来の短さを保つこともあわせて明記する。
           // 捏造禁止は不変で、緩めるのは話題・設定の範囲内で出来事を大きく
           // 展開してよい範囲だけ。
+          // 文章量ベースの引き上げ（2026-12-07、利用者要望）: 短い生成では
+          // 展開できる話が限られるため、発言数の目安を従来の約1.5倍へ
+          // 引き上げた（通常 6〜12→9〜18、なりきり 4〜10→6〜15）。
+          // 対象はグループ生成のみで、1対1の字数ルールは変更しない。
+          // 日常の短い雑談でも新しい目安が基本になる（無理な水増しはしない）。
           const countRule = rpChar
-            ? "- 発言数は合計4〜10発言。"
-            : "- 発言数は合計6〜12発言を目安とする。物語を完結させるために必要な場合は、発言数・総量を増やしてよい。1人のキャラクターが長く語る場面（回想・独白）では、その発言を通常より長くしてよいし、連続発言で複数吹き出しに分けてもよい。ただし、日常の短い雑談では従来通りの発言数・短さを保つこと。";
+            ? "- 発言数は合計6〜15発言。"
+            : "- 発言数は合計9〜18発言を目安とする。物語を完結させるために必要な場合は、発言数・総量を増やしてよい。1人のキャラクターが長く語る場面（回想・独白）では、その発言を通常より長くしてよいし、連続発言で複数吹き出しに分けてもよい。日常の短い雑談でもこの目安を基本とするが、無理に引き延ばして水増しはしないこと。";
           // オチへ向かう傾向（2026-11-30、日次分析の改善案1）: 「掛け合いの
-          // ルール」の発言数ルールの直後へ置く3条。一回の生成で一つの出来事を
-          // 起こしてオチで締める傾向を強める（回数指定はしない）。2条目は
+          // ルール」の発言数ルールの直後へ置く条。一回の生成で一つの出来事を
+          // 起こしてオチで締める傾向を強める（回数指定はしない）。
+          // 選択肢・なりきりの2条は2026-12-08から条件付きにした: 2条目は
           // 選択肢ルールとの競合回避（選択肢は区切りの先の展開を示すものに
           // する）、3条目はなりきり例外（利用者が参加している場合は疑問形や
-          // 選択肢で終えてよいが、区切りがついたらオチで締める傾向は保つ）。
+          // 選択肢で終えてよいが、区切りがついたらオチで締める傾向は保つ）
+          // で、いずれもなりきり設定時のみの内容のため、グループになりきりが
+          // 設定されている場合（rpChar がある場合）にだけ含める。オチで
+          // 締める1条目は従来通り常時送る。
           const closingRules = [
             "- 一回の生成で、一つの出来事を起こし、それに向けて会話を進め、最後にオチ（決着・皮肉・余韻のある一言・決意表明）で締めること。会話を宙ぶらりんに終わらせないこと。疑問や次の展開への誘いだけで終えないこと。",
-            `- ${CHOICE_MARKER}を出す場合も、その前の会話は一つの区切りまで進め、${CHOICE_MARKER}はその区切りの先の展開を示すものにすること。`,
-            `- ただし、利用者がなりきりで参加している場合（【あなた】の発言がある場合）は、利用者の次の返事を待つ形で疑問形や${CHOICE_MARKER}で終えてよい。ただしその場合も、会話の区切りがついたらオチで締める傾向を保つこと。`,
+            ...(rpChar
+              ? [
+                  `- ${CHOICE_MARKER}を出す場合も、その前の会話は一つの区切りまで進め、${CHOICE_MARKER}はその区切りの先の展開を示すものにすること。`,
+                  `- ただし、利用者がなりきりで参加している場合（【あなた】の発言がある場合）は、利用者の次の返事を待つ形で疑問形や${CHOICE_MARKER}で終えてよい。ただしその場合も、会話の区切りがついたらオチで締める傾向を保つこと。`,
+                ]
+              : []),
           ];
           // 話題提供者の扱い（モード差分）: なりきり時は rpRules 側で扱うため
           // ここには何も置かない。通常時は「登場人物ではない」の従来条。
@@ -758,7 +792,13 @@ export const mediatorActions = {
               : ["- 話題提供者は登場人物ではない。話題提供者へ話しかけたり、呼び方・関係性を適用したりしない。キャラクター同士で話す。"];
           // 選択肢の条（2026-11-30）: 「自分も会話に入る」有効時の手動生成
           // でのみ、掛け合いの最後に利用者の次の返事の候補を出させる。
-          const choiceRule = `- 選択肢: 掛け合いの一番最後に、「${selfLabel}」の次の返事の候補を「${CHOICE_MARKER}文」の形式で1〜2行出してください。各行は必ず「${CHOICE_MARKER}」から始め、その後にコロン（：）を付けず候補の文をそのまま続けてください。「選択肢：文」のように話者名の形で書いてはいけません（「選択肢」はキャラクター・話者ではなく、台詞の行の形式は候補には使いません）。候補を「…」のように鉤括弧で囲んだだけの行で出すこともいけません（その形では候補として扱われず、ボタンになりません）。候補を${CHOICE_MARKER}を付けずに、地の文や「${selfLabel}」の台詞そのままの文で書くこともいけません（その形でも候補として扱われず、ボタンになりません）。候補は1文程度の短い文章にしてください。合いの手くらいしか入りそうにない流れなら1行だけにし、どちらが良いか問いかけるような流れなら2行出してください（例: 1択なら「${CHOICE_MARKER}それって何の本？」「${CHOICE_MARKER}お、落ち着いて」、2択なら「${CHOICE_MARKER}よし、行ってみよう！」と「${CHOICE_MARKER}いや、今日は休もう」）。選択肢はキャラクターの台詞ではないので、台詞の行には混ぜず、必ず全ての台詞の後ろに置いてください。この形式の行は「セリフ本文以外の行は出さない」の例外です。`;
+          const choiceRule = `- 選択肢: 掛け合いの一番最後に、「${selfLabel}」の次の返事の候補を「${CHOICE_MARKER}文」の形式で1〜2行出してください。各行は必ず「${CHOICE_MARKER}」から始め、その後にコロン（：）を付けず候補の文をそのまま続けてください。「選択肢：文」のように話者名の形で書いてはいけません（「選択肢」はキャラクター・話者ではなく、台詞の行の形式は候補には使いません）。候補を「…」のように鉤括弧で囲んだだけの行で出すこともいけません（その形では候補として扱われず、ボタンになりません）。候補を${CHOICE_MARKER}を付けずに、地の文や「${selfLabel}」の台詞そのままの文で書くこともいけません（その形でも候補として扱われず、ボタンになりません）。候補は1文程度の短い文章にしてください。合いの手くらいしか入りそうにない流れなら1行だけにし、どちらが良いか問いかけるような流れなら2行出してください。例（出力する行の形で示す。1択の例）:
+${CHOICE_MARKER}それって何の本？
+${CHOICE_MARKER}お、落ち着いて
+2択の例:
+${CHOICE_MARKER}よし、行ってみよう！
+${CHOICE_MARKER}いや、今日は休もう
+選択肢はキャラクターの台詞ではないので、台詞の行には混ぜず、必ず全ての台詞の後ろに置いてください。この形式の行は「セリフ本文以外の行は出さない」の例外です。`;
           // 崩れた時の終了の条（2026-11-30、利用者指定）: トレーナー想定の
           // 会話が崩れた回では、無理に続けず短くても会話をそのまま終了
           // させる。分割側の打ち切り（利用者本人の台詞行・壊れた候補行の
@@ -775,9 +815,19 @@ export const mediatorActions = {
             `- 各行は「表示名：セリフ」の形式で出す。表示名は次の表記と完全一致させる: ${spokenNames.join(" / ")}`,
             countRule,
             ...closingRules,
-            `- ${RULE_CONSECUTIVE_SPEECH}。グループでは、同じキャラクターの行を続けて出すこと（例: 「う、ううん！ちょっと違うの、えっと…ちょっとびっくりして…」の後に、同じキャラクターの行で「ふう、落ち着いて、落ち着いて…」と続ける）。そのために別のキャラクターがその回の会話に入らないことがあっても問題ない。全員が毎回話さなければならないわけではない。`,
+            // 例文の示し方（2026-12-08、問題1対応）: 例文を「」で包む書き方を
+            // やめ、出力する行の形（同じ表示名の行が2行続く形）そのもので示す。
+            `- ${RULE_CONSECUTIVE_SPEECH}。グループでは、同じキャラクターの行を続けて出すこと。例（出力する行の形で示す）:
+A：う、ううん！ちょっと違うの、えっと…ちょっとびっくりして…
+A：ふう、落ち着いて、落ち着いて…
+そのために別のキャラクターがその回の会話に入らないことがあっても問題ない。全員が毎回話さなければならないわけではない。`,
             `- ${RULE_LOUD_SPEECH}。`,
             "- セリフ本文以外の行（前置き、解説、ト書き、マークダウン）は出さない。",
+            // 「」包みの禁止条文は2026-12-08に削除した（同日追加したばかり
+            // だが、例文から「」を外したことだけで包みが解消できたかを
+            // 計測するため、条文を消した状態で発生率を観測する）。履歴側・
+            // 出力側の正規化（groupMessageLine / splitGroupOutput の
+            // stripDialogueQuoteWrap）は変更せず残す。
             // 本人台詞の禁止（2026-12-03、12/2の日次分析の改善案2）: 確認したところ、
             // 利用者本人の台詞行を禁じる条文は、自参加モードの providerRules 内に
             // 限った形でしか存在せず、通常モード・なりきりモードの掛け合いのルール
@@ -795,10 +845,19 @@ export const mediatorActions = {
             "- 話者を付けず『』だけで囲んだ行も含め、利用者本人の台詞行を出してはいけません。話者名も『』も無い裸の行で利用者の台詞を書くことも含みます。",
             ...providerRules,
             "- キャラクター同士の関係は、設定に無い場合は初対面として振る舞い、捏造しない。",
-            // トレーナーの呼び分け（2026-11-30、日次分析の改善案4の共通ルール側）:
-            // 複数のトレーナーが関わるグループで、各キャラが利用者を自分の
-            // 担当トレーナーのように呼んでしまう混同を防ぐ。
-            "- グループ内に複数のトレーナーがいる場合、各キャラクターは自分の担当トレーナーと利用者を区別し、利用者を自分のトレーナーのように呼ばないこと。",
+            // 作ってよい領域の明示と回想の境界（2026-12-08、Claude相談の
+            // 書き換え案のうち問題3・5対応）: 「捏造するな」と「出来事を
+            // 起こせ」が引っ張り合う状態を解くため、何を作ってよいか・
+            // 何に基づくかを条文として明示する。「分からないことは自然に
+            // ごまかす」は従来1対1の返答のルールにだけあった条文で、
+            // 捏造の代替行動としてグループへも入れる。回想は一律禁止では
+            // なく、原作・関係を変えない小さな個人的な思い出までは許し、
+            // 経歴・能力・人間関係の新しい事実を作ることだけを止める。
+            "- この場で起きる出来事、場所の様子、小道具、モブやゲストの登場は、話を進めるために自由に作ってよい。",
+            "- キャラクターの経歴・能力・人間関係は、設定と原作に基づくこと。分からないことはキャラクターのまま自然にごまかすこと。",
+            "- 回想に使ってよいのは、設定や原作にある出来事、利用者が語った出来事、そして原作の出来事や他のキャラクターとの関係を変えない小さな個人的な思い出だけです。経歴・能力・人間関係の新しい事実を回想で作らないこと。",
+            // トレーナーの呼び分け条文（2026-11-30追加）は2026-12-08に
+            // 削除した。特定の条件下でしか働かないため。
             `- ${RULE_ACCEPT_USER_MEMORY}。`,
             `- ${RULE_NO_FABRICATION}。${RULE_NO_DISCLOSURE}。`,
             ...(selfJoinActive ? [choiceRule, selfEndRule] : []),
@@ -814,7 +873,9 @@ export const mediatorActions = {
           // 友好度（2026-12-07）: 参加メンバー全員の実効レベル（メンバー別
           // 上書き ?? 全体レベル）から雰囲気の指示を組み立てる。全員が
           // 既定の 3（ふつう）の場合はセクション自体を出さず、プロンプトは
-          // 従来と完全に同一になる。1対1チャット側にはこの処理は無い。
+          // 従来と完全に同一になる。実効 3 のメンバーと、全体レベル 3 の
+          // 場合の全体の文は「未指定」として含めない（2026-12-08）。
+          // 1対1チャット側にはこの処理は無い。
           const overrideByMemberId = new Map(memberRows.map((m) => [m.characterId, m.friendlinessOverride]));
           const friendlinessEntries = present.map((m) => ({
             displayName: m.character!.displayName,
@@ -825,7 +886,8 @@ export const mediatorActions = {
           // （トーン上書き ?? 全体トーンレベル）から運びの指示を組み立て、
           // 友好度セクションとは別のセクションとして独立に足す（両方が入る
           // 場合も互いに打ち消さない）。全員が既定の 3 の場合はセクション
-          // 自体を出さず、プロンプトは従来と完全に同一になる。
+          // 自体を出さず、プロンプトは従来と完全に同一になる。実効 3 の
+          // メンバーと全体レベル 3 の文は友好度と同じく含めない（2026-12-08）。
           const toneOverrideByMemberId = new Map(memberRows.map((m) => [m.characterId, m.toneOverride]));
           const toneEntries = present.map((m) => ({
             displayName: m.character!.displayName,
@@ -1011,9 +1073,27 @@ export const mediatorActions = {
         // 空行の無い返答は従来通り1発言のまま。
         // 大声（2026-11-30）: 段落の先頭の「【大声】」マーカーは取り除き、
         // is_loud フラグとして保存する。
-        const bubbles = output
+        // 「」包みの出力側正規化（2026-12-08、Claude相談の書き換え案のうち
+        // 問題1対応）: 段落（＝発言）の本文全体が「」で包まれている場合は
+        // 外側の「」を取り除いてから保存する。履歴組み立て時の正規化
+        // （stripDialogueQuoteWrap）と対になる処理。大声マーカーが包みの
+        // 内側に来た形（「【大声】…」）でも、マーカー除去が効くよう、
+        // 包みを外した後にもう一度マーカー除去を試す。
+        // 包み判定の順序（2026-12-08、監査指摘への対応）: 段落ごとに判定
+        // するだけでは、返答全体が複数段落にまたがって「」で包まれている
+        // 場合に外側の「」を外せない（先頭段落は「で始まるが」で終わらず、
+        // 末尾段落はその逆になるため）。そのため段落分割の前に、まず返答
+        // 全体を対象に包み判定・除去を行い、その後に段落ごとの判定を行う。
+        const wholeUnwrapped = stripDialogueQuoteWrap(output);
+        const bubbles = wholeUnwrapped
           .split(/\r?\n(?:[ \t　]*\r?\n)+/)
-          .map((p) => stripLoudMarker(p.trim()))
+          .map((p) => {
+            const loudSplit = stripLoudMarker(p.trim());
+            const unwrapped = stripDialogueQuoteWrap(loudSplit.body);
+            if (unwrapped === loudSplit.body) return loudSplit;
+            const inner = stripLoudMarker(unwrapped);
+            return { body: inner.body, loud: loudSplit.loud || inner.loud };
+          })
           .filter((p) => p.body !== "");
         if (!bubbles.length) return failWith("generation_error", "生成結果が空でした。");
         let seq = c.nextSeq;
@@ -1227,7 +1307,7 @@ export const mediatorActions = {
   }),
 
   failRequest: defineAction({
-    description: "仲介用: 生成の失敗を記録します（理由: timeout / generation_error / rate_limited など）。detail には生成コマンドの終了コードとエラー出力の末尾を原文で渡してください（失敗原因の追跡用にそのまま保存されます）。pending・processing のリクエストにだけ受理され、失敗の確定と同時に対象だった利用者発言をログから削除して戻し下書きを作成します。ただし理由が auth_error（Claudeのログイン切れ）の場合は失敗として確定せず、リクエストは保留（ログイン待ち）としてキューに残り、対象の利用者発言も下書きに戻らず生成待ちのままになります。再ログイン後は自動で再開します。",
+    description: "仲介用: 生成の失敗を記録します（理由: timeout / generation_error / rate_limited など）。detail には生成コマンドの終了コードとエラー出力の末尾を原文で渡してください（失敗原因の追跡用にそのまま保存されます）。pending・processing のリクエストにだけ受理され、失敗の確定と同時に対象だった利用者発言をログから削除して戻し下書きを作成します。ただし理由が auth_error（Claudeのログイン切れ）の場合は失敗として確定せず、リクエストは保留（ログイン待ち）としてキューに残り、対象の利用者発言も下書きに戻らず生成待ちのままになります。再ログイン後は自動で再開します。理由が rate_limited（Claudeの使用量上限）の場合も失敗として確定せず、リクエストは制限待ちとしてキューに残り、detail に含まれるリセット時刻（解釈できなければ1時間後）に自動で再開します。",
     request: z.object({
       request_id: z.number().int().positive(),
       reason: z.string().trim().min(1).max(100),
@@ -1242,11 +1322,13 @@ export const mediatorActions = {
       const ok =
         args.reason === "auth_error"
           ? await holdRequestForAuth(db, req, (args.detail ?? "").trim())
-          : await failRequestRow(db, req, args.reason, (args.detail ?? "").trim(), {
-              fromStatuses: ["pending", "processing"],
-              logText: `理由: ${args.reason}`,
-              closeOut: true,
-            });
+          : args.reason === "rate_limited"
+            ? await holdRequestForRateLimit(db, req, (args.detail ?? "").trim())
+            : await failRequestRow(db, req, args.reason, (args.detail ?? "").trim(), {
+                fromStatuses: ["pending", "processing"],
+                logText: `理由: ${args.reason}`,
+                closeOut: true,
+              });
       if (ok) {
         // ログイン切れ（トークン切れ）は全体設定にかかわらず Claude へ通知する（v2.1）。
         if (args.reason === "auth_error") {
@@ -1902,7 +1984,7 @@ export const mediatorActions = {
   }),
 
   failReview: defineAction({
-    description: "仲介用: レビューの見直し失敗を記録します（理由: timeout / generation_error / rate_limited など）。detail には生成コマンドの終了コードとエラー出力の末尾を原文で渡してください（失敗原因の追跡用にそのまま保存されます）。pending・processing のレビューにだけ受理され、設定は変更しません。ただし理由が auth_error（Claudeのログイン切れ）の場合は失敗として確定せず、レビューは保留（ログイン待ち）としてキューに残り、再ログイン後に自動で再開します。",
+    description: "仲介用: レビューの見直し失敗を記録します（理由: timeout / generation_error / rate_limited など）。detail には生成コマンドの終了コードとエラー出力の末尾を原文で渡してください（失敗原因の追跡用にそのまま保存されます）。pending・processing のレビューにだけ受理され、設定は変更しません。ただし理由が auth_error（Claudeのログイン切れ）の場合は失敗として確定せず、レビューは保留（ログイン待ち）としてキューに残り、再ログイン後に自動で再開します。理由が rate_limited（Claudeの使用量上限）の場合も失敗として確定せず、レビューは制限待ちとしてキューに残り、detail に含まれるリセット時刻（解釈できなければ1時間後）に自動で再開します。",
     request: z.object({
       review_id: z.number().int().positive(),
       reason: z.string().trim().min(1).max(100),
@@ -1917,10 +1999,12 @@ export const mediatorActions = {
       const ok =
         args.reason === "auth_error"
           ? await holdReviewForAuth(db, rev, (args.detail ?? "").trim())
-          : await failReviewRow(db, rev, args.reason, (args.detail ?? "").trim(), {
-              fromStatuses: ["pending", "processing"],
-              logResult: `結果: 見直しに失敗しました（理由: ${args.reason}）。設定は変更されていません。`,
-            });
+          : args.reason === "rate_limited"
+            ? await holdReviewForRateLimit(db, rev, (args.detail ?? "").trim())
+            : await failReviewRow(db, rev, args.reason, (args.detail ?? "").trim(), {
+                fromStatuses: ["pending", "processing"],
+                logResult: `結果: 見直しに失敗しました（理由: ${args.reason}）。設定は変更されていません。`,
+              });
       if (ok && args.reason === "auth_error") {
         // ログイン切れ（トークン切れ）は全体設定にかかわらず Claude へ通知する（v2.1）。
         const c = await findCharacter(db, rev.characterId);

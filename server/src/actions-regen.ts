@@ -10,6 +10,7 @@ import { notifyAuthFailure } from "./notify";
 import { looksLikeRefusal } from "./output-split";
 import { sweepRegenTimeouts, isRegenLocked, resolveFrozenContext, renderRegenSystemPrompt, ensureOriginalRegeneration, parseRegenOutput, parseSettingsEntries, parseParsedLines, regenBatchInfo, setRegenLock, clearRegenLock } from "./regen";
 import { REPLY_ENGINES, CLAUDE_MODELS, replyAiLabel } from "./reply-ai";
+import { rateLimitResumeAt, formatResumeAt } from "./rate-limit";
 import { activeRequest } from "./requests";
 import { regenCandidateOut, lastDoneUpto } from "./state-builders";
 export const regenActions = {
@@ -58,7 +59,7 @@ export const regenActions = {
           and(
             eq(schema.regenerations.targetKind, args.target_kind),
             eq(schema.regenerations.targetId, args.target_id),
-            inArray(schema.regenerations.status, ["pending", "processing", "auth_wait"]),
+            inArray(schema.regenerations.status, ["pending", "processing", "auth_wait", "rate_wait"]),
           ),
         );
       if (running.length) throw new Error("この会話では再生成が実行中です。終わるまでお待ちください。");
@@ -230,7 +231,7 @@ export const regenActions = {
   }),
 
   failRegeneration: defineAction({
-    description: "仲介用: 再生成の段の失敗を記録します（理由: timeout / generation_error / rate_limited / auth_error など）。pending・processing の段にだけ受理されます。失敗した段は履歴に「失敗」として残り、他の段は続行されます。auth_error は通常生成と同じくClaudeへ通知されます。ただし理由が auth_error（Claudeのログイン切れ）の場合は失敗として確定せず、その段は保留（ログイン待ち）としてキューに残り、再ログイン後に自動で再開します（他の段はそのまま続行されます）。",
+    description: "仲介用: 再生成の段の失敗を記録します（理由: timeout / generation_error / rate_limited / auth_error など）。pending・processing の段にだけ受理されます。失敗した段は履歴に「失敗」として残り、他の段は続行されます。auth_error は通常生成と同じくClaudeへ通知されます。ただし理由が auth_error（Claudeのログイン切れ）の場合は失敗として確定せず、その段は保留（ログイン待ち）としてキューに残り、再ログイン後に自動で再開します（他の段はそのまま続行されます）。理由が rate_limited（Claudeの使用量上限）の場合も失敗として確定せず、その段は制限待ちとしてキューに残り、詳細に含まれるリセット時刻（解釈できなければ1時間後）に自動で再開します。",
     request: z.object({
       regeneration_id: z.number().int().positive(),
       reason: z.string().trim().min(1).max(100),
@@ -257,6 +258,21 @@ export const regenActions = {
           regen,
           "保留",
           `理由: auth_error（Claudeのログイン切れ）。失敗として確定せず保留し、再ログイン後に自動で再開します。${detail ? `\n詳細: ${detail}` : ""}`,
+        );
+      } else if (args.reason === "rate_limited") {
+        // 使用量上限の制限待ち（2026-12-08）: 失敗として残さず rate_wait
+        // にし、保留の開始時刻を finished_at へ記録する（再開予定時刻の
+        // 算出に使う）。再開は releaseRateHeldRegenerations が担う。
+        const now = Date.now();
+        await db
+          .update(schema.regenerations)
+          .set({ status: "rate_wait", error: detail ? `${args.reason}: ${detail}` : args.reason, startedAt: null, finishedAt: new Date(now) })
+          .where(eq(schema.regenerations.id, regen.id));
+        await appendRegenerationLog(
+          db,
+          regen,
+          "制限待ち",
+          `理由: rate_limited（Claudeの使用量上限）。失敗として確定せず制限待ちにし、${formatResumeAt(rateLimitResumeAt(detail, now))}（日本時間）に自動で再開します。${detail ? `\n詳細: ${detail}` : ""}`,
         );
       } else {
         await db
@@ -363,7 +379,7 @@ export const regenActions = {
             eq(schema.replyRequests.targetKind, args.target_kind),
             eq(schema.replyRequests.targetId, args.target_id),
             gt(schema.replyRequests.id, req.id),
-            inArray(schema.replyRequests.status, ["pending", "processing", "auth_wait"]),
+            inArray(schema.replyRequests.status, ["pending", "processing", "auth_wait", "rate_wait"]),
           ),
         );
       const runningRows = await db
@@ -373,7 +389,7 @@ export const regenActions = {
           and(
             eq(schema.regenerations.targetKind, args.target_kind),
             eq(schema.regenerations.targetId, args.target_id),
-            inArray(schema.regenerations.status, ["pending", "processing", "auth_wait"]),
+            inArray(schema.regenerations.status, ["pending", "processing", "auth_wait", "rate_wait"]),
           ),
         );
       const info = await regenBatchInfo(db, args.target_kind, args.target_id, [req.id]);
@@ -413,7 +429,7 @@ export const regenActions = {
           and(
             eq(schema.regenerations.targetKind, kind),
             eq(schema.regenerations.targetId, targetId),
-            inArray(schema.regenerations.status, ["pending", "processing", "auth_wait"]),
+            inArray(schema.regenerations.status, ["pending", "processing", "auth_wait", "rate_wait"]),
           ),
         );
       if (running.length) throw new Error("再生成の実行中は選び直しできません。終わるまでお待ちください。");
@@ -489,7 +505,7 @@ export const regenActions = {
               eq(schema.replyRequests.targetKind, kind),
               eq(schema.replyRequests.targetId, targetId),
               gt(schema.replyRequests.id, req.id),
-              inArray(schema.replyRequests.status, ["pending", "processing", "auth_wait"]),
+              inArray(schema.replyRequests.status, ["pending", "processing", "auth_wait", "rate_wait"]),
             ),
           );
         const discardedBatches = followingReqIds.length;
@@ -658,7 +674,7 @@ export const regenActions = {
           and(
             eq(schema.regenerations.targetKind, kind),
             eq(schema.regenerations.targetId, targetId),
-            inArray(schema.regenerations.status, ["pending", "processing", "auth_wait"]),
+            inArray(schema.regenerations.status, ["pending", "processing", "auth_wait", "rate_wait"]),
           ),
         );
       if (running.length) throw new Error("再生成の実行中は削除できません。終わるまでお待ちください。");
@@ -764,7 +780,7 @@ export const regenActions = {
               eq(schema.replyRequests.targetKind, kind),
               eq(schema.replyRequests.targetId, targetId),
               gt(schema.replyRequests.id, req.id),
-              inArray(schema.replyRequests.status, ["pending", "processing", "auth_wait"]),
+              inArray(schema.replyRequests.status, ["pending", "processing", "auth_wait", "rate_wait"]),
             ),
           );
         const stmts: BatchItem<"sqlite">[] = [];

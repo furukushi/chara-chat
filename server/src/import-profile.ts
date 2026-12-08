@@ -223,6 +223,26 @@ export function profileSourceImageFileUrl(profile: Record<string, unknown>): str
 }
 
 /**
+ * 保持JSONの代表画像の file を指定URLで書き換えた新しいプロファイルを返す
+ * （画像変更シートの「URLから取得」で、取得したURLをキャラの保持情報へ
+ * 保存するために使う）。代表画像の決め方は profileSourceImageFileUrl と
+ * 同じ（is_primary、無ければ先頭）。画像エントリが無い場合は
+ * is_primary のエントリを1件作る。他の項目はそのまま保持する。
+ */
+export function withProfileSourceImageUrl(
+  profile: Record<string, unknown>,
+  url: string,
+): Record<string, unknown> {
+  const imgs = (Array.isArray(profile["images"]) ? (profile["images"] as unknown[]) : []).slice();
+  const primaryIdx = imgs.findIndex((i) => !!objVal(i)["is_primary"]);
+  const targetIdx = primaryIdx >= 0 ? primaryIdx : 0;
+  const entry: Record<string, unknown> = { ...objVal(imgs[targetIdx]), file: url };
+  if (imgs.length === 0) entry["is_primary"] = true;
+  imgs[targetIdx] = entry;
+  return { ...profile, images: imgs };
+}
+
+/**
  * avatar-profile v1.0 の書き出しJSONを1件取り込む（importCharacter の実体）。
  * 既存キャラの照合: まず source_profile_id で探し、見つからない場合は
  * 書き出しJSONの name（元の名前）と完全一致する既存キャラを更新対象と

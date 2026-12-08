@@ -49,10 +49,10 @@ export async function closeOutAutoRequest(db: Db, req: RequestRow, ok: boolean, 
   }
 }
 
-/** 有効な（pending / processing / auth_wait）リクエスト。同一対象に最大1件。
- * ログイン切れ保留（auth_wait）も有効に含める: 保留中は生成待ちのまま
- * なので、新規投稿の抑止・スケジュール発火の抑止などは pending と同じ
- * 扱いにする。 */
+/** 有効な（pending / processing / auth_wait / rate_wait）リクエスト。同一対象に最大1件。
+ * ログイン切れ保留（auth_wait）・使用量上限の制限待ち（rate_wait）も有効に
+ * 含める: 保留中は生成待ちのままなので、新規投稿の抑止・スケジュール発火の
+ * 抑止などは pending と同じ扱いにする。 */
 export async function activeRequest(db: Db, kind: "chat" | "group", targetId: number) {
   const rows = await db
     .select()
@@ -61,7 +61,7 @@ export async function activeRequest(db: Db, kind: "chat" | "group", targetId: nu
       and(
         eq(schema.replyRequests.targetKind, kind),
         eq(schema.replyRequests.targetId, targetId),
-        inArray(schema.replyRequests.status, ["pending", "processing", "auth_wait"]),
+        inArray(schema.replyRequests.status, ["pending", "processing", "auth_wait", "rate_wait"]),
       ),
     )
     .orderBy(desc(schema.replyRequests.id))
@@ -249,8 +249,9 @@ failAcked = 0,
 const origin = active?.origin ?? latest?.origin ?? "manual";
 if (active) {
 return {
-// ログイン切れ保留（auth_wait）は画面では従来通り「返信待ち（pending）」
-// として見せる（保留の区別はキュー画面の「ログイン待ち」表示が担う）。
+// ログイン切れ保留（auth_wait）・制限待ち（rate_wait）は画面では従来
+// 通り「返信待ち（pending）」として見せる（保留の区別はキュー画面の
+// 「ログイン待ち」「制限待ち」表示が担う）。
 status: active.status === "processing"? "processing": "pending",
 request_id: active.id,
 fail_reason: "",
@@ -286,7 +287,7 @@ origin,
 }
 
 /** クリア・削除の可否: 新鮮な processing があれば不可、pending と
- * ログイン切れ保留（auth_wait）は cancelled にする。 */
+ * ログイン切れ保留（auth_wait）・制限待ち（rate_wait）は cancelled にする。 */
 export async function guardDestructive(db: Db, kind: "chat" | "group", targetId: number) {
 const rows = await db
 .select()
@@ -295,7 +296,7 @@ const rows = await db
 and(
 eq(schema.replyRequests.targetKind, kind),
 eq(schema.replyRequests.targetId, targetId),
-inArray(schema.replyRequests.status, ["pending", "processing", "auth_wait"]),
+inArray(schema.replyRequests.status, ["pending", "processing", "auth_wait", "rate_wait"]),
 ),
 );
 if (rows.some((r) => r.status === "processing")) {

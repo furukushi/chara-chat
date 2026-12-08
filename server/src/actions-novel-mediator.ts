@@ -27,6 +27,7 @@ import {
   parseSceneListOutput,
   planDataFromRow,
   polishDataOf,
+  releaseDueRateHeldNovelWork,
   savePlanVersion,
   splitSourceFromBody,
   startResearchOrAdvance,
@@ -36,6 +37,7 @@ import {
 import type { MemoItem, NovelRow, NovelWorkRow } from "./novel";
 import { buildWorkPrompt } from "./novel-prompts";
 import { notifyAuthFailure } from "./notify";
+import { rateLimitResumeAt, formatResumeAt } from "./rate-limit";
 import { validImageMime } from "./images-fetch";
 
 
@@ -149,6 +151,7 @@ async function applyPlanReviewResult(db: Db, novel: NovelRow, work: NovelWorkRow
 
 async function applyResearchResult(db: Db, novel: NovelRow, work: NovelWorkRow, output: string) {
   let items: MemoItem[] | null = null;
+  let note = "";
   try {
     const o = parseJsonObject(output);
     const list = Array.isArray(o.items) ? o.items : [];
@@ -170,10 +173,9 @@ async function applyResearchResult(db: Db, novel: NovelRow, work: NovelWorkRow, 
         };
       })
       .filter((i) => i.heading);
-    const note = typeof o.note === "string" ? o.note : "";
-    if (note) {
-      items.push({ id: newMemoItemId(), heading: "リサーチで調べ切れなかった点", body: note, source: "", origin: "research" });
-    }
+    // 調べ切れなかった点（note）は作品メモの項目にしない（2026-12-08）。
+    // finishResearch 経由で、その回のメモ版の履歴要約にだけ残す。
+    note = typeof o.note === "string" ? o.note : "";
   } catch {
     items = null;
   }
@@ -186,6 +188,7 @@ async function applyResearchResult(db: Db, novel: NovelRow, work: NovelWorkRow, 
     promptText,
     output,
     items ? "" : "リサーチ結果を解釈できませんでした",
+    note,
   );
 }
 
@@ -274,11 +277,19 @@ async function applyPolishOverallResult(db: Db, novel: NovelRow, work: NovelWork
   const researchTopics = (Array.isArray(o.research_topics) ? o.research_topics : []).filter(
     (x): x is string => typeof x === "string",
   );
+  const instruction = polishDataOf(novel).user_instruction;
   await db.insert(schema.novelPolishRecords).values({
     novelId: novel.id,
     stage: "overall",
+    chapterNo: chapterNo > 0 ? chapterNo : null,
     intent: chapterNo ? `第${chapterNo}章の全体チェック` : "全体チェック",
-    detail: problems.map((p) => `シーン${p.scene_no}: ${p.issue}`).join("\n") || "問題点なし",
+    detail:
+      [
+        instruction ? `利用者の指示: ${instruction}` : "",
+        problems.map((p) => `シーン${p.scene_no}: ${p.issue}`).join("\n") || "問題点なし",
+      ]
+        .filter(Boolean)
+        .join("\n"),
     promptText: await novelWorkPromptText(db, work.id),
     rawResponse: output,
   });
@@ -310,7 +321,7 @@ async function applyPolishStyleResult(db: Db, novel: NovelRow, work: NovelWorkRo
   const deviating = (Array.isArray(o.deviating) ? o.deviating : []).filter(
     (x): x is number => typeof x === "number",
   );
-  const scenes = await db
+  const allScenes = await db
     .select()
     .from(schema.novelScenes)
     .where(eq(schema.novelScenes.novelId, novel.id))
@@ -321,11 +332,23 @@ async function applyPolishStyleResult(db: Db, novel: NovelRow, work: NovelWorkRo
     const issue = "文体が最新の文体指定からずれている（推敲・文体チェック）";
     if (!problems.some((p) => p.scene_no === no && p.issue === issue)) problems.push({ scene_no: no, issue });
   }
+  // 章を指定した再推敲では、修正対象もその章のシーンだけに絞る
+  // （プロンプト側で対象シーンを絞っていても、ここでも保証する）。
+  let scenes = allScenes;
+  if (data.target_chapter_no > 0) {
+    const chapters = await db
+      .select()
+      .from(schema.novelChapters)
+      .where(eq(schema.novelChapters.novelId, novel.id));
+    const targetChapter = chapters.find((c) => c.chapterNo === data.target_chapter_no);
+    if (targetChapter) scenes = allScenes.filter((s) => s.chapterId === targetChapter.id);
+  }
   const fixQueue = scenes.filter((s) => problems.some((p) => p.scene_no === s.sceneNo)).map((s) => s.id);
   await db.insert(schema.novelPolishRecords).values({
     novelId: novel.id,
     stage: "style",
-    intent: "文体チェック",
+    chapterNo: data.target_chapter_no > 0 ? data.target_chapter_no : null,
+    intent: data.target_chapter_no > 0 ? `文体チェック（第${data.target_chapter_no}章のみ）` : "文体チェック",
     detail: deviating.length ? `文体のずれ: シーン${deviating.join("、")}` : "文体のずれなし",
     promptText: await novelWorkPromptText(db, work.id),
     rawResponse: output,
@@ -348,11 +371,21 @@ async function applyPolishFixResult(db: Db, novel: NovelRow, work: NovelWorkRow,
   const promptText = await novelWorkPromptText(db, work.id);
   const data = polishDataOf(novel);
   const remaining = data.fix_queue.filter((id) => id !== sceneId);
+  // 履歴で対象の章が分かるよう、修正したシーンの属する章番号を記録する。
+  let sceneChapterNo: number | null = null;
+  if (scene.chapterId != null) {
+    const chapters = await db
+      .select()
+      .from(schema.novelChapters)
+      .where(eq(schema.novelChapters.novelId, novel.id));
+    sceneChapterNo = chapters.find((c) => c.id === scene.chapterId)?.chapterNo ?? null;
+  }
   if (output.includes("===修正なし===")) {
     await db.insert(schema.novelPolishRecords).values({
       novelId: novel.id,
       stage: "fix",
       sceneId,
+      chapterNo: sceneChapterNo,
       intent: "修正なし（問題なしと判断）",
       detail: "",
       beforeBody: scene.body,
@@ -370,6 +403,7 @@ async function applyPolishFixResult(db: Db, novel: NovelRow, work: NovelWorkRow,
       novelId: novel.id,
       stage: "fix",
       sceneId,
+      chapterNo: sceneChapterNo,
       intent,
       detail: reason,
       beforeBody: scene.body,
@@ -432,6 +466,10 @@ export const novelMediatorActions = {
     response: z.object({ items: z.array(workItemShape) }),
     async handler(ctx) {
       const db = getDb(ctx);
+      // 制限待ち（rate_wait）の再開判定: 再開予定時刻を過ぎた小説の仕事を
+      // pending へ戻してから取り出す（signalAll の見張りと同じ処理を、
+      // 仲介の仕事取得でも行う）。
+      await releaseDueRateHeldNovelWork(db);
       // 低優先度: 返信・レビュー・再生成の待ちがある間は小説を取り出さない。
       const busyReplies = await db
         .select({ id: schema.replyRequests.id })
@@ -576,7 +614,7 @@ export const novelMediatorActions = {
 
   failNovelWork: defineAction({
     description:
-      "小説の仲介用: 生成の失敗を書き戻します。reason が auth_error の場合は失敗として確定せず、ログイン待ちとしてキューに残し、再ログイン後に自動で再開します。それ以外は工程ごとの失敗規則（自動再試行は上限3回など）で処理します。",
+      "小説の仲介用: 生成の失敗を書き戻します。reason が auth_error の場合は失敗として確定せず、ログイン待ちとしてキューに残し、再ログイン後に自動で再開します。reason が rate_limited（Claudeの使用量上限）の場合も失敗として確定せず、制限待ちとしてキューに残し、detail に含まれるリセット時刻（解釈できなければ1時間後）に自動で再開します（工程ごとの自動再試行の回数には数えません）。それ以外は工程ごとの失敗規則（自動再試行は上限3回など）で処理します。全工程（構想・構想レビュー・リサーチ・執筆用資料・シーン・要約・推敲・紹介文・表紙）共通です。",
     request: z.object({
       work_id: z.number().int().positive(),
       reason: z.string().trim().min(1).max(100),
@@ -597,6 +635,22 @@ export const novelMediatorActions = {
           .where(eq(schema.novelWorkItems.id, work.id));
         await appendNovelWorkLog(db, work, "ログイン待ち", detail || "Claudeのログイン切れのため保留");
         await notifyAuthFailure(db, `小説「${novel?.title || "（タイトル未定）"}」の${WORK_KIND_LABELS[work.kind] ?? work.kind}`);
+        ctx.invalidateQueries();
+        return { ok: true };
+      }
+      if (args.reason === "rate_limited") {
+        // 使用量上限の制限待ち（2026-12-08）: auth_error と同様に失敗と
+        // して確定せず rate_wait で残す。工程ごとの失敗処理
+        // （handleWorkFailure: 自動再試行の回数・要対応化）は通らない。
+        // 再開は signalAll の見張りと getNovelWorkItems の
+        // releaseDueRateHeldNovelWork が担う。
+        const now = Date.now();
+        const resumeAt = rateLimitResumeAt(detail, now);
+        await db
+          .update(schema.novelWorkItems)
+          .set({ status: "rate_wait", failReason: "rate_limited", failDetail: detail, finishedAt: new Date(now) })
+          .where(eq(schema.novelWorkItems.id, work.id));
+        await appendNovelWorkLog(db, work, "制限待ち", `理由: rate_limited（Claudeの使用量上限）。${formatResumeAt(resumeAt)}（日本時間）に自動で再開します。${detail ? `\n詳細: ${detail}` : ""}`);
         ctx.invalidateQueries();
         return { ok: true };
       }

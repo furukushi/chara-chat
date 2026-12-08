@@ -531,7 +531,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
         <ExportSheet
           title={T.exportSheet.chatTitle(data.character.display_name)}
           queryKey={["export-chat", String(characterId)]}
-          fetchText={() => api.exportChatText({ character_id: characterId })}
+          fetchText={(showNames) => api.exportChatText({ character_id: characterId, show_names: showNames })}
           onClose={() => setShowExport(false)}
         />
       )}

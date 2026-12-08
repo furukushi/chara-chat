@@ -7,9 +7,11 @@
 //
 // 生成への反映: 実効レベルが全員 3（ふつう）のグループでは、プロンプトへ
 // 何も足さない（従来と完全に同一のプロンプトにするための意図的な仕様）。
-// 誰か一人でも 3 以外の実効レベルがあれば、メンバー全員分の実効レベルと
-// 雰囲気の指示、および「性格の範囲内での振れ幅である」旨の崩壊防止文を
-// システムプロンプトへ含める。
+// 誰か一人でも 3 以外の実効レベルがあれば、雰囲気の指示と「性格の範囲内で
+// の振れ幅である」旨の崩壊防止文をシステムプロンプトへ含める。
+// 値 3 は「未指定」として扱う（2026-12-08 利用者要望）: 実効レベルが 3 の
+// メンバーは個別の行自体を含めず、全体レベルが 3 の場合も全体レベルの文を
+// 含めない。3 の項目については「ふつう」等の指定を一切送らない。
 //
 // レベル別のガード方針（2026-12-07 調整）:
 // - レベル2・4は従来どおり「そのキャラクターの性格の範囲内での振れ幅」とし、
@@ -96,17 +98,22 @@ export function effectiveFriendliness(override: number | null | undefined, group
  * グループ生成のシステムプロンプトへ足す友好度セクションを組み立てる。
  * entries は参加メンバー全員分の { displayName, effective }。
  * 全員の実効レベルが 3 の場合は空配列を返す（プロンプトは従来と同一になる）。
+ * 実効レベル 3 のメンバーは「未指定」として行ごと除き、全体レベルが 3 の
+ * 場合は全体レベルの文も含めない（2026-12-08 利用者要望）。
  */
 export function friendlinessPromptSection(
   groupLevel: number,
   entries: { displayName: string; effective: number }[],
 ): string[] {
   if (!entries.length) return [];
-  if (entries.every((e) => e.effective === 3)) return [];
+  const specified = entries.filter((e) => e.effective !== 3);
+  if (!specified.length) return [];
   const lines = [
     "--- 友好度（この会話の雰囲気）の指示 ---",
-    `このグループ全体の友好度レベルは ${groupLevel}（${FRIENDLINESS_LABELS[groupLevel] ?? "ふつう"}）です。各キャラクターは、自分の実効レベルに応じた雰囲気で発言してください。`,
-    ...entries.map(
+    groupLevel === 3
+      ? "各キャラクターは、自分の実効レベルに応じた雰囲気で発言してください。"
+      : `このグループ全体の友好度レベルは ${groupLevel}（${FRIENDLINESS_LABELS[groupLevel] ?? "ふつう"}）です。各キャラクターは、自分の実効レベルに応じた雰囲気で発言してください。`,
+    ...specified.map(
       (e) =>
         `- ${e.displayName}: 実効レベル ${e.effective}（${FRIENDLINESS_LABELS[e.effective] ?? "ふつう"}）— ${FRIENDLINESS_DESCRIPTIONS[e.effective] ?? FRIENDLINESS_DESCRIPTIONS[3]}`,
     ),
@@ -114,7 +121,7 @@ export function friendlinessPromptSection(
   ];
   // 両端（1 / 5）のメンバーがいる場合にだけ、その方向のガード緩和文を足す。
   // 2・4のみのグループでは従来どおりガードのみで、緩和文は含めない。
-  if (entries.some((e) => e.effective === 1)) lines.push(FRIENDLINESS_GUARD_RELAXED_1);
-  if (entries.some((e) => e.effective === 5)) lines.push(FRIENDLINESS_GUARD_RELAXED_5);
+  if (specified.some((e) => e.effective === 1)) lines.push(FRIENDLINESS_GUARD_RELAXED_1);
+  if (specified.some((e) => e.effective === 5)) lines.push(FRIENDLINESS_GUARD_RELAXED_5);
   return lines;
 }

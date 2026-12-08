@@ -5,6 +5,7 @@ import { targetLabel, addAppLog } from "./app-log";
 import { getMeta, setMeta, getMetaMany } from "./core";
 import type { Db } from "./core";
 import { activeRequest, latestRequest } from "./requests";
+import { rateLimitResumeAt, formatResumeAt } from "./rate-limit";
 
 
 // ------------------------------------------------------- 自動（旧称: 自動議題／ローカル改善#6）
@@ -111,7 +112,7 @@ const TOPIC_MESSAGE = [
 "   - フレーバー（flavors）: getTopicContext の flavors が空でない場合、そのフレーバーが示す状況（場所・関係性・前提）を前提として議題を作ること。フレーバーと矛盾する議題にはしないこと。履歴ありで「無関係な議題」の回になった場合も、話題の題材自体は会話と無関係でよいが、議題文はフレーバーの状況の枠内で作ること。フレーバーの文面を議題文に直接引用しないこと（フレーバーは前提として静かに反映し、その文面そのものを話題にしない）。flavors が空の場合は、この条項は適用せず従来どおりに作ること。",
 "   - リクエスト（auto_topic_request）: getTopicContext の auto_topic_request が空でない場合、その内容は利用者が「自動で生成する文章について、どういう物を生成してほしいか」を指定した要望である。議題の内容・方向性・題材はその要望を最優先に反映すること。要望と出所の作り方が矛盾する場合は要望を優先し、出所の形式は可能な範囲で合わせること。要望の文面を議題文に直接引用しないこと（要望は前提として反映する）。auto_topic_request が空の場合は、この条項は適用せず従来どおりに作ること。",
 "4. 議題ができたら postTopic({target_kind, target_id, body: 議題文, source}) を呼ぶ。source は \"context\"（会話の流れ）/ \"news\"（時事ネタ）/ \"interest\"（キャラの興味）/ \"profile\"（プロフィール由来）/ \"muse\"（Muse上での出来事）/ \"season\"（季節・今日は何の日）/ \"hypothetical\"（もしも・二択）/ \"contrast\"（キャラ同士の対比）のどれかで、実際に使った出所に合わせる（切り替えた場合は切り替え先）。議題文は見出しや「議題：」といった前置きを付けず、話題そのものだけを1〜2文で書く（表示側で「自動」の議題と分かる形になる）。参加キャラが話し返したくなる、開かれた問いかけや話題の提示にすること。",
-"5. postTopic がエラーになった場合や、手順の途中で続行できなくなった場合は、必ず failTopic({target_kind, target_id, reason, detail}) を呼んでから終了する（呼ばないと「議題を準備中」の表示が残り続ける）。reason は諦めた理由が分かる短い語（例: \"generation_error\" / \"no_source\" / \"post_error\"）、detail にはエラーの内容など経緯を原文で入れること（理由は全体ログに記録され、後から追えるようにするため）。ただし、進めなかった原因がClaudeのログイン切れ（認証切れ・トークン切れ）の場合は reason を \"auth_error\" とすること。その場合は失敗として確定せず、議題は保留（ログイン待ち）として残り、再ログイン後に自動で再開される。",
+"5. postTopic がエラーになった場合や、手順の途中で続行できなくなった場合は、必ず failTopic({target_kind, target_id, reason, detail}) を呼んでから終了する（呼ばないと「議題を準備中」の表示が残り続ける）。reason は諦めた理由が分かる短い語（例: \"generation_error\" / \"no_source\" / \"post_error\"）、detail にはエラーの内容など経緯を原文で入れること（理由は全体ログに記録され、後から追えるようにするため）。ただし、進めなかった原因がClaudeのログイン切れ（認証切れ・トークン切れ）の場合は reason を \"auth_error\" とすること。その場合は失敗として確定せず、議題は保留（ログイン待ち）として残り、再ログイン後に自動で再開される。進めなかった原因がClaudeの使用量上限の場合は reason を \"rate_limited\" とし、detail に上限のエラーメッセージ（リセット時刻を含む原文）を入れること。その場合も失敗として確定せず、議題は制限待ちとして残り、リセット後に自動で再開される。",
 ].join("\n");
 
 /** プロフィール由来の議題の材料: キャラの設定本文と「関係・呼び方」から、
@@ -172,6 +173,12 @@ const topicPendingKey = (kind: "chat" | "group", id: number) => `topic_pending:$
 // （2026-12-04 修正で時間条件を廃止。理由は failures.ts の auth_wait 節
 // の修正コメント参照）。
 export const topicAuthWaitKey = (kind: "chat" | "group", id: number) => `topic_auth_wait:${kind}:${id}`;
+// 使用量上限の制限待ち（2026-12-08）: 議題の生成が rate_limited で進めな
+// かった時に、再開予定時刻（ms文字列）を記録する。auth_wait と違い値は
+// 保留開始時刻ではなく再開予定時刻そのもの（失敗の詳細のリセット時刻から
+// 算出。解釈できなければ保留から60分後）で、releaseRateHeldTopics が
+// 予定を過ぎた制限待ちだけを再開する。空は制限待ちでない。
+export const topicRateWaitKey = (kind: "chat" | "group", id: number) => `topic_rate_wait:${kind}:${id}`;
 export const topicAutoKey = (kind: "chat" | "group", id: number) => `topic_auto:${kind}:${id}`;
 export const topicClaimedKey = (kind: "chat" | "group", id: number) => `topic_claimed:${kind}:${id}`;
 const topicKicksKey = (kind: "chat" | "group", id: number) => `topic_kicks:${kind}:${id}`;
@@ -198,9 +205,11 @@ export async function topicPendingStartedAt(db: Db, kind: "chat" | "group", targ
 }
 
 export async function isTopicPending(db: Db, kind: "chat" | "group", targetId: number): Promise<boolean> {
-  // ログイン切れ保留中は、開始からの経過時間によらず「準備中」のまま
-  // 扱う（保留が10分を超えても表示と二重投下の抑止が消えないように）。
+  // ログイン切れ保留中・制限待ち中は、開始からの経過時間によらず
+  // 「準備中」のまま扱う（保留が10分を超えても表示と二重投下の抑止が
+  // 消えないように）。
   if (metaMs(await getMeta(db, topicAuthWaitKey(kind, targetId))) > 0) return true;
+  if (metaMs(await getMeta(db, topicRateWaitKey(kind, targetId))) > 0) return true;
   const t = await topicPendingStartedAt(db, kind, targetId);
   return t > 0 && Date.now() - t < TOPIC_PENDING_MS;
 }
@@ -209,6 +218,7 @@ export async function isTopicPending(db: Db, kind: "chat" | "group", targetId: n
 export async function clearTopicState(db: Db, kind: "chat" | "group", targetId: number) {
   await setMeta(db, topicPendingKey(kind, targetId), "");
   await setMeta(db, topicAuthWaitKey(kind, targetId), "");
+  await setMeta(db, topicRateWaitKey(kind, targetId), "");
   await setMeta(db, topicClaimedKey(kind, targetId), "");
   await setMeta(db, topicKicksKey(kind, targetId), "");
   await setMeta(db, topicLastKickKey(kind, targetId), "");
@@ -258,6 +268,67 @@ export async function holdTopicPending(db: Db, kind: "chat" | "group", targetId:
     kind === "chat" ? "character" : "group",
     targetId,
   );
+}
+
+/**
+ * 議題の生成を使用量上限の制限待ちにする（2026-12-08、failTopic の
+ * rate_limited 用）。失敗確定（failTopicPending）と違い、準備中は残した
+ * まま制限待ちの印（topic_rate_wait = 再開予定時刻）だけを立て、主張は
+ * 外す。全体ログへは失敗ではなく制限待ちとして1件残す。失敗時刻
+ * （topic_failed_at）は記録しない。
+ */
+export async function holdTopicForRateLimit(db: Db, kind: "chat" | "group", targetId: number, detail: string) {
+  const resumeAt = rateLimitResumeAt(detail, Date.now());
+  await setMeta(db, topicRateWaitKey(kind, targetId), String(resumeAt));
+  await setMeta(db, topicClaimedKey(kind, targetId), "");
+  const name = await topicTargetName(db, kind, targetId);
+  await addAppLog(
+    db,
+    "auto",
+    `議題の生成を制限待ち: ${name}`,
+    `議題の生成がClaudeの使用量上限（rate_limited）で進めなかったため、失敗として確定せず制限待ちにしました。${formatResumeAt(resumeAt)}（日本時間）に自動で再開します。${detail ? `\n詳細: ${detail}` : ""}`,
+    kind === "chat" ? "character" : "group",
+    targetId,
+  );
+}
+
+/**
+ * 使用量上限の制限待ち中の議題の再開（2026-12-08）。再開予定時刻を
+ * 過ぎた制限待ちについて、印と主張を外し、準備中の開始時刻と蹴り直し
+ * 回数を数え直して仲介を蹴り直す。runSignalAll から呼ばれ、再開した
+ * 件数を返す。予定前のものはそのまま残す。再び rate_limited になれば
+ * failTopic が再び制限待ちへ戻す（回数上限なし）。
+ */
+export async function releaseRateHeldTopics(ctx: Ctx, db: Db): Promise<number> {
+  const now = Date.now();
+  const rows = await db
+    .select()
+    .from(schema.meta)
+    .where(sql`${schema.meta.key} LIKE 'topic_rate_wait:%' AND ${schema.meta.value} != ''`);
+  let released = 0;
+  for (const row of rows) {
+    const m = /^topic_rate_wait:(chat|group):(\d+)$/.exec(row.key);
+    if (!m) continue;
+    const kind = m[1] as "chat" | "group";
+    const targetId = Number(m[2]);
+    const resumeAt = metaMs(row.value);
+    if (resumeAt <= 0) continue;
+    // 準備中そのものが消えている（投稿済み・取りやめ等）場合は、残った
+    // 制限待ちの印だけを消して終わる。
+    if ((await topicPendingStartedAt(db, kind, targetId)) <= 0) {
+      await setMeta(db, topicRateWaitKey(kind, targetId), "");
+      continue;
+    }
+    if (now < resumeAt) continue;
+    await setMeta(db, topicRateWaitKey(kind, targetId), "");
+    await setMeta(db, topicClaimedKey(kind, targetId), "");
+    await setMeta(db, topicKicksKey(kind, targetId), "0");
+    await setMeta(db, topicLastKickKey(kind, targetId), "");
+    await setMeta(db, topicPendingKey(kind, targetId), String(now));
+    await rekickTopic(ctx, kind, targetId, now);
+    released++;
+  }
+  return released;
 }
 
 /**
@@ -388,10 +459,13 @@ export async function sweepStaleTopics(ctx: Ctx, db: Db) {
       topicKicksKey(kind, targetId),
       topicLastKickKey(kind, targetId),
       topicAuthWaitKey(kind, targetId),
+      topicRateWaitKey(kind, targetId),
     ]);
-    // ログイン切れ保留中は見張りの対象外（蹴り直しも失敗確定もしない）。
-    // 再開は releaseAuthHeldTopics が担う。
+    // ログイン切れ保留中・使用量上限の制限待ち中は見張りの対象外
+    // （蹴り直しも失敗確定もしない）。再開は releaseAuthHeldTopics /
+    // releaseRateHeldTopics が担う。
     if (metaMs(state.get(topicAuthWaitKey(kind, targetId))) > 0) continue;
+    if (metaMs(state.get(topicRateWaitKey(kind, targetId))) > 0) continue;
     const claimedAt = metaMs(state.get(topicClaimedKey(kind, targetId)));
     if (claimedAt > 0) {
       // 主張済み = 生成中。蹴り直し・二重投稿の防止のため干渉しない。
