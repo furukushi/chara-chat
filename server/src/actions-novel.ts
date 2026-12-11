@@ -1,10 +1,10 @@
-import { defineAction, z} from "@hatch/space-sdk";
-import { and, asc, eq, gt } from "drizzle-orm";
+import { defineAction, z } from "@hatch/space-sdk";
+import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import * as schema from "./schema";
-import { okResponse} from "./action-shared";
+import { okResponse } from "./action-shared";
 import { addAppLog } from "./app-log";
-import { findCharacter, getDb, objRec, strVal} from "./core";
-import type { Db} from "./core";
+import { findCharacter, getDb, getMeta, objRec, setMeta, strVal } from "./core";
+import type { Db } from "./core";
 import {
 NOVEL_THEMES,
 STYLE_PRESETS,
@@ -12,6 +12,7 @@ cancelUnfinishedWork,
 computeNextRunAt,
 clearNovelFail,
 confirmPlan,
+coerceScene,
 createMemoVersion,
 frozenMemoItems,
 diffPlans,
@@ -50,6 +51,11 @@ import { validImageMime } from "./images-fetch";
 
 const novelIdArg = z.number().int().positive();
 
+// 本文ページの表示オプション（通常／詳細／JSON）の保存先（meta）。
+// 作品ごとではなく全体で1つの選択として保持し、次に本文ページを開いた時も
+// 同じ表示になる（localStorage は埋め込み表示で保持されないため使わない）。
+const READER_DISPLAY_META_KEY = "pref_novel_reader_display";
+
 // 小説JSONの形式識別子。exportNovelJson が書き出し、importNovelJson が
 // この接頭辞で小説の書き出しJSONかどうかを判定する。
 const NOVEL_JSON_FORMAT = "chara-chat-novel/1.0";
@@ -67,6 +73,9 @@ characters: z.array(z.string()),
 place_time: z.string(),
 turning_point: z.string(),
 target_chars: z.number(),
+narrator_belief: z.string(),
+pending_errand: z.string(),
+present_surroundings: z.string(),
 }),
 ),
 characters: z.array(
@@ -81,41 +90,185 @@ exists: z.boolean(),
 }),
 ),
 viewpoint: z.object({ name: z.string(), person: z.string()}),
+reasoning: z.string(),
+disclosures: z.array(
+z.object({
+topic: z.string(),
+known_from: z.string(),
+false_belief: z.string(),
+}),
+),
 missing_info: z.array(z.string()),
 });
 
-async function planOut(db: Db, planId: number | null) {
-const plan = await getPlanById(db, planId);
-if (!plan) return null;
-const data = await planDataFromRow(db, plan);
-const characters = [];
-for (const c of data.characters) {
-characters.push({
-kind: c.kind,
-character_id: c.character_id,
-name: c.name,
-role: c.role,
-reason: c.reason,
-profile: c.profile,
-exists: c.character_id == null? true: (await findCharacter(db, c.character_id))!= null,
-});
+// ------------------------------------------------------- 作品ページ表示用の軽い取得
+//
+// 作品ページの初回表示を速くするため（2026-12-11、利用者要望）、表示に
+// 使う列だけを読み、キャラの存在確認・名前引きも settings_text 等の重い
+// 列を読まずにまとめて行う。構想の prompt_text / raw_response、メモの
+// prompt_text / raw_response、シーン本文、推敲の before_body のような
+// 表示に要らない（または開いた時だけ要る）実体はここでは読まない。
+
+/** キャラID → 表示名。実在するキャラだけが入る（存在確認も兼ねる）。 */
+async function characterNames(db: Db, ids: (number | null)[]): Promise<Map<number, string>> {
+  const uniq = [...new Set(ids.filter((id): id is number => id != null))];
+  if (!uniq.length) return new Map();
+  const rows = await db
+    .select({ id: schema.characters.id, displayName: schema.characters.displayName })
+    .from(schema.characters)
+    .where(inArray(schema.characters.id, uniq));
+  return new Map(rows.map((r) => [r.id, r.displayName]));
 }
-return {
-id: plan.id,
-version: plan.version,
-created_at: plan.createdAt.toISOString(),
-memo_version_applied: plan.memoVersionApplied,
-data: {
-title: data.title,
-synopsis: data.synopsis,
-ending: data.ending,
-chapters: data.chapters,
-scenes: data.scenes,
-characters,
-viewpoint: data.viewpoint,
-missing_info: data.missing_info,
-},
-};
+
+/** メインキャラ一覧（名前と実在の有無つき）。 */
+async function mainCharactersOut(db: Db, novelId: number) {
+  const mains = await db
+    .select({ characterId: schema.novelMainCharacters.characterId })
+    .from(schema.novelMainCharacters)
+    .where(eq(schema.novelMainCharacters.novelId, novelId))
+    .orderBy(asc(schema.novelMainCharacters.sortOrder));
+  const names = await characterNames(db, mains.map((m) => m.characterId));
+  return mains.map((m) => ({
+    character_id: m.characterId,
+    name: names.get(m.characterId) ?? "（削除済みのキャラクター）",
+    exists: names.has(m.characterId),
+  }));
+}
+
+/** 未完了の仕事（表示用）。payload は対象シーン番号、fail_detail は
+ *  制限待ちの再開時刻の解釈にだけ使う。 */
+async function workOut(db: Db, novelId: number) {
+  const rows = await db
+    .select({
+      id: schema.novelWorkItems.id,
+      kind: schema.novelWorkItems.kind,
+      status: schema.novelWorkItems.status,
+      payloadJson: schema.novelWorkItems.payloadJson,
+      failDetail: sql<string>`case when ${schema.novelWorkItems.status} = 'rate_wait' then ${schema.novelWorkItems.failDetail} else '' end`,
+      createdAt: schema.novelWorkItems.createdAt,
+      finishedAt: schema.novelWorkItems.finishedAt,
+    })
+    .from(schema.novelWorkItems)
+    .where(
+      and(
+        eq(schema.novelWorkItems.novelId, novelId),
+        inArray(schema.novelWorkItems.status, ["pending", "processing", "auth_wait", "rate_wait"]),
+      ),
+    )
+    .orderBy(asc(schema.novelWorkItems.id))
+    .limit(1);
+  const work = rows[0];
+  if (!work) return null;
+  const payload = parseJsonObjectSafe(work.payloadJson);
+  return {
+    id: work.id,
+    kind: work.kind,
+    status: work.status,
+    created_at: work.createdAt.toISOString(),
+    scene_nos: Array.isArray(payload.scene_nos)
+      ? payload.scene_nos.filter((x): x is number => typeof x === "number")
+      : [],
+    resume_at:
+      work.status === "rate_wait"
+        ? new Date(rateLimitResumeAt(work.failDetail, (work.finishedAt ?? work.createdAt).getTime())).toISOString()
+        : "",
+  };
+}
+
+const workShape = z
+  .object({
+    id: z.number(),
+    kind: z.string(),
+    status: z.string(),
+    created_at: z.string(),
+    resume_at: z.string(),
+    scene_nos: z.array(z.number()),
+  })
+  .nullable();
+
+const memoShape = z.object({
+  version: z.number(),
+  items: z.array(
+    z.object({ id: z.string(), heading: z.string(), body: z.string(), source: z.string(), origin: z.string() }),
+  ),
+  total_chars: z.number(),
+});
+
+function memoOut(version: number, itemsJson: string | null) {
+  const items = memoItemsOf(itemsJson == null ? null : { itemsJson });
+  return {
+    version,
+    items,
+    total_chars: items.reduce((a, i) => a + i.heading.length + i.body.length, 0),
+  };
+}
+
+/** 構想の表示用出力。prompt_text / raw_response は読まない。 */
+async function planOut(db: Db, planId: number | null) {
+  if (planId == null) return null;
+  const rows = await db
+    .select({
+      id: schema.novelPlans.id,
+      version: schema.novelPlans.version,
+      titleDraft: schema.novelPlans.titleDraft,
+      synopsis: schema.novelPlans.synopsis,
+      ending: schema.novelPlans.ending,
+      chaptersJson: schema.novelPlans.chaptersJson,
+      scenesJson: schema.novelPlans.scenesJson,
+      viewpointName: schema.novelPlans.viewpointName,
+      viewpointPerson: schema.novelPlans.viewpointPerson,
+      reasoning: schema.novelPlans.reasoning,
+      disclosuresJson: schema.novelPlans.disclosuresJson,
+      missingInfoJson: schema.novelPlans.missingInfoJson,
+      memoVersionApplied: schema.novelPlans.memoVersionApplied,
+      createdAt: schema.novelPlans.createdAt,
+    })
+    .from(schema.novelPlans)
+    .where(eq(schema.novelPlans.id, planId))
+    .limit(1);
+  const plan = rows[0];
+  if (!plan) return null;
+  const chars = await db
+    .select({
+      kind: schema.novelPlanCharacters.kind,
+      characterId: schema.novelPlanCharacters.characterId,
+      name: schema.novelPlanCharacters.name,
+      role: schema.novelPlanCharacters.role,
+      reason: schema.novelPlanCharacters.reason,
+      profile: schema.novelPlanCharacters.profile,
+    })
+    .from(schema.novelPlanCharacters)
+    .where(eq(schema.novelPlanCharacters.planId, plan.id))
+    .orderBy(asc(schema.novelPlanCharacters.id));
+  const existing = await characterNames(db, chars.map((c) => c.characterId));
+  return {
+    id: plan.id,
+    version: plan.version,
+    created_at: plan.createdAt.toISOString(),
+    memo_version_applied: plan.memoVersionApplied,
+    data: {
+      title: plan.titleDraft,
+      synopsis: plan.synopsis,
+      ending: plan.ending,
+      chapters: parseJsonArraySafe<{ title: string; design: string }>(plan.chaptersJson),
+      scenes: parseJsonArraySafe<unknown>(plan.scenesJson).map(coerceScene),
+      characters: chars.map((c) => ({
+        kind: c.kind,
+        character_id: c.characterId,
+        name: c.name,
+        role: c.role,
+        reason: c.reason,
+        profile: c.profile,
+        exists: c.characterId == null ? true : existing.has(c.characterId),
+      })),
+      viewpoint: { name: plan.viewpointName, person: plan.viewpointPerson },
+      reasoning: plan.reasoning,
+      disclosures: parseJsonArraySafe<{ topic: string; known_from: string; false_belief: string }>(
+        plan.disclosuresJson,
+      ),
+      missing_info: parseJsonArraySafe<string>(plan.missingInfoJson),
+    },
+  };
 }
 
 /**
@@ -125,27 +278,82 @@ missing_info: data.missing_info,
  * この小説限りのキャラ（AI追加の未登録人物）は character_id を持たない
  * ため、ここには入らない（選択肢に出さない）。
  */
-async function reviewableCharacters(db: Db, novel: NovelRow) {
+async function reviewableCharacters(
+  db: Db,
+  novel: { id: number; confirmedPlanId: number | null; currentPlanId: number | null },
+) {
   const planId = novel.confirmedPlanId ?? novel.currentPlanId;
+  const [planChars, mains] = await Promise.all([
+    planId == null
+      ? Promise.resolve([] as { characterId: number | null; kind: string }[])
+      : db
+          .select({ characterId: schema.novelPlanCharacters.characterId, kind: schema.novelPlanCharacters.kind })
+          .from(schema.novelPlanCharacters)
+          .where(eq(schema.novelPlanCharacters.planId, planId))
+          .orderBy(asc(schema.novelPlanCharacters.id)),
+    db
+      .select({ characterId: schema.novelMainCharacters.characterId })
+      .from(schema.novelMainCharacters)
+      .where(eq(schema.novelMainCharacters.novelId, novel.id))
+      .orderBy(asc(schema.novelMainCharacters.sortOrder)),
+  ]);
+  const candidates = [
+    ...planChars.map((c) => ({ characterId: c.characterId, kind: c.kind })),
+    ...mains.map((m) => ({ characterId: m.characterId as number | null, kind: "main" })),
+  ];
+  const names = await characterNames(db, candidates.map((c) => c.characterId));
   const out: { character_id: number; name: string; kind: string }[] = [];
   const seen = new Set<number>();
-  const push = async (characterId: number | null, kind: string) => {
-    if (characterId == null || seen.has(characterId)) return;
-    const c = await findCharacter(db, characterId);
-    if (!c) return;
-    seen.add(characterId);
-    out.push({ character_id: characterId, name: c.displayName, kind });
-  };
-  if (planId != null) {
-    const chars = await db
-      .select()
-      .from(schema.novelPlanCharacters)
-      .where(eq(schema.novelPlanCharacters.planId, planId))
-      .orderBy(asc(schema.novelPlanCharacters.id));
-    for (const c of chars) await push(c.characterId, c.kind);
+  for (const c of candidates) {
+    if (c.characterId == null || seen.has(c.characterId)) continue;
+    const name = names.get(c.characterId);
+    if (name == null) continue;
+    seen.add(c.characterId);
+    out.push({ character_id: c.characterId, name, kind: c.kind });
   }
-  const mains = await novelMainCharacters(db, novel.id);
-  for (const m of mains) await push(m.characterId, "main");
+  return out;
+}
+
+/** 確定前に削除された登録キャラ（表示用。novel.ts の missingCharacters と
+ *  同じ判定で、名前・存在確認だけを軽く引く）。確定済みは対象外。 */
+async function missingCharactersOut(
+  db: Db,
+  novel: { id: number; confirmedPlanId: number | null; currentPlanId: number | null },
+) {
+  if (novel.confirmedPlanId != null) return [];
+  const [mains, planChars] = await Promise.all([
+    db
+      .select({ characterId: schema.novelMainCharacters.characterId })
+      .from(schema.novelMainCharacters)
+      .where(eq(schema.novelMainCharacters.novelId, novel.id))
+      .orderBy(asc(schema.novelMainCharacters.sortOrder)),
+    novel.currentPlanId == null
+      ? Promise.resolve([] as { characterId: number | null; name: string }[])
+      : db
+          .select({ characterId: schema.novelPlanCharacters.characterId, name: schema.novelPlanCharacters.name })
+          .from(schema.novelPlanCharacters)
+          .where(eq(schema.novelPlanCharacters.planId, novel.currentPlanId))
+          .orderBy(asc(schema.novelPlanCharacters.id)),
+  ]);
+  const existing = await characterNames(db, [
+    ...mains.map((m) => m.characterId),
+    ...planChars.map((c) => c.characterId),
+  ]);
+  const out: { character_id: number; name: string; kind: string }[] = [];
+  for (const m of mains) {
+    if (!existing.has(m.characterId)) {
+      out.push({
+        character_id: m.characterId,
+        name: `（削除済みのキャラクター #${m.characterId}）`,
+        kind: "main",
+      });
+    }
+  }
+  for (const c of planChars) {
+    if (c.characterId == null || existing.has(c.characterId)) continue;
+    if (out.some((x) => x.character_id === c.characterId)) continue;
+    out.push({ character_id: c.characterId, name: c.name, kind: "added" });
+  }
   return out;
 }
 
@@ -174,7 +382,7 @@ if (!/^\d{1,2}:\d{2}$/.test(args.weekly_time)) throw new Error("曜日・時刻�
 export const novelActions = {
 listNovels: defineAction({
 description:
-"小説の作品一覧を返します。各作品に状態・進捗（生成済みシーン数／全シーン数）・次回生成予定・お気に入り・要対応や再試行待ちの印が付きます。構想が出来上がって利用者の確認待ちの作品（status=reviewing で未完了の仕事が無く要対応でもない）には awaiting_confirmation が付きます。執筆が始まった作品（構想確定済みで執筆中・推敲中・完成、または一時停止中で生成済みシーンがある）には writing_started が付きます（一覧から目次ページへ直接遷移する判定に使う）。並び替えは作成順（created）／閲覧順（viewed）／名前順（name、タイトルの五十音順）で、sort_dir=desc の時は選んだ並び替えを逆順にします。お気に入りは向きによらず常に前に並びます。",
+"小説の作品一覧を、一覧表示に必要な項目だけ返します（本文・構想・メモ・紹介文などは含みません。作品の詳細は getNovel で取ります）。各作品に状態・進捗（生成済みシーン数／全シーン数）・次回生成予定・お気に入り・要対応や再試行待ちの印が付きます。構想が出来上がって利用者の確認待ちの作品（status=reviewing で未完了の仕事が無く要対応でもない）には awaiting_confirmation が付きます。cover_url は一覧表示用の表紙URLで、縮小版があれば縮小版（cover_has_thumb=true）、無ければ原寸を指します。並び替えは作成順（created）／閲覧順（viewed）／名前順（name、タイトルの五十音順）で、sort_dir=desc の時は選んだ並び替えを逆順にします。お気に入りは向きによらず常に前に並びます。",
 request: z.object({
 sort: z.enum(["created", "viewed", "name"]).default("created"),
 sort_dir: z.enum(["asc", "desc"]).default("asc"),
@@ -186,7 +394,6 @@ id: z.number(),
 title: z.string(),
 status: z.string(),
 length_tier: z.string(),
-theme: z.string(),
 is_favorite: z.boolean(),
 done_scenes: z.number(),
 total_scenes: z.number(),
@@ -195,74 +402,140 @@ next_run_at: z.string().nullable(),
 needs_attention: z.boolean(),
 retry_wait: z.boolean(),
 awaiting_confirmation: z.boolean(),
-writing_started: z.boolean(),
 work_status: z.string(),
 work_resume_at: z.string(),
 cover_url: z.string().nullable(),
+cover_has_thumb: z.boolean(),
 main_character_names: z.array(z.string()),
-created_at: z.string(),
-last_viewed_at: z.string().nullable(),
 }),
 ),
 }),
 async handler(ctx, args) {
 const db = getDb(ctx);
-const rows = await db.select().from(schema.novels).orderBy(asc(schema.novels.id));
-const out = [];
-for (const n of rows) {
-const scenes = await db
-.select({ status: schema.novelScenes.status, body: schema.novelScenes.body })
+// 一覧表示の速さ（2026-12-11）: 以前は作品ごとにシーン全件（本文込み）・
+// メインキャラ・未完了の仕事を直列に取得していた。完成した長編では本文
+// だけで数十万字あり、一覧を開くたび・15秒ごとの再取得のたびにそれを
+// 全部読んでいたのが「小説タブが遅い」主因。必要な集計だけを SQL 側で
+// 済ませ、作品数によらない定数回のクエリで返す。
+// body_chars は length(body)（SQLite の文字数）で数える。従来の JS の
+// 文字列長（UTF-16 コードユニット数）と違い、絵文字等のサロゲートペアも
+// 1文字として数えるため、表示される「n文字」としてはこちらが正確。
+// 続く軽量化（2026-12-11、その2）: 集計は novel_scenes_list_agg_idx
+// （novel_id / status / length(body) のカバリング索引）だけで済ませ、
+// 本文・プロンプト・生レスポンスの実体には触れない。novels 行も一覧に
+// 出す列だけを読む（seed・執筆用資料・文体見本・紹介文・推敲データ等の
+// 重い列は読まない）。表紙は縮小版があればそちらを返し、原寸（生成表紙
+// は数MB）は一覧では読ませない。
+const [rows, sceneAgg, mainRows, workRows] = await Promise.all([
+db
+.select({
+id: schema.novels.id,
+title: schema.novels.title,
+status: schema.novels.status,
+lengthTier: schema.novels.lengthTier,
+isFavorite: schema.novels.isFavorite,
+nextRunAt: schema.novels.nextRunAt,
+needsAttention: schema.novels.needsAttention,
+failStage: schema.novels.failStage,
+coverBlobKey: schema.novels.coverBlobKey,
+coverThumbBlobKey: schema.novels.coverThumbBlobKey,
+createdAt: schema.novels.createdAt,
+lastViewedAt: schema.novels.lastViewedAt,
+})
+.from(schema.novels)
+.orderBy(asc(schema.novels.id)),
+db
+.select({
+novelId: schema.novelScenes.novelId,
+total: sql<number>`count(*)`,
+done: sql<number>`sum(case when ${schema.novelScenes.status} = 'done' then 1 else 0 end)`,
+bodyChars: sql<number>`coalesce(sum(case when ${schema.novelScenes.status} = 'done' then length(${schema.novelScenes.body}) else 0 end), 0)`,
+})
 .from(schema.novelScenes)
-.where(eq(schema.novelScenes.novelId, n.id));
-const mains = await novelMainCharacters(db, n.id);
-const names: string[] = [];
-for (const m of mains) {
-const c = await findCharacter(db, m.characterId);
-names.push(c? c.displayName: "（削除済みのキャラクター）");
+.groupBy(schema.novelScenes.novelId),
+db
+.select({ novelId: schema.novelMainCharacters.novelId, characterId: schema.novelMainCharacters.characterId })
+.from(schema.novelMainCharacters)
+.orderBy(asc(schema.novelMainCharacters.novelId), asc(schema.novelMainCharacters.sortOrder)),
+db
+.select({
+novelId: schema.novelWorkItems.novelId,
+status: schema.novelWorkItems.status,
+// fail_detail は制限待ちの再開時刻の解釈にだけ使う。エラー出力の末尾が
+// 入る列なので、それ以外の状態では読まない。
+failDetail: sql<string>`case when ${schema.novelWorkItems.status} = 'rate_wait' then ${schema.novelWorkItems.failDetail} else '' end`,
+finishedAt: schema.novelWorkItems.finishedAt,
+createdAt: schema.novelWorkItems.createdAt,
+})
+.from(schema.novelWorkItems)
+.where(inArray(schema.novelWorkItems.status, ["pending", "processing", "auth_wait", "rate_wait"]))
+.orderBy(asc(schema.novelWorkItems.id)),
+]);
+const sceneByNovel = new Map(sceneAgg.map((s) => [s.novelId, s]));
+// 未完了の仕事は作品ごとに最初の1件（unfinishedWork と同じ規則）。
+const workByNovel = new Map<number, (typeof workRows)[number]>();
+for (const w of workRows) if (!workByNovel.has(w.novelId)) workByNovel.set(w.novelId, w);
+// メインキャラ名は必要なキャラだけをまとめて引く（settings_text 等の
+// 重い列は読まない）。
+const mainCharIds = [...new Set(mainRows.map((m) => m.characterId))];
+const charRows = mainCharIds.length
+? await db
+.select({ id: schema.characters.id, displayName: schema.characters.displayName })
+.from(schema.characters)
+.where(inArray(schema.characters.id, mainCharIds))
+: [];
+const charNameById = new Map(charRows.map((c) => [c.id, c.displayName]));
+const namesByNovel = new Map<number, string[]>();
+for (const m of mainRows) {
+const names = namesByNovel.get(m.novelId) ?? [];
+names.push(charNameById.get(m.characterId) ?? "（削除済みのキャラクター）");
+namesByNovel.set(m.novelId, names);
 }
-const work = await unfinishedWork(db, n.id);
-out.push({
+// 表紙URLの発行も並行に行う（直列だと作品数ぶん待ちが積み重なる）。
+// 一覧表示用なので、縮小版があれば縮小版、無ければ原寸を返す。
+const coverUrls = await Promise.all(
+rows.map((n) => {
+const key = n.coverThumbBlobKey ?? n.coverBlobKey;
+return key ? ctx.blobs.getUrl(key).catch(() => null) : Promise.resolve(null);
+}),
+);
+const out = rows.map((n, i) => {
+const scenes = sceneByNovel.get(n.id);
+const doneScenes = scenes?.done ?? 0;
+const work = workByNovel.get(n.id) ?? null;
+return {
 id: n.id,
 title: n.title,
 status: n.status,
 length_tier: n.lengthTier,
-theme: n.theme,
 is_favorite: n.isFavorite === 1,
-done_scenes: scenes.filter((s) => s.status === "done").length,
-total_scenes: scenes.length,
+done_scenes: doneScenes,
+total_scenes: scenes?.total ?? 0,
 // 本文の実文字数: 生成済みシーンの本文の合計。完成作品の概要で
 // 「中編（n文字）」の形で表示するために返す。
-body_chars: scenes.filter((s) => s.status === "done").reduce((a, s) => a + (s.body ?? "").length, 0),
-next_run_at: n.nextRunAt? n.nextRunAt.toISOString(): null,
+body_chars: scenes?.bodyChars ?? 0,
+next_run_at: n.nextRunAt ? n.nextRunAt.toISOString() : null,
 needs_attention: n.needsAttention === 1,
-retry_wait: n.needsAttention === 0 && n.failStage!== "",
+retry_wait: n.needsAttention === 0 && n.failStage !== "",
 // 確認待ち: 構想が出来上がってレビュー中（reviewing）で、生成中の
 // 仕事が無く、要対応でもない時だけ true。生成中（未完了の仕事あり）
 // の作品には付けない。
 awaiting_confirmation: n.status === "reviewing" && !work && n.needsAttention === 0,
-// 執筆開始済み: 構想が確定しているか、執筆待ち以降の状態か、
-// 一時停止中で生成済みシーンがある作品。作品画面の writingStarted
-// 判定と揃える（「構想に戻す」で確定が解けると未開始に戻る）。
-writing_started:
-n.confirmedPlanId!= null ||
-["waiting", "writing", "polishing", "done"].includes(n.status) ||
-(n.status === "paused" && scenes.some((s) => s.status === "done")),
-work_status: work? work.status: "",
+work_status: work ? work.status : "",
 // 制限待ち（rate_wait）の再開予定時刻。一覧で「制限待ち（◯/◯ ◯:◯◯
 // 再開予定）」と示すために返す。それ以外の状態では空。
 work_resume_at:
 work && work.status === "rate_wait"
 ? new Date(rateLimitResumeAt(work.failDetail, (work.finishedAt ?? work.createdAt).getTime())).toISOString()
 : "",
-cover_url: n.coverBlobKey? await ctx.blobs.getUrl(n.coverBlobKey): null,
-main_character_names: names,
-created_at: n.createdAt.toISOString(),
-last_viewed_at: n.lastViewedAt? n.lastViewedAt.toISOString(): null,
+cover_url: coverUrls[i] ?? null,
+cover_has_thumb: n.coverThumbBlobKey != null,
+main_character_names: namesByNovel.get(n.id) ?? [],
 _fav: n.isFavorite,
 _created: n.createdAt.getTime(),
-_viewed: n.lastViewedAt?.getTime()?? 0,
+_viewed: n.lastViewedAt?.getTime() ?? 0,
+};
 });
-}
 // 並び替え: まず選んだ並び替えの通常順（作成順・閲覧順は新しい順、
 // 名前順はタイトルの五十音順）に並べ、desc の時はその列を逆順にする。
 // お気に入りは向きによらず常に前に寄せる（キャラ一覧の sortCharactersBy
@@ -271,26 +544,31 @@ _viewed: n.lastViewedAt?.getTime()?? 0,
 out.sort((a, b) => {
 if (args.sort === "name") {
 const byName = a.title.localeCompare(b.title, "ja");
-return byName!== 0? byName: b._created - a._created;
+return byName !== 0 ? byName : b._created - a._created;
 }
 if (args.sort === "viewed") return b._viewed - a._viewed || b._created - a._created;
 return b._created - a._created;
 });
 if (args.sort_dir === "desc") out.reverse();
-const ordered = [...out.filter((n) => n._fav === 1),...out.filter((n) => n._fav!== 1)];
-return { novels: ordered.map(({ _fav, _created, _viewed,...rest}) => rest)};
+const ordered = [...out.filter((n) => n._fav === 1), ...out.filter((n) => n._fav !== 1)];
+return { novels: ordered.map(({ _fav, _created, _viewed, ...rest }) => rest) };
 },
 }),
 
 createNovel: defineAction({
 description:
-"小説を新規作成し、構想生成を開始します。メインキャラは登録キャラクターから最大16人。ゲスト・モブの設定項目はありません。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。",
+"小説を新規作成し、構想生成を開始します。メインキャラは登録キャラクターから最大16人。ゲスト・モブの設定項目はありません。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。",
 request: z.object({
 character_ids: z.array(z.number().int().positive()).min(1).max(16),
 length_tier: z.enum(["scene", "short", "medium", "long"]),
 target_chars: z.number().int().positive().max(10000000).nullable(),
 theme: z.string().max(50),
 seed: z.string().trim().max(4000),
+// 文体見本（2026-12-09、利用者要望）: 作成フォームの設定ステップでも
+// 入力できるようにし、作成時点から保存する。これまでは作品設定シートで
+// しか入れられず、レビュー中に保存すると構造項目も一緒に送られて構想が
+// 作り直されていた。保存先は updateNovelSettings と同じ style_sample 列。
+style_sample: z.string().max(20000).optional(),
 style_preset: z.enum(["objective", "emotional", "subjective", "minimal"]),
 viewpoint_name: z.string().trim().max(100),
 viewpoint_person: z.enum(["first", "third"]),
@@ -324,6 +602,7 @@ lengthTier: args.length_tier,
 targetChars: args.target_chars,
 theme: args.theme,
 seed: args.seed,
+styleSample: args.style_sample ?? "",
 stylePreset: args.style_preset,
 viewpointName,
 viewpointPerson: args.viewpoint_person,
@@ -348,9 +627,583 @@ return { novel_id: novelId};
 },
 }),
 
+// 作品ページの段階表示（2026-12-11、利用者要望）: 作品ページを開いた時、
+// 全部の読み込みを待たず、まず上部（タイトル・状態・本文への導線・表紙の
+// 枠）を表示して操作できるようにし、構想・作品メモ・執筆用資料・推敲・
+// レビューなど残りは読み込み次第その下へ表示する。そのため取得を
+// getNovelHeader（上部だけ、軽い）と getNovelDetail（残り）に分ける。
+// どちらも表示に要る列だけを読み、並行に取得する。本文・要約・推敲前の
+// 本文・生成プロンプト・生レスポンスは作品ページでは読まない（推敲前の
+// 本文は開いた時だけ getNovelPolishBeforeBody で取る）。目次・本文ページ
+// は従来通り getNovel（本文込み）を使う。
+getNovelHeader: defineAction({
+  description:
+    "小説の作品ページ上部だけを返します（タイトル・状態・長さ区分／テーマ／文体・メインキャラ名・進捗と本文文字数・最後に読んだ章・表紙URL・生成中の仕事の種類）。作品ページを開いた直後の表示用で、構想・メモ・本文などは含みません（残りは getNovelDetail）。開いた作品は閲覧順の並び替えに使うため、最終閲覧時刻を更新します。",
+  request: z.object({ novel_id: novelIdArg }),
+  response: z.object({
+    novel: z.object({
+      id: z.number(),
+      title: z.string(),
+      status: z.string(),
+      length_tier: z.string(),
+      theme: z.string(),
+      style_label: z.string(),
+      skip_review: z.boolean(),
+      is_favorite: z.boolean(),
+      next_run_at: z.string().nullable(),
+      body_chars: z.number(),
+      done_scenes: z.number(),
+      total_scenes: z.number(),
+      // 本文欄に出す章（最後に読んだ章、無ければ第1章）。章が無い作品は null。
+      last_read_chapter: z.object({ chapter_no: z.number(), title: z.string() }).nullable(),
+      cover_url: z.string().nullable(),
+      cover_thumb_url: z.string().nullable(),
+    }),
+    main_character_names: z.array(z.string()),
+    // 生成中の仕事の種類（無ければ空）。表紙欄の「生成中」表示に使う。
+    work_kind: z.string(),
+  }),
+  async handler(ctx, args) {
+    const db = getDb(ctx);
+    const rows = await db
+      .select({
+        id: schema.novels.id,
+        title: schema.novels.title,
+        status: schema.novels.status,
+        lengthTier: schema.novels.lengthTier,
+        theme: schema.novels.theme,
+        stylePreset: schema.novels.stylePreset,
+        skipReview: schema.novels.skipReview,
+        isFavorite: schema.novels.isFavorite,
+        nextRunAt: schema.novels.nextRunAt,
+        lastReadChapterNo: schema.novels.lastReadChapterNo,
+        coverBlobKey: schema.novels.coverBlobKey,
+        coverThumbBlobKey: schema.novels.coverThumbBlobKey,
+      })
+      .from(schema.novels)
+      .where(eq(schema.novels.id, args.novel_id))
+      .limit(1);
+    const novel = rows[0];
+    if (!novel) throw new Error("作品が見つかりません");
+    const [, sceneAgg, mains, chapterRows, workRows, coverUrl, coverThumbUrl] = await Promise.all([
+      updateNovel(db, novel.id, { lastViewedAt: new Date() }),
+      // 進捗と本文文字数は集計だけ（カバリング索引で済み、本文は読まない）。
+      db
+        .select({
+          total: sql<number>`count(*)`,
+          done: sql<number>`sum(case when ${schema.novelScenes.status} = 'done' then 1 else 0 end)`,
+          bodyChars: sql<number>`coalesce(sum(case when ${schema.novelScenes.status} = 'done' then length(${schema.novelScenes.body}) else 0 end), 0)`,
+        })
+        .from(schema.novelScenes)
+        .where(eq(schema.novelScenes.novelId, novel.id)),
+      mainCharactersOut(db, novel.id),
+      db
+        .select({ chapterNo: schema.novelChapters.chapterNo, title: schema.novelChapters.title })
+        .from(schema.novelChapters)
+        .where(eq(schema.novelChapters.novelId, novel.id))
+        .orderBy(asc(schema.novelChapters.chapterNo)),
+      db
+        .select({ kind: schema.novelWorkItems.kind })
+        .from(schema.novelWorkItems)
+        .where(
+          and(
+            eq(schema.novelWorkItems.novelId, novel.id),
+            inArray(schema.novelWorkItems.status, ["pending", "processing", "auth_wait", "rate_wait"]),
+          ),
+        )
+        .orderBy(asc(schema.novelWorkItems.id))
+        .limit(1),
+      novel.coverBlobKey ? ctx.blobs.getUrl(novel.coverBlobKey).catch(() => null) : Promise.resolve(null),
+      novel.coverThumbBlobKey
+        ? ctx.blobs.getUrl(novel.coverThumbBlobKey).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    const agg = sceneAgg[0];
+    const lastRead =
+      chapterRows.find((ch) => ch.chapterNo === novel.lastReadChapterNo) ?? chapterRows[0] ?? null;
+    const preset = STYLE_PRESETS[novel.stylePreset as keyof typeof STYLE_PRESETS] ?? STYLE_PRESETS.objective;
+    return {
+      novel: {
+        id: novel.id,
+        title: novel.title,
+        status: novel.status,
+        length_tier: novel.lengthTier,
+        theme: novel.theme,
+        style_label: preset.label,
+        skip_review: novel.skipReview === 1,
+        is_favorite: novel.isFavorite === 1,
+        next_run_at: novel.nextRunAt ? novel.nextRunAt.toISOString() : null,
+        body_chars: agg?.bodyChars ?? 0,
+        done_scenes: agg?.done ?? 0,
+        total_scenes: agg?.total ?? 0,
+        last_read_chapter: lastRead ? { chapter_no: lastRead.chapterNo, title: lastRead.title } : null,
+        cover_url: coverUrl,
+        cover_thumb_url: coverThumbUrl,
+      },
+      main_character_names: mains.map((m) => m.name),
+      work_kind: workRows[0]?.kind ?? "",
+    };
+  },
+}),
+
+getNovelDetail: defineAction({
+  description:
+    "小説の作品ページの上部以外（紹介文・生成状態と失敗の記録・構想と版一覧・構想レビュー履歴・作品メモと履歴・執筆用資料・文体見本・推敲履歴・作品レビュー履歴と選べる登場キャラ・章とシーンの目録・生成条件スナップショット・作品設定に要る項目）を返します。作品ページを開いた後、上部の表示に続けて読み込むためのもので、シーン本文・要約・推敲前の本文は含みません（推敲前の本文は getNovelPolishBeforeBody、本文は getNovel）。",
+  request: z.object({ novel_id: novelIdArg }),
+  response: z.object({
+    novel: z.object({
+      id: z.number(),
+      title: z.string(),
+      status: z.string(),
+      length_tier: z.string(),
+      target_chars: z.number().nullable(),
+      theme: z.string(),
+      seed: z.string(),
+      style_preset: z.string(),
+      skip_review: z.boolean(),
+      ever_confirmed: z.boolean(),
+      engine: z.string(),
+      model: z.string(),
+      interval_kind: z.string(),
+      interval_minutes: z.number().nullable(),
+      weekly_weekdays: z.array(z.number()),
+      weekly_time: z.string(),
+      next_run_at: z.string().nullable(),
+      is_favorite: z.boolean(),
+      fail_stage: z.string(),
+      fail_target: z.string(),
+      fail_reason: z.string(),
+      fail_detail: z.string(),
+      needs_attention: z.boolean(),
+      retry_wait: z.boolean(),
+      polish_stage: z.string(),
+      material_text: z.string(),
+      style_sample: z.string(),
+      blurb: z.string(),
+      cover_url: z.string().nullable(),
+      cover_thumb_url: z.string().nullable(),
+    }),
+    main_characters: z.array(z.object({ character_id: z.number(), name: z.string(), exists: z.boolean() })),
+    missing_characters: z.array(z.object({ character_id: z.number(), name: z.string(), kind: z.string() })),
+    current_plan: z
+      .object({
+        id: z.number(),
+        version: z.number(),
+        created_at: z.string(),
+        memo_version_applied: z.number(),
+        data: planDataShape,
+      })
+      .nullable(),
+    plan_versions: z.array(z.object({ version: z.number(), title: z.string(), created_at: z.string() })),
+    reviews: z.array(
+      z.object({
+        id: z.number(),
+        kind: z.string(),
+        from_version: z.number(),
+        to_version: z.number().nullable(),
+        feedback: z.string(),
+        intent: z.string(),
+        diff: z.array(z.object({ item: z.string(), change: z.string(), before: z.string(), after: z.string() })),
+        created_at: z.string(),
+      }),
+    ),
+    memo: memoShape,
+    frozen_memo: memoShape.nullable(),
+    memo_history: z.array(
+      z.object({
+        version: z.number(),
+        change_kind: z.string(),
+        intent: z.string(),
+        diff_summary: z.string(),
+        created_at: z.string(),
+      }),
+    ),
+    chapters: z.array(z.object({ id: z.number(), chapter_no: z.number(), title: z.string() })),
+    scenes: z.array(
+      z.object({
+        id: z.number(),
+        scene_no: z.number(),
+        chapter_id: z.number().nullable(),
+        purpose: z.string(),
+        status: z.string(),
+      }),
+    ),
+    polish_records: z.array(
+      z.object({
+        id: z.number(),
+        stage: z.string(),
+        scene_id: z.number().nullable(),
+        scene_no: z.number().nullable(),
+        chapter_no: z.number().nullable(),
+        intent: z.string(),
+        detail: z.string(),
+        has_before_body: z.boolean(),
+        created_at: z.string(),
+      }),
+    ),
+    work_reviews: z.array(
+      z.object({
+        id: z.number(),
+        verdict: z.string(),
+        feedback: z.string(),
+        character_id: z.number().nullable(),
+        character_name: z.string(),
+        scene_id: z.number().nullable(),
+        scene_no: z.number().nullable(),
+        linked_review_id: z.number().nullable(),
+        linked_review_status: z.string(),
+        linked_review_intent: z.string(),
+        created_at: z.string(),
+      }),
+    ),
+    reviewable_characters: z.array(z.object({ character_id: z.number(), name: z.string(), kind: z.string() })),
+    work: workShape,
+    snapshot: z.object({ engine_label: z.string(), character_names: z.array(z.string()) }).nullable(),
+  }),
+  async handler(ctx, args) {
+    const db = getDb(ctx);
+    const rows = await db
+      .select({
+        id: schema.novels.id,
+        title: schema.novels.title,
+        status: schema.novels.status,
+        lengthTier: schema.novels.lengthTier,
+        targetChars: schema.novels.targetChars,
+        theme: schema.novels.theme,
+        seed: schema.novels.seed,
+        stylePreset: schema.novels.stylePreset,
+        skipReview: schema.novels.skipReview,
+        everConfirmed: schema.novels.everConfirmed,
+        engine: schema.novels.engine,
+        model: schema.novels.model,
+        intervalKind: schema.novels.intervalKind,
+        intervalMinutes: schema.novels.intervalMinutes,
+        weeklyWeekdays: schema.novels.weeklyWeekdays,
+        weeklyTime: schema.novels.weeklyTime,
+        nextRunAt: schema.novels.nextRunAt,
+        isFavorite: schema.novels.isFavorite,
+        failStage: schema.novels.failStage,
+        failTarget: schema.novels.failTarget,
+        failReason: schema.novels.failReason,
+        failDetail: schema.novels.failDetail,
+        needsAttention: schema.novels.needsAttention,
+        polishStage: schema.novels.polishStage,
+        materialText: schema.novels.materialText,
+        styleSample: schema.novels.styleSample,
+        blurb: schema.novels.blurb,
+        coverBlobKey: schema.novels.coverBlobKey,
+        coverThumbBlobKey: schema.novels.coverThumbBlobKey,
+        currentPlanId: schema.novels.currentPlanId,
+        confirmedPlanId: schema.novels.confirmedPlanId,
+        frozenMemoVersion: schema.novels.frozenMemoVersion,
+      })
+      .from(schema.novels)
+      .where(eq(schema.novels.id, args.novel_id))
+      .limit(1);
+    const novel = rows[0];
+    if (!novel) throw new Error("作品が見つかりません");
+    const [
+      mains,
+      missing,
+      currentPlan,
+      versionRows,
+      reviewRows,
+      latestMemoRows,
+      frozenMemoRows,
+      memoHistoryRows,
+      chapterRows,
+      sceneRows,
+      polishRows,
+      workReviewRows,
+      reviewable,
+      work,
+      snapRows,
+      coverUrl,
+      coverThumbUrl,
+    ] = await Promise.all([
+      mainCharactersOut(db, novel.id),
+      missingCharactersOut(db, novel),
+      planOut(db, novel.currentPlanId),
+      db
+        .select({
+          version: schema.novelPlans.version,
+          titleDraft: schema.novelPlans.titleDraft,
+          createdAt: schema.novelPlans.createdAt,
+        })
+        .from(schema.novelPlans)
+        .where(eq(schema.novelPlans.novelId, novel.id))
+        .orderBy(asc(schema.novelPlans.version)),
+      db
+        .select({
+          id: schema.novelPlanReviews.id,
+          kind: schema.novelPlanReviews.kind,
+          fromVersion: schema.novelPlanReviews.fromVersion,
+          toVersion: schema.novelPlanReviews.toVersion,
+          feedback: schema.novelPlanReviews.feedback,
+          intent: schema.novelPlanReviews.intent,
+          diffJson: schema.novelPlanReviews.diffJson,
+          createdAt: schema.novelPlanReviews.createdAt,
+        })
+        .from(schema.novelPlanReviews)
+        .where(eq(schema.novelPlanReviews.novelId, novel.id))
+        .orderBy(asc(schema.novelPlanReviews.id)),
+      db
+        .select({ version: schema.novelMemos.version, itemsJson: schema.novelMemos.itemsJson })
+        .from(schema.novelMemos)
+        .where(eq(schema.novelMemos.novelId, novel.id))
+        .orderBy(desc(schema.novelMemos.version))
+        .limit(1),
+      novel.frozenMemoVersion == null || novel.frozenMemoVersion <= 0
+        ? Promise.resolve([] as { itemsJson: string }[])
+        : db
+            .select({ itemsJson: schema.novelMemos.itemsJson })
+            .from(schema.novelMemos)
+            .where(
+              and(
+                eq(schema.novelMemos.novelId, novel.id),
+                eq(schema.novelMemos.version, novel.frozenMemoVersion),
+              ),
+            )
+            .limit(1),
+      db
+        .select({
+          version: schema.novelMemos.version,
+          changeKind: schema.novelMemos.changeKind,
+          intent: schema.novelMemos.intent,
+          diffSummary: schema.novelMemos.diffSummary,
+          createdAt: schema.novelMemos.createdAt,
+        })
+        .from(schema.novelMemos)
+        .where(eq(schema.novelMemos.novelId, novel.id))
+        .orderBy(asc(schema.novelMemos.version)),
+      db
+        .select({
+          id: schema.novelChapters.id,
+          chapterNo: schema.novelChapters.chapterNo,
+          title: schema.novelChapters.title,
+        })
+        .from(schema.novelChapters)
+        .where(eq(schema.novelChapters.novelId, novel.id))
+        .orderBy(asc(schema.novelChapters.chapterNo)),
+      // シーンは目録だけ（本文・要約・プロンプトは読まない）。purpose は
+      // 作品レビューの対象シーン選択に出すため design_json から抜く。
+      db
+        .select({
+          id: schema.novelScenes.id,
+          sceneNo: schema.novelScenes.sceneNo,
+          chapterId: schema.novelScenes.chapterId,
+          status: schema.novelScenes.status,
+          purpose: sql<string>`coalesce(json_extract(${schema.novelScenes.designJson}, '$.purpose'), '')`,
+        })
+        .from(schema.novelScenes)
+        .where(eq(schema.novelScenes.novelId, novel.id))
+        .orderBy(asc(schema.novelScenes.sceneNo)),
+      // 推敲履歴は before_body（修正前の本文）を読まず、有無だけ返す。
+      // 本文は開いた時に getNovelPolishBeforeBody で取る。
+      db
+        .select({
+          id: schema.novelPolishRecords.id,
+          stage: schema.novelPolishRecords.stage,
+          sceneId: schema.novelPolishRecords.sceneId,
+          chapterNo: schema.novelPolishRecords.chapterNo,
+          intent: schema.novelPolishRecords.intent,
+          detail: schema.novelPolishRecords.detail,
+          hasBeforeBody: sql<number>`case when length(${schema.novelPolishRecords.beforeBody}) > 0 then 1 else 0 end`,
+          createdAt: schema.novelPolishRecords.createdAt,
+        })
+        .from(schema.novelPolishRecords)
+        .where(eq(schema.novelPolishRecords.novelId, novel.id))
+        .orderBy(asc(schema.novelPolishRecords.id)),
+      db
+        .select({
+          id: schema.novelWorkReviews.id,
+          verdict: schema.novelWorkReviews.verdict,
+          feedback: schema.novelWorkReviews.feedback,
+          characterId: schema.novelWorkReviews.characterId,
+          characterName: schema.novelWorkReviews.characterName,
+          sceneId: schema.novelWorkReviews.sceneId,
+          sceneNo: schema.novelWorkReviews.sceneNo,
+          linkedReviewId: schema.novelWorkReviews.linkedReviewId,
+          createdAt: schema.novelWorkReviews.createdAt,
+        })
+        .from(schema.novelWorkReviews)
+        .where(eq(schema.novelWorkReviews.novelId, novel.id))
+        .orderBy(asc(schema.novelWorkReviews.id)),
+      reviewableCharacters(db, novel),
+      workOut(db, novel.id),
+      // スナップショットは表示用の名前だけ抜く（settings_json にはキャラ
+      // 設定の全文が入っているため、そのまま読まない）。
+      db
+        .select({
+          engine: schema.novelSnapshots.engine,
+          model: schema.novelSnapshots.model,
+          namesJson: sql<string>`coalesce((select json_group_array(json_extract(value, '$.name')) from json_each(${schema.novelSnapshots.settingsJson})), '[]')`,
+        })
+        .from(schema.novelSnapshots)
+        .where(eq(schema.novelSnapshots.novelId, novel.id))
+        .limit(1),
+      novel.coverBlobKey ? ctx.blobs.getUrl(novel.coverBlobKey).catch(() => null) : Promise.resolve(null),
+      novel.coverThumbBlobKey
+        ? ctx.blobs.getUrl(novel.coverThumbBlobKey).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    // 作品レビューに紐付いたキャラ設定レビューの状態・意図はまとめて引く。
+    const linkedIds = [
+      ...new Set(workReviewRows.map((r) => r.linkedReviewId).filter((id): id is number => id != null)),
+    ];
+    const linkedRows = linkedIds.length
+      ? await db
+          .select({ id: schema.reviews.id, status: schema.reviews.status, intent: schema.reviews.intent })
+          .from(schema.reviews)
+          .where(inArray(schema.reviews.id, linkedIds))
+      : [];
+    const linkedById = new Map(linkedRows.map((r) => [r.id, r]));
+    const sceneNoById = new Map(sceneRows.map((s) => [s.id, s.sceneNo]));
+    const latestMemo = latestMemoRows[0];
+    const snap = snapRows[0];
+    return {
+      novel: {
+        id: novel.id,
+        title: novel.title,
+        status: novel.status,
+        length_tier: novel.lengthTier,
+        target_chars: novel.targetChars,
+        theme: novel.theme,
+        seed: novel.seed,
+        style_preset: novel.stylePreset,
+        skip_review: novel.skipReview === 1,
+        ever_confirmed: novel.everConfirmed === 1,
+        engine: novel.engine,
+        model: novel.model,
+        interval_kind: novel.intervalKind,
+        interval_minutes: novel.intervalMinutes,
+        weekly_weekdays: parseJsonArraySafe<number>(novel.weeklyWeekdays),
+        weekly_time: novel.weeklyTime,
+        next_run_at: novel.nextRunAt ? novel.nextRunAt.toISOString() : null,
+        is_favorite: novel.isFavorite === 1,
+        fail_stage: novel.failStage,
+        fail_target: novel.failTarget,
+        fail_reason: novel.failReason,
+        fail_detail: novel.failDetail,
+        needs_attention: novel.needsAttention === 1,
+        retry_wait: novel.needsAttention === 0 && novel.failStage !== "",
+        polish_stage: novel.polishStage,
+        material_text: novel.materialText,
+        style_sample: novel.styleSample,
+        blurb: novel.blurb,
+        cover_url: coverUrl,
+        cover_thumb_url: coverThumbUrl,
+      },
+      main_characters: mains,
+      missing_characters: missing,
+      current_plan: currentPlan,
+      plan_versions: versionRows.map((v) => ({
+        version: v.version,
+        title: v.titleDraft,
+        created_at: v.createdAt.toISOString(),
+      })),
+      reviews: reviewRows.map((r) => ({
+        id: r.id,
+        kind: r.kind,
+        from_version: r.fromVersion,
+        to_version: r.toVersion,
+        feedback: r.feedback,
+        intent: r.intent,
+        diff: parseJsonArraySafe<{ item: string; change: string; before: string; after: string }>(r.diffJson),
+        created_at: r.createdAt.toISOString(),
+      })),
+      memo: memoOut(latestMemo?.version ?? 0, latestMemo?.itemsJson ?? null),
+      frozen_memo:
+        novel.frozenMemoVersion == null
+          ? null
+          : memoOut(novel.frozenMemoVersion, frozenMemoRows[0]?.itemsJson ?? null),
+      memo_history: memoHistoryRows.map((m) => ({
+        version: m.version,
+        change_kind: m.changeKind,
+        intent: m.intent,
+        diff_summary: m.diffSummary,
+        created_at: m.createdAt.toISOString(),
+      })),
+      chapters: chapterRows.map((c) => ({ id: c.id, chapter_no: c.chapterNo, title: c.title })),
+      scenes: sceneRows.map((s) => ({
+        id: s.id,
+        scene_no: s.sceneNo,
+        chapter_id: s.chapterId,
+        purpose: typeof s.purpose === "string" ? s.purpose : "",
+        status: s.status,
+      })),
+      polish_records: polishRows.map((r) => ({
+        id: r.id,
+        stage: r.stage,
+        scene_id: r.sceneId,
+        scene_no: r.sceneId != null ? (sceneNoById.get(r.sceneId) ?? null) : null,
+        chapter_no: r.chapterNo,
+        intent: r.intent,
+        detail: r.detail,
+        has_before_body: r.hasBeforeBody === 1,
+        created_at: r.createdAt.toISOString(),
+      })),
+      work_reviews: workReviewRows.map((r) => {
+        const linked = r.linkedReviewId != null ? linkedById.get(r.linkedReviewId) : undefined;
+        return {
+          id: r.id,
+          verdict: r.verdict,
+          feedback: r.feedback,
+          character_id: r.characterId,
+          character_name: r.characterName,
+          scene_id: r.sceneId,
+          scene_no: r.sceneNo,
+          linked_review_id: r.linkedReviewId,
+          linked_review_status: linked?.status ?? "",
+          linked_review_intent: linked?.intent ?? "",
+          created_at: r.createdAt.toISOString(),
+        };
+      }),
+      reviewable_characters: reviewable,
+      work,
+      snapshot: snap
+        ? {
+            engine_label: replyAiLabel({
+              engine: snap.engine === "claude" ? "claude" : "muse",
+              model: (["sonnet", "opus", "haiku", "auto"].includes(snap.model)
+                ? snap.model
+                : "sonnet") as "sonnet" | "opus" | "haiku" | "auto",
+            }),
+            character_names: parseJsonArraySafe<string>(snap.namesJson).filter(
+              (n): n is string => typeof n === "string",
+            ),
+          }
+        : null,
+    };
+  },
+}),
+
+getNovelPolishBeforeBody: defineAction({
+  description:
+    "推敲履歴1件の修正前の本文を返します。作品ページの推敲履歴で「修正前の本文」を開いた時にだけ取得します（作品ページの初回読み込みでは本文を読まないため）。",
+  request: z.object({ novel_id: novelIdArg, record_id: z.number().int().positive() }),
+  response: z.object({ before_body: z.string() }),
+  async handler(ctx, args) {
+    const db = getDb(ctx);
+    const rows = await db
+      .select({ beforeBody: schema.novelPolishRecords.beforeBody })
+      .from(schema.novelPolishRecords)
+      .where(
+        and(
+          eq(schema.novelPolishRecords.id, args.record_id),
+          eq(schema.novelPolishRecords.novelId, args.novel_id),
+        ),
+      )
+      .limit(1);
+    const row = rows[0];
+    if (!row) throw new Error("推敲履歴が見つかりません");
+    return { before_body: row.beforeBody };
+  },
+}),
+
 getNovel: defineAction({
 description:
-"小説の作品詳細を返します。作品情報（完成時の紹介文 blurb を含む）・現在の構想（版・登場キャラ一覧・シーン割り）・構想の版一覧・レビュー履歴・作品メモ（最新版と履歴）・章とシーン（本文と要約）・推敲履歴・生成条件スナップショット・失敗の記録・削除されたキャラの一覧を含みます。あわせて、完成作品へのレビュー履歴（work_reviews）と、作品レビューで選べる登場登録キャラ（reviewable_characters。この小説限りの未登録キャラは含みません）も返します。開いた作品は閲覧順の並び替えに使うため、最終閲覧時刻を更新します。",
+"小説の作品詳細を返します。作品情報（完成時の紹介文 blurb を含む）・現在の構想（版・登場キャラ一覧・シーン割り）・構想の版一覧・レビュー履歴・作品メモ（最新版と履歴）・章とシーン（本文と要約）・推敲履歴・生成条件スナップショット・失敗の記録・削除されたキャラの一覧を含みます。あわせて、完成作品へのレビュー履歴（work_reviews）と、作品レビューで選べる登場登録キャラ（reviewable_characters。この小説限りの未登録キャラは含みません）も返します。開いた作品は閲覧順の並び替えに使うため、最終閲覧時刻を更新します。本文ページの表示オプション（reader_display_mode: normal / detail / json）も返します。",
 request: z.object({ novel_id: novelIdArg}),
 response: z.object({
 novel: z.object({
@@ -387,6 +1240,7 @@ material_text: z.string(),
 style_sample: z.string(),
 blurb: z.string(),
 cover_url: z.string().nullable(),
+cover_thumb_url: z.string().nullable(),
 body_chars: z.number(),
 last_read_chapter_no: z.number().nullable(),
 created_at: z.string(),
@@ -446,6 +1300,9 @@ characters: z.array(z.string()),
 place_time: z.string(),
 turning_point: z.string(),
 target_chars: z.number(),
+narrator_belief: z.string(),
+pending_errand: z.string(),
+present_surroundings: z.string(),
 body: z.string(),
 summary: z.string(),
 status: z.string(),
@@ -485,9 +1342,19 @@ reviewable_characters: z.array(
 z.object({ character_id: z.number(), name: z.string(), kind: z.string()}),
 ),
 work: z
-.object({ id: z.number(), kind: z.string(), status: z.string(), created_at: z.string(), resume_at: z.string()})
+.object({
+id: z.number(),
+kind: z.string(),
+status: z.string(),
+created_at: z.string(),
+resume_at: z.string(),
+// シーン生成の対象シーン番号（まとまりの範囲表示用、2026-12-11）。
+scene_nos: z.array(z.number()),
+})
 .nullable(),
 snapshot: z.object({ engine_label: z.string(), character_names: z.array(z.string())}).nullable(),
+// 本文ページの表示オプション（保存済みの選択。未設定は normal）。
+reader_display_mode: z.enum(["normal", "detail", "json"]),
 }),
 async handler(ctx, args) {
 const db = getDb(ctx);
@@ -538,6 +1405,9 @@ const work = await unfinishedWork(db, novel.id);
 const snapRows = await db.select().from(schema.novelSnapshots).where(eq(schema.novelSnapshots.novelId, novel.id));
 const snap = snapRows[0];
 const preset = STYLE_PRESETS[novel.stylePreset as keyof typeof STYLE_PRESETS]?? STYLE_PRESETS.objective;
+const savedReaderDisplay = await getMeta(db, READER_DISPLAY_META_KEY);
+const readerDisplayMode: "normal" | "detail" | "json" =
+savedReaderDisplay === "detail" || savedReaderDisplay === "json" ? savedReaderDisplay : "normal";
 return {
 novel: {
 id: novel.id,
@@ -572,7 +1442,10 @@ polish_stage: novel.polishStage,
 material_text: novel.materialText,
 style_sample: novel.styleSample,
 blurb: novel.blurb,
+// cover_url は原寸（端末への保存・JSON書き出し用）。画面表示は
+// cover_thumb_url（縮小版）があればそちらを使う。
 cover_url: novel.coverBlobKey? await ctx.blobs.getUrl(novel.coverBlobKey): null,
+cover_thumb_url: novel.coverThumbBlobKey? await ctx.blobs.getUrl(novel.coverThumbBlobKey).catch(() => null): null,
 // 本文の実文字数: 生成済みシーンの本文の合計。完成作品の概要で
 // 「中編（n文字）」の形で表示するために返す。
 body_chars: sceneRows.filter((s) => s.status === "done").reduce((a, s) => a + (s.body ?? "").length, 0),
@@ -642,6 +1515,9 @@ characters: Array.isArray(design.characters)? (design.characters as string[]): [
 place_time: typeof design.place_time === "string"? design.place_time: "",
 turning_point: typeof design.turning_point === "string"? design.turning_point: "",
 target_chars: typeof design.target_chars === "number"? design.target_chars: 0,
+narrator_belief: typeof design.narrator_belief === "string"? design.narrator_belief: "",
+pending_errand: typeof design.pending_errand === "string"? design.pending_errand: "",
+present_surroundings: typeof design.present_surroundings === "string"? design.present_surroundings: "",
 body: s.body,
 summary: s.summary,
 status: s.status,
@@ -700,6 +1576,12 @@ id: work.id,
 kind: work.kind,
 status: work.status,
 created_at: work.createdAt.toISOString(),
+scene_nos: (() => {
+const payload = parseJsonObjectSafe(work.payloadJson);
+return Array.isArray(payload.scene_nos)
+? payload.scene_nos.filter((x): x is number => typeof x === "number")
+: [];
+})(),
 resume_at:
 work.status === "rate_wait"
 ? new Date(rateLimitResumeAt(work.failDetail, (work.finishedAt ?? work.createdAt).getTime())).toISOString()
@@ -717,6 +1599,7 @@ model: (["sonnet", "opus", "haiku", "auto"].includes(snap.model)
 character_names: parseJsonArraySafe<{ name: string}>(snap.settingsJson).map((s) => s.name),
 }
 : null,
+reader_display_mode: readerDisplayMode,
 };
 },
 }),
@@ -804,9 +1687,20 @@ return { ok: true};
 },
 }),
 
+setNovelReaderDisplayMode: defineAction({
+description: "小説の本文ページの表示オプション（normal=通常／detail=シーン見出しつき／json=元データのJSON表示）の選択をサーバ側に保存し、次に本文ページを開いた時も同じ表示にします。",
+request: z.object({ mode: z.enum(["normal", "detail", "json"])}),
+response: okResponse,
+async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+const db = getDb(ctx);
+await setMeta(db, READER_DISPLAY_META_KEY, args.mode);
+return { ok: true};
+},
+}),
+
 updateNovelSettings: defineAction({
 description:
-"小説の作品設定を変更します。生成間隔と文体と文体見本と作品ごとのAI指定は変更できます（間隔は次回予定を変更時刻から数え直し、文体と文体見本は次のシーン生成から反映）。ただし文体見本は、完成した作品では変更できません。長さ・テーマ・物語の種・メインキャラの変更はレビュー中のみで、構想を作り直します。確定前にキャラが削除されて要対応になった作品では、状態によらずメインキャラを外す／差し替えることができ、その場合も構想を作り直します。",
+"小説の作品設定を変更します。生成間隔と文体と文体見本と作品ごとのAI指定は変更できます（間隔は次回予定を変更時刻から数え直し、文体と文体見本は次のシーン生成から反映）。文体見本は完成した作品でも変更できます。長さ・テーマ・物語の種・メインキャラの変更はレビュー中のみで、構想を作り直します。確定前にキャラが削除されて要対応になった作品では、状態によらずメインキャラを外す／差し替えることができ、その場合も構想を作り直します。",
 request: z.object({
 novel_id: novelIdArg,
 interval_kind: z.enum(["immediate", "minutes", "weekly"]).optional(),
@@ -853,12 +1747,9 @@ if (merged.interval_kind === "immediate") patch.status = "writing";
 }
 if (args.style_preset!== undefined) patch.stylePreset = args.style_preset;
 if (args.style_sample!== undefined) {
-// 文体見本は完成した作品では変更できない（2026-12-08、利用者要望）。
-// 設定シート側でも完成時は入力欄を無効化しているが、サーバ側でも
-// 現在値と異なる変更を弾く（同値の保存はそのまま通す）。
-if (novel.status === "done" && args.style_sample !== novel.styleSample) {
-throw new Error("完成した作品では文体見本を変更できません");
-}
+// 文体見本は完成した作品でも変更できる（2026-12-08、利用者要望で制限を解除）。
+// 同日に一度入れた「完成後は変更不可」の制限を外し、他の設定項目と同様に
+// 状態によらず保存する。変更は次のシーン生成・再推敲から反映される。
 patch.styleSample = args.style_sample;
 }
 if (args.engine!== undefined) patch.engine = args.engine === "claude" || args.engine === "muse"? args.engine: "";
@@ -1066,7 +1957,7 @@ return { ok: true};
 
 generateNextSceneNow: defineAction({
 description:
-"次のシーンを今すぐ生成します。その作品の未完了の仕事がキューにある間と、一時停止中は実行できません。生成後は、次回予定をその完了時刻から間隔分を数え直します。",
+"続き（次のまとまり。同じ章の中で最大3シーン）を今すぐ生成します。その作品の未完了の仕事がキューにある間と、一時停止中は実行できません。生成後は、次回予定をその完了時刻から間隔分を数え直します。",
 request: z.object({ novel_id: novelIdArg}),
 response: okResponse,
 async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
@@ -1257,7 +2148,10 @@ if (validImageMime(bytes) !== args.image_mime) throw new Error("画像データ�
 const key = `novel-cover/${novel.id}-${Date.now()}`;
 await ctx.blobs.put(key, bytes, { contentType: args.image_mime});
 if (novel.coverBlobKey) await ctx.blobs.delete(novel.coverBlobKey).catch(() => {});
-await updateNovel(db, novel.id, { coverBlobKey: key});
+// 縮小版は旧表紙のものなので一緒に消す（新しい表紙の縮小版は画面側が
+// 原寸を読み込んだ時に作り直して登録する）。
+if (novel.coverThumbBlobKey) await ctx.blobs.delete(novel.coverThumbBlobKey).catch(() => {});
+await updateNovel(db, novel.id, { coverBlobKey: key, coverThumbBlobKey: null});
 ctx.invalidateQueries();
 return { cover_url: await ctx.blobs.getUrl(key)};
 },
@@ -1270,11 +2164,41 @@ response: okResponse,
 async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
 const db = getDb(ctx);
 const novel = await getNovelOrThrow(db, args.novel_id);
-if (novel.coverBlobKey) {
-await ctx.blobs.delete(novel.coverBlobKey).catch(() => {});
-await updateNovel(db, novel.id, { coverBlobKey: null});
+if (novel.coverBlobKey) await ctx.blobs.delete(novel.coverBlobKey).catch(() => {});
+if (novel.coverThumbBlobKey) await ctx.blobs.delete(novel.coverThumbBlobKey).catch(() => {});
+if (novel.coverBlobKey || novel.coverThumbBlobKey) {
+await updateNovel(db, novel.id, { coverBlobKey: null, coverThumbBlobKey: null});
 }
 ctx.invalidateQueries();
+return { ok: true};
+},
+}),
+
+setNovelCoverThumb: defineAction({
+description:
+"小説の表紙の縮小版（360×540 JPEG、base64）を登録します。一覧と作品ページの表示は原寸ではなく縮小版を使うためのもので、画面が原寸表紙を読み込んだ時に作って送ります。source_cover_url は縮小版を作った元の原寸表紙URLで、現在の表紙と一致しない場合（差し替え済みなど）と、既に縮小版がある場合は何もせず ok=false を返します。",
+request: z.object({
+novel_id: novelIdArg,
+image_base64: z.string().min(1).max(600_000),
+source_cover_url: z.string().min(1).max(500),
+}),
+response: z.object({ ok: z.boolean()}),
+async handler(ctx, args) {
+const db = getDb(ctx);
+const novel = await getNovelOrThrow(db, args.novel_id);
+if (!novel.coverBlobKey || novel.coverThumbBlobKey) return { ok: false};
+// 縮小版の元が現在の表紙でなければ登録しない（表紙差し替えと競合した
+// 時に、旧表紙の縮小版が新しい表紙に付くのを防ぐ）。
+const currentUrl = await ctx.blobs.getUrl(novel.coverBlobKey).catch(() => null);
+if (!currentUrl || currentUrl !== args.source_cover_url) return { ok: false};
+const bytes = new Uint8Array(Buffer.from(args.image_base64, "base64"));
+if (!bytes.length || bytes.length > 400_000) return { ok: false};
+if (validImageMime(bytes) !== "image/jpeg") return { ok: false};
+const key = `novel-cover-thumb/${novel.id}-${Date.now()}`;
+await ctx.blobs.put(key, bytes, { contentType: "image/jpeg"});
+await updateNovel(db, novel.id, { coverThumbBlobKey: key});
+// 画面の再取得は促さない: 今表示中の原寸を縮小版へ差し替える必要は
+// 無く、次に一覧を取得した時から縮小版が使われる。
 return { ok: true};
 },
 }),
@@ -1587,6 +2511,8 @@ chaptersJson: p.chaptersJson,
 scenesJson: p.scenesJson,
 viewpointName: p.viewpointName,
 viewpointPerson: p.viewpointPerson,
+reasoning: p.reasoning,
+disclosuresJson: p.disclosuresJson,
 missingInfoJson: p.missingInfoJson,
 memoVersionApplied: p.memoVersionApplied,
 promptText: p.promptText,
@@ -1785,6 +2711,8 @@ chapters: planData.chapters,
 scenes: planData.scenes,
 characters: planData.characters,
 viewpoint: planData.viewpoint,
+reasoning: planData.reasoning,
+disclosures: planData.disclosures,
 missing_info: planData.missing_info,
 }
 : null,
@@ -1812,6 +2740,9 @@ characters: Array.isArray(design.characters) ? (design.characters as string[]) :
 place_time: typeof design.place_time === "string" ? design.place_time : "",
 turning_point: typeof design.turning_point === "string" ? design.turning_point : "",
 target_chars: typeof design.target_chars === "number" ? design.target_chars : 0,
+narrator_belief: typeof design.narrator_belief === "string" ? design.narrator_belief : "",
+pending_errand: typeof design.pending_errand === "string" ? design.pending_errand : "",
+present_surroundings: typeof design.present_surroundings === "string" ? design.present_surroundings : "",
 body: s.body,
 summary: s.summary,
 status: s.status,
@@ -2051,6 +2982,9 @@ characters: (Array.isArray(s.characters) ? s.characters : []).filter(
 place_time: strVal(s.place_time),
 turning_point: strVal(s.turning_point),
 target_chars: typeof s.target_chars === "number" ? s.target_chars : 0,
+narrator_belief: strVal(s.narrator_belief),
+pending_errand: strVal(s.pending_errand),
+present_surroundings: strVal(s.present_surroundings),
 };
 });
 // 構想がJSONに無い・空の場合は、章・シーンの実体から最小限の構想を補う。
@@ -2070,6 +3004,9 @@ characters: (Array.isArray(s.characters) ? s.characters : []).filter(
 place_time: strVal(s.place_time),
 turning_point: strVal(s.turning_point),
 target_chars: typeof s.target_chars === "number" ? s.target_chars : 0,
+narrator_belief: strVal(s.narrator_belief),
+pending_errand: strVal(s.pending_errand),
+present_surroundings: strVal(s.present_surroundings),
 }));
 let effChars: ImportedChar[] = planChars;
 if (effChars.length === 0) {
@@ -2098,6 +3035,15 @@ chaptersJson: JSON.stringify(effChapters),
 scenesJson: JSON.stringify(effScenes),
 viewpointName: strVal(n.viewpoint_name) || strVal(viewpointIn.name),
 viewpointPerson,
+reasoning: strVal(planIn.reasoning),
+disclosuresJson: JSON.stringify(
+(Array.isArray(planIn.disclosures) ? planIn.disclosures : [])
+.map((v) => {
+const d = v && typeof v === "object" ? (v as Record<string, unknown>) : {};
+return { topic: strVal(d.topic), known_from: strVal(d.known_from), false_belief: strVal(d.false_belief) };
+})
+.filter((d) => d.topic),
+),
 missingInfoJson: JSON.stringify(
 (Array.isArray(planIn.missing_info) ? planIn.missing_info : []).filter(
 (x): x is string => typeof x === "string",
@@ -2151,6 +3097,9 @@ characters: (Array.isArray(s.characters) ? s.characters : []).filter(
 place_time: strVal(s.place_time),
 turning_point: strVal(s.turning_point),
 target_chars: typeof s.target_chars === "number" ? s.target_chars : 0,
+narrator_belief: strVal(s.narrator_belief),
+pending_errand: strVal(s.pending_errand),
+present_surroundings: strVal(s.present_surroundings),
 };
 await db.insert(schema.novelScenes).values({
 novelId,
@@ -2342,6 +3291,7 @@ async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
 const db = getDb(ctx);
 const novel = await getNovelOrThrow(db, args.novel_id);
 if (novel.coverBlobKey) await ctx.blobs.delete(novel.coverBlobKey).catch(() => {});
+if (novel.coverThumbBlobKey) await ctx.blobs.delete(novel.coverThumbBlobKey).catch(() => {});
 await cancelUnfinishedWork(db, novel.id);
 const plans = await db.select({ id: schema.novelPlans.id}).from(schema.novelPlans).where(eq(schema.novelPlans.novelId, novel.id));
 for (const p of plans) {

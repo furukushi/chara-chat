@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { bytesToBase64 } from "@hatch/space-sdk/client";
 import { api } from "./api";
 import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
 import { formatDateTime } from "./review";
 import { ConfirmSheet, SheetHeader, TopActionBar } from "./sheets";
+import { GearIcon } from "./character-menu";
 import { charMatchesFilter, CategoryFilterSelect } from "./categories";
 import type { CategoryFilter } from "./categories";
 import { errMsg, FIELDS, saveFile, scrollToPageTop, sortCharactersBy, useScrollToTopOnMount, type View } from "./shared";
-import { CharacterCheckList, SelectedCharacterIcons } from "./widgets";
+import { CharacterCheckList, PageNav, SelectedCharacterIcons } from "./widgets";
 import { ImageCropEditor, type ImageCropHandle } from "./image-edit";
 
 
@@ -21,7 +22,12 @@ import { ImageCropEditor, type ImageCropHandle } from "./image-edit";
 type NovelList = ApiResponse<typeof api, "listNovels">;
 export type NovelItem = NovelList["novels"][number];
 type NovelDetail = ApiResponse<typeof api, "getNovel">;
-type PlanOut = NonNullable<NovelDetail["current_plan"]>;
+// 作品ページの段階表示（2026-12-11）: 上部（getNovelHeader）を先に表示し、
+// 残り（getNovelDetail）は読み込み次第その下へ表示する。目次・本文ページは
+// 従来通り getNovel（本文込み）を使う。
+type NovelHeader = ApiResponse<typeof api, "getNovelHeader">;
+type NovelPageDetail = ApiResponse<typeof api, "getNovelDetail">;
+type PlanOut = NonNullable<NovelPageDetail["current_plan"]>;
 type Home = ApiResponse<typeof api, "listHome">;
 
 const THEMES = ["王道", "ファンタジー", "SF", "現代ドラマ", "学園", "恋愛", "ミステリー", "ホラー", "冒険", "コメディ", "歴史・時代物", "日常・ほのぼの"];
@@ -73,6 +79,13 @@ function awaitingConfirmationBadge() {
 function tierLabel(tier: string, status: string, bodyChars: number): string {
   const label = T.novel.lengthTiers[tier] ?? tier;
   return status === "done" && bodyChars > 0 ? T.novel.lengthTierWithChars(label, bodyChars) : label;
+}
+
+/** 生成中の仕事の表示ラベル。シーン生成は対象シーンの範囲を添える
+ *  （まとまり単位、2026-12-11）。 */
+function novelWorkLabel(work: { kind: string; scene_nos: number[] }): string {
+  const label = T.novel.workLabels[work.kind] ?? work.kind;
+  return work.kind === "scene" ? `${label}${T.novel.sceneRange(work.scene_nos)}` : label;
 }
 
 function formatNextRun(iso: string): string {
@@ -131,6 +144,224 @@ export function PlaceholderCover({
 }
 
 
+
+/** 一覧の表紙画像（2026-12-11）。表紙は原寸のまま配信されるため、
+ *  読み込みに時間がかかることがある。一覧自体は先に表示してタップ
+ *  できるようにし、表紙の枠だけ読み込み中アニメーション（明滅＋
+ *  スピナー）を出して、読み込み完了後に画像へフェードインで差し替える。
+ *  読み込みに失敗したらタイトル入りのプレースホルダ表紙に落とす。
+ *  一度表示できた後は、再取得でURLが変わってもアニメーションを
+ *  出し直さない（15秒ごとの一覧再取得でちらつかせないため）。 */
+/** 表紙の縮小版の自動登録（2026-12-11、小説タブ高速化）。
+ *  生成表紙は原寸が数MBあり、一覧の小さな枠（約110px）へ原寸を読ませる
+ *  のがタブ表示の重さの主因だった。サーバに画像縮小の手段が無いため、
+ *  原寸を読み込んだ画面が 360×540 の JPEG 縮小版を作って登録し、次回
+ *  からの一覧・作品ページ表示は縮小版だけを読む。原寸は端末への保存と
+ *  JSON書き出し用にそのまま残る。同じ表紙への登録はセッション内で
+ *  1回だけ試みる（失敗しても表示は原寸のまま）。 */
+const coverThumbAttempted = new Set<string>();
+function maybeRegisterCoverThumb(novelId: number, sourceUrl: string, img: HTMLImageElement) {
+  const guardKey = `${novelId}:${sourceUrl}`;
+  if (coverThumbAttempted.has(guardKey)) return;
+  coverThumbAttempted.add(guardKey);
+  try {
+    const W = 360;
+    const H = 540;
+    // 既に縮小版と同程度の大きさなら作る意味が無い。
+    if (!img.naturalWidth || img.naturalWidth <= W) return;
+    const canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    const cx = canvas.getContext("2d");
+    if (!cx) return;
+    // 表示（object-cover）と同じく 2:3 へ中央切り取りする。
+    const srcRatio = img.naturalWidth / img.naturalHeight;
+    const dstRatio = W / H;
+    let sw = img.naturalWidth;
+    let sh = img.naturalHeight;
+    let sx = 0;
+    let sy = 0;
+    if (srcRatio > dstRatio) {
+      sw = img.naturalHeight * dstRatio;
+      sx = (img.naturalWidth - sw) / 2;
+    } else {
+      sh = img.naturalWidth / dstRatio;
+      sy = (img.naturalHeight - sh) / 2;
+    }
+    cx.fillStyle = "#ffffff";
+    cx.fillRect(0, 0, W, H);
+    cx.drawImage(img, sx, sy, sw, sh, 0, 0, W, H);
+    const base64 = canvas.toDataURL("image/jpeg", 0.82).split(",")[1] ?? "";
+    if (!base64) return;
+    void api
+      .setNovelCoverThumb({ novel_id: novelId, image_base64: base64, source_cover_url: sourceUrl })
+      .catch(() => {});
+  } catch {
+    // 縮小版が作れなくても表示は原寸のまま（次回セッションで再試行）。
+  }
+}
+
+function CoverImage({
+  src,
+  title,
+  novelId,
+  hasThumb,
+}: {
+  src: string;
+  title: string;
+  novelId: number;
+  hasThumb: boolean;
+}) {
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  if (failed) return <PlaceholderCover title={title} size="sm" className="w-full" />;
+  return (
+    <span
+      className="relative block aspect-[2/3] w-full overflow-hidden rounded-md"
+      style={{ background: "var(--surface-alt)", border: "1px solid var(--border)" }}
+    >
+      {!loaded && (
+        <span className="absolute inset-0 animate-pulse" style={{ background: "var(--surface-alt)" }} aria-hidden="true">
+          <span
+            className="absolute top-1/2 left-1/2 h-6 w-6 -translate-x-1/2 -translate-y-1/2 animate-spin rounded-full"
+            style={{ border: "3px solid var(--border)", borderTopColor: "var(--accent)" }}
+          />
+        </span>
+      )}
+      <img
+        src={src}
+        alt=""
+        loading="lazy"
+        decoding="async"
+        onLoad={(e) => {
+          setLoaded(true);
+          // 縮小版がまだ無い表紙は、今読み込んだ原寸から縮小版を作って
+          // 登録する（次回から一覧は縮小版だけを読む）。
+          if (!hasThumb) maybeRegisterCoverThumb(novelId, src, e.currentTarget);
+        }}
+        onError={() => setFailed(true)}
+        className="absolute inset-0 h-full w-full object-cover transition-opacity duration-300"
+        style={{ opacity: loaded ? 1 : 0 }}
+      />
+    </span>
+  );
+}
+
+/** 表紙の拡大表示（2026-12-11、利用者要望）。作品ページの表紙（縮小版）を
+ *  タップすると、半透明の黒背景をフェードインさせながら原寸の表紙を
+ *  大きく表示する。原寸の読み込み中は、既に表示済みの縮小版を下敷きに
+ *  読み込み中表示（スピナー＋文言）を出す。閉じ方は、画像の外側の
+ *  クリック／タップ、右上の×ボタン、Escキー。表紙なしの作品では
+ *  呼び出し側が出さない。 */
+function CoverLightbox({
+  src,
+  thumbSrc,
+  alt,
+  onClose,
+}: {
+  src: string;
+  thumbSrc: string | null;
+  alt: string;
+  onClose: () => void;
+}) {
+  const [visible, setVisible] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    // マウント直後の1フレームで不透明度を上げ、背景をフェードインさせる。
+    const raf = requestAnimationFrame(() => setVisible(true));
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    // 表示中は背面のページをスクロールさせない。
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [onClose]);
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center px-4 motion-safe:transition-opacity motion-safe:duration-300"
+      style={{
+        background: "rgba(0, 0, 0, 0.78)",
+        opacity: visible ? 1 : 0,
+        paddingTop: "calc(1rem + var(--header-height, 0px))",
+        paddingBottom: "calc(1rem + var(--hatch-space-bottom-padding, 0px))",
+      }}
+      role="dialog"
+      aria-modal="true"
+      aria-label={alt}
+      onClick={onClose}
+    >
+      <button
+        type="button"
+        autoFocus
+        aria-label={T.common.close}
+        onClick={(e) => {
+          e.stopPropagation();
+          onClose();
+        }}
+        className="absolute right-4 z-10 flex h-11 w-11 items-center justify-center rounded-full text-2xl leading-none text-white"
+        style={{ top: "calc(1rem + var(--header-height, 0px))", background: "rgba(0, 0, 0, 0.55)" }}
+      >
+        ×
+      </button>
+      {/* 画像そのもののクリックでは閉じない（外側クリックと×だけ）。 */}
+      <div
+        className="relative aspect-[2/3] overflow-hidden rounded-md"
+        style={{
+          width: "min(92vw, calc((100dvh - 7rem) * 2 / 3), 34rem)",
+          background: "rgba(255, 255, 255, 0.08)",
+          boxShadow: "0 12px 40px rgba(0, 0, 0, 0.5)",
+        }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {thumbSrc && thumbSrc !== src && (
+          <img src={thumbSrc} alt="" aria-hidden="true" className="absolute inset-0 h-full w-full object-cover" />
+        )}
+        {!failed && (
+          <img
+            src={src}
+            alt={alt}
+            decoding="async"
+            onLoad={() => setLoaded(true)}
+            onError={() => setFailed(true)}
+            className="absolute inset-0 h-full w-full object-cover motion-safe:transition-opacity motion-safe:duration-300"
+            style={{ opacity: loaded ? 1 : 0 }}
+          />
+        )}
+        {!loaded && !failed && (
+          <span
+            className="absolute inset-0 flex flex-col items-center justify-center gap-3"
+            role="status"
+            aria-label={T.common.loading}
+          >
+            <span
+              className="h-10 w-10 animate-spin rounded-full"
+              style={{ border: "4px solid rgba(255, 255, 255, 0.35)", borderTopColor: "#ffffff" }}
+              aria-hidden="true"
+            />
+            <span
+              className="rounded-full px-3 py-1 text-sm font-bold text-white"
+              style={{ background: "rgba(0, 0, 0, 0.55)" }}
+            >
+              {T.common.loading}
+            </span>
+          </span>
+        )}
+        {failed && (
+          <span className="absolute inset-0 flex items-center justify-center px-4 text-center text-sm font-bold text-white" role="alert">
+            {T.novel.coverExpandLoadFailed}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
 
 /** 生成間隔の入力（作成画面と作品設定で共用）。
  * disabled の時は全ての入力を選べなくする（完成済み作品の設定固定用）。 */
@@ -239,6 +470,12 @@ export function IntervalEditor({
 
 // ------------------------------------------------------------------ 作品一覧（ホームの小説タブ）
 
+// 小説一覧の1ページの作品数（2026-12-11、利用者要望）。並び替えを
+// 適用した後の列をこの数ごとにページ分けする。ページ位置は画面遷移で
+// 失われないようセッション内に保持する（グループ一覧と同じ扱い）。
+const NOVEL_PAGE_SIZE = 30;
+let sessionNovelPage = 0;
+
 export function NovelListSection({ go }: { go: (v: View) => void }) {
   // 一覧へ戻ってきた時は、スクロール位置を引き継がず先頭から表示する
   // （2026-12-08 利用者要望）。作品ページなどで下までスクロールして
@@ -249,13 +486,47 @@ export function NovelListSection({ go }: { go: (v: View) => void }) {
   // 並び順の向き（2026-12-08、利用者要望）: キャラ一覧と同じく、選んだ
   // 並び替えの通常順（asc）かその逆順（desc）かを選べる。
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+  // 30作品/ページのページ位置。並び替えを変えた時は先頭ページへ戻す。
+  const [novelPage, setNovelPage] = useState(sessionNovelPage);
+  const changeNovelPage = (p: number) => {
+    sessionNovelPage = p;
+    setNovelPage(p);
+    // 1ページが長いため、移動したら先頭へ戻す。
+    scrollToPageTop();
+  };
+  const resetNovelPage = () => {
+    sessionNovelPage = 0;
+    setNovelPage(0);
+  };
   const [showImport, setShowImport] = useState(false);
   const novels = useQuery({
     queryKey: ["novels", sort, sortDir],
     queryFn: () => api.listNovels({ sort, sort_dir: sortDir }),
-    refetchInterval: 15000,
+    // タブを開くたびの再取得を避ける（2026-12-11）: 先読み済み・直前に
+    // 取得済みの一覧はそのまま表示し、15秒経ってから裏で取り直す。
+    staleTime: 15000,
+    // 定期再取得は、状態が変わり得る作品（生成中・執筆待ち・再試行待ち
+    // など）がある間だけ行う。全作品が完成／一時停止／確認待ちで止まって
+    // いる間は取り直しても何も変わらないため止める。
+    refetchInterval: (q) => {
+      const list = q.state.data?.novels;
+      if (!list) return 15000;
+      const active = list.some(
+        (n) =>
+          n.work_status !== "" ||
+          n.retry_wait ||
+          ["planning", "researching", "waiting", "writing", "polishing"].includes(n.status),
+      );
+      return active ? 15000 : false;
+    },
+    // 並び替えを変えた時も、取得が終わるまで今の一覧を表示し続ける
+    // （空欄になって「開くのが遅い」と感じるのを防ぐ）。
+    placeholderData: keepPreviousData,
   });
   const items: NovelItem[] = novels.data?.novels ?? [];
+  const novelPageCount = Math.max(1, Math.ceil(items.length / NOVEL_PAGE_SIZE));
+  const safeNovelPage = Math.min(novelPage, novelPageCount - 1);
+  const pageItems = items.slice(safeNovelPage * NOVEL_PAGE_SIZE, safeNovelPage * NOVEL_PAGE_SIZE + NOVEL_PAGE_SIZE);
   return (
     <section aria-label={T.novel.sectionAria}>
       <div className="mt-4 flex items-center justify-between">
@@ -285,7 +556,7 @@ export function NovelListSection({ go }: { go: (v: View) => void }) {
         <select
           id="novel-sort"
           value={sort}
-          onChange={(e) => setSort(e.target.value as "created" | "viewed" | "name")}
+          onChange={(e) => { setSort(e.target.value as "created" | "viewed" | "name"); resetNovelPage(); }}
           className="rounded-full px-3 py-1.5 text-sm font-bold"
           style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
         >
@@ -297,7 +568,7 @@ export function NovelListSection({ go }: { go: (v: View) => void }) {
         <select
           id="novel-sort-dir"
           value={sortDir}
-          onChange={(e) => setSortDir(e.target.value as "asc" | "desc")}
+          onChange={(e) => { setSortDir(e.target.value as "asc" | "desc"); resetNovelPage(); }}
           className="rounded-full px-3 py-1.5 text-sm font-bold"
           style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
         >
@@ -311,12 +582,29 @@ export function NovelListSection({ go }: { go: (v: View) => void }) {
       {novels.data && items.length === 0 && (
         <p className="mt-6 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.empty}</p>
       )}
+      {/* 初回読み込み中は、表紙グリッドの骨格を明滅アニメーションで
+          出す（2026-12-11）。空欄のままだとタブが開いていないように
+          見えるため。見出し・ボタン・並び替えは先に操作できる。 */}
+      {!novels.data && !novels.isError && (
+        <div className="mt-3 grid grid-cols-3 gap-x-3 gap-y-5" role="status" aria-label={T.common.loading}>
+          {Array.from({ length: 6 }, (_, i) => (
+            <span key={i} className="block animate-pulse" aria-hidden="true">
+              <span
+                className="block aspect-[2/3] w-full rounded-md"
+                style={{ background: "var(--surface-alt)", border: "1px solid var(--border)" }}
+              />
+              <span className="mt-2 block h-3.5 w-4/5 rounded" style={{ background: "var(--surface-alt)" }} />
+              <span className="mt-1.5 block h-3 w-3/5 rounded" style={{ background: "var(--surface-alt)" }} />
+            </span>
+          ))}
+        </div>
+      )}
       {/* 一覧は Kindle のライブラリのように、縦長（2:3）の表紙を
           3列グリッドで並べる。表紙が無い作品は、白背景にタイトルを
           載せた表紙風プレースホルダ（PlaceholderCover）を同じ大きさで
           置く。タイトルと状態は表紙の下にも出して判別できるようにする。 */}
       <div className="mt-3 grid grid-cols-3 gap-x-3 gap-y-5">
-        {items.map((n) => (
+        {pageItems.map((n) => (
           <button
             key={n.id}
             type="button"
@@ -330,16 +618,7 @@ export function NovelListSection({ go }: { go: (v: View) => void }) {
           >
             <span className="relative block">
               {n.cover_url ? (
-                <span
-                  className="relative block aspect-[2/3] w-full overflow-hidden rounded-md"
-                  style={{ background: "var(--surface-alt)", border: "1px solid var(--border)" }}
-                >
-                  <img
-                    src={n.cover_url}
-                    alt=""
-                    className="absolute inset-0 h-full w-full object-cover"
-                  />
-                </span>
+                <CoverImage src={n.cover_url} title={n.title || T.novel.untitled} novelId={n.id} hasThumb={n.cover_has_thumb} />
               ) : (
                 <PlaceholderCover title={n.title || T.novel.untitled} size="sm" className="w-full" />
               )}
@@ -397,6 +676,7 @@ export function NovelListSection({ go }: { go: (v: View) => void }) {
           </button>
         ))}
       </div>
+      <PageNav page={safeNovelPage} pageCount={novelPageCount} total={items.length} onChange={changeNovelPage} />
     </section>
   );
 }
@@ -513,6 +793,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
   const [targetChars, setTargetChars] = useState("");
   const [theme, setTheme] = useState("");
   const [seed, setSeed] = useState("");
+  const [styleSample, setStyleSample] = useState("");
   const [style, setStyle] = useState<StyleKey>("objective");
   const [viewpointId, setViewpointId] = useState<number | null>(null);
   const [person, setPerson] = useState<"first" | "third">("third");
@@ -555,6 +836,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
         target_chars: targetChars.trim() ? Number(targetChars) : null,
         theme,
         seed,
+        style_sample: styleSample,
         style_preset: style,
         viewpoint_name: viewpointChar ? viewpointChar.display_name : "",
         viewpoint_person: person,
@@ -743,6 +1025,21 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
               </label>
             ))}
           </div>
+        </section>
+
+        <section>
+          {fieldLabel(T.novel.styleSample)}
+          <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.styleSampleDesc}</p>
+          <textarea
+            aria-label={T.novel.styleSample}
+            {...FIELDS.createNovel.style_sample}
+            value={styleSample}
+            onChange={(e) => setStyleSample(e.target.value)}
+            rows={5}
+            placeholder={T.novel.styleSamplePlaceholder}
+            className="mt-2 w-full rounded-3xl px-4 py-3 text-sm leading-relaxed"
+            style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+          />
         </section>
 
         <section>
@@ -942,6 +1239,26 @@ function PlanDisplay({ plan, subSectionsOpen }: { plan: PlanOut; subSectionsOpen
           </ul>
         </PlanSubSection>
       )}
+      {d.disclosures.length > 0 && (
+        <PlanSubSection title={T.novel.planDisclosuresHeading} defaultOpen={subSectionsOpen}>
+          <ul className="flex flex-col gap-1.5">
+            {d.disclosures.map((x, i) => (
+              <li key={i} className="rounded-2xl px-3 py-2 text-sm" style={{ background: "var(--surface-alt)" }}>
+                <span className="font-bold" style={{ color: "var(--text)" }}>{x.topic}</span>
+                <span className="block text-xs" style={{ color: "var(--dim)" }}>{T.novel.disclosureKnownFrom(x.known_from)}</span>
+                <span className="block text-xs" style={{ color: "var(--dim)" }}>{T.novel.disclosureFalseBelief(x.false_belief)}</span>
+              </li>
+            ))}
+          </ul>
+        </PlanSubSection>
+      )}
+      {/* なぜこの話にしたか（2026-12-10）: 構想とは別の枠で出す表示専用の欄。
+          生成プロンプトには渡されない。 */}
+      {d.reasoning && (
+        <PlanSubSection title={T.novel.planReasoningHeading} defaultOpen>
+          <p className="text-sm leading-relaxed whitespace-pre-wrap" style={{ color: "var(--text)" }}>{d.reasoning}</p>
+        </PlanSubSection>
+      )}
       <PlanSubSection title={T.novel.scenesHeading} defaultOpen={subSectionsOpen}>
         <ul className="flex flex-col gap-1.5">
           {d.scenes.map((s, i) => (
@@ -954,6 +1271,9 @@ function PlanDisplay({ plan, subSectionsOpen }: { plan: PlanOut; subSectionsOpen
               <span className="block text-xs" style={{ color: "var(--dim)" }}>{T.novel.scenePlaceTime(s.place_time)}</span>
               <span className="block text-xs" style={{ color: "var(--dim)" }}>{T.novel.sceneTurning(s.turning_point)}</span>
               <span className="block text-xs" style={{ color: "var(--dim)" }}>{T.novel.sceneTargetChars(s.target_chars)}</span>
+              {s.narrator_belief && <span className="block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.sceneBelief(s.narrator_belief)}</span>}
+              {s.pending_errand && <span className="block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.sceneErrand(s.pending_errand)}</span>}
+              {s.present_surroundings && <span className="block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.sceneSurroundings(s.present_surroundings)}</span>}
             </li>
           ))}
         </ul>
@@ -1094,9 +1414,9 @@ function NovelWorkReviewSection({
   onChanged,
 }: {
   novelId: number;
-  reviews: NovelDetail["work_reviews"];
-  characters: NovelDetail["reviewable_characters"];
-  scenes: NovelDetail["scenes"];
+  reviews: NovelPageDetail["work_reviews"];
+  characters: NovelPageDetail["reviewable_characters"];
+  scenes: NovelPageDetail["scenes"];
   onChanged: () => void;
 }) {
   const [verdict, setVerdict] = useState<"good" | "bad" | null>(null);
@@ -1299,16 +1619,201 @@ function NovelWorkReviewSection({
   );
 }
 
+/** 作品ページの表紙枠（2026-12-11、段階表示）。枠（2:3・w-48）は画像の
+ *  読み込み前から確保し、読み込み中は明滅＋スピナーを出して、完了したら
+ *  フェードインで差し替える。タップで原寸の拡大表示を開く。読み込みに
+ *  失敗したらタイトル入りのプレースホルダ表紙に落とす。 */
+function NovelCoverFrame({
+  novelId,
+  title,
+  coverUrl,
+  thumbUrl,
+  onExpand,
+}: {
+  novelId: number;
+  title: string;
+  coverUrl: string;
+  thumbUrl: string | null;
+  onExpand: () => void;
+}) {
+  const src = thumbUrl ?? coverUrl;
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  if (failed) return <PlaceholderCover title={title} size="lg" className="w-48 shrink-0" />;
+  return (
+    <button
+      type="button"
+      aria-label={T.novel.coverExpandAria(title)}
+      onClick={onExpand}
+      className="relative block aspect-[2/3] w-48 shrink-0 cursor-zoom-in overflow-hidden rounded-md"
+      style={{ background: "var(--surface-alt)", border: "1px solid var(--border)" }}
+    >
+      {!loaded && (
+        <span className="absolute inset-0 animate-pulse" style={{ background: "var(--surface-alt)" }} aria-hidden="true">
+          <span
+            className="absolute top-1/2 left-1/2 h-8 w-8 -translate-x-1/2 -translate-y-1/2 animate-spin rounded-full"
+            style={{ border: "3px solid var(--border)", borderTopColor: "var(--accent)" }}
+          />
+        </span>
+      )}
+      <img
+        src={src}
+        alt={T.novel.coverAlt(title)}
+        decoding="async"
+        onLoad={(e) => {
+          setLoaded(true);
+          // 縮小版が無い表紙は、読み込んだ原寸から作って登録する。
+          if (!thumbUrl) maybeRegisterCoverThumb(novelId, coverUrl, e.currentTarget);
+        }}
+        onError={() => setFailed(true)}
+        className="absolute inset-0 h-full w-full object-cover transition-opacity duration-300"
+        style={{ opacity: loaded ? 1 : 0 }}
+      />
+    </button>
+  );
+}
+
+/** 作品ページ上部の読み込み中の骨格。戻るボタンだけ先に操作できるようにし、
+ *  本文欄と表紙枠の場所を確保して、表示が決まった時のずれを抑える。 */
+function NovelHeaderSkeleton({ back }: { back: () => void }) {
+  return (
+    <main className="mx-auto w-full max-w-2xl px-4 pb-10" aria-busy="true">
+      <div className="sticky top-0 z-30 -mx-4 flex items-center gap-3 px-4 pt-4 pb-2" style={{ background: "var(--bg)" }}>
+        <button
+          type="button"
+          onClick={back}
+          aria-label={T.novel.backToList}
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-xl"
+          style={{ background: "var(--surface)", color: "var(--text)" }}
+        >
+          ←
+        </button>
+        <span className="h-6 w-2/5 animate-pulse rounded" style={{ background: "var(--surface-alt)" }} aria-hidden="true" />
+      </div>
+      <div role="status" aria-label={T.common.loading}>
+        <span className="mt-2 block h-4 w-3/5 animate-pulse rounded" style={{ background: "var(--surface-alt)" }} aria-hidden="true" />
+        <span className="mt-1.5 block h-4 w-2/5 animate-pulse rounded" style={{ background: "var(--surface-alt)" }} aria-hidden="true" />
+        <Section title={T.novel.bodyHeading}>
+          <div className="animate-pulse rounded-3xl px-4 py-4" style={{ background: "var(--surface)", border: "1px solid var(--border)" }} aria-hidden="true">
+            <span className="block h-4 w-1/3 rounded" style={{ background: "var(--surface-alt)" }} />
+            <span className="mt-2 block h-4 w-1/2 rounded" style={{ background: "var(--surface-alt)" }} />
+            <span className="mt-3 block h-12 w-full rounded-full" style={{ background: "var(--surface-alt)" }} />
+            <span className="mt-2 block h-10 w-full rounded-full" style={{ background: "var(--surface-alt)" }} />
+          </div>
+        </Section>
+        <Section title={T.novel.coverHeading}>
+          <div
+            className="flex flex-col items-center gap-4 rounded-3xl px-4 py-4 sm:flex-row sm:items-start"
+            style={{ background: "var(--surface)", border: "1px solid var(--border)" }}
+            aria-hidden="true"
+          >
+            <span className="block aspect-[2/3] w-48 shrink-0 animate-pulse rounded-md" style={{ background: "var(--surface-alt)", border: "1px solid var(--border)" }} />
+            <span className="w-full min-w-0 sm:flex-1">
+              <span className="mx-auto block h-4 w-4/5 animate-pulse rounded sm:mx-0" style={{ background: "var(--surface-alt)" }} />
+              <span className="mx-auto mt-2 block h-4 w-3/5 animate-pulse rounded sm:mx-0" style={{ background: "var(--surface-alt)" }} />
+              <span className="mx-auto mt-3 block h-9 w-28 animate-pulse rounded-full sm:mx-0" style={{ background: "var(--surface-alt)" }} />
+            </span>
+          </div>
+        </Section>
+      </div>
+    </main>
+  );
+}
+
+/** 作品ページの残り（紹介文・構想・作品メモなど）の読み込み中の骨格。
+ *  上部の下にセクション見出しと場所を確保しておき、読み込みが終わったら
+ *  そのまま実物へ差し替える（上部の表示はずれない）。 */
+function NovelDetailSkeleton({ status }: { status: string }) {
+  const headings = [
+    ...(status === "done" ? [T.novel.blurbHeading] : []),
+    T.novel.planHeading,
+    T.novel.memoHeading,
+    T.novel.styleSampleHeading,
+    T.novel.polishHeading,
+    ...(status === "done" ? [T.novel.workReviewHeading] : []),
+    T.novel.settingsHeading,
+  ];
+  return (
+    <div role="status" aria-label={T.novel.detailSectionsLoading} aria-busy="true">
+      {headings.map((title) => (
+        <section key={title} className="mt-6" aria-hidden="true">
+          <h3 className="font-display text-lg font-black" style={{ color: "var(--text)" }}>
+            {title}
+          </h3>
+          <div className="mt-2 animate-pulse rounded-3xl px-4 py-4" style={{ background: "var(--surface)", border: "1px solid var(--border)" }}>
+            <span className="block h-4 w-3/4 rounded" style={{ background: "var(--surface-alt)" }} />
+            <span className="mt-2 block h-4 w-1/2 rounded" style={{ background: "var(--surface-alt)" }} />
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+/** 推敲履歴の「修正前の本文」。開いた時だけ取得する（作品ページの
+ *  読み込みでは本文を読まないため、2026-12-11）。 */
+function PolishBeforeBody({ novelId, recordId }: { novelId: number; recordId: number }) {
+  const query = useQuery({
+    queryKey: ["novel-polish-before", novelId, recordId],
+    queryFn: () => api.getNovelPolishBeforeBody({ novel_id: novelId, record_id: recordId }),
+    staleTime: Infinity,
+  });
+  if (query.isError) {
+    return (
+      <p className="mt-2 text-sm font-bold" role="alert" style={{ color: "var(--danger)" }}>
+        {T.common.loadFailed}
+      </p>
+    );
+  }
+  if (!query.data) {
+    return (
+      <p className="mt-2 text-sm" role="status" style={{ color: "var(--dim)" }}>
+        {T.common.loading}
+      </p>
+    );
+  }
+  return (
+    <p className="mt-2 text-sm leading-relaxed whitespace-pre-wrap" style={{ color: "var(--dim)" }}>
+      {query.data.before_body}
+    </p>
+  );
+}
+
 export function NovelView({ novelId, back, go }: { novelId: number; back: () => void; go: (v: View) => void }) {
   const queryClient = useQueryClient();
-  const detail = useQuery({
-    queryKey: ["novel", novelId],
-    queryFn: () => api.getNovel({ novel_id: novelId }),
-    refetchInterval: (q) => (q.state.data?.work ? 5000 : 15000),
+  // 段階表示（2026-12-11、利用者要望）: 上部（タイトル・本文への導線・
+  // 表紙の枠）を軽い取得で先に表示して操作できるようにし、残り（構想・
+  // 作品メモ・推敲・レビューなど）は並行して取得し、読み込み次第その下へ
+  // 表示する。表紙画像自体も枠の中で後からフェードインする。
+  const header = useQuery({
+    queryKey: ["novel-header", novelId],
+    queryFn: () => api.getNovelHeader({ novel_id: novelId }),
+    // 生成中は短く、執筆待ちなど状態が変わり得る間は15秒ごと。完成して
+    // 生成中の仕事も無い間は取り直しても変わらないため止める。
+    refetchInterval: (q) => {
+      const h = q.state.data;
+      if (!h) return 15000;
+      if (h.work_kind) return 5000;
+      return h.novel.status === "done" ? false : 15000;
+    },
   });
+  const detail = useQuery({
+    queryKey: ["novel-detail", novelId],
+    queryFn: () => api.getNovelDetail({ novel_id: novelId }),
+    refetchInterval: (q) => {
+      const d = q.state.data;
+      if (!d) return 15000;
+      if (d.work) return 5000;
+      return d.novel.status === "done" ? false : 15000;
+    },
+  });
+  const head = header.data?.novel;
   const data = detail.data;
   const novel = data?.novel;
   const invalidate = () => {
+    queryClient.invalidateQueries({ queryKey: ["novel-header", novelId] });
+    queryClient.invalidateQueries({ queryKey: ["novel-detail", novelId] });
+    // 目次・本文ページ（getNovel）のキャッシュも古くならないようにする。
     queryClient.invalidateQueries({ queryKey: ["novel", novelId] });
     queryClient.invalidateQueries({ queryKey: ["novels"] });
   };
@@ -1387,6 +1892,8 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
   const [showSettings, setShowSettings] = useState(false);
   const [showGenSettings, setShowGenSettings] = useState(false);
   const [showCover, setShowCover] = useState(false);
+  // 表紙の拡大表示（原寸）。表紙がある作品でだけ開く。
+  const [showCoverFull, setShowCoverFull] = useState(false);
   const [confirmReturn, setConfirmReturn] = useState(false);
   const returnM = useMutation({
     mutationFn: async () => await api.returnToPlan({ novel_id: novelId }),
@@ -1476,52 +1983,58 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
   // JSON出力で表紙画像を埋め込むかどうか。
   const [includeCover, setIncludeCover] = useState(true);
 
-  if (detail.isError) {
+  // 上部が取れなければ作品ページ自体が出せない。残りの取得失敗は、上部を
+  // 表示したまま下部にエラーと再読み込みを出す（下の detail.isError）。
+  if (header.isError && !head) {
     return (
       <main className="mx-auto w-full max-w-2xl px-4 pb-10">
         <div className="sticky top-0 z-30 -mx-4 flex items-center gap-3 px-4 pt-4 pb-2" style={{ background: "var(--bg)" }}>
           <button type="button" onClick={back} aria-label={T.novel.backToList} className="flex h-10 w-10 items-center justify-center rounded-full text-xl" style={{ background: "var(--surface)", color: "var(--text)" }}>←</button>
         </div>
         <p className="mt-6 text-sm font-bold" style={{ color: "var(--danger)" }}>{T.novel.detailLoadFailed}</p>
+        <button
+          type="button"
+          onClick={() => void header.refetch()}
+          className="mt-3 rounded-full px-4 py-2 text-sm font-bold"
+          style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+        >
+          {T.common.reload}
+        </button>
       </main>
     );
   }
-  if (!data || !novel) {
-    return (
-      <main className="mx-auto w-full max-w-2xl px-4 pb-10">
-        <p className="mt-10 text-center text-sm" style={{ color: "var(--dim)" }}>読み込み中…</p>
-      </main>
-    );
+  if (!head) {
+    return <NovelHeaderSkeleton back={back} />;
   }
 
-  const locked = data.work != null || novel.status === "researching" || novel.status === "planning";
-  const isReviewing = novel.status === "reviewing";
+  const locked = data?.work != null || head.status === "researching" || head.status === "planning";
+  const isReviewing = head.status === "reviewing";
   // 情報セクション（構想・作品メモ・執筆用資料・推敲など）の初期開閉:
   // レビュー段階（構想の確認・レビュー中）では最初から開いて表示し、
   // 完成後（done）は閉じた状態から始めてタップで任意に開けるようにする。
   // それ以外の段階は従来通り開いた状態を初期値とする。
-  const infoDefaultOpen = novel.status !== "done";
+  const infoDefaultOpen = head.status !== "done";
   // 作品メモの編集ボタンは確定後も表示する（2026-12-08、メモの確定前／
   // 確定後分離に伴う変更）: 確定後は表示・編集の対象が確定後メモになり、
   // 執筆中のメモの書き換えがそのまま生成に使われる。確定前メモは凍結
   // されて別枠（確定時のメモ）で読み取り専用表示するため、編集しても
   // 凍結側は書き変わらない。2026-12-05 の「執筆開始後は編集ボタンを
   // 表示しない」という扱いは、この分離により不要になった。
-  const displayedPlan = viewVersion != null && viewVersion !== data.current_plan?.version ? planQuery.data?.plan : data.current_plan;
-  const doneScenes = data.scenes.filter((s) => s.status === "done").length;
-  // 本文欄に出す「最後に読んだ章」: 本文ページで最後に開いた章の記録
-  // （last_read_chapter_no）から引く。記録が無い・記録の章がもう無い
-  // 場合は第1章にする。章の無い作品（シーン級など）では「全体」。
-  const lastReadChapterRow =
-    data.chapters.find((ch) => ch.chapter_no === novel.last_read_chapter_no) ?? data.chapters[0];
-  const lastReadChapterLabel = lastReadChapterRow
-    ? T.novel.chapterDesign(lastReadChapterRow.chapter_no, lastReadChapterRow.title)
+  const displayedPlan =
+    data && viewVersion != null && viewVersion !== data.current_plan?.version
+      ? planQuery.data?.plan
+      : data?.current_plan;
+  const doneScenes = head.done_scenes;
+  // 本文欄に出す「最後に読んだ章」は上部の取得で解決済み（記録が無い・
+  // 記録の章がもう無い場合は第1章、章の無い作品は「全体」）。
+  const lastReadChapterLabel = head.last_read_chapter
+    ? T.novel.chapterDesign(head.last_read_chapter.chapter_no, head.last_read_chapter.title)
     : T.novel.tocWholeTitle;
   // 本文欄の説明文は、長さ区分（完成時は文字数つき）だけにする
   // （2026-12-08 利用者要望の追加分）: シーン数・登場キャラは上の段
   // （状態行・キャラ名行）と重複するため、本文欄には残さない。本文欄に
   // 出すのはこの文字数の記載と「最後に読んだ章」だけ。
-  const bodyDesc = tierLabel(novel.length_tier, novel.status, novel.body_chars);
+  const bodyDesc = tierLabel(head.length_tier, head.status, head.body_chars);
 
   return (
     <main className="mx-auto w-full max-w-2xl px-4 pb-10">
@@ -1551,7 +2064,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
           </span>
         ) : (
           <h2 className="min-w-0 flex-1 truncate font-display text-lg font-black" style={{ color: "var(--text)" }}>
-            {novel.title || T.novel.untitled}
+            {head.title || T.novel.untitled}
           </h2>
         )}
         {!editingTitle && (
@@ -1559,7 +2072,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
             type="button"
             aria-label={T.novel.titleEditAria}
             onClick={() => {
-              setTitleDraft(novel.title);
+              setTitleDraft(head.title);
               setEditingTitle(true);
             }}
             className="shrink-0 rounded-full px-3 py-1.5 text-sm font-bold"
@@ -1570,31 +2083,31 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
         )}
         <button
           type="button"
-          aria-label={T.novel.favoriteAria(novel.title || T.novel.untitled, novel.is_favorite)}
-          aria-pressed={novel.is_favorite}
-          onClick={() => favoriteM.mutate(!novel.is_favorite)}
+          aria-label={T.novel.favoriteAria(head.title || T.novel.untitled, head.is_favorite)}
+          aria-pressed={head.is_favorite}
+          onClick={() => favoriteM.mutate(!head.is_favorite)}
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-xl"
-          style={{ background: "var(--surface)", color: novel.is_favorite ? "var(--gold)" : "var(--dim)" }}
+          style={{ background: "var(--surface)", color: head.is_favorite ? "var(--gold)" : "var(--dim)" }}
         >
           ★
         </button>
       </div>
 
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        {statusBadge(novel.status)}
+        {statusBadge(head.status)}
         <span className="text-xs" style={{ color: "var(--dim)" }}>
-          {T.novel.metaLine(tierLabel(novel.length_tier, novel.status, novel.body_chars), novel.theme || T.novel.themeUnspecifiedShort, novel.style_label)}
+          {T.novel.metaLine(tierLabel(head.length_tier, head.status, head.body_chars), head.theme || T.novel.themeUnspecifiedShort, head.style_label)}
         </span>
-        {data.scenes.length > 0 && (
-          <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>{T.novel.progress(doneScenes, data.scenes.length)}</span>
+        {head.total_scenes > 0 && (
+          <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>{T.novel.progress(doneScenes, head.total_scenes)}</span>
         )}
-        {novel.next_run_at && novel.status === "waiting" && (
-          <span className="text-xs" style={{ color: "var(--dim)" }}>{T.novel.nextRun(formatNextRun(novel.next_run_at))}</span>
+        {head.next_run_at && head.status === "waiting" && (
+          <span className="text-xs" style={{ color: "var(--dim)" }}>{T.novel.nextRun(formatNextRun(head.next_run_at))}</span>
         )}
       </div>
       <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>
-        {data.main_characters.map((c) => c.name).join("、")}
-        {novel.skip_review ? "／構想レビュー: スキップ" : ""}
+        {(header.data?.main_character_names ?? []).join("、")}
+        {head.skip_review ? "／構想レビュー: スキップ" : ""}
       </p>
 
       {doneScenes > 0 && (
@@ -1617,7 +2130,8 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
             <button
               type="button"
               onClick={() => setShowGenSettings(true)}
-              className="mt-2 w-full rounded-full px-6 py-2.5 text-sm font-bold"
+              disabled={!data}
+              className="mt-2 w-full rounded-full px-6 py-2.5 text-sm font-bold disabled:opacity-50"
               style={{ background: "var(--surface-alt)", color: "var(--text)" }}
             >
               {T.novel.genSettingsButton}
@@ -1627,25 +2141,35 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
       )}
 
       <Section title={T.novel.coverHeading}>
-        <div className="flex items-start gap-4 rounded-3xl px-4 py-4" style={{ background: "var(--surface)", border: "1px solid var(--border)" }}>
-          {novel.cover_url ? (
-            <img
-              src={novel.cover_url}
-              alt={T.novel.coverAlt(novel.title || T.novel.untitled)}
-              className="aspect-[2/3] w-24 shrink-0 rounded-md object-cover"
-              style={{ border: "1px solid var(--border)" }}
+        {/* 作品ページの表紙は一覧より大きく見せる（2026-12-11 利用者要望）。
+            枠は従来 w-24（96×144）の縦幅2倍で、2:3 を保つため幅も2倍の
+            w-48（192×288）にする。スマホ幅で横並びにすると説明文の列が
+            狭くなりすぎるため、狭い画面では表紙を中央に置いて縦並びにし、
+            sm 以上では従来通り横並びにする。一覧グリッドの表紙は変えない。 */}
+        <div className="flex flex-col items-center gap-4 rounded-3xl px-4 py-4 sm:flex-row sm:items-start" style={{ background: "var(--surface)", border: "1px solid var(--border)" }}>
+          {head.cover_url ? (
+            // 枠は先に確保し、画像は読み込み次第フェードインする。
+            // タップで原寸の拡大表示を開く（2026-12-11、利用者要望）。
+            <NovelCoverFrame
+              key={head.cover_thumb_url ?? head.cover_url}
+              novelId={head.id}
+              title={head.title || T.novel.untitled}
+              coverUrl={head.cover_url}
+              thumbUrl={head.cover_thumb_url}
+              onExpand={() => setShowCoverFull(true)}
             />
           ) : (
-            <PlaceholderCover title={novel.title || T.novel.untitled} size="md" className="w-24 shrink-0" />
+            <PlaceholderCover title={head.title || T.novel.untitled} size="lg" className="w-48 shrink-0" />
           )}
-          <div className="min-w-0 flex-1">
+          <div className="w-full min-w-0 text-center sm:w-auto sm:flex-1 sm:text-left">
             <p className="text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
-              {data.work?.kind === "cover" ? T.novel.coverGenerating : T.novel.coverSheetDesc}
+              {header.data?.work_kind === "cover" || data?.work?.kind === "cover" ? T.novel.coverGenerating : T.novel.coverSheetDesc}
             </p>
             <button
               type="button"
               onClick={() => setShowCover(true)}
-              className="mt-2 rounded-full px-4 py-2 text-sm font-bold"
+              disabled={!data}
+              className="mt-2 rounded-full px-4 py-2 text-sm font-bold disabled:opacity-50"
               style={{ background: "var(--surface-alt)", color: "var(--text)" }}
             >
               {T.novel.coverSetButton}
@@ -1654,6 +2178,11 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
         </div>
       </Section>
 
+      {/* 残り（紹介文・構想・作品メモ・推敲・レビュー・設定）は読み込み
+          次第、上部の下へそのまま表示する。読み込み中は見出しと場所を
+          確保した骨格を出し、上部の表示がずれないようにする。 */}
+      {data && novel ? (
+        <>
       {novel.status === "done" && (
         <Section title={T.novel.blurbHeading}>
           <div className="rounded-3xl px-4 py-4" style={{ background: "var(--surface)", border: "1px solid var(--border)" }}>
@@ -1684,12 +2213,12 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
       {data.work && (
         <p className="mt-3 rounded-2xl px-4 py-2.5 text-sm font-bold" style={{ background: "var(--info-soft)", color: "var(--info)" }} role="status">
           {data.work.status === "auth_wait"
-            ? T.novel.workAuthWait(T.novel.workLabels[data.work.kind] ?? data.work.kind)
+            ? T.novel.workAuthWait(novelWorkLabel(data.work))
             : data.work.status === "rate_wait"
-              ? T.novel.workRateWait(T.novel.workLabels[data.work.kind] ?? data.work.kind, data.work.resume_at ? formatNextRun(data.work.resume_at) : "")
+              ? T.novel.workRateWait(novelWorkLabel(data.work), data.work.resume_at ? formatNextRun(data.work.resume_at) : "")
               : data.work.status === "processing"
-                ? T.novel.workStatus(T.novel.workLabels[data.work.kind] ?? data.work.kind)
-                : T.novel.workPending(T.novel.workLabels[data.work.kind] ?? data.work.kind)}
+                ? T.novel.workStatus(novelWorkLabel(data.work))
+                : T.novel.workPending(novelWorkLabel(data.work))}
         </p>
       )}
       {novel.needs_attention && (
@@ -2064,7 +2593,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
                     {T.novel.polishDetail}: {r.detail}
                   </p>
                 )}
-                {r.before_body && (
+                {r.has_before_body && (
                   <>
                     <button
                       type="button"
@@ -2075,9 +2604,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
                     >
                       {T.novel.polishBeforeBody}
                     </button>
-                    {openPolishBefore === r.id && (
-                      <p className="mt-2 text-sm leading-relaxed whitespace-pre-wrap" style={{ color: "var(--dim)" }}>{r.before_body}</p>
-                    )}
+                    {openPolishBefore === r.id && <PolishBeforeBody novelId={novelId} recordId={r.id} />}
                   </>
                 )}
               </li>
@@ -2128,10 +2655,10 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
             {data.work && (
               <p className="mt-2 text-xs leading-relaxed font-bold" role="status" style={{ color: "var(--info)" }}>
                 {data.work.status === "auth_wait"
-                  ? T.novel.rePolishBlockedAuthWait(T.novel.workLabels[data.work.kind] ?? data.work.kind)
+                  ? T.novel.rePolishBlockedAuthWait(novelWorkLabel(data.work))
                   : data.work.status === "rate_wait"
-                    ? T.novel.rePolishBlockedRateWait(T.novel.workLabels[data.work.kind] ?? data.work.kind, data.work.resume_at ? formatNextRun(data.work.resume_at) : "")
-                    : T.novel.rePolishBlocked(T.novel.workLabels[data.work.kind] ?? data.work.kind)}
+                    ? T.novel.rePolishBlockedRateWait(novelWorkLabel(data.work), data.work.resume_at ? formatNextRun(data.work.resume_at) : "")
+                    : T.novel.rePolishBlocked(novelWorkLabel(data.work))}
               </p>
             )}
             <button
@@ -2222,6 +2749,25 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
         </div>
       </Section>
 
+        </>
+      ) : detail.isError ? (
+        <div className="mt-6">
+          <p className="text-sm font-bold" role="alert" style={{ color: "var(--danger)" }}>
+            {T.novel.detailSectionsLoadFailed}
+          </p>
+          <button
+            type="button"
+            onClick={() => void detail.refetch()}
+            className="mt-3 rounded-full px-4 py-2 text-sm font-bold"
+            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+          >
+            {T.common.reload}
+          </button>
+        </div>
+      ) : (
+        <NovelDetailSkeleton status={head.status} />
+      )}
+
       {confirmRevert != null && (
         <ConfirmSheet
           title={T.novel.revertConfirmTitle}
@@ -2262,7 +2808,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
           onConfirm={() => deleteM.mutate()}
         />
       )}
-      {showMemoEdit && (
+      {data && showMemoEdit && (
         <MemoEditSheet
           novelId={novelId}
           items={data.memo.items}
@@ -2273,7 +2819,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
           }}
         />
       )}
-      {showSettings && (
+      {data && showSettings && (
         <NovelSettingsSheet
           data={data}
           onClose={() => setShowSettings(false)}
@@ -2283,7 +2829,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
           }}
         />
       )}
-      {showGenSettings && (
+      {data && showGenSettings && (
         <NovelGenSettingsSheet
           data={data}
           onClose={() => setShowGenSettings(false)}
@@ -2293,7 +2839,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
           }}
         />
       )}
-      {showCover && (
+      {data && showCover && (
         <NovelCoverSheet
           data={data}
           onClose={() => setShowCover(false)}
@@ -2301,6 +2847,14 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
             setShowCover(false);
             invalidate();
           }}
+        />
+      )}
+      {showCoverFull && head.cover_url && (
+        <CoverLightbox
+          src={head.cover_url}
+          thumbSrc={head.cover_thumb_url}
+          alt={T.novel.coverAlt(head.title || T.novel.untitled)}
+          onClose={() => setShowCoverFull(false)}
         />
       )}
     </main>
@@ -2316,7 +2870,12 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
 //   全文に開く。要約の他の部分をタップすると章の本文ページへ進む。
 //   章が無い作品（シーン級など）は全体を1つのまとまりとして扱う。
 // 本文ページ: 選んだ1章分の生成済み本文だけを読むページ。要約・他の章の
-//   情報・章内のシーン分けは一切出さず、シーン本文を繋げて表示する。
+//   情報は出さず、シーン本文を繋げて表示する。固定ヘッダー右上の設定
+//   ボタンから開く設定ダイアログの「表示オプション」で表示方法を選べる
+//   （2026-12-11 利用者要望）: 通常（従来通り）／詳細（シーンの区切り目に
+//   「シーンN」の見出しを表示）／JSON（表示中の章の元データをJSON形式の
+//   まま表示）。選択はサーバ側（meta）に保存され、次に本文ページを開いた
+//   時も同じ表示になる。
 //   本文の上部と下部の両方で「前の章に戻る」「次の章に進む」を選べ、
 //   「作品ページに移動」は下部だけに出す（2026-12-08）。開いた章は
 //   「最後に読んだ章」としてサーバへ記録する。
@@ -2333,6 +2892,9 @@ type ReadUnit = {
   summary: string;
   scenes: NovelDetail["scenes"];
 };
+
+/** 本文ページの表示オプション（通常／詳細／JSON）。 */
+type ReaderDisplayMode = NovelDetail["reader_display_mode"];
 
 /** 読む単位（章の並び）を作る。章が無い作品は全体で1単位にする。 */
 function buildReadUnits(data: NovelDetail): ReadUnit[] {
@@ -2439,12 +3001,12 @@ export function NovelTocView({
       {data.work && (
         <p className="mt-3 rounded-2xl px-4 py-2.5 text-sm font-bold" style={{ background: "var(--info-soft)", color: "var(--info)" }} role="status">
           {data.work.status === "auth_wait"
-            ? T.novel.workAuthWait(T.novel.workLabels[data.work.kind] ?? data.work.kind)
+            ? T.novel.workAuthWait(novelWorkLabel(data.work))
             : data.work.status === "rate_wait"
-              ? T.novel.workRateWait(T.novel.workLabels[data.work.kind] ?? data.work.kind, data.work.resume_at ? formatNextRun(data.work.resume_at) : "")
+              ? T.novel.workRateWait(novelWorkLabel(data.work), data.work.resume_at ? formatNextRun(data.work.resume_at) : "")
               : data.work.status === "processing"
-                ? T.novel.workStatus(T.novel.workLabels[data.work.kind] ?? data.work.kind)
-                : T.novel.workPending(T.novel.workLabels[data.work.kind] ?? data.work.kind)}
+                ? T.novel.workStatus(novelWorkLabel(data.work))
+                : T.novel.workPending(novelWorkLabel(data.work))}
         </p>
       )}
 
@@ -2578,6 +3140,32 @@ export function NovelReaderView({
     },
     onError: (e) => setActionError(errMsg(e, T.novel.actionFailed)),
   });
+  // 設定ダイアログ（表示オプション）。選択の正はサーバ保存値
+  // （data.reader_display_mode）で、変更した直後だけ手元の上書きで即座に
+  // 反映する。保存に失敗したら上書きを外して保存済みの表示へ戻す。
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [displayOverride, setDisplayOverride] = useState<ReaderDisplayMode | null>(null);
+  const [displayError, setDisplayError] = useState("");
+  const setDisplayM = useMutation({
+    mutationFn: async (mode: ReaderDisplayMode) => await api.setNovelReaderDisplayMode({ mode }),
+    onSuccess: (_res, mode) => {
+      setDisplayError("");
+      // キャッシュ側の保存済み選択も合わせておく（目次へ戻って開き直した
+      // 時に、再取得が終わるまで古い表示にならないように）。
+      queryClient.setQueryData<NovelDetail>(["novel", novelId], (prev) =>
+        prev ? { ...prev, reader_display_mode: mode } : prev,
+      );
+    },
+    onError: () => {
+      setDisplayOverride(null);
+      setDisplayError(T.novel.readerDisplaySaveFailed);
+    },
+  });
+  const changeDisplayMode = (mode: ReaderDisplayMode) => {
+    setDisplayOverride(mode);
+    setDisplayError("");
+    setDisplayM.mutate(mode);
+  };
 
   // 章を移動したら先頭から読む（目次から開いた直後も含む）。
   useEffect(() => {
@@ -2602,6 +3190,8 @@ export function NovelReaderView({
       .markNovelChapterRead({ novel_id: novelId, chapter_no: chapterNo })
       .then(() => {
         queryClient.invalidateQueries({ queryKey: ["novel", novelId] });
+        // 作品ページ上部の「最後に読んだ章」も取り直す。
+        queryClient.invalidateQueries({ queryKey: ["novel-header", novelId] });
       })
       .catch(() => {
         recordedChapterRef.current = "";
@@ -2645,6 +3235,24 @@ export function NovelReaderView({
     (novel.status === "waiting" || novel.status === "writing") &&
     !novel.needs_attention;
   const heading = unit.chapterNo != null ? unit.title : novel.title || T.novel.untitled;
+  const displayMode: ReaderDisplayMode = displayOverride ?? data.reader_display_mode;
+  // JSON表示の元データ: 表示中の章（章が無い作品は全体）の章情報と、その
+  // 範囲のシーン全件（未生成シーンも含む）を、取得したままの形で出す。
+  const rawJson =
+    displayMode === "json"
+      ? JSON.stringify(
+          {
+            novel_id: novel.id,
+            chapter:
+              unit.chapterNo != null
+                ? (data.chapters.find((c) => c.chapter_no === unit.chapterNo) ?? null)
+                : null,
+            scenes: unit.scenes,
+          },
+          null,
+          2,
+        )
+      : "";
 
   // 章の移動ボタン一式。本文の上と下の両方に出す。並びと色は上下で
   // 違う: 上の「次の章に進む」は強調せず通常のボタンの色にし、下は
@@ -2708,7 +3316,8 @@ export function NovelReaderView({
 
   return (
     <main className="mx-auto w-full max-w-2xl px-4 pb-10">
-      {/* 戻るボタン＋章タイトルは固定ヘッダー（2026-12-08、利用者要望）。 */}
+      {/* 戻るボタン＋章タイトルは固定ヘッダー（2026-12-08、利用者要望）。
+          右上に設定ボタン（2026-12-11、利用者要望）。 */}
       <div className="sticky top-0 z-30 -mx-4 flex items-center gap-3 px-4 pt-4 pb-2" style={{ background: "var(--bg)" }}>
         <button type="button" onClick={back} aria-label={T.novel.tocBackToToc} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-xl" style={{ background: "var(--surface)", color: "var(--text)" }}>
           ←
@@ -2716,12 +3325,36 @@ export function NovelReaderView({
         <h2 className="min-w-0 flex-1 truncate font-display text-lg font-black" style={{ color: "var(--text)" }}>
           {heading}
         </h2>
+        <button
+          type="button"
+          onClick={() => setSettingsOpen(true)}
+          aria-label={T.novel.readerSettingsButton}
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full"
+          style={{ background: "var(--surface)", color: "var(--text)" }}
+        >
+          <GearIcon />
+        </button>
       </div>
 
       {chapterNav("mt-4", "top")}
 
-      {doneScenes.length === 0 ? (
+      {displayMode === "json" ? (
+        <article className="mt-5 rounded-3xl px-4 py-4" style={{ background: "var(--surface)", border: "1px solid var(--border)" }}>
+          <pre className="font-mono text-xs leading-relaxed whitespace-pre-wrap" style={{ color: "var(--text)" }}>{rawJson}</pre>
+        </article>
+      ) : doneScenes.length === 0 ? (
         <p className="mt-6 text-sm" style={{ color: "var(--dim)" }}>{T.novel.bodyEmpty}</p>
+      ) : displayMode === "detail" ? (
+        <article className="mt-5 rounded-3xl px-4 py-4" style={{ background: "var(--surface)", border: "1px solid var(--border)" }}>
+          {doneScenes.map((s, i) => (
+            <section key={s.id} className={i > 0 ? "mt-8" : undefined}>
+              <h3 className="font-display text-sm font-black" style={{ color: "var(--dim)" }}>
+                {T.novel.readerSceneHeading(s.scene_no)}
+              </h3>
+              <p className="mt-2 text-base leading-loose whitespace-pre-wrap" style={{ color: "var(--text)" }}>{s.body}</p>
+            </section>
+          ))}
+        </article>
       ) : (
         <article className="mt-5 rounded-3xl px-4 py-4" style={{ background: "var(--surface)", border: "1px solid var(--border)" }}>
           <p className="text-base leading-loose whitespace-pre-wrap" style={{ color: "var(--text)" }}>{body}</p>
@@ -2729,6 +3362,35 @@ export function NovelReaderView({
       )}
 
       {chapterNav("mt-8", "bottom")}
+
+      {settingsOpen && (
+        <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.novel.readerSettingsTitle}>
+          <div className="flex max-h-full w-full max-w-md flex-col rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+            <SheetHeader title={T.novel.readerSettingsTitle} closeAria={T.common.close} onClose={() => setSettingsOpen(false)} />
+            <div className="mt-4 flex items-center justify-between gap-3">
+              <label htmlFor="novel-reader-display-mode" className="font-display text-sm font-black" style={{ color: "var(--text)" }}>
+                {T.novel.readerDisplayOption}
+              </label>
+              <select
+                id="novel-reader-display-mode"
+                aria-label={T.novel.readerDisplayOption}
+                value={displayMode}
+                disabled={setDisplayM.isPending}
+                onChange={(e) => changeDisplayMode(e.target.value as ReaderDisplayMode)}
+                className="rounded-full px-3 py-2 text-sm font-bold disabled:opacity-50"
+                style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+              >
+                <option value="normal">{T.novel.readerDisplayNormal}</option>
+                <option value="detail">{T.novel.readerDisplayDetail}</option>
+                <option value="json">{T.novel.readerDisplayJson}</option>
+              </select>
+            </div>
+            {displayError && (
+              <p className="mt-3 text-sm font-bold" role="alert" style={{ color: "var(--danger)" }}>{displayError}</p>
+            )}
+          </div>
+        </div>
+      )}
     </main>
   );
 }
@@ -2827,7 +3489,7 @@ function NovelSettingsSheet({
   onClose,
   onSaved,
 }: {
-  data: NovelDetail;
+  data: NovelPageDetail;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -2965,7 +3627,6 @@ function NovelSettingsSheet({
               value={styleSample}
               onChange={(e) => setStyleSample(e.target.value)}
               rows={5}
-              disabled={completed}
               placeholder={T.novel.styleSamplePlaceholder}
               className="mt-2 w-full rounded-3xl px-4 py-3 text-sm leading-relaxed disabled:opacity-50"
               style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
@@ -3077,7 +3738,7 @@ function NovelGenSettingsSheet({
   onClose,
   onSaved,
 }: {
-  data: NovelDetail;
+  data: NovelPageDetail;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -3198,7 +3859,7 @@ function NovelCoverSheet({
   onClose,
   onSaved,
 }: {
-  data: NovelDetail;
+  data: NovelPageDetail;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -3285,10 +3946,15 @@ function NovelCoverSheet({
           <div className="flex justify-center">
             {novel.cover_url ? (
               <img
-                src={novel.cover_url}
+                src={novel.cover_thumb_url ?? novel.cover_url}
                 alt={T.novel.coverAlt(novel.title || T.novel.untitled)}
                 className="aspect-[2/3] w-36 rounded-md object-cover"
                 style={{ border: "1px solid var(--border)" }}
+                onLoad={(e) => {
+                  if (!novel.cover_thumb_url && novel.cover_url) {
+                    maybeRegisterCoverThumb(novel.id, novel.cover_url, e.currentTarget);
+                  }
+                }}
               />
             ) : (
               <PlaceholderCover title={novel.title || T.novel.untitled} size="lg" className="w-36" />
@@ -3408,7 +4074,7 @@ function NovelCoverSheet({
                 </button>
                 {data.work != null && (
                   <p className="mt-1.5 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
-                    {T.novel.workPending(T.novel.workLabels[data.work.kind] ?? data.work.kind)}
+                    {T.novel.workPending(novelWorkLabel(data.work))}
                   </p>
                 )}
               </>

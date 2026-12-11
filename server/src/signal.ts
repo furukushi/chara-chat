@@ -12,7 +12,7 @@ import { evaluateSchedules } from "./scheduling";
 import { chatUnreplied, groupUnreplied } from "./state-builders";
 import { sweepStaleTopics, scanAutoTopics, releaseAuthHeldTopics, releaseRateHeldTopics } from "./topics";
 import { handleWorkFailure, kickWriting, unfinishedWork, releaseDueRateHeldNovelWork } from "./novel";
-import { TEN_MIN_MS, PENDING_STALE_MS, PENDING_MAX_KICKS } from "./core";
+import { NOVEL_TIMEOUT_MS, PENDING_STALE_MS, PENDING_MAX_KICKS } from "./core";
 
 
 /**
@@ -109,7 +109,8 @@ export async function recordUserPost(
  * 小説の生成の見張りと発火（小説機能 設計書 v0.5 / 6章・10.3）。
  * - ログイン待ち（auth_wait）の仕事は合図のたびに pending へ戻す（返信と同じ）。
  * - 制限待ち（rate_wait）の仕事は、再開予定時刻を過ぎたものだけ pending へ戻す。
- * - processing のまま10分を超えた仕事は timeout として失敗処理へ回す。
+ * - processing のまま15分を超えた仕事は timeout として失敗処理へ回す
+ *   （小説だけ15分。理由は core.ts の NOVEL_TIMEOUT_MS 参照）。
  * - pending のまま3分開始されない仕事は仲介を叩き直し（最大2回）、
  *   それでも始まらなければ失敗処理へ回す。
  * - 執筆待ちで次回予定が到来した作品、執筆中・推敲中で仕事が途絶えた作品は、
@@ -132,16 +133,16 @@ async function sweepNovels(ctx: Ctx, db: Db): Promise<boolean> {
     .where(
       and(
         eq(schema.novelWorkItems.status, "processing"),
-        sql`${schema.novelWorkItems.startedAt} IS NOT NULL AND ${schema.novelWorkItems.startedAt} < ${now - TEN_MIN_MS}`,
+        sql`${schema.novelWorkItems.startedAt} IS NOT NULL AND ${schema.novelWorkItems.startedAt} < ${now - NOVEL_TIMEOUT_MS}`,
       ),
     );
   for (const w of staleProcessing) {
     await db
       .update(schema.novelWorkItems)
-      .set({ status: "failed", failReason: "timeout", failDetail: "生成開始から10分を超えても完了しなかったため、タイムアウトとして失敗に確定しました。", finishedAt: new Date() })
+      .set({ status: "failed", failReason: "timeout", failDetail: "生成開始から15分を超えても完了しなかったため、タイムアウトとして失敗に確定しました。", finishedAt: new Date() })
       .where(and(eq(schema.novelWorkItems.id, w.id), eq(schema.novelWorkItems.status, "processing")));
     const nrows = await db.select().from(schema.novels).where(eq(schema.novels.id, w.novelId));
-    if (nrows[0]) await handleWorkFailure(db, nrows[0], w, "timeout", "生成開始から10分を超えても完了しませんでした。");
+    if (nrows[0]) await handleWorkFailure(db, nrows[0], w, "timeout", "生成開始から15分を超えても完了しませんでした。");
   }
   // pending 放置の叩き直し。
   let kickKey = "";

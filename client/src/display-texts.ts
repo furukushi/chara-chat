@@ -918,6 +918,9 @@ export const TEXTS = {
     // 作品画面
     backToList: "一覧へ戻る",
     detailLoadFailed: "作品の読み込みに失敗しました。",
+    // 作品ページの段階表示（上部を先に表示し、残りは読み込み次第表示）。
+    detailSectionsLoading: "続きを読み込み中…",
+    detailSectionsLoadFailed: "続きの読み込みに失敗しました。",
     titleEditAria: "タイトルを書き直す",
     titleSave: "保存",
     titleCancel: "やめる",
@@ -929,7 +932,7 @@ export const TEXTS = {
     missingCharactersBody: "この作品は停止しています。作品の設定から該当キャラを外す／差し替えてください。AI追加キャラの場合は、構想レビューで削除や差し替えを指摘しても復帰できます。",
     confirmPlanButton: "構想を確定する",
     confirming: "確定中…",
-    generateNowButton: "次のシーンを今すぐ生成",
+    generateNowButton: "続きを今すぐ生成",
     pauseButton: "一時停止",
     resumeButton: "生成を再開",
     planHeading: "構想",
@@ -957,12 +960,25 @@ export const TEXTS = {
       const stripped = title.replace(/^第[0-9０-９]+章[\s　]*[：:]?[\s　]*/, "").trim();
       return `第${no}章「${stripped || title}」`;
     },
+    // なぜこの話にしたか（2026-12-10）: 構想をまとめた AI の思考を
+    // 利用者が読むための別枠。表示専用で、生成には使われない。
+    planReasoningHeading: "なぜこの話にしたか",
+    // 開示の設計（2026-12-10）: 物語の仕組みごとの開示時期の設計。
+    planDisclosuresHeading: "開示の設計",
+    disclosureKnownFrom: (s: string) => `語り手が知る時期: ${s}`,
+    disclosureFalseBelief: (s: string) => `それまでの誤った理解: ${s}`,
     scenesHeading: "シーン割り",
     sceneDesign: (no: number) => `シーン${no}`,
     scenePurpose: (p: string) => `目的: ${p}`,
     scenePlaceTime: (p: string) => `場所と時間: ${p}`,
     sceneTurning: (p: string) => `転換点: ${p}`,
     sceneTargetChars: (n: number) => `目安 ${n}字`,
+    sceneBelief: (s: string) => `語り手が信じていること: ${s}`,
+    sceneErrand: (s: string) => `まだ済んでいない用事: ${s}`,
+    sceneSurroundings: (s: string) => `今、目の前にあるもの: ${s}`,
+    // シーン生成の対象範囲（まとまり単位、2026-12-11）。
+    sceneRange: (nos: number[]) =>
+      nos.length === 0 ? "" : nos.length === 1 ? `（シーン${nos[0]}）` : `（シーン${nos[0]}〜${nos[nos.length - 1]}）`,
     missingInfo: "不足情報",
     planVersionsLabel: "構想の版",
     currentVersionBadge: "現在の版",
@@ -1021,6 +1037,9 @@ export const TEXTS = {
     // 表紙画像（Kindle風の一覧グリッドと作品ページの表紙設定）
     coverHeading: "表紙",
     coverAlt: (title: string) => `${title}の表紙`,
+    // 作品ページの表紙をタップして原寸を大きく表示する拡大表示用。
+    coverExpandAria: (title: string) => `${title}の表紙を大きく表示`,
+    coverExpandLoadFailed: "表紙画像を読み込めませんでした。",
     coverNoneLabel: "表紙なし",
     coverSetButton: "表紙を設定",
     coverSheetTitle: "表紙の設定",
@@ -1061,13 +1080,22 @@ export const TEXTS = {
     tocSummaryToggleAria: (expanded: boolean) => (expanded ? "要約を閉じる" : "要約を全文表示する"),
     prevChapterButton: "前の章に戻る",
     nextChapterButton: "次の章に進む",
-    generateNextSceneButton: "次のシーンを生成する",
+    generateNextSceneButton: "続きを生成する",
     generatingScene: "生成中…",
+    // 本文ページの設定（表示オプション）
+    readerSettingsButton: "設定",
+    readerSettingsTitle: "設定",
+    readerDisplayOption: "表示オプション",
+    readerDisplayNormal: "通常",
+    readerDisplayDetail: "詳細",
+    readerDisplayJson: "JSON",
+    readerSceneHeading: (no: number) => `シーン${no}`,
+    readerDisplaySaveFailed: "表示オプションを保存できませんでした。",
     // 生成設定（生成間隔とAIだけを後から変更するシート）
     genSettingsButton: "生成設定",
     genSettingsTitle: "生成設定",
     genSettingsDesc: "生成間隔と生成に使うAIを変更できます。変更は次の生成から反映されます。",
-    completedSettingsNote: "完成した作品では、生成間隔・文体・文体見本・生成に使うAIは変更できません。",
+    completedSettingsNote: "完成した作品では、生成間隔・文体・生成に使うAIは変更できません。文体見本は変更できます。",
     readerTitleFallback: "本文",
     sectionToggleAria: (title: string, open: boolean) => `「${title}」を${open ? "閉じる" : "開く"}`,
     expandLabel: "開く",

@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { addAppLog } from "./app-log";
 import { getMeta, setMeta } from "./core";
@@ -92,6 +92,108 @@ export async function resolveRequestState(
   const active = await activeRequest(db, kind, targetId);
   const latest = active ? null : await latestRequest(db, kind, targetId);
   return { active, latest };
+}
+
+/** 一覧表示に必要なだけのリクエスト状態（id と status のみ）。 */
+export type RequestStateLite = { id: number; status: string };
+
+/**
+ * 一覧（listHome）用: 全対象のリクエスト状態（有効なもの・最新のもの・
+ * 失敗の表示済み位置）を定数回のクエリでまとめて返す（2026-12-11、
+ * 個人タブの高速化）。キーは `${kind}:${targetId}`。対象ごとの
+ * resolveRequestState + buildRequestInfo と同じ判定材料で、有効な
+ * リクエストは対象ごとに id が最大のもの、最新は対象ごとの最大 id の行。
+ * resolveRequestState と違い、有効なものがある対象でも latest を返す
+ * （一覧側は有効なものを優先して使うため結果は同じ）。
+ */
+export async function requestStatesBulk(
+  db: Db,
+  scope?: { chatIds?: readonly number[]; groupIds?: readonly number[] },
+): Promise<Map<string, { active: RequestStateLite | null; latest: RequestStateLite | null; failAcked: number }>> {
+  // scope（2026-12-11、個人タブの逐次表示）: 渡した対象分だけに絞る。
+  // 省略した側は従来通り全件（listHome は両方省略）。
+  const chatIds = scope?.chatIds;
+  const groupIds = scope?.groupIds;
+  const targetScope =
+    chatIds || groupIds
+      ? sql`((${schema.replyRequests.targetKind} = 'chat' and ${inArray(schema.replyRequests.targetId, [...(chatIds ?? [])])})
+          or (${schema.replyRequests.targetKind} = 'group' and ${inArray(schema.replyRequests.targetId, [...(groupIds ?? [])])}))`
+      : undefined;
+  const [activeRows, latestRows, ackRows] = await Promise.all([
+    db
+      .select({
+        id: schema.replyRequests.id,
+        targetKind: schema.replyRequests.targetKind,
+        targetId: schema.replyRequests.targetId,
+        status: schema.replyRequests.status,
+      })
+      .from(schema.replyRequests)
+      .where(
+        and(
+          inArray(schema.replyRequests.status, ["pending", "processing", "auth_wait", "rate_wait"]),
+          targetScope,
+        ),
+      )
+      .orderBy(asc(schema.replyRequests.id)),
+    db
+      .select({
+        id: schema.replyRequests.id,
+        targetKind: schema.replyRequests.targetKind,
+        targetId: schema.replyRequests.targetId,
+        status: schema.replyRequests.status,
+      })
+      .from(schema.replyRequests)
+      .where(
+        and(
+          sql`${schema.replyRequests.id} in (select max(id) from reply_requests group by target_kind, target_id)`,
+          targetScope,
+        ),
+      ),
+    db
+      .select({ key: schema.meta.key, value: schema.meta.value })
+      .from(schema.meta)
+      .where(sql`substr(${schema.meta.key}, 1, 9) = 'fail_ack:'`),
+  ]);
+  const map = new Map<string, { active: RequestStateLite | null; latest: RequestStateLite | null; failAcked: number }>();
+  const entry = (kind: string, targetId: number) => {
+    const key = `${kind}:${targetId}`;
+    let e = map.get(key);
+    if (!e) {
+      e = { active: null, latest: null, failAcked: 0 };
+      map.set(key, e);
+    }
+    return e;
+  };
+  // id 昇順で上書きするため、対象ごとに id 最大の有効リクエストが残る
+  // （activeRequest の desc + limit 1 と同じ）。
+  for (const r of activeRows) entry(r.targetKind, r.targetId).active = { id: r.id, status: r.status };
+  for (const r of latestRows) entry(r.targetKind, r.targetId).latest = { id: r.id, status: r.status };
+  for (const r of ackRows) {
+    const rest = r.key.slice("fail_ack:".length);
+    const sep = rest.indexOf(":");
+    if (sep < 0) continue;
+    const kind = rest.slice(0, sep);
+    const targetId = Number(rest.slice(sep + 1));
+    if (!Number.isFinite(targetId)) continue;
+    const v = Number(r.value || "0");
+    entry(kind, targetId).failAcked = Number.isFinite(v) ? v : 0;
+  }
+  return map;
+}
+
+/**
+ * 一覧の request_status（requestInfo の status 部分と同一規則）:
+ * 有効なリクエストがあれば processing / pending（ログイン待ち・制限待ちも
+ * pending として見せる）、無ければ未表示の失敗がある時だけ failed。
+ */
+export function homeRequestStatus(
+  active: RequestStateLite | null,
+  latest: RequestStateLite | null,
+  failAcked: number,
+): "none" | "pending" | "processing" | "failed" {
+  if (active) return active.status === "processing" ? "processing" : "pending";
+  if (latest && latest.status === "failed" && latest.id > failAcked) return "failed";
+  return "none";
 }
 
 // ------------------------------------------------------- 戻し下書き（v1.4）

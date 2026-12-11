@@ -1,10 +1,10 @@
 import { z } from "@hatch/space-sdk";
 import type { Ctx } from "@hatch/space-sdk";
-import { and, asc, desc, eq, inArray, lt } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { pruneAncestorCategoryIds } from "./category-tree";
 import { strVal, objVal, GUEST_CARD_LIMIT, GUEST_CANDIDATE_MAX, HISTORY_LIMIT, jstParts, pad2, stripDialogueQuoteWrap } from "./core";
-import type { Db, RequestRow, CharacterRow, GroupRow } from "./core";
+import type { Db, RequestRow, CharacterRow } from "./core";
 import { NARRATION_MARKER } from "./output-split";
 import { parseAvatarProfile } from "./profile";
 
@@ -203,9 +203,15 @@ return null;
 }
 }
 
-/** 全キャラのカテゴリ割り当てを Map<characterId, categoryId[]> で返す（v1.25・複数カテゴリ）。 */
-export async function categoryIdsByCharacter(db: Db): Promise<Map<number, number[]>> {
-  const rows = await db.select().from(schema.characterCategories).orderBy(asc(schema.characterCategories.categoryId));
+/** 全キャラのカテゴリ割り当てを Map<characterId, categoryId[]> で返す（v1.25・複数カテゴリ）。
+ * characterIds を渡すと、そのキャラ分だけに絞る（逐次表示の小単位取得用）。 */
+export async function categoryIdsByCharacter(db: Db, characterIds?: readonly number[]): Promise<Map<number, number[]>> {
+  if (characterIds && characterIds.length === 0) return new Map();
+  const rows = await db
+    .select()
+    .from(schema.characterCategories)
+    .where(characterIds ? inArray(schema.characterCategories.characterId, [...characterIds]) : undefined)
+    .orderBy(asc(schema.characterCategories.categoryId));
   const map = new Map<number, number[]>();
   for (const r of rows) {
     const arr = map.get(r.characterId) ?? [];
@@ -340,39 +346,17 @@ export async function applyProfileCategories(db: Db, profile: Record<string, unk
 
 // ------------------------------------------------------- 未返信・未読・最終活動の共通計算
 //
-// 1対1／グループの対ヘルパーは、差分が「どのテーブルの行を、どの発言者条件で
-// 拾うか」だけで、行を取り出した後の計算は同一。そのため計算は行配列に
-// 対する共通関数へ寄せ、各ヘルパーは行の取得と条件だけを持つ薄い形にする。
-// 一覧（listHome）では対象ごとに発言を1回だけ読み、未返信・未読・先頭未読・
-// 最終活動を同じ行配列から算出する（chatHomeStats / groupHomeStats）。
+// 一覧（listHome）では対象ごとに発言を読むと、キャラ・グループの数だけ
+// クエリが直列に積み重なって初回表示が遅くなる（2026-12-11、個人タブの
+// 高速化）。そのため一覧用の集計は homeStatsBulk が全対象分をまとめて
+// 定数回のクエリで済ませる: 発言は本文を含まない軽い列だけを全件読み、
+// 未返信・未読・先頭未読・最終活動を JS 側で数え、最後の発言の本文
+// （プレビュー用）だけを対象ごとの最大 seq の行に絞って別途取る。
 
 /** seq 昇順の行から、境界（最後に done になった upto_seq）より後の件数と末尾 seq を出す。 */
 export function unrepliedFromRows(rows: { seq: number }[], doneUpto: number): { count: number; lastUserSeq: number } {
   const un = rows.filter((r) => r.seq > doneUpto);
   return { count: un.length, lastUserSeq: un.length ? un[un.length - 1]!.seq : 0 };
-}
-
-/** 行から、既読位置より後の件数と先頭（最小 seq）を出す。 */
-function unreadFromRows(rows: { seq: number }[], lastReadSeq: number): { count: number; firstSeq: number | null } {
-  let count = 0;
-  let firstSeq: number | null = null;
-  for (const r of rows) {
-    if (r.seq > lastReadSeq) {
-      count++;
-      if (firstSeq === null || r.seq < firstSeq) firstSeq = r.seq;
-    }
-  }
-  return { count, firstSeq };
-}
-
-/** 行の最終活動時刻（ISO文字列）。行が無ければ fallback（無ければ null）。 */
-function lastActivityFromRows(rows: { createdAt: Date }[], fallback: Date | null): string | null {
-  let max: number | null = fallback?.getTime() ?? null;
-  for (const r of rows) {
-    const t = r.createdAt.getTime();
-    if (max === null || t > max) max = t;
-  }
-  return max === null ? null : new Date(max).toISOString();
 }
 
 type TargetHomeStats = {
@@ -400,52 +384,224 @@ function previewText(body: string): string {
   return body.replace(/\s+/g, " ").trim().slice(0, 200);
 }
 
-/** 一覧用: 1対1の発言を1回だけ読み、未返信数・未読数・先頭未読・最終活動を同じ行集合から算出する。 */
-export async function chatHomeStats(db: Db, c: CharacterRow): Promise<TargetHomeStats> {
-  const doneUpto = await lastDoneUpto(db, "chat", c.id);
-  const rows = await db
-    .select({ seq: schema.messages.seq, speaker: schema.messages.speaker, body: schema.messages.body, createdAt: schema.messages.createdAt })
-    .from(schema.messages)
-    .where(eq(schema.messages.characterId, c.id))
-    .orderBy(asc(schema.messages.seq));
-  const un = unrepliedFromRows(rows.filter((r) => r.speaker === "user"), doneUpto);
-  const unread = unreadFromRows(rows.filter((r) => r.speaker === "character"), c.lastReadSeq);
-  const lastRow = rows[rows.length - 1];
-  return {
-    unrepliedCount: un.count,
-    unreadCount: unread.count,
-    firstUnreadSeq: unread.firstSeq,
-    lastActivityAt: lastActivityFromRows(rows, null),
-    lastMessagePreview: lastRow ? previewText(lastRow.body) : "",
-    lastMessageSpeaker: "",
-    lastIsCharacter: lastRow?.speaker === "character",
-  };
-}
+/**
+ * 一覧用: 全キャラ・全グループの未返信数・未読数・先頭未読・最終活動・
+ * 最後の発言プレビューを、対象数によらない定数回のクエリでまとめて算出する
+ * （2026-12-11、個人タブの高速化）。以前は対象ごとに「発言全件（本文込み）＋
+ * 最後に完了したリクエスト」を直列に読んでおり、キャラ59人・グループ数十件で
+ * 何百回ものクエリと全会話本文の読み込みが初回表示と20秒ごとの再取得の
+ * たびに走っていた。判定規則は従来と同一:
+ * - 未返信 = 最後に done になった upto_seq より後の利用者発言
+ *   （グループでは AI が書いた利用者の続き発言 ai_authored=1 を除く）。
+ * - 未読 = 既読位置より後のキャラ発言（グループではナレーションも含む）。
+ * - 最終活動 = 全発言の最新 createdAt（グループで発言が無い場合は null を
+ *   返し、呼び出し側がグループ作成時刻で代用する）。
+ * - 最後の発言 = seq が最大の行（同点は id が大きい方）。
+ * 戻り値の Map は全キャラ・全グループ分の項目を持つ（発言が無い対象は
+ * ゼロ値）。削除済み対象の発言行は無視する。
+ *
+ * scope（2026-12-11、個人タブの逐次表示）: chatIds / groupIds を渡すと、
+ * その対象分だけに絞って集計する。逐次表示の小単位取得では、表示する
+ * 数人分の発言だけを読めば済むため、全会話の走査を避けられる。
+ * 省略した側は従来通り全件（listHome は両方省略）。
+ */
+export async function homeStatsBulk(
+  db: Db,
+  scope?: { chatIds?: readonly number[]; groupIds?: readonly number[] },
+): Promise<{ chat: Map<number, TargetHomeStats>; group: Map<number, TargetHomeStats> }> {
+  const chatIds = scope?.chatIds;
+  const groupIds = scope?.groupIds;
+  const [charRows, groupRows, doneRows, chatMsgs, groupMsgs, chatLast, groupLast] = await Promise.all([
+    chatIds && chatIds.length === 0
+      ? Promise.resolve([] as { id: number; lastReadSeq: number }[])
+      : db
+          .select({ id: schema.characters.id, lastReadSeq: schema.characters.lastReadSeq })
+          .from(schema.characters)
+          .where(chatIds ? inArray(schema.characters.id, [...chatIds]) : undefined),
+    groupIds && groupIds.length === 0
+      ? Promise.resolve([] as { id: number; lastReadSeq: number }[])
+      : db
+          .select({ id: schema.groups.id, lastReadSeq: schema.groups.lastReadSeq })
+          .from(schema.groups)
+          .where(groupIds ? inArray(schema.groups.id, [...groupIds]) : undefined),
+    db
+      .select({
+        targetKind: schema.replyRequests.targetKind,
+        targetId: schema.replyRequests.targetId,
+        upto: sql<number>`max(${schema.replyRequests.uptoSeq})`,
+      })
+      .from(schema.replyRequests)
+      .where(
+        and(
+          eq(schema.replyRequests.status, "done"),
+          // 絞り込み時は対象の種類とIDの組で限定する。空配列の側は
+          // inArray が偽になるため、その種類は1件も返らない。
+          chatIds || groupIds
+            ? sql`(${schema.replyRequests.targetKind} = 'chat' and ${inArray(schema.replyRequests.targetId, [...(chatIds ?? [])])})
+                or (${schema.replyRequests.targetKind} = 'group' and ${inArray(schema.replyRequests.targetId, [...(groupIds ?? [])])})`
+            : undefined,
+        ),
+      )
+      .groupBy(schema.replyRequests.targetKind, schema.replyRequests.targetId),
+    chatIds && chatIds.length === 0
+      ? Promise.resolve(
+          [] as { characterId: number; seq: number; speaker: "user" | "character"; createdAt: Date }[],
+        )
+      : db
+          .select({
+            characterId: schema.messages.characterId,
+            seq: schema.messages.seq,
+            speaker: schema.messages.speaker,
+            createdAt: schema.messages.createdAt,
+          })
+          .from(schema.messages)
+          .where(chatIds ? inArray(schema.messages.characterId, [...chatIds]) : undefined),
+    groupIds && groupIds.length === 0
+      ? Promise.resolve(
+          [] as {
+            groupId: number;
+            seq: number;
+            kind: "user" | "character" | "raw" | "narration";
+            aiAuthored: number;
+            createdAt: Date;
+          }[],
+        )
+      : db
+          .select({
+            groupId: schema.groupMessages.groupId,
+            seq: schema.groupMessages.seq,
+            kind: schema.groupMessages.kind,
+            aiAuthored: schema.groupMessages.aiAuthored,
+            createdAt: schema.groupMessages.createdAt,
+          })
+          .from(schema.groupMessages)
+          .where(groupIds ? inArray(schema.groupMessages.groupId, [...groupIds]) : undefined),
+    // 最後の発言（プレビュー用）だけ本文を読む: 対象ごとの最大 seq の行に絞る。
+    chatIds && chatIds.length === 0
+      ? Promise.resolve(
+          [] as { id: number; characterId: number; seq: number; speaker: "user" | "character"; body: string }[],
+        )
+      : db
+          .select({
+            id: schema.messages.id,
+            characterId: schema.messages.characterId,
+            seq: schema.messages.seq,
+            speaker: schema.messages.speaker,
+            body: schema.messages.body,
+          })
+          .from(schema.messages)
+          .where(
+            chatIds
+              ? and(
+                  inArray(schema.messages.characterId, [...chatIds]),
+                  sql`${schema.messages.seq} = (select max(seq) from messages m2 where m2.character_id = ${schema.messages.characterId})`,
+                )
+              : sql`(${schema.messages.characterId}, ${schema.messages.seq}) in (select character_id, max(seq) from messages group by character_id)`,
+          ),
+    groupIds && groupIds.length === 0
+      ? Promise.resolve(
+          [] as {
+            id: number;
+            groupId: number;
+            seq: number;
+            kind: "user" | "character" | "raw" | "narration";
+            speakerName: string;
+            body: string;
+          }[],
+        )
+      : db
+          .select({
+            id: schema.groupMessages.id,
+            groupId: schema.groupMessages.groupId,
+            seq: schema.groupMessages.seq,
+            kind: schema.groupMessages.kind,
+            speakerName: schema.groupMessages.speakerName,
+            body: schema.groupMessages.body,
+          })
+          .from(schema.groupMessages)
+          .where(
+            groupIds
+              ? and(
+                  inArray(schema.groupMessages.groupId, [...groupIds]),
+                  sql`${schema.groupMessages.seq} = (select max(seq) from group_messages m2 where m2.group_id = ${schema.groupMessages.groupId})`,
+                )
+              : sql`(${schema.groupMessages.groupId}, ${schema.groupMessages.seq}) in (select group_id, max(seq) from group_messages group by group_id)`,
+          ),
+  ]);
 
-/** 一覧用: グループの発言を1回だけ読み、未返信数・未読数・先頭未読・最終活動を同じ行集合から算出する。 */
-export async function groupHomeStats(db: Db, g: GroupRow): Promise<TargetHomeStats> {
-  const doneUpto = await lastDoneUpto(db, "group", g.id);
-  const rows = await db
-    .select({ seq: schema.groupMessages.seq, kind: schema.groupMessages.kind, speakerName: schema.groupMessages.speakerName, body: schema.groupMessages.body, createdAt: schema.groupMessages.createdAt, aiAuthored: schema.groupMessages.aiAuthored })
-    .from(schema.groupMessages)
-    .where(eq(schema.groupMessages.groupId, g.id))
-    .orderBy(asc(schema.groupMessages.seq));
-  // AIが書いた利用者の続き発言は未返信に数えない（groupUnreplied と同じ）。
-  const un = unrepliedFromRows(rows.filter((r) => r.kind === "user" && r.aiAuthored !== 1), doneUpto);
-  // ナレーション（v3.1）も通常発言と同じく未読に数える。
-  const unread = unreadFromRows(rows.filter((r) => r.kind === "character" || r.kind === "narration"), g.lastReadSeq);
-  const lastRow = rows[rows.length - 1];
-  return {
-    unrepliedCount: un.count,
-    unreadCount: unread.count,
-    firstUnreadSeq: unread.firstSeq,
-    lastActivityAt: lastActivityFromRows(rows, g.createdAt) ?? g.createdAt.toISOString(),
-    lastMessagePreview: lastRow ? previewText(lastRow.body) : "",
+  const emptyStats = (): TargetHomeStats => ({
+    unrepliedCount: 0,
+    unreadCount: 0,
+    firstUnreadSeq: null,
+    lastActivityAt: null,
+    lastMessagePreview: "",
+    lastMessageSpeaker: "",
+    lastIsCharacter: false,
+  });
+  const chat = new Map(charRows.map((c) => [c.id, emptyStats()]));
+  const group = new Map(groupRows.map((g) => [g.id, emptyStats()]));
+  const chatReadSeq = new Map(charRows.map((c) => [c.id, c.lastReadSeq]));
+  const groupReadSeq = new Map(groupRows.map((g) => [g.id, g.lastReadSeq]));
+  const doneUpto = new Map(doneRows.map((r) => [`${r.targetKind}:${r.targetId}`, r.upto]));
+
+  const noteActivity = (stats: TargetHomeStats, createdAt: Date) => {
+    const iso = createdAt.toISOString();
+    if (stats.lastActivityAt === null || iso > stats.lastActivityAt) stats.lastActivityAt = iso;
+  };
+  const noteUnread = (stats: TargetHomeStats, seq: number) => {
+    stats.unreadCount++;
+    if (stats.firstUnreadSeq === null || seq < stats.firstUnreadSeq) stats.firstUnreadSeq = seq;
+  };
+
+  for (const m of chatMsgs) {
+    const stats = chat.get(m.characterId);
+    if (!stats) continue;
+    noteActivity(stats, m.createdAt);
+    if (m.speaker === "user" && m.seq > (doneUpto.get(`chat:${m.characterId}`) ?? 0)) stats.unrepliedCount++;
+    if (m.speaker === "character" && m.seq > (chatReadSeq.get(m.characterId) ?? 0)) noteUnread(stats, m.seq);
+  }
+  for (const m of groupMsgs) {
+    const stats = group.get(m.groupId);
+    if (!stats) continue;
+    noteActivity(stats, m.createdAt);
+    // AIが書いた利用者の続き発言は未返信に数えない（groupUnreplied と同じ）。
+    if (m.kind === "user" && m.aiAuthored !== 1 && m.seq > (doneUpto.get(`group:${m.groupId}`) ?? 0)) {
+      stats.unrepliedCount++;
+    }
+    // ナレーション（v3.1）も通常発言と同じく未読に数える。
+    if ((m.kind === "character" || m.kind === "narration") && m.seq > (groupReadSeq.get(m.groupId) ?? 0)) {
+      noteUnread(stats, m.seq);
+    }
+  }
+
+  // 最大 seq が同点の行が複数あれば id が大きい方を最後の発言とする。
+  const chatLastById = new Map<number, (typeof chatLast)[number]>();
+  for (const r of chatLast) {
+    const cur = chatLastById.get(r.characterId);
+    if (!cur || r.id > cur.id) chatLastById.set(r.characterId, r);
+  }
+  for (const [characterId, r] of chatLastById) {
+    const stats = chat.get(characterId);
+    if (!stats) continue;
+    stats.lastMessagePreview = previewText(r.body);
+    stats.lastIsCharacter = r.speaker === "character";
+  }
+  const groupLastById = new Map<number, (typeof groupLast)[number]>();
+  for (const r of groupLast) {
+    const cur = groupLastById.get(r.groupId);
+    if (!cur || r.id > cur.id) groupLastById.set(r.groupId, r);
+  }
+  for (const [groupId, r] of groupLastById) {
+    const stats = group.get(groupId);
+    if (!stats) continue;
+    stats.lastMessagePreview = previewText(r.body);
     // キャラ発言（なりきり発言を含む）の時だけ発言者名を付け、それ以外
     // （利用者自身の発言・ナレーション・raw）は名前なしで本文だけ見せる。
-    lastMessageSpeaker: lastRow && lastRow.kind === "character" ? lastRow.speakerName : "",
-    lastIsCharacter: lastRow?.kind === "character",
-  };
+    stats.lastMessageSpeaker = r.kind === "character" ? r.speakerName : "";
+    stats.lastIsCharacter = r.kind === "character";
+  }
+
+  return { chat, group };
 }
 
 export async function chatUnreplied(db: Db, characterId: number): Promise<{ count: number; lastUserSeq: number}> {

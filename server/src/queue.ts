@@ -193,18 +193,45 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
     summary: "要約生成",
     polish_overall: "推敲（全体チェック）",
     polish_style: "推敲（文体チェック）",
+    polish_fix: "推敲（修正）",
     blurb: "紹介文の生成",
     cover: "表紙画像の生成",
   };
   for (const w of novelWorks) {
     const nrows = await db.select().from(schema.novels).where(eq(schema.novels.id, w.novelId));
     const n = nrows[0];
+    // シーン生成はまとまり単位（2026-12-11、改善案2）: 対象シーンの
+    // 範囲が分かるよう detail へ範囲を添える。
+    let detail = novelKindLabels[w.kind] ?? w.kind;
+    // JSON形式の自動修正中（payload に json_fix がある仕事）はその旨を添える。
+    try {
+      const payload = JSON.parse(w.payloadJson || "{}") as Record<string, unknown>;
+      if (payload.json_fix && typeof payload.json_fix === "object") detail = `${detail}（JSON修正）`;
+    } catch {
+      // payload が読めない場合は通常表示のまま。
+    }
+    if (w.kind === "scene") {
+      let nos: number[] = [];
+      try {
+        const payload = JSON.parse(w.payloadJson || "{}") as Record<string, unknown>;
+        if (Array.isArray(payload.scene_nos)) {
+          nos = payload.scene_nos.filter((x): x is number => typeof x === "number");
+        }
+      } catch {
+        nos = [];
+      }
+      if (nos.length) {
+        const first = nos[0]!;
+        const last = nos[nos.length - 1]!;
+        detail = first === last ? `シーン生成（シーン${first}）` : `シーン生成（シーン${first}〜${last}）`;
+      }
+    }
     items.push({
       kind: "novel",
       id: w.id,
       target_kind: "novel",
       target_label: `小説「${n ? n.title || "（タイトル未定）" : "（削除済みの作品）"}」`,
-      detail: novelKindLabels[w.kind] ?? w.kind,
+      detail,
       status: queueStatusOf(w.status),
       origin: "manual",
       created_at: w.createdAt.toISOString(),
