@@ -5,37 +5,49 @@ import { okResponse } from "./action-shared";
 import { getDb } from "./core";
 import type { Db } from "./core";
 import {
-  WORK_KIND_LABELS,
-  advanceAfterResearch,
-  appendNovelWorkLog,
-  appendPlanScenes,
-  clearNovelFail,
-  diffPlans,
-  enqueueNovelWork,
-  ensureNovelWorkLog,
-  finishResearch,
-  getLatestMemo,
-  getNovelOrThrow,
-  getPlanById,
-  handleWorkFailure,
-  kickWriting,
-  newMemoItemId,
-  novelWorkPromptText,
-  parseJsonObject,
-  parseJsonObjectSafe,
-  parsePlanOutput,
-  parseSceneListOutput,
-  planDataFromRow,
-  polishDataOf,
-  releaseDueRateHeldNovelWork,
-  savePlanVersion,
-  splitSourceFromBody,
-  startResearchOrAdvance,
-  updateNovel,
-  afterSceneProgress,
+WORK_KIND_LABELS,
+advanceAfterResearch,
+appendNovelWorkLog,
+appendPlanScenes,
+clearNovelFail,
+diffPlans,
+enqueueNovelWork,
+ensureNovelWorkLog,
+finishResearch,
+getLatestMemo,
+getNovelOrThrow,
+getPlanById,
+handleWorkFailure,
+kickWriting,
+newMemoItemId,
+novelWorkPromptText,
+parseJsonObject,
+parseJsonObjectSafe,
+parsePlanOutput,
+parseSceneListOutput,
+planDataFromRow,
+polishDataOf,
+releaseDueRateHeldNovelWork,
+savePlanVersion,
+splitSourceFromBody,
+startResearchOrAdvance,
+stripParagraphIndents,
+updateNovel,
+afterSceneProgress,
 } from "./novel";
 import type { MemoItem, NovelRow, NovelWorkRow } from "./novel";
-import { buildWorkPrompt } from "./novel-prompts";
+import {
+PLAN_CHAPTER_JSON_SPEC,
+PLAN_JSON_SPEC,
+POLISH_OVERALL_JSON_SPEC,
+POLISH_STYLE_JSON_SPEC,
+RESEARCH_JSON_SPEC,
+buildWorkPrompt,
+resolveWorkAi,
+} from "./novel-prompts";
+import { JsonFormatError, buildJsonFixPrompt, parseJsonFixState } from "./json-fix";
+import type { JsonFixState } from "./json-fix";
+import { kickMediator } from "./mediator";
 import { notifyAuthFailure } from "./notify";
 import { rateLimitResumeAt, formatResumeAt } from "./rate-limit";
 import { validImageMime } from "./images-fetch";
@@ -60,7 +72,44 @@ const workItemShape = z.object({
   user_prompt: z.string(),
   engine: z.string(),
   model: z.string(),
+  // JSON形式の自動修正（2026-12-11）: true の item は新規生成ではなく、
+  // 前回出力の形式だけを直す修正指示（プロンプトに材料と仕様が入っている）。
+  json_fix: z.boolean(),
 });
+
+/** JSON形式の出力を要求する仕事種別（形式違反時に修正指示を自動で1回実行する）。 */
+const JSON_WORK_KINDS = new Set(["plan", "plan_chapter", "plan_review", "research", "polish_overall", "polish_style"]);
+
+/** 仕事種別ごとの出力形式の仕様（生成プロンプトと共用。修正指示の材料）。 */
+function jsonSpecForKind(kind: string): string {
+  switch (kind) {
+    case "plan":
+      return PLAN_JSON_SPEC;
+    case "plan_chapter":
+      return PLAN_CHAPTER_JSON_SPEC;
+    case "plan_review":
+      return [
+        PLAN_JSON_SPEC,
+        "",
+        "JSONの後に、必ず次の形式で「修正の意図」を続けること。",
+        "===修正の意図===",
+        "（意図の文章。材料に意図の文章があればそのまま保つこと）",
+      ].join("\n");
+    case "research":
+      return RESEARCH_JSON_SPEC;
+    case "polish_overall":
+      return POLISH_OVERALL_JSON_SPEC;
+    case "polish_style":
+      return POLISH_STYLE_JSON_SPEC;
+    default:
+      return "";
+  }
+}
+
+/** 仕事の payload に保持したJSON形式の修正状態（未実行なら null）。 */
+function jsonFixStateOf(work: NovelWorkRow): JsonFixState | null {
+  return parseJsonFixState(parseJsonObjectSafe(work.payloadJson).json_fix);
+}
 
 /** 文章を「===見出し===」区切りで分割する（推敲の修正・シーン要約の取り出し用）。 */
 function splitSections(text: string): Map<string, string> {
@@ -152,9 +201,16 @@ async function applyPlanReviewResult(db: Db, novel: NovelRow, work: NovelWorkRow
 async function applyResearchResult(db: Db, novel: NovelRow, work: NovelWorkRow, output: string) {
   let items: MemoItem[] | null = null;
   let note = "";
+  // JSON形式違反は JsonFormatError として投げ、completeNovelWork が修正指示を
+  // 1回自動実行する。修正後も違反だった場合だけ、従来通り「解釈できなかった」
+  // として不足のまま先へ進める（items=null の finishResearch）。
+  const fixAlreadyTried = jsonFixStateOf(work) != null;
   try {
     const o = parseJsonObject(output);
-    const list = Array.isArray(o.items) ? o.items : [];
+    if (!Array.isArray(o.items) || typeof o.note !== "string") {
+      throw new JsonFormatError("必須項目が欠けているか、型が違います: items（配列）、note（文字列）");
+    }
+    const list = o.items;
     items = list
       .map((v) => {
         const it = v && typeof v === "object" ? (v as Record<string, unknown>) : {};
@@ -175,8 +231,9 @@ async function applyResearchResult(db: Db, novel: NovelRow, work: NovelWorkRow, 
       .filter((i) => i.heading);
     // 調べ切れなかった点（note）は作品メモの項目にしない（2026-12-08）。
     // finishResearch 経由で、その回のメモ版の履歴要約にだけ残す。
-    note = typeof o.note === "string" ? o.note : "";
-  } catch {
+    note = o.note;
+  } catch (e) {
+    if (e instanceof JsonFormatError && !fixAlreadyTried) throw e;
     items = null;
   }
   const promptText = await novelWorkPromptText(db, work.id);
@@ -203,42 +260,110 @@ async function applyMaterialResult(db: Db, novel: NovelRow, work: NovelWorkRow, 
   if (fresh.status === "writing") await kickWriting(db, fresh);
 }
 
+/**
+ * シーン生成の出力をシーンごとの本文・要約へ分割する（2026-12-11、改善案2）。
+ * 形式は ===シーンN=== 本文 ===要約N=== 要約 を対象シーンの順に並べたもの。
+ * マーカーの欠落・順序やシーン数の不一致・空の本文や要約・マーカー前の
+ * 前置きがある出力は例外にし、部分保存せず生成失敗として再試行させる。
+ * 対象が1シーンだけの旧形式（本文＋===要約===＋要約）も受け付ける
+ * （変更前に材料を渡した仕事の書き戻し用）。
+ */
+function parseSceneBatchOutput(
+  output: string,
+  sceneNos: number[],
+): { sceneNo: number; body: string; summary: string }[] {
+  const re = /^===(シーン|要約)(\d+)===\s*$/gm;
+  const marks: { kind: string; no: number; start: number; bodyStart: number }[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(output)) !== null) {
+    marks.push({ kind: m[1]!, no: Number(m[2]), start: m.index, bodyStart: m.index + m[0].length });
+  }
+  if (!marks.length) {
+    if (sceneNos.length === 1) {
+      const sections = splitSections(output);
+      const body = (sections.get("") ?? output.split("===要約===")[0] ?? output).trim();
+      const summary = sections.get("要約") ?? "";
+      if (body && summary) return [{ sceneNo: sceneNos[0]!, body, summary }];
+    }
+    throw new Error("シーン生成の出力形式が一致しません（区切りマーカーがありません）");
+  }
+  if (output.slice(0, marks[0]!.start).trim()) {
+    throw new Error("シーン生成の出力形式が一致しません（マーカーの前に本文があります）");
+  }
+  const expected: { kind: string; no: number }[] = [];
+  for (const no of sceneNos) {
+    expected.push({ kind: "シーン", no }, { kind: "要約", no });
+  }
+  if (
+    marks.length !== expected.length ||
+    marks.some((mark, i) => mark.kind !== expected[i]!.kind || mark.no !== expected[i]!.no)
+  ) {
+    throw new Error(
+      `シーン生成の出力形式が一致しません（対象はシーン${sceneNos.join("、")}、区切りマーカーは${marks.map((x) => `${x.kind}${x.no}`).join("、")}）`,
+    );
+  }
+  const parts = marks.map((mark, i) => {
+    const end = i + 1 < marks.length ? marks[i + 1]!.start : output.length;
+    return output.slice(mark.bodyStart, end).trim();
+  });
+  const out: { sceneNo: number; body: string; summary: string }[] = [];
+  for (let i = 0; i < sceneNos.length; i++) {
+    const body = parts[i * 2]!;
+    const summary = parts[i * 2 + 1]!;
+    if (!body) throw new Error(`シーン${sceneNos[i]}の本文が空です`);
+    if (!summary) throw new Error(`シーン${sceneNos[i]}の要約が空です`);
+    out.push({ sceneNo: sceneNos[i]!, body, summary });
+  }
+  return out;
+}
+
 async function applySceneResult(db: Db, novel: NovelRow, work: NovelWorkRow, output: string) {
+  // まとまり全体を1件の仕事として扱う（2026-12-11、改善案2）: 出力を
+  // 全て検証してからシーンごとに保存する。分割できない出力は例外になり、
+  // どのシーンも保存されないまま生成失敗として再試行される。
   const payload = parseJsonObjectSafe(work.payloadJson);
-  const sceneId = typeof payload.scene_id === "number" ? payload.scene_id : 0;
-  const sections = splitSections(output);
-  const summary = sections.get("要約") ?? "";
-  const body = (sections.get("") ?? output.split("===要約===")[0] ?? output).trim();
-  if (!body) throw new Error("シーン本文が空です");
-  const rows = await db.select().from(schema.novelScenes).where(eq(schema.novelScenes.id, sceneId));
-  const scene = rows[0];
-  if (!scene) throw new Error("対象のシーンがありません");
+  const batchIds = Array.isArray(payload.scene_ids)
+    ? payload.scene_ids.filter((x): x is number => typeof x === "number")
+    : [];
+  const sceneIds = batchIds.length
+    ? batchIds
+    : [typeof payload.scene_id === "number" ? payload.scene_id : 0];
+  const rows = [];
+  for (const id of sceneIds) {
+    const found = await db.select().from(schema.novelScenes).where(eq(schema.novelScenes.id, id));
+    if (!found[0]) throw new Error("対象のシーンがありません");
+    rows.push(found[0]);
+  }
+  const parsed = parseSceneBatchOutput(
+    output,
+    rows.map((r) => r.sceneNo),
+  );
   const latestMemo = await getLatestMemo(db, novel.id);
-  await db
-    .update(schema.novelScenes)
-    .set({
-      body,
-      summary,
-      status: "done",
-      memoVersion: latestMemo?.version ?? 0,
-      stylePreset: novel.stylePreset,
-      promptText: await novelWorkPromptText(db, work.id),
-      rawResponse: output,
-      attempts: 0,
-      generatedAt: new Date(),
-    })
-    .where(eq(schema.novelScenes.id, sceneId));
+  const promptText = await novelWorkPromptText(db, work.id);
+  const generatedAt = new Date();
+  for (let i = 0; i < rows.length; i++) {
+    await db
+      .update(schema.novelScenes)
+      .set({
+        body: parsed[i]!.body,
+        summary: parsed[i]!.summary,
+        status: "done",
+        memoVersion: latestMemo?.version ?? 0,
+        stylePreset: novel.stylePreset,
+        promptText,
+        rawResponse: output,
+        attempts: 0,
+        generatedAt,
+      })
+      .where(eq(schema.novelScenes.id, rows[i]!.id));
+  }
   if (["scene", "summary", "material"].includes(novel.failStage)) await clearNovelFail(db, novel.id);
   const fresh = await getNovelOrThrow(db, novel.id);
   if (fresh.status === "paused" || fresh.status === "done") return;
-  if (!summary) {
-    // 要約が付いてこなかった場合は、要約だけを作り直す（本文は作り直さない）。
-    await kickWriting(db, fresh);
-    return;
-  }
+  // 章が完了した場合は afterSceneProgress → kickWriting の順で章要約の
+  // 生成へ接続する（従来の流れ）。次回予定はまとまりの完了時刻から数える。
   await afterSceneProgress(db, fresh);
 }
-
 async function applySummaryResult(db: Db, novel: NovelRow, work: NovelWorkRow, output: string) {
   const payload = parseJsonObjectSafe(work.payloadJson);
   const text = output.trim();
@@ -265,7 +390,10 @@ async function applyPolishOverallResult(db: Db, novel: NovelRow, work: NovelWork
   const payload = parseJsonObjectSafe(work.payloadJson);
   const chapterNo = typeof payload.chapter_no === "number" ? payload.chapter_no : 0;
   const o = parseJsonObject(output);
-  const problems = (Array.isArray(o.problems) ? o.problems : [])
+  if (!Array.isArray(o.problems) || !Array.isArray(o.research_topics)) {
+    throw new JsonFormatError("必須項目が欠けているか、型が違います: problems（配列）、research_topics（配列）");
+  }
+  const problems = o.problems
     .map((v) => {
       const p = v && typeof v === "object" ? (v as Record<string, unknown>) : {};
       return {
@@ -274,7 +402,7 @@ async function applyPolishOverallResult(db: Db, novel: NovelRow, work: NovelWork
       };
     })
     .filter((p) => p.scene_no > 0 && p.issue);
-  const researchTopics = (Array.isArray(o.research_topics) ? o.research_topics : []).filter(
+  const researchTopics = o.research_topics.filter(
     (x): x is string => typeof x === "string",
   );
   const instruction = polishDataOf(novel).user_instruction;
@@ -318,9 +446,10 @@ async function applyPolishOverallResult(db: Db, novel: NovelRow, work: NovelWork
 
 async function applyPolishStyleResult(db: Db, novel: NovelRow, work: NovelWorkRow, output: string) {
   const o = parseJsonObject(output);
-  const deviating = (Array.isArray(o.deviating) ? o.deviating : []).filter(
-    (x): x is number => typeof x === "number",
-  );
+  if (!Array.isArray(o.deviating) || o.deviating.some((x) => typeof x !== "number")) {
+    throw new JsonFormatError("必須項目 deviating（ずれのあるシーン番号の配列）が欠けているか、型が違います");
+  }
+  const deviating = o.deviating as number[];
   const allScenes = await db
     .select()
     .from(schema.novelScenes)
@@ -396,7 +525,9 @@ async function applyPolishFixResult(db: Db, novel: NovelRow, work: NovelWorkRow,
     const sections = splitSections(output);
     const intent = sections.get("意図") ?? "";
     const reason = sections.get("修正理由") ?? "";
-    const body = sections.get("本文") ?? "";
+    // 保存する本文からは段落頭の字下げ（全角スペース）を機械的に除去する
+    // （2026-12-08）。推敲履歴の rawResponse には元の出力がそのまま残る。
+    const body = stripParagraphIndents(sections.get("本文") ?? "");
     const summary = sections.get("要約") ?? "";
     if (!body) throw new Error("推敲の修正本文が空です");
     await db.insert(schema.novelPolishRecords).values({
@@ -461,7 +592,7 @@ async function applyWorkResult(db: Db, novel: NovelRow, work: NovelWorkRow, outp
 export const novelMediatorActions = {
   getNovelWorkItems: defineAction({
     description:
-      "小説の仲介用: 未処理の小説生成の仕事を最古の1件だけ返します（チャット返信・レビュー・再生成より低優先度で、それらの待ちがある間は空を返します）。item の engine が claude の場合は分離Claude Codeの出力を、muse の場合は仲介エージェント自身が材料に従って生成した結果を、completeNovelWork へ原文のまま渡してください。kind が research の item は、仲介エージェント自身がWeb検索で調べて、指定形式のJSONを結果として渡します（分離Claude Codeでは検索できないため、research は常に engine=muse で渡されます）。kind が cover の item は、仲介エージェント自身が画像生成ツールで表紙イラスト（縦横比2:3、タイトル等の文字なし）を生成し、completeNovelCover へ画像ファイルを渡します（cover も常に engine=muse で渡されます）。",
+      "小説の仲介用: 未処理の小説生成の仕事を最古の1件だけ返します（チャット返信・レビュー・再生成より低優先度で、それらの待ちがある間は空を返します）。item の engine が claude の場合は分離Claude Codeの出力を、muse の場合は仲介エージェント自身が材料に従って生成した結果を、completeNovelWork へ原文のまま渡してください。kind が research の item は、仲介エージェント自身がWeb検索で調べて、指定形式のJSONを結果として渡します（分離Claude Codeでは検索できないため、research は常に engine=muse で渡されます）。kind が cover の item は、仲介エージェント自身が画像生成ツールで表紙イラスト（縦横比2:3、タイトル等の文字なし）を生成し、completeNovelCover へ画像ファイルを渡します（cover も常に engine=muse で渡されます）。json_fix=true の item は、前回の生成結果がJSON形式違反だったため自動で入った修正指示です。新規生成や再検索はせず、プロンプトの材料（違反した出力）の形式だけを直した結果を completeNovelWork へ渡してください（research の json_fix でもWeb検索は不要です）。",
     request: z.object({}),
     response: z.object({ items: z.array(workItemShape) }),
     async handler(ctx) {
@@ -502,9 +633,27 @@ export const novelMediatorActions = {
         // 完成済みの作品は通常の仕事を取り出さないが、紹介文の生成
         // （blurb）と表紙の生成（cover）は完成後にも処理する仕事なので取り出す。
         if (novel.status === "done" && work.kind !== "blurb" && work.kind !== "cover") continue;
-        const prompt = await buildWorkPrompt(db, novel, work);
+        // JSON形式の自動修正（2026-12-11）: payload に修正状態がある仕事は、
+        // 新規生成ではなく前回出力の形式だけを直す修正指示として渡す。使うAIは
+        // 元の仕事と同じ判定（resolveWorkAi）。修正指示のプロンプトも全体ログへ
+        // 記録する（取得のたびに重複しないよう、見出しの有無で判定する）。
+        const fixState = jsonFixStateOf(work);
+        const prompt = fixState
+          ? { ...buildJsonFixPrompt({ spec: jsonSpecForKind(work.kind), output: fixState.output, error: fixState.error }), ...(await resolveWorkAi(db, novel, work)) }
+          : await buildWorkPrompt(db, novel, work);
         const ai = { engine: prompt.engine, model: prompt.model } as { engine: "claude" | "muse"; model: "sonnet" | "opus" | "haiku" | "auto" };
         await ensureNovelWorkLog(db, novel, work, ai, prompt.system, prompt.user);
+        if (fixState) {
+          const logBody = await novelWorkPromptText(db, work.id);
+          if (!logBody.includes("--- JSON形式の修正指示（プロンプト） ---")) {
+            await appendNovelWorkLog(
+              db,
+              work,
+              "JSON形式の修正指示（プロンプト）",
+              `--- システムプロンプト ---\n${prompt.system}\n\n--- ユーザープロンプト ---\n${prompt.user}`,
+            );
+          }
+        }
         return {
           items: [
             {
@@ -517,6 +666,7 @@ export const novelMediatorActions = {
               user_prompt: prompt.user,
               engine: prompt.engine,
               model: prompt.model,
+              json_fix: fixState != null,
             },
           ],
         };
@@ -542,7 +692,7 @@ export const novelMediatorActions = {
 
   completeNovelWork: defineAction({
     description:
-      "小説の仲介用: 生成結果を書き戻します。processing の時だけ受理します。結果の解釈（構想JSONの検証・シーン保存・推敲の記録など）はサーバ側で行い、解釈できない出力は失敗として記録されます。",
+      "小説の仲介用: 生成結果を書き戻します。processing の時だけ受理します。結果の解釈（構想JSONの検証・シーン保存・推敲の記録など）はサーバ側で行います。JSON形式の出力を要求する工程（構想・章別シーン割り・構想の練り直し・リサーチ・推敲の全体／文体チェック）で結果が形式違反（解釈できない・必須項目の欠落など）だった場合は、失敗として確定せず、その出力を材料に形式だけを直す修正指示（json_fix=true の item）を自動で1回だけ追加実行します。修正後も形式違反なら、従来通りの失敗処理（再試行待ち／要対応）になります。",
     request: z.object({ work_id: z.number().int().positive(), output: z.string().max(400000) }),
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
@@ -560,6 +710,38 @@ export const novelMediatorActions = {
         await applyWorkResult(db, novel, work, args.output);
       } catch (e) {
         const detail = e instanceof Error ? e.message : String(e);
+        // JSON形式の自動修正（2026-12-11）: JSON形式の工程で形式違反だった
+        // 場合、失敗として確定せず、違反した出力と理由を payload へ保持して
+        // 同じ仕事を pending へ戻し、修正指示を1回だけ自動実行する。工程ごと
+        // の失敗処理（handleWorkFailure: 自動再試行の回数・要対応化）は通ら
+        // ないため、修正の失敗で回数を余分に消費しない。修正後も形式違反
+        // なら、payload に修正状態があるためここへは入らず、下の従来通りの
+        // 失敗処理へ進む。
+        if (e instanceof JsonFormatError && JSON_WORK_KINDS.has(work.kind) && !jsonFixStateOf(work)) {
+          const payload = parseJsonObjectSafe(work.payloadJson);
+          await db
+            .update(schema.novelWorkItems)
+            .set({
+              status: "pending",
+              payloadJson: JSON.stringify({ ...payload, json_fix: { output: args.output, error: detail } }),
+              failReason: "",
+              failDetail: "",
+              kickCount: 0,
+              lastKickAt: new Date(),
+              startedAt: null,
+              finishedAt: null,
+            })
+            .where(eq(schema.novelWorkItems.id, work.id));
+          await appendNovelWorkLog(
+            db,
+            work,
+            "JSON形式違反（修正指示を自動実行）",
+            `理由: ${detail}\n--- 違反した出力 ---\n${args.output}`,
+          );
+          ctx.invalidateQueries();
+          await kickMediator(ctx, db, 0, { force: true, dedupeKey: `chara-mediator-jsonfix-novel-${work.id}` });
+          return { ok: true };
+        }
         await db
           .update(schema.novelWorkItems)
           .set({ status: "failed", failReason: "generation_error", failDetail: detail, finishedAt: new Date() })
@@ -600,7 +782,10 @@ export const novelMediatorActions = {
       const key = `novel-cover/${novel.id}-${Date.now()}`;
       await ctx.blobs.put(key, bytes, { contentType: args.image_mime });
       if (novel.coverBlobKey) await ctx.blobs.delete(novel.coverBlobKey).catch(() => {});
-      await updateNovel(db, novel.id, { coverBlobKey: key });
+      // 縮小版は旧表紙のものなので一緒に消す（新しい表紙の縮小版は画面側が
+      // 原寸を読み込んだ時に作り直して登録する）。
+      if (novel.coverThumbBlobKey) await ctx.blobs.delete(novel.coverThumbBlobKey).catch(() => {});
+      await updateNovel(db, novel.id, { coverBlobKey: key, coverThumbBlobKey: null });
       await db
         .update(schema.novelWorkItems)
         .set({ status: "done", finishedAt: new Date() })

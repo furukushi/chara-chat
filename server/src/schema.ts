@@ -8,7 +8,8 @@
 // reply_requests: 合図（返信リクエスト）の状態機械。pending/processing/done/failed/cancelled。
 // meta: 仲介キックの抑制など単一行の設定。
 
-import { integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { sql } from "drizzle-orm";
+import { index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 // ------------------------------------------------------- 共通カラム定義
 //
@@ -190,7 +191,11 @@ export const messages = sqliteTable("messages", {
   // 同じ区間へ付け替える（区切りはその発言の前に置かれる）。
   segmentNo: segmentNoCol(),
   createdAt: createdAtCol(),
-});
+}, (t) => [
+  // 一覧の逐次表示・未読集計はキャラ単位で発言を読むため、キャラ＋seq の
+  // 索引でそのキャラ分だけに絞れるようにする（2026-12-11）。
+  index("messages_character_seq_idx").on(t.characterId, t.seq),
+]);
 
 export const groups = sqliteTable("groups", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -348,7 +353,10 @@ export const groupMessages = sqliteTable("group_messages", {
     .notNull()
     .default("normal"),
   createdAt: createdAtCol(),
-});
+}, (t) => [
+  // messages 側と同じ理由で、グループ単位の読み取りを絞れるようにする。
+  index("group_messages_group_seq_idx").on(t.groupId, t.seq),
+]);
 
 export const replyRequests = sqliteTable("reply_requests", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -392,7 +400,10 @@ export const replyRequests = sqliteTable("reply_requests", {
   createdAt: createdAtCol(),
   startedAt: startedAtCol(),
   finishedAt: finishedAtCol(),
-});
+}, (t) => [
+  // 一覧のリクエスト状態は対象（種類＋ID）単位で最新・有効なものを引く。
+  index("reply_requests_target_idx").on(t.targetKind, t.targetId, t.id),
+]);
 
 export const meta = sqliteTable("meta", {
   key: text("key").primaryKey(),
@@ -464,6 +475,12 @@ export const reviews = sqliteTable("reviews", {
   // 変更なし（no_change）の場合も、変更しなかった理由として残る。
   // この機能より前のレビューや、意図が出力されなかった場合は空。
   intent: text("intent").notNull().default(""),
+  // JSON形式の自動修正（2026-12-11）: 見直し結果が形式違反だった時、その
+  // 出力と違反理由を {output, error} のJSON文字列で保持し、レビューを
+  // pending へ戻して修正指示を1回だけ自動実行する。空なら未実行。
+  // 修正後も形式違反なら従来通り failed に確定する。ログイン待ち・
+  // 制限待ちの間も保持され、再開後は修正指示から続ける。
+  jsonFixJson: text("json_fix_json").notNull().default(""),
   // auth_wait（2026-12-02）: reply_requests と同じログイン切れ保留。
   // rate_wait（2026-12-08）: reply_requests と同じ使用量上限の制限待ち。
   // cancelled（2026-12-02）: キュー画面から利用者が取りやめた状態。
@@ -798,6 +815,12 @@ export const novels = sqliteTable("novels", {
   // 仲介が生成して設定する。一覧では Kindle のライブラリのように
   // 縦長（2:3）の表紙として並べる。
   coverBlobKey: text("cover_blob_key"),
+  // 表紙の縮小版（360×540 JPEG）の実体キー。一覧と作品ページの表示は
+  // こちらを使い、原寸（生成表紙は数MBになる）は保存・書き出しの時だけ
+  // 読む（2026-12-11、小説タブ高速化）。縮小版は画面側が原寸を読み込んだ
+  // 時に作って setNovelCoverThumb で登録する（サーバに画像縮小の手段が
+  // 無いため）。表紙を差し替えたら null に戻し、作り直させる。
+  coverThumbBlobKey: text("cover_thumb_blob_key"),
   // 推敲の進み具合: polish_stage = "" / overall / style / fix / done。
   // polish_data は JSON（overall の章別進捗・問題点一覧・修正待ちシーン列）。
   polishStage: text("polish_stage").notNull().default(""),
@@ -848,6 +871,13 @@ export const novelPlans = sqliteTable("novel_plans", {
   scenesJson: text("scenes_json").notNull().default("[]"),
   viewpointName: text("viewpoint_name").notNull().default(""),
   viewpointPerson: text("viewpoint_person", { enum: ["first", "third"] }).notNull().default("third"),
+  // なぜこの話にしたか（2026-12-10）: 構想生成の思考を利用者が読むための
+  // 表示専用欄。シーン生成・要約・推敲のプロンプトには渡さない。
+  reasoning: text("reasoning").notNull().default(""),
+  // 開示時期の設計（2026-12-10）: 物語の仕組みごとの開示設計の JSON 配列。
+  // 各要素: { topic, known_from, false_belief }。シーン生成が前提にできる
+  // 情報の範囲を決めるため、シーン生成プロンプトへ渡す。
+  disclosuresJson: text("disclosures_json").notNull().default("[]"),
   missingInfoJson: text("missing_info_json").notNull().default("[]"),
   memoVersionApplied: integer("memo_version_applied").notNull().default(0),
   promptText: text("prompt_text").notNull().default(""),
@@ -941,7 +971,13 @@ export const novelScenes = sqliteTable("novel_scenes", {
   attempts: integer("attempts").notNull().default(0),
   createdAt: createdAtCol(),
   generatedAt: integer("generated_at", { mode: "timestamp_ms" }),
-});
+}, (t) => [
+  // 小説一覧の進捗集計（作品ごとのシーン数・生成済み数・本文文字数）専用の
+  // カバリング索引（2026-12-11）。索引が無いと集計のたびに novel_scenes
+  // 全行（本文・プロンプト・生レスポンス込みで数十MB）を走査していた。
+  // length(body) まで索引に含めることで、集計は索引だけ（数KB）で済む。
+  index("novel_scenes_list_agg_idx").on(t.novelId, t.status, sql`length(${t.body})`),
+]);
 
 // 作品メモ（版管理）。items_json は [{id, heading, body, source, origin}] の
 // JSON。source は出典欄: 作品ページで確認できるが、執筆用資料の作成や

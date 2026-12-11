@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
@@ -11,10 +11,10 @@ import { ImageEditSheet } from "./image-edit";
 import { ImportSheet } from "./import-sheet";
 import { SchedulingSection, ScheduleEditSheet } from "./scheduling";
 import { CharacterCreateSheet, CharacterSettingsEditSheet, RenameCharacterSheet } from "./settings-form";
-import { sortCharactersBy, saveFile, exportFolderName, imageExtFromMime, buildZipBlob, errMsg, useImportStatus, normalizeKanaForSearch, formatElapsed, elapsedSecondsSince, FIELDS } from "./shared";
+import { sortCharactersBy, saveFile, exportFolderName, imageExtFromMime, buildZipBlob, errMsg, useImportStatus, normalizeKanaForSearch, formatElapsed, elapsedSecondsSince, scrollToPageTop, FIELDS } from "./shared";
 import type { CharSort, CharSortDir, GroupItem, CharacterItem, SaveFileResult, View, ScheduleItem, GlobalSettings, Home } from "./shared";
 import { ConfirmSheet, TopActionBar } from "./sheets";
-import { CharacterCheckList, SelectedCharacterIcons, autoFrameActive, Avatar, UnreadBadge, AutoRemainingBadge, CategoryChips, StatusBadge, UnrepliedBadge } from "./widgets";
+import { CharacterCheckList, SelectedCharacterIcons, autoFrameActive, Avatar, UnreadBadge, AutoRemainingBadge, CategoryChips, StatusBadge, UnrepliedBadge, PageNav } from "./widgets";
 
 
 // 並び替え・簡易表示の選択の保持は「サーバ保存値（meta）＋セッション内
@@ -33,9 +33,51 @@ let sessionCompact: boolean | null = null;
 // グループ一覧のページ位置（10件/ページ、設計書 v2.0 / A）。画面遷移で失われないようセッション内に保持する。
 let sessionGroupPage = 0;
 
+// 個人一覧のページ位置（100人/ページ、2026-12-11 利用者要望）。100人以下では
+// ページ送り自体を出さない。画面遷移で失われないようセッション内に保持する。
+let sessionCharPage = 0;
+
 // 一覧上部のタブ（個人 / グループ）。選択中タブのチャットだけを一覧に表示する。
 // 画面遷移で失われないようセッション内に保持する。
 let sessionHomeTab: "personal" | "group" | "novel" = "personal";
+
+// 個人タブの逐次表示（2026-12-11、利用者要望）: 初回表示では全件取得
+// （listHome）の完了を待たず、サーバが最終表示順のまま小さな単位に切って
+// 返す listHomeCharacters を先頭から順に取得し、届いた単位から上へ
+// 追加表示していく。並び順は取得前に確定しているため、途中で順番が
+// 入れ替わることはない。全単位が届いたら全件取得へ切り替え、グループ
+// 一覧なども含めた通常表示になる（セルは同じ高さ・同じキーで引き継ぐ）。
+// 最初の単位は画面を埋める分だけ小さくし、以降は少し大きくする。
+const CHAR_CHUNK_FIRST = 6;
+const CHAR_CHUNK_STEP = 8;
+
+// 個人一覧の1ページの人数（2026-12-11、利用者要望）。検索・カテゴリ
+// 絞り込み・並び替えを適用した後の列をこの人数ごとにページ分けし、
+// 逐次表示（先頭6人→8人ずつ追加）はそのページの中で行う。
+const CHAR_PAGE_SIZE = 100;
+
+/** 逐次取得の条件。sort / sortDir が undefined の時は保存済みの表示設定を
+ * サーバ側で使う（初回表示で画面がまだ設定を知らないため）。 */
+type ChunkParams = {
+  search: string;
+  categoryFilter: CategoryFilter;
+  sort: CharSort | undefined;
+  sortDir: CharSortDir | undefined;
+  // 表示中のページ（0始まり）。逐次取得はこのページの範囲だけを取る。
+  page: number;
+};
+
+/** 逐次取得の途中状態。items は最終表示順の先頭から届いた分。 */
+type ChunkLoad = {
+  params: ChunkParams;
+  items: CharacterItem[];
+  total: number | null;
+  totalCharacters: number | null;
+  categories: CategoryItem[];
+  prefs: { sort: CharSort; dir: CharSortDir; compact: boolean } | null;
+  done: boolean;
+  failed: boolean;
+};
 
 /** グループ一覧の各行から開く小さなメニュー（ローカル改善: 上流リポジトリには無い）。
  * 控えめなボトムシートで、赤字の「削除」だけを置く。実際の削除は呼び出し側が
@@ -310,7 +352,81 @@ function CharacterExportSheet({ characters, categories, sort, sortDir, onClose }
 
 export function HomeView({ go }: { go: (v: View) => void }) {
   const queryClient = useQueryClient();
-  const home = useQuery({ queryKey: ["home"], queryFn: () => api.listHome({}), refetchInterval: 20000 });
+  // 一覧上部のタブ: 個人（キャラとの1対1）/ グループ / 小説。
+  const [homeTab, setHomeTab] = useState<"personal" | "group" | "novel">(sessionHomeTab);
+  const changeHomeTab = (t: "personal" | "group" | "novel") => {
+    sessionHomeTab = t;
+    setHomeTab(t);
+  };
+  // カテゴリ絞り込み: "all" = 全て表示 / "none" = 未分類のみ / 数値 = そのカテゴリのみ。
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
+  // キャラ名検索: 入力がある間だけ、名前に入力文字列を含むキャラに絞る。
+  // カテゴリ絞り込み・並び替えと併用する（displayedCharacters の算出で重ねる）。
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sort, setSort] = useState<CharSort>(() => sessionSort ?? "added");
+  const [sortDir, setSortDir] = useState<CharSortDir>(() => sessionSortDir ?? "asc");
+  const [compact, setCompact] = useState<boolean>(() => sessionCompact ?? false);
+  // 逐次取得の条件と途中状態（初回表示のみ。全件取得が済んだ後は使わない）。
+  // 条件の sort / sortDir は、セッション内に選択が無ければ undefined にして
+  // 保存済みの表示設定をサーバ側で使わせる。
+  const [chunkParams, setChunkParams] = useState<ChunkParams>(() => ({
+    search: "",
+    categoryFilter: "all",
+    sort: sessionSort ?? undefined,
+    sortDir: sessionSortDir ?? undefined,
+    page: sessionCharPage,
+  }));
+  const [chunkLoad, setChunkLoad] = useState<ChunkLoad | null>(null);
+  // 全件取得（listHome）を始めてよいか。逐次取得が終わるまでは始めず、
+  // 先頭の単位の表示を全件取得と競合させない。グループ／小説タブへ
+  // 移った時と、逐次取得に失敗した時は待たずに始める。
+  const [fullHomeWanted, setFullHomeWanted] = useState(false);
+  const home = useQuery({
+    queryKey: ["home"],
+    queryFn: () => api.listHome({}),
+    // 小説タブ表示中はキャラ・グループ一覧の定期再取得を止める
+    // （2026-12-11）: 表示していない一覧の取得が小説一覧・表紙の
+    // 読み込みと競合するため。タブを戻せば再開する。
+    refetchInterval: homeTab === "novel" ? false : 20000,
+    // タブ切り替えのたびに取り直さない。直前に取得済みならそのまま使い、
+    // 15秒経ってから裏で取り直す（一覧へ戻る時は goHome が明示的に
+    // 無効化するため、そちらの最新化は従来通り）。
+    staleTime: 15000,
+    enabled: fullHomeWanted || homeTab !== "personal",
+  });
+  // 小説タブの先読み（2026-12-11）: タブを押してから一覧取得と表紙
+  // 読み込みが始まると開くまで待たされるため、ホーム表示中に裏で
+  // 一覧（既定の並び順）と表紙画像を読み込んでおく。タブを開いた
+  // 時点でキャッシュから即表示され、表紙もブラウザキャッシュに載る。
+  // 失敗してもタブ側の通常取得に任せるだけなので握りつぶす。
+  const homeLoaded = home.data != null;
+  useEffect(() => {
+    // 個人タブの逐次表示と競合させないため、全件取得が済んでから先読みする。
+    if (!homeLoaded) return;
+    let cancelled = false;
+    void queryClient
+      .fetchQuery({
+        queryKey: ["novels", "created", "asc"],
+        queryFn: () => api.listNovels({ sort: "created", sort_dir: "asc" }),
+        staleTime: 15000,
+      })
+      .then((data) => {
+        if (cancelled) return;
+        // 先読みするのは1ページ目（30作品）の縮小版だけ。縮小版が無い
+        // 表紙は原寸（数MB）なので裏で読まず、小説タブを開いた時に
+        // 表示しながら縮小版を作る（maybeRegisterCoverThumb）。
+        for (const n of data.novels.slice(0, 30)) {
+          if (n.cover_url && n.cover_has_thumb) {
+            const img = new Image();
+            img.src = n.cover_url;
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [queryClient, homeLoaded]);
   const [showImport, setShowImport] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [showOtherMenu, setShowOtherMenu] = useState(false);
@@ -326,28 +442,136 @@ export function HomeView({ go }: { go: (v: View) => void }) {
   const [renameChar, setRenameChar] = useState<CharacterItem | null>(null);
   const [categoryAssignChar, setCategoryAssignChar] = useState<CharacterItem | null>(null);
   const [showCategoryManage, setShowCategoryManage] = useState(false);
-  // カテゴリ絞り込み: "all" = 全て表示 / "none" = 未分類のみ / 数値 = そのカテゴリのみ。
-  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
-  // キャラ名検索: 入力がある間だけ、名前に入力文字列を含むキャラに絞る。
-  // カテゴリ絞り込み・並び替えと併用する（displayedCharacters の算出で重ねる）。
-  const [searchQuery, setSearchQuery] = useState("");
-  const [sort, setSort] = useState<CharSort>(() => sessionSort ?? "added");
-  const [sortDir, setSortDir] = useState<CharSortDir>(() => sessionSortDir ?? "asc");
-  const [compact, setCompact] = useState<boolean>(() => sessionCompact ?? false);
-  // 一覧上部のタブ: 個人（キャラとの1対1）/ グループ。選んだ方のチャットだけ表示する。
-  const [homeTab, setHomeTab] = useState<"personal" | "group" | "novel">(sessionHomeTab);
-  const changeHomeTab = (t: "personal" | "group" | "novel") => {
-    sessionHomeTab = t;
-    setHomeTab(t);
-  };
   // グループ一覧のページ（10件/ページ、設計書 v2.0 / A）。
   const [groupPage, setGroupPage] = useState(sessionGroupPage);
   const changeGroupPage = (p: number) => {
     sessionGroupPage = p;
     setGroupPage(p);
   };
+  // 個人一覧のページ（100人/ページ）。検索・カテゴリ絞り込み・並び替えを
+  // 変えた時は先頭ページへ戻す（resetCharPage）。
+  const [charPage, setCharPage] = useState(sessionCharPage);
+  const resetCharPage = () => {
+    sessionCharPage = 0;
+    setCharPage(0);
+  };
+  // 逐次取得の実行: 個人タブで全件データがまだ無い間、条件（chunkParams）の
+  // 表示中ページの先頭から単位ごとに取得して追加表示する（100人/ページの
+  // ページ分けは検索・絞り込み・並び替え適用後の列に対して行う）。
+  // タブを離れたら中断し、戻ったら届いた分から再開する。条件が変わったら
+  // そのページの先頭から取り直す。
+  // そのページの全単位が届いたら（または失敗したら）全件取得を始める。
+  const chunkLoadRef = useRef<ChunkLoad | null>(null);
+  chunkLoadRef.current = chunkLoad;
+  useEffect(() => {
+    if (homeLoaded || homeTab !== "personal") return;
+    const prev = chunkLoadRef.current;
+    const resumable =
+      prev && prev.params === chunkParams && !prev.done && !prev.failed ? prev : null;
+    if (prev && prev.params === chunkParams && (prev.done || prev.failed)) return;
+    let cancelled = false;
+    void (async () => {
+      let items: CharacterItem[] = resumable ? [...resumable.items] : [];
+      let total: number | null = resumable?.total ?? null;
+      // 2単位目以降は、最初の応答で分かった実効の並び替えを明示して
+      // 条件を固定する（途中で保存設定が変わっても順番を崩さない）。
+      let effectiveSort = resumable?.prefs?.sort ?? chunkParams.sort;
+      let effectiveDir = resumable?.prefs?.dir ?? chunkParams.sortDir;
+      // このページで取る人数（総数が分かるまでは未定）。
+      const pageStart = chunkParams.page * CHAR_PAGE_SIZE;
+      const pageTarget = () =>
+        total === null ? null : Math.max(0, Math.min(CHAR_PAGE_SIZE, total - pageStart));
+      try {
+        while (!cancelled && (total === null || items.length < (pageTarget() ?? 0))) {
+          const target = pageTarget();
+          const limit = Math.min(
+            items.length === 0 ? CHAR_CHUNK_FIRST : CHAR_CHUNK_STEP,
+            target === null ? CHAR_PAGE_SIZE : target - items.length,
+          );
+          const res = await api.listHomeCharacters({
+            offset: pageStart + items.length,
+            limit,
+            sort: effectiveSort,
+            sort_dir: effectiveDir,
+            search: chunkParams.search,
+            category_filter: chunkParams.categoryFilter,
+          });
+          if (cancelled) return;
+          effectiveSort = res.char_sort;
+          effectiveDir = res.char_sort_dir;
+          total = res.total;
+          // 保持していたページが総数の範囲外（キャラが減った等）なら、
+          // 最終ページへ寄せて取り直す。
+          if (total > 0 && pageStart >= total) {
+            const lastPage = Math.ceil(total / CHAR_PAGE_SIZE) - 1;
+            sessionCharPage = lastPage;
+            setCharPage(lastPage);
+            setChunkParams((prev) => ({ ...prev, page: lastPage }));
+            return;
+          }
+          const seen = new Set(items.map((c) => c.id));
+          items = [...items, ...res.characters.filter((c) => !seen.has(c.id))];
+          const done = items.length >= (pageTarget() ?? 0);
+          setChunkLoad({
+            params: chunkParams,
+            items,
+            total,
+            totalCharacters: res.total_characters,
+            categories: res.categories,
+            prefs: { sort: res.char_sort, dir: res.char_sort_dir, compact: res.char_compact },
+            done,
+            failed: false,
+          });
+          if (done) {
+            setFullHomeWanted(true);
+            return;
+          }
+          if (res.characters.length === 0) break;
+        }
+        // 総数に届かないまま空の単位が返った場合も、全件取得へ切り替える。
+        if (!cancelled) setFullHomeWanted(true);
+      } catch {
+        if (cancelled) return;
+        // 逐次取得に失敗したら、全件取得に任せる（表示は読み込み中のまま）。
+        setChunkLoad((cur) =>
+          cur && cur.params === chunkParams
+            ? { ...cur, failed: true }
+            : {
+                params: chunkParams,
+                items,
+                total,
+                totalCharacters: null,
+                categories: [],
+                prefs: null,
+                done: false,
+                failed: true,
+              },
+        );
+        setFullHomeWanted(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [chunkParams, homeTab, homeLoaded]);
+  // 逐次取得中に検索・絞り込み・並び替え・ページが変わったら、新しい条件で
+  // そのページの先頭から取り直す。全件データがある時は画面側の
+  // 絞り込み・並び替え・ページ分けだけで即座に反映できるため何もしない。
+  // 逐次取得が終わった後でも全件データがまだ無ければ取り直す
+  // （ページ送りで次のページを段階表示するため）。
+  const restartChunkLoad = (patch: Partial<ChunkParams>) => {
+    if (homeLoaded) return;
+    setChunkParams((prev) => ({ ...prev, ...patch }));
+  };
+  // 個人一覧のページ送り。1ページが長いため、移動したら先頭へ戻す。
+  const changeCharPage = (p: number) => {
+    sessionCharPage = p;
+    setCharPage(p);
+    restartChunkLoad({ page: p });
+    scrollToPageTop();
+  };
   // スケジューリング（設計書 v2.0 / B）: 一覧と編集シート。
-  const schedulesQuery = useQuery({ queryKey: ["schedules"], queryFn: () => api.listSchedules({}), refetchInterval: 30000 });
+  const schedulesQuery = useQuery({ queryKey: ["schedules"], queryFn: () => api.listSchedules({}), refetchInterval: 30000, enabled: homeTab === "group" });
   const [scheduleSheet, setScheduleSheet] = useState<{ mode: "create" } | { mode: "edit"; schedule: ScheduleItem } | null>(null);
   // 全体設定（v2.1）: 返信が届いたらClaudeへ通知する ON/OFF。サーバ側（meta）に保存する。
   // 返信を考えるAI（v3.5）: reply_engine（claude / muse）と、claude の時の
@@ -374,10 +598,14 @@ export function HomeView({ go }: { go: (v: View) => void }) {
     mutationFn: async (p: { char_sort: CharSort; char_sort_dir: CharSortDir; char_compact: boolean }) =>
       await api.saveListPrefs(p),
   });
-  const serverSort = home.data?.char_sort;
-  const serverSortDir = home.data?.char_sort_dir;
-  const serverCompact = home.data?.char_compact;
-  useEffect(() => {
+  // 表示設定のサーバ値は、全件取得より先に逐次取得の最初の単位でも届く。
+  const serverSort = home.data?.char_sort ?? chunkLoad?.prefs?.sort;
+  const serverSortDir = home.data?.char_sort_dir ?? chunkLoad?.prefs?.dir;
+  const serverCompact = home.data?.char_compact ?? chunkLoad?.prefs?.compact;
+  // サーバ保存の並び替え・簡易表示は描画前に反映する（useLayoutEffect）。
+  // 描画後だと、初期値（カード表示）のセルが一瞬大きく出てから簡易表示の
+  // 行へ縮むチカつきになる（2026-12-11、利用者報告）。
+  useLayoutEffect(() => {
     if (prefsTouchedRef.current || serverSort === undefined || serverSortDir === undefined || serverCompact === undefined) return;
     sessionSort = serverSort;
     sessionSortDir = serverSortDir;
@@ -393,6 +621,8 @@ export function HomeView({ go }: { go: (v: View) => void }) {
     setSort(v);
     // 一覧キャッシュにも即時反映する（戻ってきた時に古い値で上書きされないように）。
     queryClient.setQueryData<Home>(["home"], (old) => (old ? { ...old, char_sort: v } : old));
+    resetCharPage();
+    restartChunkLoad({ sort: v, page: 0 });
     savePrefs.mutate({ char_sort: v, char_sort_dir: sortDir, char_compact: compact });
   };
   const changeSortDir = (v: CharSortDir) => {
@@ -400,6 +630,8 @@ export function HomeView({ go }: { go: (v: View) => void }) {
     sessionSortDir = v;
     setSortDir(v);
     queryClient.setQueryData<Home>(["home"], (old) => (old ? { ...old, char_sort_dir: v } : old));
+    resetCharPage();
+    restartChunkLoad({ sortDir: v, page: 0 });
     savePrefs.mutate({ char_sort: sort, char_sort_dir: v, char_compact: compact });
   };
   const changeCompact = (v: boolean) => {
@@ -409,6 +641,38 @@ export function HomeView({ go }: { go: (v: View) => void }) {
     queryClient.setQueryData<Home>(["home"], (old) => (old ? { ...old, char_compact: v } : old));
     savePrefs.mutate({ char_sort: sort, char_sort_dir: sortDir, char_compact: v });
   };
+
+  // 検索・カテゴリ絞り込みの変更。逐次取得中は新しい条件で取り直す
+  // （検索は入力のたびに取り直さないよう少し待つ）。
+  const searchRestartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const changeSearchQuery = (v: string) => {
+    setSearchQuery(v);
+    resetCharPage();
+    if (searchRestartTimerRef.current) clearTimeout(searchRestartTimerRef.current);
+    searchRestartTimerRef.current = setTimeout(() => restartChunkLoad({ search: v, page: 0 }), 300);
+  };
+  const changeCategoryFilter = (v: CategoryFilter) => {
+    setCategoryFilter(v);
+    resetCharPage();
+    restartChunkLoad({ categoryFilter: v, page: 0 });
+  };
+  // キャラ情報の出力は全キャラが対象のため、逐次表示中（全件取得前）に
+  // 開こうとしたら全件取得を始めて、届いてから開く。
+  const [pendingCharExport, setPendingCharExport] = useState(false);
+  const openCharExport = () => {
+    if (homeLoaded) {
+      setShowCharExport(true);
+    } else {
+      setPendingCharExport(true);
+      setFullHomeWanted(true);
+    }
+  };
+  useEffect(() => {
+    if (homeLoaded && pendingCharExport) {
+      setPendingCharExport(false);
+      setShowCharExport(true);
+    }
+  }, [homeLoaded, pendingCharExport]);
 
   // 会話を開く時は、一覧キャッシュの未読をその場で0にしてから遷移する。
   // サーバ側の既読化は会話画面の状態取得でも行われるが、一覧へ戻った時に
@@ -472,24 +736,484 @@ export function HomeView({ go }: { go: (v: View) => void }) {
   const { importKick, importStatus, now: importNow } = useImportStatus();
   const [importBannerDismissedFor, setImportBannerDismissedFor] = useState<string | null>(null);
   const importFinishedKey = importStatus.data?.finished_at ?? null;
-  if (home.isPending) {
-    return <p className="px-4 py-12 text-center text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>;
-  }
-  if (home.error) {
-    return (
+
+  // タブと個人タブのコントロール（見出し・検索・並び替え・カテゴリ）は
+  // キャラ一覧の読み込みを待たず先に表示する（2026-12-11、利用者要望）。
+  // 読み込み中は同じ大きさのまま無効化して出し、データが届いた時に
+  // 位置や大きさが変わらないようにする。仮のセル（骨格）は出さない:
+  // 簡易表示かどうかが分かる前に仮セルを出すと、実セルへ切り替わる瞬間に
+  // 大きさが変わってチカつくため、一覧の場所には読み込み表示だけを置く。
+  const tabBar = (
+    <div className="mt-4 flex rounded-full p-1" style={{ background: "var(--surface-alt)" }} role="tablist" aria-label={T.home.tabListAria}>
+      {(
+        [
+          { key: "personal", label: T.home.tabPersonal },
+          { key: "group", label: T.home.tabGroup },
+          { key: "novel", label: T.home.tabNovel },
+        ] as const
+      ).map((t) => (
+        <button
+          key={t.key}
+          type="button"
+          role="tab"
+          aria-selected={homeTab === t.key}
+          onClick={() => changeHomeTab(t.key)}
+          className="flex-1 rounded-full px-4 py-2 font-bold"
+          style={
+            homeTab === t.key
+              ? { background: "var(--surface)", color: "var(--text)", boxShadow: "0 1px 4px rgba(20,10,40,0.18)" }
+              : { background: "transparent", color: "var(--dim)" }
+          }
+        >
+          {t.label}
+        </button>
+      ))}
+    </div>
+  );
+  const personalControls = (disabled: boolean, cats: CategoryItem[], showFilters: boolean) => (
+    <>
+      <div className="mt-4 flex items-center justify-between">
+        <h2 className="font-display text-xl font-black" style={{ color: "var(--text)" }}>{T.home.charactersHeading}</h2>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => setShowOtherMenu(true)}
+            className="rounded-full px-4 py-2 text-sm font-bold disabled:opacity-50"
+            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+          >
+            {T.home.other}
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => setShowImport(true)}
+            className="rounded-full px-4 py-2 text-sm font-bold disabled:opacity-50"
+            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+          >
+            {T.home.addCharacter}
+          </button>
+        </div>
+      </div>
+      {showFilters && (
+        <div className="mt-3">
+          <label className="sr-only" htmlFor="char-search">{T.home.searchLabel}</label>
+          <input
+            id="char-search"
+            {...FIELDS.listHomeCharacters.search}
+            type="search"
+            disabled={disabled}
+            value={searchQuery}
+            onChange={(e) => changeSearchQuery(e.target.value)}
+            placeholder={T.home.searchPlaceholder}
+            className="w-full rounded-full px-4 py-2 text-sm disabled:opacity-50"
+            style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+          />
+        </div>
+      )}
+      {showFilters && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <label className="text-xs font-bold" style={{ color: "var(--dim)" }} htmlFor="char-sort">{T.home.sortLabel}</label>
+          <select
+            id="char-sort"
+            disabled={disabled}
+            value={sort}
+            onChange={(e) => changeSort(e.target.value as CharSort)}
+            className="rounded-full px-3 py-1.5 text-sm font-bold disabled:opacity-50"
+            style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+          >
+            <option value="added">{T.home.sortAdded}</option>
+            <option value="gojuon">{T.home.sortGojuon}</option>
+            <option value="recent">{T.home.sortRecent}</option>
+          </select>
+          <label className="sr-only" htmlFor="char-sort-dir">{T.home.sortDirLabel}</label>
+          <select
+            id="char-sort-dir"
+            disabled={disabled}
+            value={sortDir}
+            onChange={(e) => changeSortDir(e.target.value as CharSortDir)}
+            className="rounded-full px-3 py-1.5 text-sm font-bold disabled:opacity-50"
+            style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+          >
+            <option value="asc">{T.home.sortAsc}</option>
+            <option value="desc">{T.home.sortDesc}</option>
+          </select>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => changeCompact(!compact)}
+            aria-pressed={compact}
+            className="rounded-full px-3 py-1.5 text-sm font-bold disabled:opacity-50"
+            style={{
+              background: "var(--surface)",
+              color: "var(--text)",
+              border: "1px solid var(--border)",
+            }}
+          >
+            {T.home.compactToggle(compact)}
+          </button>
+          <CategoryFilterSelect id="char-category-filter" categories={cats} value={categoryFilter} onChange={changeCategoryFilter} fixedWidth disabled={disabled} />
+        </div>
+      )}
+    </>
+  );
+  const homeLoadingBlock = (
+    <div className="mt-4 flex h-40 items-center justify-center" role="status" aria-label={T.common.loading}>
+      <p className="animate-pulse text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>
+    </div>
+  );
+  const importBanners = (
+    <>
+      {importStatus.data?.state === "running" && (
+        <div className="mt-3 rounded-2xl px-4 py-3 text-sm" style={{ background: "var(--accent-soft)", color: "var(--text)" }} role="status">
+          {T.importStatus.runningBanner(
+            importStatus.data.started_at
+              ? formatElapsed(elapsedSecondsSince(importStatus.data.started_at, importNow))
+              : "",
+          )}
+        </div>
+      )}
+      {importStatus.data && (importStatus.data.state === "done" || importStatus.data.state === "failed") && importFinishedKey && importBannerDismissedFor !== importFinishedKey && importStatus.data.finished_at && Date.now() - new Date(importStatus.data.finished_at).getTime() < 10 * 60 * 1000 && (
+        <div className="mt-3 flex items-start gap-2 rounded-2xl px-4 py-3 text-sm" style={{ background: "var(--accent-soft)", color: importStatus.data.state === "failed" ? "var(--danger)" : "var(--text)" }} role="status">
+          <p className="min-w-0 flex-1">
+            {importStatus.data.state === "done" ? T.importStatus.doneBanner(importStatus.data.note) : T.importStatus.failedBanner(importStatus.data.note)}
+          </p>
+          <button type="button" onClick={() => setImportBannerDismissedFor(importFinishedKey)} aria-label={T.importStatus.dismissAria} className="shrink-0 text-sm font-bold" style={{ color: "var(--dim)" }}>
+            ×
+          </button>
+        </div>
+      )}
+      {importStatus.data && importStatus.data.image_failures.length > 0 && (
+        <div className="mt-3 rounded-2xl px-4 py-3 text-sm font-bold" style={{ background: "var(--accent-soft)", color: "var(--danger)" }} role="alert">
+          {T.importStatus.imageFailedNotice(importStatus.data.image_failures.length)}
+        </div>
+      )}
+    </>
+  );
+  // お気に入りの印（2026-12-04）: セルの右上に★を重ねて表示する。
+  // タップは素通しさせる（pointer-events-none）。
+  const renderFavoriteStar = (small: boolean = false) => (
+    <span
+      className={`pointer-events-none absolute leading-none ${small ? "top-1.5 right-1.5 text-xs" : "top-2 right-2 text-sm"}`}
+      role="img"
+      aria-label={T.home.favoriteMarkAria}
+    >
+      ★
+    </span>
+  );
+
+  // キャラ1件の描画（簡易表示の行／カード表示）。
+  // セルの高さは最初から固定する（2026-12-11、チカつき対策）: 行は60px、
+  // カードは220px。名前・プレビュー・カテゴリ・バッジは有無によらず同じ
+  // 高さの枠を確保し、画像の読み込み完了や順次表示の追加で大きさが
+  // 変わらないようにする。
+  const renderCharRow = (c: CharacterItem, categoryNameById: Map<number, string>, eager: boolean = false) => (
+    <div
+      key={c.id}
+      className="relative flex h-[60px] shrink-0 items-center gap-3 overflow-hidden rounded-2xl px-3 py-2"
+      style={{
+        background: "var(--surface)",
+        // グループ一覧と同じく、自動が有効で残り回数が残っている間だけ
+        // 明るい青の枠を付ける。残り0では通常表示に戻る（透明な枠で幅を
+        // そろえ、枠の有無でレイアウトがずれないようにする）。
+        border: autoFrameActive(c.auto_topic_active, c.auto_topic_remaining)
+          ? "2px solid var(--auto-frame)"
+          : "2px solid transparent",
+      }}
+    >
+      {c.is_favorite && renderFavoriteStar(true)}
+      <button
+        type="button"
+        onClick={() => openView({ kind: "chat", characterId: c.id, unreadFromSeq: c.first_unread_seq })}
+        className="flex h-full min-w-0 flex-1 items-center gap-3 text-left"
+        aria-label={T.home.openChatAria(c.display_name, c.unread_count)}
+      >
+        <span className="relative block h-10 w-10 shrink-0">
+          <Avatar imageUrl={c.image_url} name={c.display_name} themeColor={c.theme_color} size={40} eager={eager} />
+          <UnreadBadge count={c.unread_count} size="sm" />
+        </span>
+        <span className="flex h-10 min-w-0 flex-1 flex-col justify-center">
+          <span className="flex h-6 min-w-0 shrink-0 items-center gap-2">
+            <span className="font-display min-w-0 truncate text-base leading-6 font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
+            <AutoRemainingBadge active={c.auto_topic_active} remaining={c.auto_topic_remaining} />
+          </span>
+          <span className="block h-4 shrink-0 truncate text-xs leading-4" style={{ color: "var(--dim)" }}>{c.last_message_preview}</span>
+        </span>
+        {<CategoryChips ids={c.category_ids} nameById={categoryNameById} align="end" />}
+        <StatusBadge status={c.request_status} />
+        <UnrepliedBadge count={c.unreplied_count} status={c.request_status} />
+      </button>
+      <button
+        type="button"
+        onClick={() => setMenuChar(c)}
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
+        style={{ background: "var(--surface-alt)", color: "var(--dim)" }}
+        aria-label={T.home.settingsAria(c.display_name)}
+      >
+        <GearIcon />
+      </button>
+    </div>
+  );
+
+  const renderCharCard = (c: CharacterItem, categoryNameById: Map<number, string>, eager: boolean = false) => (
+    <div
+      key={c.id}
+      className="relative h-[220px] overflow-hidden rounded-3xl p-4"
+      style={{
+        background: "var(--surface)",
+        // 簡易表示の行と同じく、自動の残り回数が残っている間だけ枠を付ける。
+        border: autoFrameActive(c.auto_topic_active, c.auto_topic_remaining)
+          ? "2px solid var(--auto-frame)"
+          : "2px solid transparent",
+      }}
+    >
+      {c.is_favorite && renderFavoriteStar()}
+      <button
+        type="button"
+        onClick={() => openView({ kind: "chat", characterId: c.id, unreadFromSeq: c.first_unread_seq })}
+        className="flex h-full w-full flex-col items-center gap-2 text-center"
+        aria-label={T.home.openChatAria(c.display_name, c.unread_count)}
+      >
+        <span className="relative block h-[72px] w-[72px] shrink-0">
+          <Avatar imageUrl={c.image_url} name={c.display_name} themeColor={c.theme_color} size={72} eager={eager} />
+          <UnreadBadge count={c.unread_count} size="lg" />
+        </span>
+        <span className="flex h-6 w-full min-w-0 shrink-0 items-center justify-center gap-2">
+          <span className="font-display min-w-0 truncate text-base leading-6 font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
+          <AutoRemainingBadge active={c.auto_topic_active} remaining={c.auto_topic_remaining} />
+        </span>
+        <span className="block h-4 w-full shrink-0 truncate text-xs leading-4" style={{ color: "var(--dim)" }}>{c.last_message_preview}</span>
+        {<CategoryChips ids={c.category_ids} nameById={categoryNameById} align="center" />}
+        <span className="flex h-5 shrink-0 items-center gap-1">
+          <StatusBadge status={c.request_status} />
+          <UnrepliedBadge count={c.unreplied_count} status={c.request_status} />
+        </span>
+      </button>
+      <button
+        type="button"
+        onClick={() => setMenuChar(c)}
+        className="absolute top-2 left-2 flex h-9 w-9 items-center justify-center rounded-full"
+        style={{ background: "var(--surface-alt)", color: "var(--dim)" }}
+        aria-label={T.home.settingsAria(c.display_name)}
+      >
+        <GearIcon />
+      </button>
+    </div>
+  );
+
+  // シート類は逐次表示中（全件取得前）でも開けるよう、両方の描画で共用する。
+  // 全キャラを必要とするシート（出力・グループ作成）は、全件取得が済むまで
+  // 開くのを待つ（openCharExport）。それ以外は届いた分のキャラ・カテゴリで足りる。
+  const sheetCharacters = home.data?.characters ?? chunkLoad?.items ?? [];
+  const sheetCategories = home.data?.categories ?? chunkLoad?.categories ?? [];
+  const sheets = (
+    <>
+      {showImport && (
+        <ImportSheet
+          onClose={() => setShowImport(false)}
+          onCreateNew={() => { setShowImport(false); setShowCreate(true); }}
+        />
+      )}
+      {showCreate && <CharacterCreateSheet onClose={() => setShowCreate(false)} />}
+      {showOtherMenu && (
+        <OtherMenuSheet
+          onClose={() => setShowOtherMenu(false)}
+          onExportCharacters={() => { openCharExport(); setShowOtherMenu(false); }}
+          onCategoryManage={() => { setShowCategoryManage(true); setShowOtherMenu(false); }}
+        />
+      )}
+      {showCharExport && (
+        <CharacterExportSheet characters={sheetCharacters} categories={sheetCategories} sort={sort} sortDir={sortDir} onClose={() => setShowCharExport(false)} />
+      )}
+      {showCreateGroup && (
+        <CreateGroupSheet characters={sheetCharacters} categories={sheetCategories} onClose={() => setShowCreateGroup(false)} go={openView} />
+      )}
+      {scheduleSheet && schedulesQuery.data && (
+        <ScheduleEditSheet
+          initial={scheduleSheet.mode === "edit" ? scheduleSheet.schedule : null}
+          eligibleGroups={schedulesQuery.data.eligible_groups}
+          categories={sheetCategories}
+          onClose={() => setScheduleSheet(null)}
+        />
+      )}
+      {showCategoryManage && (
+        <CategoryManageSheet categories={sheetCategories} onClose={() => setShowCategoryManage(false)} />
+      )}
+      {menuChar && (
+        <CharacterMenuSheet
+          character={menuChar}
+          onClose={() => setMenuChar(null)}
+          onEditSettings={() => { setEditSettingsChar(menuChar); setMenuChar(null); }}
+          onEditImage={() => { setImageEditChar(menuChar); setMenuChar(null); }}
+          onRename={() => { setRenameChar(menuChar); setMenuChar(null); }}
+          onSetCategory={() => { setCategoryAssignChar(menuChar); setMenuChar(null); }}
+          onDelete={() => { setConfirmDeleteChar(menuChar); setMenuChar(null); }}
+        />
+      )}
+      {categoryAssignChar && (
+        <CategoryAssignSheet
+          character={categoryAssignChar}
+          categories={sheetCategories}
+          onClose={() => setCategoryAssignChar(null)}
+        />
+      )}
+      {editSettingsChar && (
+        <CharacterSettingsEditSheet character={editSettingsChar} onClose={() => setEditSettingsChar(null)} />
+      )}
+      {renameChar && (
+        <RenameCharacterSheet character={renameChar} onClose={() => setRenameChar(null)} />
+      )}
+      {imageEditChar && (
+        <ImageEditSheet
+          characterId={imageEditChar.id}
+          characterName={imageEditChar.display_name}
+          currentImageUrl={imageEditChar.image_url}
+          sourceImageUrl={imageEditChar.source_image_url}
+          onClose={() => setImageEditChar(null)}
+        />
+      )}
+      {confirmDeleteChar && (
+        <ConfirmSheet
+          title={T.home.deleteCharacterTitle(confirmDeleteChar.display_name)}
+          body={T.home.deleteCharacterBody}
+          confirmLabel={T.common.deleteConfirm}
+          busy={deleteChar.isPending}
+          onCancel={() => setConfirmDeleteChar(null)}
+          onConfirm={() => deleteChar.mutate(confirmDeleteChar.id)}
+        />
+      )}
+      {menuGroup && (
+        <GroupListMenuSheet
+          group={menuGroup}
+          onClose={() => setMenuGroup(null)}
+          onDelete={() => { setConfirmDeleteGroup(menuGroup); setMenuGroup(null); }}
+        />
+      )}
+      {confirmDeleteGroup && (
+        <ConfirmSheet
+          title={T.group.deleteConfirmTitle}
+          body={T.group.deleteConfirmBody}
+          confirmLabel={T.common.deleteConfirm}
+          busy={deleteGroupFromList.isPending}
+          onCancel={() => setConfirmDeleteGroup(null)}
+          onConfirm={() => deleteGroupFromList.mutate(confirmDeleteGroup.id)}
+        />
+      )}
+    </>
+  );
+
+  // 全件データがまだ無い間: 個人タブは逐次取得で届いた分を上から表示し、
+  // グループタブは読み込み表示、小説タブはそのまま一覧を出す。
+  // タブ・検索・並び替え・カテゴリは先行表示し、最初の単位が届くまでは
+  // 無効化しておく（届いたら操作でき、条件変更で取り直す）。
+  if (!home.data) {
+    const chunkItems = chunkLoad?.items ?? [];
+    const chunkCategories = chunkLoad?.categories ?? [];
+    const chunkCategoryNameById = new Map(chunkCategories.map((c) => [c.id, c.name]));
+    const chunkReady = chunkLoad != null && !chunkLoad.failed;
+    const chunkEmpty =
+      chunkLoad != null &&
+      chunkLoad.total === 0 &&
+      chunkLoad.totalCharacters != null &&
+      chunkLoad.totalCharacters > 0;
+    // 逐次表示中のページ送り。総数は最初の単位の応答で分かるため、
+    // それ以降は100人を超えていればグループ一覧と同じ形で出す。
+    // 表示中の項目が属するページは chunkLoad.params.page が正
+    // （ページ送り直後、取り直しの最初の単位が届くまでは前のページの
+    // 項目が出ているため）。
+    const chunkTotal = chunkLoad?.total ?? 0;
+    const chunkPageCount = Math.max(1, Math.ceil(chunkTotal / CHAR_PAGE_SIZE));
+    const chunkPage = Math.min(chunkLoad?.params.page ?? charPage, chunkPageCount - 1);
+    const loadErrorBlock = (
       <div className="px-4 py-12 text-center">
         <p className="text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
-        <button type="button" onClick={() => home.refetch()} className="mt-3 rounded-full px-5 py-2 font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
+        <button
+          type="button"
+          onClick={() => {
+            // 逐次取得と全件取得の両方をやり直す。
+            setChunkLoad(null);
+            setChunkParams((prev) => ({ ...prev }));
+            setFullHomeWanted(true);
+            void home.refetch();
+          }}
+          className="mt-3 rounded-full px-5 py-2 font-bold"
+          style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+        >
           {T.common.reload}
         </button>
       </div>
+    );
+    return (
+      <main className="mx-auto w-full max-w-2xl px-4 pb-10">
+        {tabBar}
+        {importBanners}
+        {homeTab === "personal" && (
+          <section aria-label={T.home.charactersSectionAria}>
+            {personalControls(
+              !chunkReady,
+              chunkCategories,
+              chunkLoad?.totalCharacters == null || chunkLoad.totalCharacters > 0,
+            )}
+            {home.error && chunkItems.length === 0 ? (
+              loadErrorBlock
+            ) : chunkEmpty ? (
+              <p className="mt-4 rounded-3xl p-5 text-sm" style={{ background: "var(--surface)", color: "var(--dim)" }}>
+                {searchQuery.trim() !== "" ? T.home.searchEmpty : T.home.categoryFilterEmpty}
+              </p>
+            ) : chunkItems.length > 0 ? (
+              <>
+                {compact ? (
+                  <div className="mt-4 flex flex-col gap-2">
+                    {chunkItems.map((c, i) => renderCharRow(c, chunkCategoryNameById, i < 10))}
+                  </div>
+                ) : (
+                  <div className="mt-4 grid auto-rows-[220px] grid-cols-2 gap-3 sm:grid-cols-3">
+                    {chunkItems.map((c, i) => renderCharCard(c, chunkCategoryNameById, i < 10))}
+                  </div>
+                )}
+                {!chunkLoad?.done && (
+                  <p className="mt-4 animate-pulse text-center text-sm" role="status" style={{ color: "var(--dim)" }}>
+                    {T.common.loading}
+                  </p>
+                )}
+                <PageNav page={chunkPage} pageCount={chunkPageCount} total={chunkTotal} onChange={changeCharPage} />
+                {home.error && (
+                  <div className="mt-4 text-center">
+                    <p className="text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
+                    <button
+                      type="button"
+                      onClick={() => void home.refetch()}
+                      className="mt-2 rounded-full px-5 py-2 font-bold"
+                      style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+                    >
+                      {T.common.reload}
+                    </button>
+                  </div>
+                )}
+              </>
+            ) : (
+              homeLoadingBlock
+            )}
+          </section>
+        )}
+        {homeTab === "group" && (
+          <section aria-label={T.home.groupsSectionAria}>
+            <div className="mt-4 flex items-center justify-between">
+              <h2 className="font-display text-xl font-black" style={{ color: "var(--text)" }}>{T.home.groupsHeading}</h2>
+            </div>
+            {home.error ? loadErrorBlock : homeLoadingBlock}
+          </section>
+        )}
+        {homeTab === "novel" && <NovelListSection go={go} />}
+        {sheets}
+      </main>
     );
   }
   const { characters, groups, categories } = home.data;
   const categoryNameById = new Map(categories.map((c) => [c.id, c.name]));
 
   // グループ一覧は更新された順（最終発言時刻の降順。自動生成分も含む）に並べ、
-  // 10件ごとにページ分けする（設計書 v2.0 / A）。個人一覧は従来通り。
+  // 10件ごとにページ分けする（設計書 v2.0 / A）。個人一覧は100人ごと。
   // お気に入り（2026-12-04）: お気に入りのグループは常に前に並び、
   // お気に入り同士の中では従来通り最終活動順に従う。
   const GROUP_PAGE_SIZE = 10;
@@ -523,6 +1247,15 @@ export function HomeView({ go }: { go: (v: View) => void }) {
     sort,
     sortDir,
   );
+  // 100人/ページのページ分け（2026-12-11、利用者要望）。検索・カテゴリ
+  // 絞り込み・並び替えを適用した後の列に対して分ける。100人以下では
+  // ページ送り自体を出さない（PageNav が1ページの時は何も出さない）。
+  const charPageCount = Math.max(1, Math.ceil(displayedCharacters.length / CHAR_PAGE_SIZE));
+  const safeCharPage = Math.min(charPage, charPageCount - 1);
+  const pageCharacters = displayedCharacters.slice(
+    safeCharPage * CHAR_PAGE_SIZE,
+    safeCharPage * CHAR_PAGE_SIZE + CHAR_PAGE_SIZE,
+  );
 
   // 「今すぐランダム作成」の実行（ローカル改善#7改訂）。キャラが3人未満なら
   // 作成せず、理由と現在の人数を表示する（サーバ側でも同じ文言で弾く）。
@@ -536,248 +1269,13 @@ export function HomeView({ go }: { go: (v: View) => void }) {
     autoCreateGroup.mutate();
   };
 
-  // お気に入りの印（2026-12-04）: セルの右上に★を重ねて表示する。
-  // タップは素通しさせる（pointer-events-none）。
-  const renderFavoriteStar = (small: boolean = false) => (
-    <span
-      className={`pointer-events-none absolute leading-none ${small ? "top-1.5 right-1.5 text-xs" : "top-2 right-2 text-sm"}`}
-      role="img"
-      aria-label={T.home.favoriteMarkAria}
-    >
-      ★
-    </span>
-  );
-
-  // キャラ1件の描画（簡易表示の行／カード表示）。
-  const renderCharRow = (c: CharacterItem, showChip: boolean = true) => (
-    <div
-      key={c.id}
-      className="relative flex items-center gap-3 rounded-2xl px-3 py-2"
-      style={{
-        background: "var(--surface)",
-        // グループ一覧と同じく、自動が有効で残り回数が残っている間だけ
-        // 明るい青の枠を付ける。残り0では通常表示に戻る（透明な枠で幅を
-        // そろえ、枠の有無でレイアウトがずれないようにする）。
-        border: autoFrameActive(c.auto_topic_active, c.auto_topic_remaining)
-          ? "2px solid var(--auto-frame)"
-          : "2px solid transparent",
-      }}
-    >
-      {c.is_favorite && renderFavoriteStar(true)}
-      <button
-        type="button"
-        onClick={() => openView({ kind: "chat", characterId: c.id, unreadFromSeq: c.first_unread_seq })}
-        className="flex min-w-0 flex-1 items-center gap-3 text-left"
-        aria-label={T.home.openChatAria(c.display_name, c.unread_count)}
-      >
-        <span className="relative shrink-0">
-          <Avatar imageUrl={c.image_url} name={c.display_name} themeColor={c.theme_color} size={40} />
-          <UnreadBadge count={c.unread_count} size="sm" />
-        </span>
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="flex min-w-0 items-center gap-2">
-            <span className="font-display truncate text-base font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
-            <AutoRemainingBadge active={c.auto_topic_active} remaining={c.auto_topic_remaining} />
-          </span>
-          {c.last_message_preview !== "" && (
-            <span className="truncate text-xs" style={{ color: "var(--dim)" }}>{c.last_message_preview}</span>
-          )}
-        </span>
-        {showChip && <CategoryChips ids={c.category_ids} nameById={categoryNameById} align="end" />}
-        <StatusBadge status={c.request_status} />
-        <UnrepliedBadge count={c.unreplied_count} status={c.request_status} />
-      </button>
-      <button
-        type="button"
-        onClick={() => setMenuChar(c)}
-        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
-        style={{ background: "var(--surface-alt)", color: "var(--dim)" }}
-        aria-label={T.home.settingsAria(c.display_name)}
-      >
-        <GearIcon />
-      </button>
-    </div>
-  );
-
-  const renderCharCard = (c: CharacterItem, showChip: boolean = true) => (
-    <div
-      key={c.id}
-      className="relative rounded-3xl p-4"
-      style={{
-        background: "var(--surface)",
-        // 簡易表示の行と同じく、自動の残り回数が残っている間だけ枠を付ける。
-        border: autoFrameActive(c.auto_topic_active, c.auto_topic_remaining)
-          ? "2px solid var(--auto-frame)"
-          : "2px solid transparent",
-      }}
-    >
-      {c.is_favorite && renderFavoriteStar()}
-      <button
-        type="button"
-        onClick={() => openView({ kind: "chat", characterId: c.id, unreadFromSeq: c.first_unread_seq })}
-        className="flex w-full flex-col items-center gap-2 text-center"
-        aria-label={T.home.openChatAria(c.display_name, c.unread_count)}
-      >
-        <span className="relative">
-          <Avatar imageUrl={c.image_url} name={c.display_name} themeColor={c.theme_color} size={72} />
-          <UnreadBadge count={c.unread_count} size="lg" />
-        </span>
-        <span className="flex w-full min-w-0 items-center justify-center gap-2">
-          <span className="font-display truncate text-base font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
-          <AutoRemainingBadge active={c.auto_topic_active} remaining={c.auto_topic_remaining} />
-        </span>
-        {c.last_message_preview !== "" && (
-          <span className="w-full truncate text-xs" style={{ color: "var(--dim)" }}>{c.last_message_preview}</span>
-        )}
-        {showChip && <CategoryChips ids={c.category_ids} nameById={categoryNameById} align="center" />}
-        <span className="flex items-center gap-1">
-          <StatusBadge status={c.request_status} />
-          <UnrepliedBadge count={c.unreplied_count} status={c.request_status} />
-        </span>
-      </button>
-      <button
-        type="button"
-        onClick={() => setMenuChar(c)}
-        className="absolute top-2 left-2 flex h-9 w-9 items-center justify-center rounded-full"
-        style={{ background: "var(--surface-alt)", color: "var(--dim)" }}
-        aria-label={T.home.settingsAria(c.display_name)}
-      >
-        <GearIcon />
-      </button>
-    </div>
-  );
-
   return (
     <main className="mx-auto w-full max-w-2xl px-4 pb-10">
-      <div className="mt-4 flex rounded-full p-1" style={{ background: "var(--surface-alt)" }} role="tablist" aria-label={T.home.tabListAria}>
-        {(
-          [
-            { key: "personal", label: T.home.tabPersonal },
-            { key: "group", label: T.home.tabGroup },
-            { key: "novel", label: T.home.tabNovel },
-          ] as const
-        ).map((t) => (
-          <button
-            key={t.key}
-            type="button"
-            role="tab"
-            aria-selected={homeTab === t.key}
-            onClick={() => changeHomeTab(t.key)}
-            className="flex-1 rounded-full px-4 py-2 font-bold"
-            style={
-              homeTab === t.key
-                ? { background: "var(--surface)", color: "var(--text)", boxShadow: "0 1px 4px rgba(20,10,40,0.18)" }
-                : { background: "transparent", color: "var(--dim)" }
-            }
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
-      {importStatus.data?.state === "running" && (
-        <div className="mt-3 rounded-2xl px-4 py-3 text-sm" style={{ background: "var(--accent-soft)", color: "var(--text)" }} role="status">
-          {T.importStatus.runningBanner(
-            importStatus.data.started_at
-              ? formatElapsed(elapsedSecondsSince(importStatus.data.started_at, importNow))
-              : "",
-          )}
-        </div>
-      )}
-      {importStatus.data && (importStatus.data.state === "done" || importStatus.data.state === "failed") && importFinishedKey && importBannerDismissedFor !== importFinishedKey && importStatus.data.finished_at && Date.now() - new Date(importStatus.data.finished_at).getTime() < 10 * 60 * 1000 && (
-        <div className="mt-3 flex items-start gap-2 rounded-2xl px-4 py-3 text-sm" style={{ background: "var(--accent-soft)", color: importStatus.data.state === "failed" ? "var(--danger)" : "var(--text)" }} role="status">
-          <p className="min-w-0 flex-1">
-            {importStatus.data.state === "done" ? T.importStatus.doneBanner(importStatus.data.note) : T.importStatus.failedBanner(importStatus.data.note)}
-          </p>
-          <button type="button" onClick={() => setImportBannerDismissedFor(importFinishedKey)} aria-label={T.importStatus.dismissAria} className="shrink-0 text-sm font-bold" style={{ color: "var(--dim)" }}>
-            ×
-          </button>
-        </div>
-      )}
-      {importStatus.data && importStatus.data.image_failures.length > 0 && (
-        <div className="mt-3 rounded-2xl px-4 py-3 text-sm font-bold" style={{ background: "var(--accent-soft)", color: "var(--danger)" }} role="alert">
-          {T.importStatus.imageFailedNotice(importStatus.data.image_failures.length)}
-        </div>
-      )}
+      {tabBar}
+      {importBanners}
       {homeTab === "personal" && (
       <section aria-label={T.home.charactersSectionAria}>
-        <div className="mt-4 flex items-center justify-between">
-          <h2 className="font-display text-xl font-black" style={{ color: "var(--text)" }}>{T.home.charactersHeading}</h2>
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowOtherMenu(true)}
-              className="rounded-full px-4 py-2 text-sm font-bold"
-              style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-            >
-              {T.home.other}
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowImport(true)}
-              className="rounded-full px-4 py-2 text-sm font-bold"
-              style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-            >
-              {T.home.addCharacter}
-            </button>
-          </div>
-        </div>
-
-        {characters.length > 0 && (
-          <div className="mt-3">
-            <label className="sr-only" htmlFor="char-search">{T.home.searchLabel}</label>
-            <input
-              id="char-search"
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={T.home.searchPlaceholder}
-              className="w-full rounded-full px-4 py-2 text-sm"
-              style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
-            />
-          </div>
-        )}
-
-        {characters.length > 0 && (
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <label className="text-xs font-bold" style={{ color: "var(--dim)" }} htmlFor="char-sort">{T.home.sortLabel}</label>
-            <select
-              id="char-sort"
-              value={sort}
-              onChange={(e) => changeSort(e.target.value as CharSort)}
-              className="rounded-full px-3 py-1.5 text-sm font-bold"
-              style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
-            >
-              <option value="added">{T.home.sortAdded}</option>
-              <option value="gojuon">{T.home.sortGojuon}</option>
-              <option value="recent">{T.home.sortRecent}</option>
-            </select>
-            <label className="sr-only" htmlFor="char-sort-dir">{T.home.sortDirLabel}</label>
-            <select
-              id="char-sort-dir"
-              value={sortDir}
-              onChange={(e) => changeSortDir(e.target.value as CharSortDir)}
-              className="rounded-full px-3 py-1.5 text-sm font-bold"
-              style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
-            >
-              <option value="asc">{T.home.sortAsc}</option>
-              <option value="desc">{T.home.sortDesc}</option>
-            </select>
-            <button
-              type="button"
-              onClick={() => changeCompact(!compact)}
-              aria-pressed={compact}
-              className="rounded-full px-3 py-1.5 text-sm font-bold"
-              style={{
-                background: "var(--surface)",
-                color: "var(--text)",
-                border: "1px solid var(--border)",
-              }}
-            >
-              {T.home.compactToggle(compact)}
-            </button>
-            <CategoryFilterSelect id="char-category-filter" categories={categories} value={categoryFilter} onChange={setCategoryFilter} />
-          </div>
-        )}
+        {personalControls(false, categories, characters.length > 0)}
 
         {characters.length === 0 ? (
           <div className="mt-4 rounded-3xl p-5" style={{ background: "var(--surface)" }}>
@@ -823,14 +1321,20 @@ export function HomeView({ go }: { go: (v: View) => void }) {
           <p className="mt-4 rounded-3xl p-5 text-sm" style={{ background: "var(--surface)", color: "var(--dim)" }}>
             {searchNeedle !== "" ? T.home.searchEmpty : T.home.categoryFilterEmpty}
           </p>
-        ) : compact ? (
-          <div className="mt-4 flex flex-col gap-2">
-            {displayedCharacters.map((c) => renderCharRow(c))}
-          </div>
         ) : (
-          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
-            {displayedCharacters.map((c) => renderCharCard(c))}
-          </div>
+          <>
+            {/* そのページの先頭10人の画像は優先的に読み込み、それ以外は遅延読み込み。 */}
+            {compact ? (
+              <div className="mt-4 flex flex-col gap-2">
+                {pageCharacters.map((c, i) => renderCharRow(c, categoryNameById, i < 10))}
+              </div>
+            ) : (
+              <div className="mt-4 grid auto-rows-[220px] grid-cols-2 gap-3 sm:grid-cols-3">
+                {pageCharacters.map((c, i) => renderCharCard(c, categoryNameById, i < 10))}
+              </div>
+            )}
+            <PageNav page={safeCharPage} pageCount={charPageCount} total={displayedCharacters.length} onChange={changeCharPage} />
+          </>
         )}
       </section>
       )}
@@ -898,7 +1402,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
             {pageGroups.map((g) => (
               <div
                 key={g.id}
-                className="relative flex w-full items-center gap-2 rounded-3xl p-4"
+                className="relative flex h-20 w-full shrink-0 items-center gap-2 overflow-hidden rounded-3xl p-4"
                 style={{
                   background: "var(--surface)",
                   // 「自動設定」が有効で自動投稿の残り回数が残っている
@@ -921,17 +1425,22 @@ export function HomeView({ go }: { go: (v: View) => void }) {
                 <button
                   type="button"
                   onClick={() => openView({ kind: "group", groupId: g.id, unreadFromSeq: g.first_unread_seq })}
-                  className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                  className="flex h-full min-w-0 flex-1 items-center gap-3 text-left"
                   aria-label={T.home.openGroupAria(g.name, g.unread_count)}
                 >
-                  <span className="flex shrink-0 -space-x-3">
+                  <span className="flex h-10 shrink-0 -space-x-3">
                     {g.member_image_urls.slice(0, 3).map((url, i) => (
                       <Avatar key={i} imageUrl={url} name={g.member_names[i] ?? "?"} themeColor="" size={40} />
                     ))}
                   </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="flex min-w-0 items-center gap-2">
-                      <span className="font-display block truncate font-bold" style={{ color: "var(--text)" }}>{g.name}</span>
+                  <span className="flex h-11 min-w-0 flex-1 flex-col justify-center">
+                    <span className="flex h-6 min-w-0 shrink-0 items-center gap-2">
+                      <span className="font-display block min-w-0 truncate leading-6 font-bold" style={{ color: "var(--text)" }}>{g.name}</span>
+                      {g.status === "dissolved" && (
+                        <span className="shrink-0 text-xs leading-4" style={{ color: "var(--dim)" }}>
+                          {T.home.groupDissolved}
+                        </span>
+                      )}
                       <AutoRemainingBadge active={g.auto_topic_active} remaining={g.auto_topic_remaining} />
                       {g.scheduled ? (
                         <span
@@ -942,16 +1451,13 @@ export function HomeView({ go }: { go: (v: View) => void }) {
                         </span>
                       ) : null}
                     </span>
-                    {g.status === "dissolved" && (
-                      <span className="block truncate text-xs" style={{ color: "var(--dim)" }}>
-                        {T.home.groupDissolved}
-                      </span>
-                    )}
-                    {g.last_message_preview !== "" && (
-                      <span className="block truncate text-sm" style={{ color: "var(--dim)" }}>
-                        {g.last_message_speaker !== "" ? `${g.last_message_speaker}：${g.last_message_preview}` : g.last_message_preview}
-                      </span>
-                    )}
+                    <span className="block h-5 shrink-0 truncate text-sm leading-5" style={{ color: "var(--dim)" }}>
+                      {g.last_message_preview !== ""
+                        ? g.last_message_speaker !== ""
+                          ? `${g.last_message_speaker}：${g.last_message_preview}`
+                          : g.last_message_preview
+                        : ""}
+                    </span>
                   </span>
                   {g.unread_count > 0 && (
                     <span
@@ -980,33 +1486,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
               </div>
             ))}
           </div>
-          {groupPageCount > 1 && (
-            <div className="mt-3 flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => changeGroupPage(safeGroupPage - 1)}
-                disabled={safeGroupPage === 0}
-                aria-label={T.home.prevPage}
-                className="rounded-full px-4 py-2 text-sm font-bold disabled:opacity-40"
-                style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
-              >
-                {T.home.prevPage}
-              </button>
-              <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>
-                {T.home.pageIndicator(safeGroupPage + 1, groupPageCount, sortedGroups.length)}
-              </span>
-              <button
-                type="button"
-                onClick={() => changeGroupPage(safeGroupPage + 1)}
-                disabled={safeGroupPage >= groupPageCount - 1}
-                aria-label={T.home.nextPage}
-                className="rounded-full px-4 py-2 text-sm font-bold disabled:opacity-40"
-                style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
-              >
-                {T.home.nextPage}
-              </button>
-            </div>
-          )}
+          <PageNav page={safeGroupPage} pageCount={groupPageCount} total={sortedGroups.length} onChange={changeGroupPage} />
           </>
         )}
       </section>
@@ -1118,97 +1598,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
         </button>
       </div>
 
-      {showImport && (
-        <ImportSheet
-          onClose={() => setShowImport(false)}
-          onCreateNew={() => { setShowImport(false); setShowCreate(true); }}
-        />
-      )}
-      {showCreate && <CharacterCreateSheet onClose={() => setShowCreate(false)} />}
-      {showOtherMenu && (
-        <OtherMenuSheet
-          onClose={() => setShowOtherMenu(false)}
-          onExportCharacters={() => { setShowCharExport(true); setShowOtherMenu(false); }}
-          onCategoryManage={() => { setShowCategoryManage(true); setShowOtherMenu(false); }}
-        />
-      )}
-      {showCharExport && (
-        <CharacterExportSheet characters={characters} categories={categories} sort={sort} sortDir={sortDir} onClose={() => setShowCharExport(false)} />
-      )}
-      {showCreateGroup && (
-        <CreateGroupSheet characters={characters} categories={categories} onClose={() => setShowCreateGroup(false)} go={openView} />
-      )}
-      {scheduleSheet && schedulesQuery.data && (
-        <ScheduleEditSheet
-          initial={scheduleSheet.mode === "edit" ? scheduleSheet.schedule : null}
-          eligibleGroups={schedulesQuery.data.eligible_groups}
-          categories={categories}
-          onClose={() => setScheduleSheet(null)}
-        />
-      )}
-      {showCategoryManage && (
-        <CategoryManageSheet categories={categories} onClose={() => setShowCategoryManage(false)} />
-      )}
-      {menuChar && (
-        <CharacterMenuSheet
-          character={menuChar}
-          onClose={() => setMenuChar(null)}
-          onEditSettings={() => { setEditSettingsChar(menuChar); setMenuChar(null); }}
-          onEditImage={() => { setImageEditChar(menuChar); setMenuChar(null); }}
-          onRename={() => { setRenameChar(menuChar); setMenuChar(null); }}
-          onSetCategory={() => { setCategoryAssignChar(menuChar); setMenuChar(null); }}
-          onDelete={() => { setConfirmDeleteChar(menuChar); setMenuChar(null); }}
-        />
-      )}
-      {categoryAssignChar && (
-        <CategoryAssignSheet
-          character={categoryAssignChar}
-          categories={categories}
-          onClose={() => setCategoryAssignChar(null)}
-        />
-      )}
-      {editSettingsChar && (
-        <CharacterSettingsEditSheet character={editSettingsChar} onClose={() => setEditSettingsChar(null)} />
-      )}
-      {renameChar && (
-        <RenameCharacterSheet character={renameChar} onClose={() => setRenameChar(null)} />
-      )}
-      {imageEditChar && (
-        <ImageEditSheet
-          characterId={imageEditChar.id}
-          characterName={imageEditChar.display_name}
-          currentImageUrl={imageEditChar.image_url}
-          sourceImageUrl={imageEditChar.source_image_url}
-          onClose={() => setImageEditChar(null)}
-        />
-      )}
-      {confirmDeleteChar && (
-        <ConfirmSheet
-          title={T.home.deleteCharacterTitle(confirmDeleteChar.display_name)}
-          body={T.home.deleteCharacterBody}
-          confirmLabel={T.common.deleteConfirm}
-          busy={deleteChar.isPending}
-          onCancel={() => setConfirmDeleteChar(null)}
-          onConfirm={() => deleteChar.mutate(confirmDeleteChar.id)}
-        />
-      )}
-      {menuGroup && (
-        <GroupListMenuSheet
-          group={menuGroup}
-          onClose={() => setMenuGroup(null)}
-          onDelete={() => { setConfirmDeleteGroup(menuGroup); setMenuGroup(null); }}
-        />
-      )}
-      {confirmDeleteGroup && (
-        <ConfirmSheet
-          title={T.group.deleteConfirmTitle}
-          body={T.group.deleteConfirmBody}
-          confirmLabel={T.common.deleteConfirm}
-          busy={deleteGroupFromList.isPending}
-          onCancel={() => setConfirmDeleteGroup(null)}
-          onConfirm={() => deleteGroupFromList.mutate(confirmDeleteGroup.id)}
-        />
-      )}
+      {sheets}
     </main>
   );
 }

@@ -421,6 +421,41 @@
       "when": 1796772953233,
       "tag": "0060_add_frozen_memo_version_for_pre_post_confirm_memo_split",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "6",
+      "when": 1796772954233,
+      "tag": "0061_strip_paragraph_indents_for_novel_12",
+      "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "6",
+      "when": 1796772955233,
+      "tag": "0062_add_reasoning_and_disclosures_to_novel_plans",
+      "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "6",
+      "when": 1796772956233,
+      "tag": "0063_add_home_list_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "6",
+      "when": 1796772957233,
+      "tag": "0064_add_json_fix_state_to_reviews",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "6",
+      "when": 1796772958233,
+      "tag": "0065_add_cover_thumb_and_novel_scenes_list_index",
+      "breakpoints": true
     }
   ]
 }

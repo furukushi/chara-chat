@@ -28,7 +28,7 @@ export const adminActions = {
       const groupNameById = new Map(groupRows.map((g) => [g.id, g.name]));
       // 対象グループの選択肢は、グループ一覧と同じく最終活動の新しい順
       // （最終発言時刻の降順、同点はID昇順）に並べる。最終活動の定義も
-      // 一覧側（groupHomeStats）と同一: 全発言の最新 createdAt、発言が
+      // 一覧側（homeStatsBulk）と同一: 全発言の最新 createdAt、発言が
       // 無ければグループ作成時刻。
       const msgTimes = await db
         .select({ groupId: schema.groupMessages.groupId, createdAt: schema.groupMessages.createdAt })

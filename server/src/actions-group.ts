@@ -1,4 +1,5 @@
 import { defineAction, z } from "@hatch/space-sdk";
+import { privileged } from "@space/privileged";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
@@ -795,6 +796,8 @@ export const groupActions = {
       body: z.string().trim().min(1).max(2000),
     }),
     response: z.object({ seq: z.number(), request_id: z.number() }),
+    // 仲介手順文のパス解決（環境変数化、2026-12-08）に privileged を使う。
+    privileged: [privileged.resolveMediatorPaths],
     async handler(ctx, args) {
       const db = getDb(ctx);
       await sweepTimeouts(db);

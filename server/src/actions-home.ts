@@ -1,16 +1,144 @@
 import { defineAction, z } from "@hatch/space-sdk";
-import { asc, eq } from "drizzle-orm";
+import type { Ctx } from "@hatch/space-sdk";
+import { asc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { categoryDescendantIds, pruneAncestorCategoryIds } from "./category-tree";
+import { normalizeKanaForSearch, sortCharacterLike } from "./character-list";
+import type { CharSort, CharSortDir } from "./character-list";
 import { okResponse } from "./action-shared";
 import { addAppLog } from "./app-log";
-import { getDb, getMeta, setMeta, getCharacterOrThrow } from "./core";
+import { getDb, getMetaMany, setMeta, getCharacterOrThrow } from "./core";
+import type { Db } from "./core";
 import { sweepTimeouts } from "./failures";
-import { profileSourceImageFileUrl } from "./import-profile";
-import { parseAvatarProfile } from "./profile";
-import { resolveRequestState, buildRequestInfo } from "./requests";
-import { characterOut, categoryIdsByCharacter, chatHomeStats, charImageUrl, groupMemberRows, groupHomeStats, allCategoryRows, normalizeAllCharacterCategories, replaceCharacterCategories } from "./state-builders";
+import { requestStatesBulk, homeRequestStatus } from "./requests";
+import { characterOut, categoryIdsByCharacter, homeStatsBulk, allCategoryRows, normalizeAllCharacterCategories, replaceCharacterCategories } from "./state-builders";
 import { TOPIC_MAX_AUTO, autoTopicActive } from "./topics";
+
+// 一覧表示に必要なキャラ列だけ（設定本文・保持JSONは読まない）。
+// source_image_url は保持JSON（source_json）全体を読まず、SQL の
+// JSON 関数で代表画像（is_primary、無ければ先頭）の file だけを
+// 取り出す（profileSourceImageFileUrl と同じ規則。http(s) URL の
+// 検証は組み立て側で行う）。
+const characterLightSelect = {
+  id: schema.characters.id,
+  name: schema.characters.name,
+  displayName: schema.characters.displayName,
+  imageBlobKey: schema.characters.imageBlobKey,
+  themeColor: schema.characters.themeColor,
+  isFavorite: schema.characters.isFavorite,
+  autoTopicEnabled: schema.characters.autoTopicEnabled,
+  autoTopicCount: schema.characters.autoTopicCount,
+  sourceImageFile: sql<string | null>`case
+    when json_valid(${schema.characters.sourceJson})
+      and json_extract(${schema.characters.sourceJson}, '$.format') = 'avatar-profile'
+      and json_type(${schema.characters.sourceJson}, '$.images') = 'array'
+    then case
+      when exists (
+        select 1 from json_each(json_extract(${schema.characters.sourceJson}, '$.images')) je
+        where json_extract(je.value, '$.is_primary') is not null
+          and json_extract(je.value, '$.is_primary') not in (0, '')
+      ) then (
+        select json_extract(je.value, '$.file')
+        from json_each(json_extract(${schema.characters.sourceJson}, '$.images')) je
+        where json_extract(je.value, '$.is_primary') is not null
+          and json_extract(je.value, '$.is_primary') not in (0, '')
+        order by je.key limit 1
+      )
+      else json_extract(${schema.characters.sourceJson}, '$.images[0].file')
+    end
+  end`,
+};
+
+type CharacterLightRow = {
+  id: number;
+  name: string;
+  displayName: string;
+  imageBlobKey: string | null;
+  themeColor: string;
+  isFavorite: number;
+  autoTopicEnabled: number;
+  autoTopicCount: number;
+  sourceImageFile: string | null;
+};
+
+type HomeStats = Awaited<ReturnType<typeof homeStatsBulk>>;
+type RequestStates = Awaited<ReturnType<typeof requestStatesBulk>>;
+
+const emptyHomeStats = {
+  unrepliedCount: 0,
+  unreadCount: 0,
+  firstUnreadSeq: null,
+  lastActivityAt: null,
+  lastMessagePreview: "",
+  lastMessageSpeaker: "",
+  lastIsCharacter: false,
+};
+
+/**
+ * キャラ行（軽い列）から一覧項目を組み立てる（listHome 全件と
+ * listHomeCharacters 小単位で共用。判定規則は両者で同一）。
+ * 画像URLの発行は並行に行う（直列だとキャラ数ぶん待ちが積み重なる）。
+ */
+async function buildCharacterItems(
+  ctx: Ctx,
+  chars: CharacterLightRow[],
+  catMap: Map<number, number[]>,
+  statsChat: HomeStats["chat"],
+  requestStates: RequestStates,
+) {
+  const imageUrls = await Promise.all(
+    chars.map((c) =>
+      c.imageBlobKey ? ctx.blobs.getUrl(c.imageBlobKey).catch(() => null) : Promise.resolve(null),
+    ),
+  );
+  return chars.map((c, i) => {
+    const st = statsChat.get(c.id) ?? emptyHomeStats;
+    const req = requestStates.get(`chat:${c.id}`);
+    return {
+      id: c.id,
+      name: c.name,
+      display_name: c.displayName,
+      image_url: imageUrls[i] ?? null,
+      has_image: !!c.imageBlobKey,
+      source_image_url:
+        typeof c.sourceImageFile === "string" && /^https?:\/\//.test(c.sourceImageFile)
+          ? c.sourceImageFile
+          : null,
+      theme_color: c.themeColor,
+      is_favorite: c.isFavorite === 1,
+      unreplied_count: st.unrepliedCount,
+      unread_count: st.unreadCount,
+      request_status: homeRequestStatus(req?.active ?? null, req?.latest ?? null, req?.failAcked ?? 0),
+      category_ids: catMap.get(c.id) ?? [],
+      first_unread_seq: st.firstUnreadSeq,
+      last_activity_at: st.lastActivityAt,
+      last_message_preview: st.lastMessagePreview,
+      auto_topic_enabled: c.autoTopicEnabled === 1,
+      auto_topic_remaining: Math.max(0, TOPIC_MAX_AUTO - c.autoTopicCount),
+      auto_topic_active: autoTopicActive({
+        enabled: c.autoTopicEnabled,
+        count: c.autoTopicCount,
+        lastIsCharacter: st.lastIsCharacter,
+        latestStatus: req?.active?.status ?? req?.latest?.status ?? null,
+      }),
+    };
+  });
+}
+
+/** 保存済みの一覧表示設定（並び替え・向き・簡易表示）を meta から読む。 */
+async function readListPrefs(db: Db): Promise<{ sort: CharSort; dir: CharSortDir; compact: boolean }> {
+  const prefs = await getMetaMany(db, ["pref_char_sort", "pref_char_sort_dir", "pref_char_compact"]);
+  const savedSortRaw = prefs.get("pref_char_sort") ?? "";
+  return {
+    sort: savedSortRaw === "gojuon" ? "gojuon" : savedSortRaw === "recent" ? "recent" : "added",
+    dir: prefs.get("pref_char_sort_dir") === "desc" ? "desc" : "asc",
+    compact: prefs.get("pref_char_compact") === "1",
+  };
+}
+
+const categoriesOut = z.array(
+  z.object({ id: z.number(), name: z.string(), parent_id: z.number().nullable() }),
+);
 export const homeActions = {
   listHome: defineAction({
     description: "キャラ一覧とグループ一覧（未返信数・リクエスト状態つき）を返します。",
@@ -19,7 +147,7 @@ export const homeActions = {
       char_sort: z.enum(["added", "gojuon", "recent"]),
       char_sort_dir: z.enum(["asc", "desc"]),
       char_compact: z.boolean(),
-      categories: z.array(z.object({ id: z.number(), name: z.string(), parent_id: z.number().nullable() })),
+      categories: categoriesOut,
       characters: z.array(characterOut),
       groups: z.array(
         z.object({
@@ -63,94 +191,213 @@ export const homeActions = {
     async handler(ctx) {
       const db = getDb(ctx);
       await sweepTimeouts(db);
-      const chars = await db.select().from(schema.characters).orderBy(asc(schema.characters.id));
-      const catMap = await categoryIdsByCharacter(db);
-      const charList = [];
-      for (const c of chars) {
-        const stats = await chatHomeStats(db, c);
-        const { active, latest } = await resolveRequestState(db, "chat", c.id);
-        const info = await buildRequestInfo(db, "chat", c.id, active, latest, stats.unrepliedCount);
-        const catIds = catMap.get(c.id) ?? [];
-        charList.push({
-          id: c.id,
-          name: c.name,
-          display_name: c.displayName,
-          image_url: await charImageUrl(ctx, c),
-          has_image: !!c.imageBlobKey,
-          source_image_url: (() => {
-            const p = parseAvatarProfile(c.sourceJson);
-            return p ? (profileSourceImageFileUrl(p) ?? null) : null;
-          })(),
-          theme_color: c.themeColor,
-          is_favorite: c.isFavorite === 1,
-          unreplied_count: stats.unrepliedCount,
-          unread_count: stats.unreadCount,
-          request_status: info.status,
-          category_ids: catIds,
-          first_unread_seq: stats.firstUnreadSeq,
-          last_activity_at: stats.lastActivityAt,
-          last_message_preview: stats.lastMessagePreview,
-          auto_topic_enabled: c.autoTopicEnabled === 1,
-          auto_topic_remaining: Math.max(0, TOPIC_MAX_AUTO - c.autoTopicCount),
-          auto_topic_active: autoTopicActive({
-            enabled: c.autoTopicEnabled,
-            count: c.autoTopicCount,
-            lastIsCharacter: stats.lastIsCharacter,
-            latestStatus: active?.status ?? latest?.status ?? null,
-          }),
-        });
-      }
-      const groupRows = await db.select().from(schema.groups).orderBy(asc(schema.groups.id));
-      // 既存グループ型スケジュールの対象になっているグループIDの集合。
-      // スケジュールが1個でもあれば、そのグループは一覧で枠色＋バッジ表示する。
-      const schedRows = await db.select().from(schema.schedules);
+      // 一覧表示の速さ（2026-12-11、個人タブの高速化）: 以前はキャラ・
+      // グループごとに発言全件（本文込み）・リクエスト状態・失敗表示済み
+      // 位置・画像URLを直列に取得し、キャラ行も設定本文・保持JSON込みの
+      // 全列を読んでいた。キャラ59人・グループ数十件では何百回もの
+      // クエリが初回表示と20秒ごとの再取得のたびに走るため、必要な列と
+      // 集計だけを定数回のクエリで並行取得する形に変えた。返却項目と
+      // 判定規則（未読・未返信・リクエスト状態・自動タグ等）は従来と同一。
+      // キャラ列の切り出しと項目の組み立ては、逐次表示の小単位取得
+      // （listHomeCharacters）と共用の characterLightSelect /
+      // buildCharacterItems が担う。
+      const [chars, groupRows, catMap, stats, requestStates, memberRows, schedRows, categoryRows, prefs] =
+        await Promise.all([
+          db
+            .select(characterLightSelect)
+            .from(schema.characters)
+            .orderBy(asc(schema.characters.id)),
+          db
+            .select({
+              id: schema.groups.id,
+              name: schema.groups.name,
+              status: schema.groups.status,
+              isFavorite: schema.groups.isFavorite,
+              autoTopicEnabled: schema.groups.autoTopicEnabled,
+              autoTopicCount: schema.groups.autoTopicCount,
+              createdAt: schema.groups.createdAt,
+            })
+            .from(schema.groups)
+            .orderBy(asc(schema.groups.id)),
+          categoryIdsByCharacter(db),
+          homeStatsBulk(db),
+          requestStatesBulk(db),
+          db
+            .select({ groupId: schema.groupMembers.groupId, characterId: schema.groupMembers.characterId })
+            .from(schema.groupMembers)
+            .orderBy(asc(schema.groupMembers.id)),
+          // 既存グループ型スケジュールの対象になっているグループIDの集合。
+          // スケジュールが1個でもあれば、そのグループは一覧で枠色＋バッジ表示する。
+          db
+            .select({ targetGroupId: schema.schedules.targetGroupId })
+            .from(schema.schedules)
+            .where(eq(schema.schedules.targetType, "existing")),
+          db.select().from(schema.categories).orderBy(asc(schema.categories.id)),
+          readListPrefs(db),
+        ]);
       const scheduledGroupIds = new Set(
-        schedRows
-          .filter((s) => s.targetType === "existing" && s.targetGroupId != null)
-          .map((s) => s.targetGroupId as number),
+        schedRows.map((s) => s.targetGroupId).filter((id): id is number => id != null),
       );
-      const groupList = [];
-      for (const g of groupRows) {
-        const members = await groupMemberRows(db, g.id);
-        const stats = await groupHomeStats(db, g);
-        const { active, latest } = await resolveRequestState(db, "group", g.id);
-        const info = await buildRequestInfo(db, "group", g.id, active, latest, stats.unrepliedCount);
-        groupList.push({
+      const charList = await buildCharacterItems(ctx, chars, catMap, stats.chat, requestStates);
+      // グループのメンバー画像は同じキャラのURLを使い回す。
+      const imageUrlByCharId = new Map(charList.map((c) => [c.id, c.image_url]));
+      const charById = new Map(chars.map((c) => [c.id, c]));
+      const membersByGroup = new Map<number, number[]>();
+      for (const m of memberRows) {
+        const arr = membersByGroup.get(m.groupId) ?? [];
+        arr.push(m.characterId);
+        membersByGroup.set(m.groupId, arr);
+      }
+      const groupList = groupRows.map((g) => {
+        const st = stats.group.get(g.id) ?? emptyHomeStats;
+        const req = requestStates.get(`group:${g.id}`);
+        const memberIds = membersByGroup.get(g.id) ?? [];
+        return {
           id: g.id,
           name: g.name,
           status: g.status,
-          member_names: members.map((m) => m.character?.displayName ?? "（削除済み）"),
-          member_image_urls: await Promise.all(members.map((m) => (m.character ? charImageUrl(ctx, m.character) : Promise.resolve(null)))),
-          unreplied_count: stats.unrepliedCount,
-          unread_count: stats.unreadCount,
-          request_status: info.status,
+          member_names: memberIds.map((id) => charById.get(id)?.displayName ?? "（削除済み）"),
+          member_image_urls: memberIds.map((id) =>
+            charById.has(id) ? (imageUrlByCharId.get(id) ?? null) : null,
+          ),
+          unreplied_count: st.unrepliedCount,
+          unread_count: st.unreadCount,
+          request_status: homeRequestStatus(req?.active ?? null, req?.latest ?? null, req?.failAcked ?? 0),
           is_favorite: g.isFavorite === 1,
           auto_topic_enabled: g.autoTopicEnabled === 1,
           auto_topic_remaining: Math.max(0, TOPIC_MAX_AUTO - g.autoTopicCount),
           auto_topic_active: autoTopicActive({
             enabled: g.autoTopicEnabled,
             count: g.autoTopicCount,
-            lastIsCharacter: stats.lastIsCharacter,
-            latestStatus: active?.status ?? latest?.status ?? null,
+            lastIsCharacter: st.lastIsCharacter,
+            latestStatus: req?.active?.status ?? req?.latest?.status ?? null,
           }),
           scheduled: scheduledGroupIds.has(g.id),
-          first_unread_seq: stats.firstUnreadSeq,
-          last_activity_at: stats.lastActivityAt ?? g.createdAt.toISOString(),
-          last_message_preview: stats.lastMessagePreview,
-          last_message_speaker: stats.lastMessageSpeaker,
-        });
-      }
-      const savedSortRaw = await getMeta(db, "pref_char_sort");
-      const savedSort: "added" | "gojuon" | "recent" =
-        savedSortRaw === "gojuon" ? "gojuon" : savedSortRaw === "recent" ? "recent" : "added";
-      const categoryRows = await db.select().from(schema.categories).orderBy(asc(schema.categories.id));
+          first_unread_seq: st.firstUnreadSeq,
+          last_activity_at: st.lastActivityAt ?? g.createdAt.toISOString(),
+          last_message_preview: st.lastMessagePreview,
+          last_message_speaker: st.lastMessageSpeaker,
+        };
+      });
       return {
-        char_sort: savedSort,
-        char_sort_dir: ((await getMeta(db, "pref_char_sort_dir")) === "desc" ? "desc" : "asc") as "asc" | "desc",
-        char_compact: (await getMeta(db, "pref_char_compact")) === "1",
+        char_sort: prefs.sort,
+        char_sort_dir: prefs.dir,
+        char_compact: prefs.compact,
         categories: categoryRows.map((c) => ({ id: c.id, name: c.name, parent_id: c.parentId ?? null })),
         characters: charList,
         groups: groupList,
+      };
+    },
+  }),
+
+  // 個人タブの逐次表示（2026-12-11、利用者要望）: キャラ一覧を最終表示順
+  // （検索・カテゴリ絞り込み・並び替え・お気に入り優先を適用済み）のまま
+  // 小さな単位に切って返す。画面は先頭の単位から順に取得して上から追加
+  // 表示するため、一括取得（listHome）の完了を待たずに上位のキャラから
+  // 触れるようになる。並び替え・検索の規則は画面側と共用の
+  // character-list.ts が正で、単位を連結した列は listHome の全件を
+  // 画面側で絞り込み・並び替えた列と一致する（途中で順番は入れ替わらない）。
+  // 集計・リクエスト状態・画像URLはその単位のキャラ分だけを読む。
+  // sort / sort_dir を省略すると保存済みの表示設定を使う（初回表示で
+  // 画面がまだ設定を知らないため）。応答には毎回、実効の表示設定と
+  // カテゴリ一覧を含める（画面のコントロールを先行表示するため）。
+  listHomeCharacters: defineAction({
+    description: "キャラ一覧を最終表示順（検索・カテゴリ絞り込み・並び替え適用済み）のまま、offset から limit 人分だけ返します。個人タブの逐次表示用で、単位を順に取得して連結すると全件表示と一致します。",
+    request: z.object({
+      offset: z.number().int().min(0).max(100000),
+      limit: z.number().int().min(1).max(50),
+      sort: z.enum(["added", "gojuon", "recent"]).optional(),
+      sort_dir: z.enum(["asc", "desc"]).optional(),
+      search: z.string().max(200).optional(),
+      // "all" = 全員 / "none" = 未分類のみ / 数値 = そのカテゴリ（子孫含む）。
+      category_filter: z.union([z.literal("all"), z.literal("none"), z.number().int().positive()]).optional(),
+    }),
+    response: z.object({
+      characters: z.array(characterOut),
+      // 絞り込み後の総人数と、絞り込み前の全キャラ数。
+      total: z.number(),
+      total_characters: z.number(),
+      offset: z.number(),
+      char_sort: z.enum(["added", "gojuon", "recent"]),
+      char_sort_dir: z.enum(["asc", "desc"]),
+      char_compact: z.boolean(),
+      categories: categoriesOut,
+    }),
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      const [prefs, orderRows, categoryRows, catMap] = await Promise.all([
+        readListPrefs(db),
+        // 並び順の確定に必要な最小列だけ。全キャラ分でも軽い。
+        db
+          .select({
+            id: schema.characters.id,
+            displayName: schema.characters.displayName,
+            isFavorite: schema.characters.isFavorite,
+          })
+          .from(schema.characters)
+          .orderBy(asc(schema.characters.id)),
+        db.select().from(schema.categories).orderBy(asc(schema.categories.id)),
+        categoryIdsByCharacter(db),
+      ]);
+      const sort = args.sort ?? prefs.sort;
+      const dir = args.sort_dir ?? prefs.dir;
+      // 最近使用した順の時だけ、最終発言時刻の集計を読む。
+      let lastActivityById = new Map<number, string | null>();
+      if (sort === "recent") {
+        const rows = await db
+          .select({
+            characterId: schema.messages.characterId,
+            lastAt: sql<number | null>`max(${schema.messages.createdAt})`,
+          })
+          .from(schema.messages)
+          .groupBy(schema.messages.characterId);
+        lastActivityById = new Map(
+          rows.map((r) => [r.characterId, r.lastAt != null ? new Date(r.lastAt).toISOString() : null]),
+        );
+      }
+      const needle = normalizeKanaForSearch((args.search ?? "").trim());
+      const filter = args.category_filter ?? "all";
+      const descendantIds =
+        typeof filter === "number" ? categoryDescendantIds(categoryRows, filter) : null;
+      const filtered = orderRows.filter((c) => {
+        if (needle !== "" && !normalizeKanaForSearch(c.displayName).includes(needle)) return false;
+        if (filter === "none") return (catMap.get(c.id) ?? []).length === 0;
+        if (descendantIds) return (catMap.get(c.id) ?? []).some((cid) => descendantIds.has(cid));
+        return true;
+      });
+      const ordered = sortCharacterLike(filtered, sort, dir, (c) => ({
+        id: c.id,
+        displayName: c.displayName,
+        isFavorite: c.isFavorite === 1,
+        lastActivityAt: lastActivityById.get(c.id) ?? null,
+      }));
+      const sliceIds = ordered.slice(args.offset, args.offset + args.limit).map((c) => c.id);
+      let characters: Awaited<ReturnType<typeof buildCharacterItems>> = [];
+      if (sliceIds.length > 0) {
+        const [rows, stats, requestStates] = await Promise.all([
+          db
+            .select(characterLightSelect)
+            .from(schema.characters)
+            .where(inArray(schema.characters.id, sliceIds)),
+          homeStatsBulk(db, { chatIds: sliceIds, groupIds: [] }),
+          requestStatesBulk(db, { chatIds: sliceIds, groupIds: [] }),
+        ]);
+        // 取得順ではなく確定済みの表示順に並べ直す。
+        const byId = new Map(rows.map((r) => [r.id, r]));
+        const sliceRows = sliceIds
+          .map((id) => byId.get(id))
+          .filter((r): r is CharacterLightRow => r != null);
+        characters = await buildCharacterItems(ctx, sliceRows, catMap, stats.chat, requestStates);
+      }
+      return {
+        characters,
+        total: ordered.length,
+        total_characters: orderRows.length,
+        offset: args.offset,
+        char_sort: sort,
+        char_sort_dir: dir,
+        char_compact: prefs.compact,
+        categories: categoryRows.map((c) => ({ id: c.id, name: c.name, parent_id: c.parentId ?? null })),
       };
     },
   }),

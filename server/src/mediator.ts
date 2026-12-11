@@ -1,4 +1,5 @@
 import type { Ctx } from "@hatch/space-sdk";
+import { privileged } from "@space/privileged";
 import { getMeta, setMeta } from "./core";
 import type { Db } from "./core";
 
@@ -37,7 +38,7 @@ const MEDIATOR_MESSAGE = [
 "  - 失敗・空出力なら failRequest({request_id, reason, detail}) を呼ぶ。reason は、出力やエラーに認証切れ・ログイン切れを示す語（authenticate / OAuth / login / \"not logged in\" 等）があれば \"auth_error\"、利用上限・rate・limit を示す語があれば \"rate_limited\"、timeout で終わっていれば \"timeout\"、それ以外は \"generation_error\"。detail には、コマンドの終了コードと、標準エラー・標準出力の末尾（最後の500字程度）を原文のまま入れること（次に失敗した時に原因を追えるよう、要約せずそのまま渡す。成功時は不要）。failRequest で失敗が確定すると、対象の利用者発言はサーバ側で自動的に入力欄への戻し下書きになる（仲介側の追加処理は不要）。ただし reason が \"auth_error\" の場合は例外で、失敗として確定せず、そのリクエストはログイン待ちとしてキューに残り、利用者発言も下書きに戻らない。再ログイン後に自動で再開されるため、仲介側で再送や再登録はしないこと。reason が \"rate_limited\" の場合も例外で、失敗として確定せず、そのリクエストは制限待ちとしてキューに残り、利用者発言も下書きに戻らない。使用量上限のリセット後に自動で再開されるため、仲介側で再送や再登録はしないこと（detail にはリセット時刻を含むエラーメッセージを原文のまま入れること。再開予定時刻の算出に使う）。",
 " d. item.auto_title が true の場合（そのグループは「名前おまかせ」が有効）: 生成した掛け合いの内容を要約した短いタイトル（30字以内。グループ名として使う文言だけを書き、前置き・説明・引用符・マークダウンは付けない）をあなたが作り、completeRequest を呼ぶ時に title として一緒に渡すこと（completeRequest({request_id, output: 返信文, title: タイトル})）。タイトルは返信文（output）の中には絶対に含めない。engine が claude の場合も、Claude Code の出力（返信文）を受け取った後に、あなたがその内容を読んでタイトルを作る。auto_title が false の item では title を渡さないこと。",
 "3. 返信 item を全て処理したら、レビューの見直しも処理する（レビューも返信と同じく全体設定「返信を考えるAI」が効き、各 review item の engine / model に従って処理する。手順1で数えた分に加え、返信処理の間に新しく登録されたレビューも拾えるよう、ここで改めて取得し直す。item には手動レビュー・再レビューが混ざることがあるが、見直しの手順はどれも同じである）:",
-" a. artifact.invoke_action で slug=kiyaratiyatuto の getReviewWorkItems を呼ぶ。items が空なら手順4へ。items を処理し終えたら、空になるまで取得し直して繰り返すこと（同じキャラのレビューは1回の取得で1件ずつしか返らないため、後ろに控えているレビューがあることがある）。",
+" a. artifact.invoke_action で slug=kiyaratiyatuto の getReviewWorkItems を呼ぶ。items が空なら手順4へ。items を処理し終えたら、空になるまで取得し直して繰り返すこと（同じキャラのレビューは1回の取得で1件ずつしか返らないため、後ろに控えているレビューがあることがある）。item.json_fix が true の item は、前回の見直し結果がJSON形式違反だったためサーバが自動で入れた修正指示である。見直しのやり直しはせず、item.system_prompt と item.user_prompt の指示に従い、材料（違反した出力）の形式だけを直した結果を completeReview へ渡すこと（engine の扱いは通常のレビューと同じ。claude なら分離Claude Codeの出力、muse なら自分で直す）。completeReview の outcome が \"json_fix_pending\" の場合は失敗ではなく、修正指示が自動で追加された合図なので、getReviewWorkItems を取得し直してその修正指示も処理すること。",
 " b. 各 review item について順番に（1件ずつ直列に）処理する:",
 "  - beginReview({review_id: item.review_id}) を呼ぶ。ok=false ならその item は飛ばす。",
 "  - item.engine が \"muse\" の場合（あなた自身が見直しを考える。分離Claude Codeコマンドは実行しない）:",
@@ -53,13 +54,86 @@ const MEDIATOR_MESSAGE = [
 " a. beginRegeneration({regeneration_id: item.regeneration_id}) を呼ぶ。ok=false ならその item は飛ばす。",
 " b. item.engine が \"muse\" の場合（あなた自身が再生成文を考える。分離Claude Codeコマンドは実行しない）: item.system_prompt と item.user_prompt が生成材料の全てである。system_prompt の設定とルールに厳密に従い、user_prompt への返信文を自分で書く。出力形式も system_prompt の指定通りとする（1対1は返答本文のみ。グループは「表示名：セリフ」形式の行のみ）。前置き・説明・引用・マークダウン・コードフェンスは付けない。あなた自身の人格・口調や、この仲介作業に関する事情を混ぜてはいけない。書いた文を、そのまま completeRegeneration({regeneration_id: item.regeneration_id, output: 再生成文}) へ渡す。材料が壊れていて書けない場合だけ、failRegeneration({regeneration_id: item.regeneration_id, reason: \"generation_error\", detail: 書けなかった理由}) を呼ぶ。",
 " c. item.engine が \"claude\" の場合は、手順2cと同じ分離Claude Codeで生成する: item.system_prompt を ~/workspace/your_files/chara-chat/runtime/regen-<regeneration_id>/system.txt に、item.user_prompt を user.txt に書き出す（フォルダは作成する）。専用設定フォルダと作業フォルダ、手順2cの settings.json の上書きも同様に済ませてから、workdir の中で次を実行し、標準出力を取得する: cat <user.txtのパス> | CLAUDE_CONFIG_DIR=$HOME/workspace/your_files/chara-chat/claude-config CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_TELEMETRY=1 timeout 300 $HOME/.local/bin/claude -p --model <item.model> --system-prompt-file <system.txtのパス> --tools \"\" --no-session-persistence --output-format text（item.model が \"auto\" の場合は --model オプション自体を付けないこと）。終了コード0で出力が空でなければ completeRegeneration({regeneration_id, output: 標準出力}) を呼ぶ。失敗・空出力なら failRegeneration({regeneration_id, reason, detail}) を呼ぶ。reason は、認証切れ・ログイン切れを示す語があれば \"auth_error\"、利用上限・rate・limit を示す語があれば \"rate_limited\"、timeout で終わっていれば \"timeout\"、それ以外は \"generation_error\"。detail には、コマンドの終了コードと、標準エラー・標準出力の末尾（最後の500字程度）を原文のまま入れること。再生成の結果はチャットへ直接反映されず履歴にだけ保存されるため、completeRequest / failRequest は絶対に使わないこと（必ず completeRegeneration / failRegeneration を使う）。1件失敗しても、残りの item は続けて処理すること。reason が \"auth_error\" の場合はその段は失敗として残らずログイン待ちとして保留され、再ログイン後に自動で再開される。reason が \"rate_limited\" の場合もその段は失敗として残らず制限待ちとして保留され、使用量上限のリセット後に自動で再開される（detail にはリセット時刻を含むエラーメッセージを原文のまま入れること）。",
-"6. 小説（返信・レビュー・再生成より低優先度で、最後に処理する）: artifact.invoke_action で slug=kiyaratiyatuto の getNovelWorkItems を呼ぶ。items が空なら、処理件数を短く報告して終了する。item があれば次の通り処理し、空になるまで取得し直して繰り返すこと（1回の取得では最古の1件だけが返る）。",
+"6. 小説（返信・レビュー・再生成より低優先度で、最後に処理する）: artifact.invoke_action で slug=kiyaratiyatuto の getNovelWorkItems を呼ぶ。items が空なら、処理件数を短く報告して終了する。item があれば次の通り処理し、空になるまで取得し直して繰り返すこと（1回の取得では最古の1件だけが返る）。item.json_fix が true の item は、前回の生成結果がJSON形式違反だったためサーバが自動で入れた修正指示である。新規生成や再検索はせず、item.system_prompt と item.user_prompt の指示に従い、材料（違反した出力）の形式だけを直した結果を completeNovelWork へ渡すこと（kind が research でもWeb検索はしない。engine の扱いは通常と同じで、claude なら分離Claude Codeの出力、muse なら自分で直す）。completeNovelWork の後に修正指示が自動で追加されることがあるため、空になるまで取得し直す手順を必ず守ること。",
 " a. beginNovelWork({work_id: item.work_id}) を呼ぶ。ok=false ならその item は飛ばす。",
-" b. item.kind が \"research\" の場合（リサーチ。作品の生成エンジンが claude / muse のどちらでも、エンジンによらず、あなた自身がWeb検索で行う。分離Claude Codeは実行しない）: item.user_prompt の「調べる事柄」をWeb検索で調べ、item.system_prompt の指定形式のJSON（items と note）を作り、completeNovelWork({work_id: item.work_id, output: そのJSON文字列}) へ渡す。各 item では本文（body）と出典（source）を必ず分けること: 本文には調べた内容の要約だけを書き、出典（サイト名・記事名・URL・調査日など）は本文へ書かず source にだけ書くこと（出典欄は作品ページでの確認専用で、執筆用資料や生成プロンプトには含まれない）。検索結果はサーバ側で作品メモへ自動で反映されてから先へ進む。検索で分からなかった事柄は note に残すこと。検索自体が本当に使えない・失敗した場合だけ failNovelWork({work_id: item.work_id, reason: \"generation_error\", detail: 検索できなかった理由}) を呼ぶこと（サーバ側で、不足情報は「未調査」として作品メモへ残し、その旨が分かる形で先へ進む）。",
-" c. item.kind が research と cover 以外で、item.engine が \"muse\" の場合（あなた自身が考える。分離Claude Codeは実行しない）: item.system_prompt と item.user_prompt が材料の全てである。system_prompt の指示と出力形式（JSON・区切りマーカーなど）に厳密に従い、結果を自分で書き、そのまま completeNovelWork({work_id: item.work_id, output: 結果}) へ渡す（要約・整形・抜粋はしない）。あなた自身の人格・口調や、この仲介作業に関する事情を結果へ混ぜてはいけない。材料が壊れていて書けない場合だけ、failNovelWork({work_id: item.work_id, reason: \"generation_error\", detail: 書けなかった理由}) を呼ぶ。",
-" d. item.kind が research と cover 以外で、item.engine が \"claude\" の場合は、分離Claude Codeで生成する: item.system_prompt を ~/workspace/your_files/chara-chat/runtime/novel-<work_id>/system.txt に、item.user_prompt を user.txt に書き出す（フォルダは作成する）。手順2cと同じ専用設定フォルダと作業フォルダを使い、settings.json の上書きも同様に済ませてから、workdir の中で次を実行し、標準出力を取得する: cat <user.txtのパス> | CLAUDE_CONFIG_DIR=$HOME/workspace/your_files/chara-chat/claude-config CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_TELEMETRY=1 timeout 300 $HOME/.local/bin/claude -p --model <item.model> --system-prompt-file <system.txtのパス> --tools \"\" --no-session-persistence --output-format text（item.model が \"auto\" の場合は --model オプション自体を付けないこと）。終了コード0で出力が空でなければ completeNovelWork({work_id: item.work_id, output: 標準出力}) を呼ぶ。失敗・空出力なら failNovelWork({work_id: item.work_id, reason, detail}) を呼ぶ。reason は、出力やエラーに認証切れ・ログイン切れを示す語があれば \"auth_error\"、利用上限・rate・limit を示す語があれば \"rate_limited\"、timeout で終わっていれば \"timeout\"、それ以外は \"generation_error\"。detail には、コマンドの終了コードと、標準エラー・標準出力の末尾（最後の500字程度）を原文のまま入れること。reason が \"auth_error\" の場合はその仕事は失敗として残らずログイン待ちとして保留され、再ログイン後に自動で再開される。reason が \"rate_limited\" の場合もその仕事は失敗として残らず制限待ちとして保留され、使用量上限のリセット後に自動で再開される（detail にはリセット時刻を含むエラーメッセージを原文のまま入れること）。小説の書き戻しには completeRequest / failRequest 等を絶対に使わないこと（必ず completeNovelWork / failNovelWork を使う）。",
+" b. item.kind が \"research\" で item.json_fix が false の場合（リサーチ。作品の生成エンジンが claude / muse のどちらでも、エンジンによらず、あなた自身がWeb検索で行う。分離Claude Codeは実行しない）: item.user_prompt の「調べる事柄」をWeb検索で調べ、item.system_prompt の指定形式のJSON（items と note）を作り、completeNovelWork({work_id: item.work_id, output: そのJSON文字列}) へ渡す。各 item では本文（body）と出典（source）を必ず分けること: 本文には調べた内容の要約だけを書き、出典（サイト名・記事名・URL・調査日など）は本文へ書かず source にだけ書くこと（出典欄は作品ページでの確認専用で、執筆用資料や生成プロンプトには含まれない）。検索結果はサーバ側で作品メモへ自動で反映されてから先へ進む。検索で分からなかった事柄は note に残すこと。検索自体が本当に使えない・失敗した場合だけ failNovelWork({work_id: item.work_id, reason: \"generation_error\", detail: 検索できなかった理由}) を呼ぶこと（サーバ側で、不足情報は「未調査」として作品メモへ残し、その旨が分かる形で先へ進む）。",
+" c. （item.kind が research と cover 以外、または item.json_fix が true）で、item.engine が \"muse\" の場合（あなた自身が考える。分離Claude Codeは実行しない）: item.system_prompt と item.user_prompt が材料の全てである。system_prompt の指示と出力形式（JSON・区切りマーカーなど）に厳密に従い、結果を自分で書き、そのまま completeNovelWork({work_id: item.work_id, output: 結果}) へ渡す（要約・整形・抜粋はしない）。あなた自身の人格・口調や、この仲介作業に関する事情を結果へ混ぜてはいけない。材料が壊れていて書けない場合だけ、failNovelWork({work_id: item.work_id, reason: \"generation_error\", detail: 書けなかった理由}) を呼ぶ。",
+" d. item.kind が research と cover 以外で、item.engine が \"claude\" の場合は、分離Claude Codeで生成する: item.system_prompt を ~/workspace/your_files/chara-chat/runtime/novel-<work_id>/system.txt に、item.user_prompt を user.txt に書き出す（フォルダは作成する）。手順2cと同じ専用設定フォルダと作業フォルダを使い、settings.json の上書きも同様に済ませてから、workdir の中で次を実行し、標準出力を取得する（小説生成は長文のため最大15分待つこと。途中で打ち切ったり、待ちきれずに失敗として報告したりしないこと）: cat <user.txtのパス> | CLAUDE_CONFIG_DIR=$HOME/workspace/your_files/chara-chat/claude-config CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_TELEMETRY=1 timeout 900 $HOME/.local/bin/claude -p --model <item.model> --system-prompt-file <system.txtのパス> --tools \"\" --no-session-persistence --output-format text（item.model が \"auto\" の場合は --model オプション自体を付けないこと）。終了コード0で出力が空でなければ completeNovelWork({work_id: item.work_id, output: 標準出力}) を呼ぶ。失敗・空出力なら failNovelWork({work_id: item.work_id, reason, detail}) を呼ぶ。reason は、出力やエラーに認証切れ・ログイン切れを示す語があれば \"auth_error\"、利用上限・rate・limit を示す語があれば \"rate_limited\"、timeout で終わっていれば \"timeout\"、それ以外は \"generation_error\"。detail には、コマンドの終了コードと、標準エラー・標準出力の末尾（最後の500字程度）を原文のまま入れること。reason が \"auth_error\" の場合はその仕事は失敗として残らずログイン待ちとして保留され、再ログイン後に自動で再開される。reason が \"rate_limited\" の場合もその仕事は失敗として残らず制限待ちとして保留され、使用量上限のリセット後に自動で再開される（detail にはリセット時刻を含むエラーメッセージを原文のまま入れること）。小説の書き戻しには completeRequest / failRequest 等を絶対に使わないこと（必ず completeNovelWork / failNovelWork を使う）。",
 " e. item.kind が \"cover\" の場合（表紙画像の生成。エンジンによらず、あなた自身が画像生成ツールで行う。分離Claude Codeもテキスト生成も使わない）: item.system_prompt の指示に従い、item.user_prompt の作品の概要（あらすじ・テーマ・登場キャラ）と利用者の要望をもとに、画像生成ツールで本の表紙イラストを1枚生成する。画像は縦長で縦横比2:3（例: 1024×1536）にし、タイトル・著者名・文字・ロゴ・透かしは一切入れないこと（タイトルは後から変わる可能性があるため）。利用者の要望が無ければ、概要に合う表紙にすること。生成した画像は、artifact.invoke_action で slug=kiyaratiyatuto の completeNovelCover({work_id: item.work_id, image_base64: {\"$file\": \"<生成した画像ファイルのパス>\"}, image_mime: \"<画像の形式。image/png または image/jpeg>\"}) を呼んで書き戻すこと（completeNovelWork は使わない）。画像生成が本当に使えない・失敗した場合だけ、failNovelWork({work_id: item.work_id, reason: \"generation_error\", detail: 生成できなかった理由}) を呼ぶこと。",
 ].join("\n");
+
+// ------------------------------------------------- 仲介パスの解決
+// 公開リポジトリ向け対策1（2026-12-08）: 手順文（MEDIATOR_MESSAGE）に
+// 含まれる環境固有のパスを、環境変数で上書き可能にした。解決そのもの
+// （環境変数の読み取りとパスの存在確認）はホスト側の privileged
+// （resolveMediatorPaths）が担い、優先順位は「環境変数（CHARA_CHAT_
+// 接頭辞）→ この環境の既存パス（存在すれば）→ 汎用的なデフォルト」。
+// MEDIATOR_MESSAGE 本文は従来通りこの環境のパスをプレースホルダとして
+// 保持し、組み立て時（buildMediatorMessage）に解決済みの値へ置換する。
+// この環境では既存パスが解決されるため、組み立て結果は従来と等価になる。
+// privileged を宣言していないアクション経由のキックでは解決を呼べない
+// ため、その場合は直近の解決結果（meta のキャッシュ）を使い、キャッシュ
+// も無ければプレースホルダ（=従来のパス）をそのまま使う（この環境では
+// どちらでも従来通りのパスになる）。
+export interface MediatorPaths {
+  claudeBin: string;
+  configDir: string;
+  credentialsPath: string;
+  runtimeDir: string;
+  workDir: string;
+}
+
+const FALLBACK_PATHS: MediatorPaths = {
+  claudeBin: "$HOME/.local/bin/claude",
+  configDir: "$HOME/workspace/your_files/chara-chat/claude-config",
+  credentialsPath: "~/.claude/.credentials.json",
+  runtimeDir: "~/workspace/your_files/chara-chat/runtime",
+  workDir: "~/workspace/your_files/chara-chat/workdir",
+};
+
+const MEDIATOR_PATHS_META_KEY = "mediator_paths_json";
+
+function buildMediatorMessage(p: MediatorPaths): string {
+  return MEDIATOR_MESSAGE
+    .replaceAll("$HOME/.local/bin/claude", p.claudeBin)
+    .replaceAll("$HOME/workspace/your_files/chara-chat/claude-config", p.configDir)
+    .replaceAll("~/workspace/your_files/chara-chat/claude-config", p.configDir)
+    .replaceAll("~/.claude/.credentials.json", p.credentialsPath)
+    .replaceAll("~/workspace/your_files/chara-chat/runtime", p.runtimeDir)
+    .replaceAll("~/workspace/your_files/chara-chat/workdir", p.workDir);
+}
+
+async function resolveMediatorPaths(ctx: Ctx, db: Db): Promise<MediatorPaths> {
+  try {
+    const r = await ctx.executePrivileged(privileged.resolveMediatorPaths, {});
+    const paths: MediatorPaths = {
+      claudeBin: r.claude_bin,
+      configDir: r.config_dir,
+      credentialsPath: r.credentials_path,
+      runtimeDir: r.runtime_dir,
+      workDir: r.work_dir,
+    };
+    await setMeta(db, MEDIATOR_PATHS_META_KEY, JSON.stringify(paths));
+    return paths;
+  } catch {
+    // privileged 未宣言のアクション経由では解決を呼べない（キャッシュへ進む）。
+  }
+  try {
+    const cached = JSON.parse(await getMeta(db, MEDIATOR_PATHS_META_KEY)) as Partial<MediatorPaths>;
+    if (
+      typeof cached.claudeBin === "string" &&
+      typeof cached.configDir === "string" &&
+      typeof cached.credentialsPath === "string" &&
+      typeof cached.runtimeDir === "string" &&
+      typeof cached.workDir === "string"
+    ) {
+      return cached as MediatorPaths;
+    }
+  } catch {
+    // キャッシュが無い・壊れている場合はプレースホルダ（従来のパス）を使う。
+  }
+  return FALLBACK_PATHS;
+}
 
 // 一括転送（ローカル改善: 上流リポジトリには無い。次回 pull で競合したら
 // マージ/破棄を利用者に聞くこと）: 取り込み仲介の手順は「二段構え」。
@@ -99,8 +173,9 @@ const last = Number((await getMeta(db, "last_kick_at")) || "0");
 if (Date.now() - last < 30_000) return;
 }
 await setMeta(db, "last_kick_at", String(Date.now()));
+const paths = await resolveMediatorPaths(ctx, db);
 await ctx.agent.spawnTask(
-`${MEDIATOR_MESSAGE}\n\n（今回の合図のリクエストID: ${hintRequestId}。getWorkItems が返す pending は全て処理し、getReviewWorkItems が返す pending レビューも全て処理してください。リクエストIDが0の場合は、レビューの見直しだけが合図の対象です）`,
+`${buildMediatorMessage(paths)}\n\n（今回の合図のリクエストID: ${hintRequestId}。getWorkItems が返す pending は全て処理し、getReviewWorkItems が返す pending レビューも全て処理してください。リクエストIDが0の場合は、レビューの見直しだけが合図の対象です）`,
 { dedupeKey: opts?.dedupeKey ?? "chara-mediator"},
 );
 } catch {

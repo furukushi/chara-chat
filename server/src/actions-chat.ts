@@ -154,6 +154,8 @@ export const chatActions = {
       body: z.string().trim().min(1).max(2000),
     }),
     response: z.object({ seq: z.number(), request_id: z.number() }),
+    // 仲介手順文のパス解決（環境変数化、2026-12-08）に privileged を使う。
+    privileged: [privileged.resolveMediatorPaths],
     async handler(ctx, args) {
       const db = getDb(ctx);
       await sweepTimeouts(db);

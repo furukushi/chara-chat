@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
+import { normalizeKanaForSearch, sortCharacterLike } from "../../server/src/character-list";
+import type { CharSort, CharSortDir } from "../../server/src/character-list";
 import { api } from "./api";
 import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
@@ -88,14 +90,10 @@ export function loudBubbleClass(isLoud: boolean, body: string): string {
   return isLoud && [...body].length <= 10 ? "text-xl font-black" : "text-base";
 }
 
-// ひらがなとカタカナを区別しない検索用に、ひらがなをカタカナへ寄せて
-// 小文字化した文字列を返す。検索語とキャラ名の両方に適用して照合すると、
-// 「あるキャラ」で「あるキャラ」が、「あるキャラ」で「あるキャラ」を含む名前が一致する。
-export function normalizeKanaForSearch(s: string): string {
-  return s
-    .toLowerCase()
-    .replace(/[ぁ-ゖ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 0x60));
-}
+// 名前検索の正規化（ひらがな／カタカナを区別しない）は、逐次表示で
+// サーバ側の絞り込みと一致させるため共用モジュールが正。ここでは
+// 既存の import 先を変えずに済むよう再輸出するだけにする。
+export { normalizeKanaForSearch };
 
 // スマホ（タッチ主体の端末）かどうか。PC では Enter で送信するが、スマホでは
 // Enter は改行にし、送信は送信ボタンで行う（利用者の要望）。判定は
@@ -243,36 +241,19 @@ export function useTopScrollRef<T extends HTMLElement>() {
 }
 // ------------------------------------------------------------------ home
 
-export type CharSort = "added" | "gojuon" | "recent";
-// 並び順の向き: "asc" = 選んだ並び替えの通常順、"desc" = その逆順。
-export type CharSortDir = "asc" | "desc";
+export type { CharSort, CharSortDir };
 
 /** 選択中の並び替えでキャラ配列を並べ替える（一覧とグループ作成で共用）。
- * dir が "desc" の時は、選んだ並び替えの結果をそのまま逆順にする。
- * お気に入り（2026-12-04）: お気に入りのキャラは、どの並び替え・向きでも
- * 非お気に入りより常に前に並ぶ。お気に入り同士・非お気に入り同士の中では
- * 選択中の並び替え（向きの反転を含む）に従うため、並べ替えと向き反転を
- * 済ませた列を、お気に入りかどうかで安定分割して前に寄せる。 */
+ * 規則の実体は共用モジュール（server/src/character-list）の
+ * sortCharacterLike が正で、逐次表示のサーバ側の切り分けと同一順になる。
+ * ここでは応答の形（display_name 等）を共用モジュールの形へ写して委譲する。 */
 export function sortCharactersBy(list: CharacterItem[], sort: CharSort, dir: CharSortDir = "asc"): CharacterItem[] {
-  const sorted = [...list].sort((a, b) => {
-    if (sort === "gojuon") {
-      const byName = a.display_name.localeCompare(b.display_name, "ja");
-      return byName !== 0 ? byName : a.id - b.id;
-    }
-    if (sort === "recent") {
-      // 会話のあるキャラを最終発言時刻の新しい順に。会話が無いキャラは追加順で後ろ。
-      if (a.last_activity_at && b.last_activity_at) {
-        const byTime = b.last_activity_at.localeCompare(a.last_activity_at);
-        return byTime !== 0 ? byTime : a.id - b.id;
-      }
-      if (a.last_activity_at) return -1;
-      if (b.last_activity_at) return 1;
-      return a.id - b.id;
-    }
-    return a.id - b.id; // 追加順（サーバも id 昇順で返す）
-  });
-  const ordered = dir === "desc" ? sorted.reverse() : sorted;
-  return [...ordered.filter((c) => c.is_favorite), ...ordered.filter((c) => !c.is_favorite)];
+  return sortCharacterLike(list, sort, dir, (c) => ({
+    id: c.id,
+    displayName: c.display_name,
+    isFavorite: c.is_favorite,
+    lastActivityAt: c.last_activity_at,
+  }));
 }
 
 /** ファイルのダウンロード（このアプリが生成した内容をブラウザへ保存する）。 */

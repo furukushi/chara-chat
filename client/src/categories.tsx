@@ -90,17 +90,26 @@ export function charMatchesFilter(c: CharacterItem, categories: CategoryItem[], 
   return charMatchesCategory(c, categories, filter);
 }
 
-/** カテゴリ絞り込みセレクト（ラベル＋セレクト）。値の相互変換もここで担う。 */
+/**
+ * カテゴリ絞り込みセレクト（ラベル＋セレクト）。値の相互変換もここで担う。
+ * fixedWidth の時は幅を固定し、読み込み前（選択肢がまだ無い状態）から
+ * 読み込み完了後まで、周りのコントロールの位置がずれないようにする
+ * （2026-12-11、チカつき対策。ホームの個人タブで使う）。
+ */
 export function CategoryFilterSelect({
   id,
   categories,
   value,
   onChange,
+  fixedWidth = false,
+  disabled = false,
 }: {
   id: string;
   categories: CategoryItem[];
   value: CategoryFilter;
   onChange: (next: CategoryFilter) => void;
+  fixedWidth?: boolean;
+  disabled?: boolean;
 }) {
   return (
     <>
@@ -108,11 +117,12 @@ export function CategoryFilterSelect({
       <select
         id={id}
         value={value === "all" ? "all" : value === "none" ? "none" : String(value)}
+        disabled={disabled}
         onChange={(e) => {
           const v = e.target.value;
           onChange(v === "all" ? "all" : v === "none" ? "none" : Number(v));
         }}
-        className="rounded-full px-3 py-1.5 text-sm font-bold"
+        className={`rounded-full px-3 py-1.5 text-sm font-bold ${fixedWidth ? "w-36 shrink-0" : ""}`}
         style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
       >
         <option value="all">{T.common.all}</option>

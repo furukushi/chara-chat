@@ -5,47 +5,96 @@ import { useNow, elapsedSecondsSince, formatElapsed, failReasonLabel } from "./s
 import type { RequestInfo, CharacterItem } from "./shared";
 
 
+// 一度表示できた画像URLの記録（セッション内）。一覧の定期再取得や画面遷移で
+// Avatar が作り直されても、読み込み中プレースホルダを出し直してちらつかせない。
+const loadedAvatarUrls = new Set<string>();
+
+/**
+ * キャラの丸アイコン。画像は原寸のまま配信されるため、読み込みに時間が
+ * かかることがある（2026-12-11、個人タブの高速化）。表示を画像の読み込みで
+ * ブロックせず、読み込み中は頭文字のプレースホルダを出し、完了後に画像へ
+ * フェードインで差し替える。画面外の画像は遅延読み込みにし、一覧の先頭など
+ * すぐ見える位置では eager を渡して優先的に読む。
+ * 読み込みに失敗したら従来通り頭文字アバターに落ちる。
+ *
+ * 枠の大きさは読み込み前後で一切変えない（2026-12-11、チカつき対策）:
+ * 外枠は size×size 固定＋overflow-hidden、画像は絶対配置で枠と同寸に
+ * 明示し、自然サイズがレイアウトへ効く余地を無くす。プレースホルダの
+ * 明滅も、セルごとにずれて光って見えるため付けない。
+ */
 export function Avatar({
   imageUrl,
   name,
   themeColor,
   size,
+  eager = false,
 }: {
   imageUrl: string | null;
   name: string;
   themeColor: string;
   size: number;
+  eager?: boolean;
 }) {
   const ring = themeColor || "var(--accent)";
-  const [imgError, setImgError] = useState(false);
-  if (imageUrl && !imgError) {
+  const [errorUrl, setErrorUrl] = useState<string | null>(null);
+  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
+  const initial = (
+    <span
+      aria-hidden="true"
+      className="font-display absolute inset-0 flex items-center justify-center rounded-full font-bold"
+      style={{ fontSize: size * 0.42, color: "var(--surface)", background: ring }}
+    >
+      {name.slice(0, 1)}
+    </span>
+  );
+  const frameStyle = {
+    width: size,
+    height: size,
+    minWidth: size,
+    minHeight: size,
+    boxShadow: `0 0 0 2px var(--surface), 0 0 0 4px ${ring}`,
+  } as const;
+  if (!imageUrl || errorUrl === imageUrl) {
     return (
+      <span
+        aria-label={name}
+        role="img"
+        className="relative block shrink-0 overflow-hidden rounded-full"
+        style={frameStyle}
+      >
+        {initial}
+      </span>
+    );
+  }
+  const loaded = loadedUrl === imageUrl || loadedAvatarUrls.has(imageUrl);
+  return (
+    <span
+      className="relative block shrink-0 overflow-hidden rounded-full"
+      style={frameStyle}
+    >
+      {!loaded && initial}
       <img
         src={imageUrl}
         alt={name}
         width={size}
         height={size}
-        onError={() => setImgError(true)}
-        className="shrink-0 rounded-full object-cover"
-        style={{ width: size, height: size, boxShadow: `0 0 0 2px var(--surface), 0 0 0 4px ${ring}` }}
+        loading={eager ? "eager" : "lazy"}
+        decoding="async"
+        onLoad={() => {
+          loadedAvatarUrls.add(imageUrl);
+          setLoadedUrl(imageUrl);
+        }}
+        onError={() => setErrorUrl(imageUrl)}
+        className="absolute inset-0 block rounded-full object-cover transition-opacity duration-200"
+        style={{
+          width: size,
+          height: size,
+          maxWidth: "none",
+          maxHeight: "none",
+          opacity: loaded ? 1 : 0,
+        }}
       />
-    );
-  }
-  return (
-    <div
-      aria-label={name}
-      className="font-display flex shrink-0 items-center justify-center rounded-full font-bold"
-      style={{
-        width: size,
-        height: size,
-        fontSize: size * 0.42,
-        color: "var(--surface)",
-        background: ring,
-        boxShadow: `0 0 0 2px var(--surface), 0 0 0 4px ${ring}`,
-      }}
-    >
-      {name.slice(0, 1)}
-    </div>
+    </span>
   );
 }
 
@@ -59,16 +108,40 @@ export function StatusBadge({ status }: { status: string }) {
   return null;
 }
 
-/** カテゴリチップ列（個人一覧の行／カードで共用。align で寄せ方向だけ変える）。 */
+/**
+ * カテゴリチップ列（個人一覧の行／カードで共用。align で寄せ方向だけ変える）。
+ * セルの高さを最初から固定するため（2026-12-11、チカつき対策）、カテゴリが
+ * 無い時も高さ20pxの空き枠を残し、チップは1行に収める（先頭2件まで表示し、
+ * 残りは「+N」）。折り返しでセルの高さが変わることはない。
+ */
 export function CategoryChips({ ids, nameById, align }: { ids: number[]; nameById: Map<number, string>; align: "end" | "center" }) {
-  if (ids.length === 0) return null;
+  const names = ids.map((cid) => nameById.get(cid)).filter((n): n is string => !!n);
+  const shown = names.slice(0, 2);
+  const rest = names.length - shown.length;
   return (
-    <span className={`flex flex-wrap gap-1 ${align === "end" ? "shrink-0 justify-end" : "justify-center"}`}>
-      {ids.map((cid) => nameById.get(cid) ? (
-        <span key={cid} className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--surface-alt)", color: "var(--dim)" }}>
-          {nameById.get(cid)}
+    <span
+      className={`flex h-5 shrink-0 flex-nowrap items-center gap-1 overflow-hidden ${
+        align === "end" ? "max-w-[40%] shrink-0 justify-end" : "w-full justify-center"
+      }`}
+      aria-hidden={names.length === 0 || undefined}
+    >
+      {shown.map((name, i) => (
+        <span
+          key={`${name}-${i}`}
+          className="min-w-0 truncate rounded-full px-2 py-0.5 text-xs leading-4 font-bold whitespace-nowrap"
+          style={{ background: "var(--surface-alt)", color: "var(--dim)" }}
+        >
+          {name}
         </span>
-      ) : null)}
+      ))}
+      {rest > 0 && (
+        <span
+          className="shrink-0 rounded-full px-2 py-0.5 text-xs leading-4 font-bold whitespace-nowrap"
+          style={{ background: "var(--surface-alt)", color: "var(--dim)" }}
+        >
+          +{rest}
+        </span>
+      )}
     </span>
   );
 }
@@ -117,6 +190,51 @@ export function AutoRemainingBadge({ active, remaining }: { active: boolean; rem
 /** 一覧の行に「自動」の枠色を付けるかどうか（バッジの表示条件と同一）。 */
 export function autoFrameActive(active: boolean, remaining: number): boolean {
   return active && remaining > 0;
+}
+
+/** 一覧のページ送り（グループ一覧の既存の形を共通化したもの）。
+ *  page は0始まりで、範囲内に収めた値を渡すこと。1ページだけの時は
+ *  何も出さない。個人一覧（100人/ページ）・グループ一覧（10件/ページ）・
+ *  小説一覧（30作品/ページ）で共用する。 */
+export function PageNav({
+  page,
+  pageCount,
+  total,
+  onChange,
+}: {
+  page: number;
+  pageCount: number;
+  total: number;
+  onChange: (page: number) => void;
+}) {
+  if (pageCount <= 1) return null;
+  return (
+    <div className="mt-3 flex items-center justify-between gap-2">
+      <button
+        type="button"
+        onClick={() => onChange(page - 1)}
+        disabled={page === 0}
+        aria-label={T.home.prevPage}
+        className="rounded-full px-4 py-2 text-sm font-bold disabled:opacity-40"
+        style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+      >
+        {T.home.prevPage}
+      </button>
+      <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>
+        {T.home.pageIndicator(page + 1, pageCount, total)}
+      </span>
+      <button
+        type="button"
+        onClick={() => onChange(page + 1)}
+        disabled={page >= pageCount - 1}
+        aria-label={T.home.nextPage}
+        className="rounded-full px-4 py-2 text-sm font-bold disabled:opacity-40"
+        style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+      >
+        {T.home.nextPage}
+      </button>
+    </div>
+  );
 }
 
 export function RequestBanner({ request, isGroup }: { request: RequestInfo; isGroup?: boolean }) {

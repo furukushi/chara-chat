@@ -1,4 +1,5 @@
 import { defineAction, z } from "@hatch/space-sdk";
+import { privileged } from "@space/privileged";
 import { and, asc, desc, eq, gt, inArray, lt, lte, or } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
@@ -19,6 +20,8 @@ import { readReplyAiSettings } from "./reply-ai";
 import { activeRequest, closeOutAutoRequest } from "./requests";
 import { sweepReviewTimeouts, INTENT_MARKER, NO_CHANGE_MARKER, applyProfileToCharacter } from "./reviews";
 import { runSignalAll, finishPost } from "./signal";
+import { buildJsonFixPrompt, parseJsonFixState } from "./json-fix";
+import { kickMediator } from "./mediator";
 import { groupMemberRows, groupMessageLine, lastDoneUpto, chatRequestTargets, historyRange, groupRequestTargets, guestPromptCandidateRows, guestSummaryCard } from "./state-builders";
 import { effectiveFriendliness, friendlinessPromptSection } from "./friendliness";
 import { effectiveTone, tonePromptSection } from "./tone";
@@ -58,12 +61,26 @@ async function novelSceneContextLines(db: ReturnType<typeof getDb>, reviewId: nu
   return lines;
 }
 
+/** レビュー見直しの出力形式の仕様（JSON形式の自動修正指示の材料）。
+ * 対象キャラの名前・プロファイルIDは検証条件そのものなので明記する。 */
+function reviewJsonSpec(c: CharacterRow): string {
+  return [
+    "出力は次のどちらか一方だけにすること。前置き・説明・コードフェンス（```）・マークダウンは付けない。",
+    `1. 設定を変更する場合: 修正後の設定JSON全文（avatar-profile形式。format は "avatar-profile"、name は「${c.name.trim()}」${c.sourceProfileId ? `、id は「${c.sourceProfileId}」` : ""} とすること）。JSONの項目と値は材料のものをそのまま保つこと。その直後に改行を挟んで「${INTENT_MARKER}」という行を1行だけ置き、その後に改訂の意図を書くこと（材料に意図の文章があればそのまま保つこと）。`,
+    `2. 設定を変更しない場合: 1行目に「${NO_CHANGE_MARKER}」とだけ書き、続けて「${INTENT_MARKER}」の行を1行だけ置き、その後に変更しなかった理由を書くこと（設定JSONは含めない）。`,
+  ].join("\n");
+}
+
 export const mediatorActions = {
 
   signalAll: defineAction({
     description: "チャットでの合図・定期実行用: 未返信のある全ての会話・グループにリクエストを作成（既存pendingは統合）し、pending のレビューも走査対象に含めて、返信・レビュー共通の仲介を起動します。未送信の通知（返信到着・ログイン切れ）の配送は専用の配送cronが担うため、この合図では扱いません。応答の targets が返信対象、review_targets が見直し対象のレビューです。failed のまま新着発言が無い対象と、生成中・解散済みは除きます。",
     request: z.object({}),
     response: z.object({ created: z.number(), targets: z.array(z.string()), review_targets: z.array(z.string()) }),
+    // 仲介手順文のパス解決（環境変数化、2026-12-08）に privileged を使う。
+    // 定期実行の駆動役であるこのアクションで解決し、結果は meta に
+    // キャッシュされて他のアクション経由のキックでも再利用される。
+    privileged: [privileged.resolveMediatorPaths],
     async handler(ctx) {
       const db = getDb(ctx);
       return runSignalAll(ctx, db);
@@ -1344,7 +1361,7 @@ A：ふう、落ち着いて、落ち着いて…
   // ----------------------------------------------------- review mediation (v1.5)
 
   getReviewWorkItems: defineAction({
-    description: "仲介用: pending のレビューと、見直しに必要な材料（現在の設定JSON・過去レビューの要約・対象発言と前後の会話・今回の指摘）を組み立てて返します。処理は1件ずつ直列に行います。自動レビュー（review_kind=auto）は廃止済みで新規登録はされませんが、過去の記録が pending で残っている場合に限り従来通り同じ流れで返します（優先度は手動レビューの後ろ。材料はその回に送られた利用者のメッセージと固定方針で、会話履歴はなりきり時一切無し・それ以外は文脈参考として直近1件だけ。なりきり時の自動レビューは、なりきり文をそのキャラの正しい文章として文体・性格・パラメータを徹底的に見直す、なりきり専用の強い固定方針を使います。組み立てたプロンプト全文はそのレビューの生記録（prompt_text）としてサーバ側で保存します）。再レビュー（review_kind=rereview）は手動レビューと同じ優先度で返し、材料は親レビューのレスポンス・改訂の意図・変更内容・対象の発言だけに限り、その他のチャット履歴は含めません（プロンプト全文は自動レビューと同様に生記録として保存します）。キャラごとに直列化するため、同じキャラのレビューは1回の取得で最古の1件だけを返します（見直しのたびに最新の設定を読み直します）。各 item の engine / model は全体設定「返信を考えるAI」で、返信生成と共通です（claude = 分離Claude Codeで見直しし model を --model に渡す / muse = 仲介エージェント自身が材料に従って見直し結果を考えて completeReview へ代入する。model は engine が claude の時に使うモデルで、auto の時は --model を付けず Claude Code 側の既定のモデル選択に任せる）。",
+    description: "仲介用: pending のレビューと、見直しに必要な材料（現在の設定JSON・過去レビューの要約・対象発言と前後の会話・今回の指摘）を組み立てて返します。処理は1件ずつ直列に行います。自動レビュー（review_kind=auto）は廃止済みで新規登録はされませんが、過去の記録が pending で残っている場合に限り従来通り同じ流れで返します（優先度は手動レビューの後ろ。材料はその回に送られた利用者のメッセージと固定方針で、会話履歴はなりきり時一切無し・それ以外は文脈参考として直近1件だけ。なりきり時の自動レビューは、なりきり文をそのキャラの正しい文章として文体・性格・パラメータを徹底的に見直す、なりきり専用の強い固定方針を使います。組み立てたプロンプト全文はそのレビューの生記録（prompt_text）としてサーバ側で保存します）。再レビュー（review_kind=rereview）は手動レビューと同じ優先度で返し、材料は親レビューのレスポンス・改訂の意図・変更内容・対象の発言だけに限り、その他のチャット履歴は含めません（プロンプト全文は自動レビューと同様に生記録として保存します）。キャラごとに直列化するため、同じキャラのレビューは1回の取得で最古の1件だけを返します（見直しのたびに最新の設定を読み直します）。各 item の engine / model は全体設定「返信を考えるAI」で、返信生成と共通です（claude = 分離Claude Codeで見直しし model を --model に渡す / muse = 仲介エージェント自身が材料に従って見直し結果を考えて completeReview へ代入する。model は engine が claude の時に使うモデルで、auto の時は --model を付けず Claude Code 側の既定のモデル選択に任せる）。json_fix=true の item は、前回の見直し結果がJSON形式違反だったため自動で入った修正指示です。見直しのやり直しはせず、プロンプトの材料（違反した出力）の形式だけを直した結果を completeReview へ渡してください。",
     request: z.object({}),
     response: z.object({
       items: z.array(
@@ -1356,6 +1373,9 @@ A：ふう、落ち着いて、落ち着いて…
           user_prompt: z.string(),
           engine: z.string(),
           model: z.string(),
+          // JSON形式の自動修正（2026-12-11）: true の item は見直しの
+          // やり直しではなく、前回出力の形式だけを直す修正指示。
+          json_fix: z.boolean(),
         }),
       ),
     }),
@@ -1406,6 +1426,42 @@ A：ふう、落ち着いて、落ち着いて…
             "キャラクターに取り込み元の設定JSONが保持されていないため、見直しできませんでした。",
             { fromStatuses: ["pending"] },
           );
+          continue;
+        }
+        // JSON形式の自動修正（2026-12-11）: 前回の見直し結果が形式違反で
+        // 修正状態が保持されているレビューは、見直しの材料を組み立て直さず、
+        // 違反した出力の形式だけを直す修正指示として渡す。修正指示の
+        // プロンプトも全体ログへ記録する（取得のたびに重複しないよう、
+        // 同じ内容のログが既にある場合は記録しない）。
+        const fixState = parseJsonFixState(rev.jsonFixJson);
+        if (fixState) {
+          const fixPrompt = buildJsonFixPrompt({ spec: reviewJsonSpec(c), output: fixState.output, error: fixState.error });
+          const fixLogBody = `指摘: ${rev.feedback}\n結果: 前回の見直し結果がJSON形式違反だったため、形式だけを直す修正指示を自動で実行します。\n--- システムプロンプト ---\n${fixPrompt.system}\n\n--- ユーザープロンプト ---\n${fixPrompt.user}`;
+          const existingLogs = await db
+            .select({ body: schema.appLogs.body })
+            .from(schema.appLogs)
+            .where(and(eq(schema.appLogs.kind, "review"), eq(schema.appLogs.relatedType, "review"), eq(schema.appLogs.relatedId, rev.id)));
+          if (!existingLogs.some((l) => l.body === fixLogBody)) {
+            await addAppLog(db, "review", `レビュー結果: ${c.displayName}（JSON形式の修正指示）`, fixLogBody, "review", rev.id);
+          }
+          // 自動レビュー・再レビューの生記録（送った内容）にも修正指示を残す。
+          if ((rev.reviewKind === "auto" || rev.reviewKind === "rereview") && !rev.promptText.includes("--- JSON形式の修正指示 ---")) {
+            const promptText = `${rev.promptText}${rev.promptText ? "\n\n" : ""}--- JSON形式の修正指示 ---\n--- システムプロンプト ---\n${fixPrompt.system}\n\n--- ユーザープロンプト ---\n${fixPrompt.user}`;
+            await db
+              .update(schema.reviews)
+              .set({ promptText })
+              .where(and(eq(schema.reviews.id, rev.id), eq(schema.reviews.status, "pending")));
+          }
+          items.push({
+            review_id: rev.id,
+            character_id: c.id,
+            character_name: c.displayName,
+            system_prompt: fixPrompt.system,
+            user_prompt: fixPrompt.user,
+            engine: ai.engine,
+            model: ai.model,
+            json_fix: true,
+          });
           continue;
         }
         // 過去のレビュー（指摘と結果の要約）。新しい順に最大10件。
@@ -1617,6 +1673,7 @@ A：ふう、落ち着いて、落ち着いて…
             user_prompt: autoUserPrompt,
             engine: ai.engine,
             model: ai.model,
+            json_fix: false,
           });
           continue;
         }
@@ -1729,6 +1786,7 @@ A：ふう、落ち着いて、落ち着いて…
             user_prompt: rereviewUserPrompt,
             engine: ai.engine,
             model: ai.model,
+            json_fix: false,
           });
           continue;
         }
@@ -1816,6 +1874,7 @@ A：ふう、落ち着いて、落ち着いて…
           user_prompt: userPrompt,
           engine: ai.engine,
           model: ai.model,
+          json_fix: false,
         });
       }
       return { items };
@@ -1839,7 +1898,7 @@ A：ふう、落ち着いて、落ち着いて…
   }),
 
   completeReview: defineAction({
-    description: "仲介用: 見直し結果を書き戻します。変更がある場合は「修正後設定JSON全文＋「===改訂の意図===」以降の改訂の意図」、変更が無い場合は「===変更なし===」の行＋「===改訂の意図===」以降の変更しなかった理由（設定JSONは含めない）を受け付けます。processing のレビューにだけ受理され、JSONが返された場合は、JSONとして解釈でき・形式が avatar-profile で・名前とプロファイルIDが対象キャラと一致する場合のみ有効とします。意図はJSONから分離してレビューに保存し、履歴で差分・生データと並べて表示します。自動レビューでは、受け取った出力全文を検証より前にそのレビューの生記録（response_text）として原文のまま保存します。差分があれば自動適用し、無ければ「変更なし」、検証失敗は「失敗」として記録し設定は変更しません。",
+    description: "仲介用: 見直し結果を書き戻します。変更がある場合は「修正後設定JSON全文＋「===改訂の意図===」以降の改訂の意図」、変更が無い場合は「===変更なし===」の行＋「===改訂の意図===」以降の変更しなかった理由（設定JSONは含めない）を受け付けます。processing のレビューにだけ受理され、JSONが返された場合は、JSONとして解釈でき・形式が avatar-profile で・名前とプロファイルIDが対象キャラと一致する場合のみ有効とします。意図はJSONから分離してレビューに保存し、履歴で差分・生データと並べて表示します。自動レビューでは、受け取った出力全文を検証より前にそのレビューの生記録（response_text）として原文のまま保存します。差分があれば自動適用し、無ければ「変更なし」と記録します。検証が形式違反（JSONとして解釈できない・avatar-profile形式でない・名前／IDの不一致など）だった場合は、失敗として確定せず、その出力を材料に形式だけを直す修正指示（json_fix=true の item）を自動で1回だけ追加実行し、outcome は json_fix_pending を返します。修正後も形式違反なら「失敗」として記録し設定は変更しません。",
     request: z.object({ review_id: z.number().int().positive(), output: z.string().max(200_000) }),
     response: z.object({ accepted: z.boolean(), outcome: z.string() }),
     async handler(ctx, args) {
@@ -1867,6 +1926,43 @@ A：ふう、落ち着いて、落ち着いて…
         }
       }
       const failWith = async (reason: string, detail = "") => {
+        // JSON形式の自動修正（2026-12-11）: 見直し結果の形式違反
+        // （JSONとして解釈できない・avatar-profile形式でない・名前／IDの
+        // 不一致・設定を構築できない）は、失敗として確定せず、違反した
+        // 出力と理由を保持してレビューを pending へ戻し、形式だけを直す
+        // 修正指示を1回だけ自動実行する。修正後も形式違反なら、修正状態が
+        // 保持されているためここへは入らず、従来通り failed に確定する。
+        const jsonFormatReasons = ["invalid_json", "invalid_format", "name_mismatch", "id_mismatch", "invalid_profile"];
+        if (jsonFormatReasons.includes(reason) && !parseJsonFixState(rev.jsonFixJson)) {
+          const c0 = await findCharacter(db, rev.characterId);
+          const res = await db
+            .update(schema.reviews)
+            .set({
+              status: "pending",
+              jsonFixJson: JSON.stringify({ output: args.output, error: detail || reason }),
+              failReason: "",
+              failDetail: "",
+              kickCount: 0,
+              lastKickAt: new Date(),
+              startedAt: null,
+              finishedAt: null,
+            })
+            .where(and(eq(schema.reviews.id, rev.id), eq(schema.reviews.status, "processing")))
+            .returning({ id: schema.reviews.id });
+          if (res.length) {
+            await addAppLog(
+              db,
+              "review",
+              `レビュー結果: ${c0?.displayName ?? "（削除済みのキャラクター）"}（JSON形式違反・修正指示を自動実行）`,
+              `指摘: ${rev.feedback}\n結果: 見直し結果がJSON形式違反（理由: ${reason}）だったため、失敗として確定せず、形式だけを直す修正指示を自動で1回実行します。設定は変更されていません。${detail ? `\n詳細: ${detail}` : ""}\n--- 違反した出力 ---\n${args.output}`,
+              "review",
+              rev.id,
+            );
+            ctx.invalidateQueries();
+            await kickMediator(ctx, db, 0, { force: true, dedupeKey: `chara-mediator-jsonfix-review-${rev.id}` });
+            return { accepted: true, outcome: "json_fix_pending" };
+          }
+        }
         await failReviewRow(db, rev, reason, detail, {
           fromStatuses: ["processing"],
           logResult: `結果: 見直しに失敗しました（理由: ${reason}）。設定は変更されていません。`,

@@ -1,12 +1,13 @@
-import { and, asc, eq, inArray} from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import * as schema from "./schema";
-import { addAppLog} from "./app-log";
-import { findCharacter, JST_OFFSET_MS, jstParts, pad2} from "./core";
-import type { Db} from "./core";
-import { notifyNovelCompleted, notifyNovelPlanReady} from "./notify";
-import { readReplyAiSettings, replyAiLabel} from "./reply-ai";
-import type { ReplyAiSettings} from "./reply-ai";
-import { rateLimitResumeAt} from "./rate-limit";
+import { addAppLog } from "./app-log";
+import { findCharacter, JST_OFFSET_MS, jstParts, pad2 } from "./core";
+import type { Db } from "./core";
+import { notifyNovelCompleted, notifyNovelPlanReady } from "./notify";
+import { readReplyAiSettings, replyAiLabel } from "./reply-ai";
+import type { ReplyAiSettings } from "./reply-ai";
+import { rateLimitResumeAt } from "./rate-limit";
+import { JsonFormatError } from "./json-fix";
 
 
 // ------------------------------------------------------- 小説機能（設計書 v0.5）の中核
@@ -57,7 +58,11 @@ description: "視点キャラの内面と感覚に密着した文章。そのキ
 // 文体指示の書き換え（2026-12-07、Claude レビューの修正文案）: 内面・感覚への
 // 密着と受け取り方の中心化を求める旧指示が、身体感覚の多用・推測の濁し・
 // 意味の解説を誘発していたため、注目と発話へ寄せた文面へ置き換えた。
-instruction: "視点キャラの一人称で書くこと。そのキャラの目に何が入り、何に引っかかり、何を言いたくなったかを、そのキャラの口調と偏りのまま書くこと。感情は説明するより、何に注目し何を言うかで滲ませること。",
+// 基本指示の書き換え（2026-12-10、消失比較の改善案1）: 「何に引っかかり」と
+// いう語自体が伏線への注目サイン（「引っかかった」の多発）の発生源になって
+// いたため、その語を外し、偏りの出し方（文句・見くびり・取り違え）を明示した
+// 文面へ置き換えた。
+instruction: "視点キャラの一人称で書くこと。そのキャラの目に何が入り、何を言いたくなったかを、そのキャラの口調と偏りのまま書くこと。偏りは、何に文句をつけ、何を見くびり、何を取り違えるかに出すこと。感情は説明するより、何に注目し何を言うかで滲ませること。",
 },
 minimal: {
 label: "ミニマル・簡素",
@@ -98,6 +103,14 @@ characters: string[];
 place_time: string;
 turning_point: string;
 target_chars: number;
+// 作中の内側の欄（2026-12-11、改善案1）: シーン生成へ渡すのは設計意図
+// （目的・結末・開示の真相など）ではなく、その時点で語り手が信じている
+// こと・まだ済んでいない用事・今目の前にあるもの、という作中の事実だけに
+// する。その材料を構想のシーン設計に持たせる欄。既存の構想（この欄が
+// 無いもの）では空文字列になり、生成プロンプトでは節ごと省略する。
+narrator_belief: string;
+pending_errand: string;
+present_surroundings: string;
 };
 export type PlanChapter = { title: string; design: string};
 export type PlanChar = {
@@ -109,6 +122,17 @@ reason: string;
 profile: string;
 };
 export type MemoProposal = { op: "add" | "change" | "delete"; heading: string; body: string; source: string};
+// 開示時期の設計（2026-12-10、消失比較の改善案3）: 物語の仕組みごとに、
+// 語り手がそれを知る時期と、それまで語り手が信じている誤った理解を
+// 構想で決める。真相と知る時期は検査側（構想の練り直し・推敲の全体
+// チェックなど）だけが持ち、シーン生成へは渡さない（2026-12-11、
+// 改善案1）。シーン生成へは、シーン設計の narrator_belief（その時点で
+// 語り手が信じていること）だけが変換形として渡る。
+export type PlanDisclosure = {
+topic: string;
+known_from: string;
+false_belief: string;
+};
 export type PlanData = {
 title: string;
 synopsis: string;
@@ -117,6 +141,10 @@ chapters: PlanChapter[];
 scenes: PlanScene[];
 characters: PlanChar[];
 viewpoint: { name: string; person: "first" | "third"};
+// なぜこの話にしたか（2026-12-10）: AI の思考を利用者が読むための表示専用。
+// シーン生成・要約・推敲のプロンプトには渡さない。
+reasoning: string;
+disclosures: PlanDisclosure[];
 missing_info: string[];
 memo_proposals: MemoProposal[];
 };
@@ -133,18 +161,24 @@ function num(v: unknown, fallback: number): number {
 return typeof v === "number" && Number.isFinite(v)? v: fallback;
 }
 
-/** 生成出力から JSON オブジェクトを取り出す（コードフェンス・前後の文を許容する）。 */
+/** 生成出力から JSON オブジェクトを取り出す（コードフェンス・前後の文を許容する）。
+* 解釈できない出力は JsonFormatError（JSON形式の自動修正の対象）にする。 */
 export function parseJsonObject(text: string): Record<string, unknown> {
 const cleaned = text.replace(/```(?:json)?/gi, "");
 const start = cleaned.indexOf("{");
 const end = cleaned.lastIndexOf("}");
-if (start < 0 || end <= start) throw new Error("JSONが見つかりませんでした");
-const parsed = JSON.parse(cleaned.slice(start, end + 1)) as unknown;
-if (!parsed || typeof parsed!== "object" || Array.isArray(parsed)) throw new Error("JSONオブジェクトではありません");
+if (start < 0 || end <= start) throw new JsonFormatError("JSONが見つかりませんでした");
+let parsed: unknown;
+try {
+parsed = JSON.parse(cleaned.slice(start, end + 1)) as unknown;
+} catch (e) {
+throw new JsonFormatError(`JSONとして解釈できませんでした（${e instanceof Error? e.message: String(e)}）`);
+}
+if (!parsed || typeof parsed!== "object" || Array.isArray(parsed)) throw new JsonFormatError("JSONオブジェクトではありません");
 return parsed as Record<string, unknown>;
 }
 
-function coerceScene(v: unknown): PlanScene {
+export function coerceScene(v: unknown): PlanScene {
 const o = v && typeof v === "object"? (v as Record<string, unknown>): {};
 return {
 chapter: typeof o.chapter === "number" && Number.isFinite(o.chapter)? o.chapter: null,
@@ -153,12 +187,35 @@ characters: Array.isArray(o.characters)? o.characters.filter((x): x is string =>
 place_time: str(o.place_time),
 turning_point: str(o.turning_point),
 target_chars: num(o.target_chars, 2000),
+narrator_belief: str(o.narrator_belief),
+pending_errand: str(o.pending_errand),
+present_surroundings: str(o.present_surroundings),
 };
 }
 
-/** 構想生成の構造化出力を PlanData へ検証・変換する。解釈できない場合は例外。 */
+/** 構想生成の構造化出力を PlanData へ検証・変換する。解釈できない場合は例外。
+* 出力仕様（PLAN_JSON_SPEC）の必須キーが欠けている・型が違う出力は
+* JsonFormatError にし、JSON形式の自動修正（1回）の対象にする。 */
 export function parsePlanOutput(text: string): PlanData {
 const o = parseJsonObject(text);
+const invalid: string[] = [];
+for (const key of ["title", "synopsis", "ending", "reasoning"]) {
+if (typeof o[key]!== "string") invalid.push(`${key}（文字列）`);
+}
+for (const key of ["chapters", "scenes", "characters", "disclosures", "missing_info", "memo_proposals"]) {
+if (!Array.isArray(o[key])) invalid.push(`${key}（配列）`);
+}
+const vpRaw = o.viewpoint;
+if (!vpRaw || typeof vpRaw!== "object" || Array.isArray(vpRaw)) {
+invalid.push("viewpoint（オブジェクト）");
+} else {
+const v = vpRaw as Record<string, unknown>;
+if (typeof v.name!== "string") invalid.push("viewpoint.name（文字列）");
+if (v.person!== "first" && v.person!== "third") invalid.push('viewpoint.person（"first" または "third"）');
+}
+if (invalid.length) {
+throw new JsonFormatError(`必須項目が欠けているか、型が違います: ${invalid.join("、")}`);
+}
 const vp = o.viewpoint && typeof o.viewpoint === "object"? (o.viewpoint as Record<string, unknown>): {};
 const characters: PlanChar[] = (Array.isArray(o.characters)? o.characters: []).map((v) => {
 const c = v && typeof v === "object"? (v as Record<string, unknown>): {};
@@ -194,10 +251,17 @@ viewpoint: {
 name: str(vp.name),
 person: vp.person === "first"? "first": "third",
 },
+reasoning: str(o.reasoning),
+disclosures: (Array.isArray(o.disclosures)? o.disclosures: [])
+.map((v) => {
+const d = v && typeof v === "object"? (v as Record<string, unknown>): {};
+return { topic: str(d.topic), known_from: str(d.known_from), false_belief: str(d.false_belief)};
+})
+.filter((d) => d.topic),
 missing_info: Array.isArray(o.missing_info)? o.missing_info.filter((x): x is string => typeof x === "string"): [],
 memo_proposals: proposals.filter((p) => p.heading),
 };
-if (!data.synopsis &&!data.scenes.length) throw new Error("構想の内容（あらすじ・シーン割り）が空です");
+if (!data.synopsis &&!data.scenes.length) throw new JsonFormatError("構想の内容（あらすじ・シーン割り）が空です");
 return data;
 }
 
@@ -213,7 +277,10 @@ title: plan.titleDraft,
 synopsis: plan.synopsis,
 ending: plan.ending,
 chapters: parseJsonArraySafe<PlanChapter>(plan.chaptersJson),
-scenes: parseJsonArraySafe<PlanScene>(plan.scenesJson),
+// 旧版の構想JSONには作中の内側の欄（narrator_belief 等）が無いため、
+// coerceScene で空文字列に寄せてから返す（表示・差分・生成の全経路で
+// 欄の有無を気にしなくてよいようにする）。
+scenes: parseJsonArraySafe<unknown>(plan.scenesJson).map(coerceScene),
 characters: chars.map((c) => ({
 kind: c.kind,
 character_id: c.characterId,
@@ -223,6 +290,8 @@ reason: c.reason,
 profile: c.profile,
 })),
 viewpoint: { name: plan.viewpointName, person: plan.viewpointPerson},
+reasoning: plan.reasoning,
+disclosures: parseJsonArraySafe<PlanDisclosure>(plan.disclosuresJson),
 missing_info: parseJsonArraySafe<string>(plan.missingInfoJson),
 memo_proposals: [],
 };
@@ -264,6 +333,17 @@ scalar(
 `${before.viewpoint.name}（${before.viewpoint.person === "first"? "一人称": "三人称"}）`,
 `${after.viewpoint.name}（${after.viewpoint.person === "first"? "一人称": "三人称"}）`,
 );
+scalar("なぜこの話にしたか", before.reasoning, after.reasoning);
+const disclosureText = (d: PlanDisclosure) =>
+`${d.topic}（語り手が知る時期: ${d.known_from}／それまでの誤った理解: ${d.false_belief}）`;
+const maxDi = Math.max(before.disclosures.length, after.disclosures.length);
+for (let i = 0; i < maxDi; i++) {
+const b = before.disclosures[i];
+const a = after.disclosures[i];
+if (b && a) scalar(`開示の設計${i + 1}`, disclosureText(b), disclosureText(a));
+else if (a) diffs.push({ item: `開示の設計${i + 1}`, change: "追加", before: "", after: disclosureText(a)});
+else if (b) diffs.push({ item: `開示の設計${i + 1}`, change: "削除", before: disclosureText(b), after: ""});
+}
 const chapterText = (c: PlanChapter) => `${c.title}: ${c.design}`;
 const maxCh = Math.max(before.chapters.length, after.chapters.length);
 for (let i = 0; i < maxCh; i++) {
@@ -274,7 +354,7 @@ else if (a) diffs.push({ item: `章立て 第${i + 1}章`, change: "追加", bef
 else if (b) diffs.push({ item: `章立て 第${i + 1}章`, change: "削除", before: chapterText(b), after: ""});
 }
 const sceneText = (s: PlanScene) =>
-`${s.purpose}（登場: ${s.characters.join("、")}／場所と時間: ${s.place_time}／転換点: ${s.turning_point}／目安 ${s.target_chars}字）`;
+`${s.purpose}（登場: ${s.characters.join("、")}／場所と時間: ${s.place_time}／転換点: ${s.turning_point}／目安 ${s.target_chars}字${s.narrator_belief? `／語り手が信じていること: ${s.narrator_belief}`: ""}${s.pending_errand? `／まだ済んでいない用事: ${s.pending_errand}`: ""}${s.present_surroundings? `／今、目の前にあるもの: ${s.present_surroundings}`: ""}）`;
 const maxSc = Math.max(before.scenes.length, after.scenes.length);
 for (let i = 0; i < maxSc; i++) {
 const b = before.scenes[i];
@@ -612,7 +692,20 @@ await db
 .update(schema.appLogs)
 .set({ body: `${log.body}\n\n--- ${sectionTitle} ---\n${text}`})
 .where(eq(schema.appLogs.id, log.id));
+return;
 }
+// プロンプトのログが無い（保持上限で消えた等）場合も、追記内容だけは
+// 全体ログに残す（JSON形式の修正指示の記録を落とさないため）。
+const novelRows = await db.select().from(schema.novels).where(eq(schema.novels.id, work.novelId));
+const novel = novelRows[0];
+await addAppLog(
+db,
+"novel",
+`小説: 「${novel?.title || "（タイトル未定）"}」${WORK_KIND_LABELS[work.kind]?? work.kind}`,
+`--- ${sectionTitle} ---\n${text}`,
+"novel_work",
+work.id,
+);
 }
 
 /** 仕事のプロンプト記録（全体ログ本文）を返す。版・シーン行の prompt_text 用。 */
@@ -812,6 +905,8 @@ chaptersJson: JSON.stringify(data.chapters),
 scenesJson: JSON.stringify(data.scenes),
 viewpointName: data.viewpoint.name || novel.viewpointName,
 viewpointPerson: data.viewpoint.person,
+reasoning: data.reasoning,
+disclosuresJson: JSON.stringify(data.disclosures),
 missingInfoJson: JSON.stringify(data.missing_info),
 memoVersionApplied: memoVersion,
 promptText,
@@ -841,7 +936,7 @@ return plan;
 
 /** 長編: 章別シーン割りの結果を現在版へ追記する。 */
 export async function appendPlanScenes(db: Db, plan: NovelPlanRow, scenes: PlanScene[]) {
-const current = parseJsonArraySafe<PlanScene>(plan.scenesJson);
+const current = parseJsonArraySafe<unknown>(plan.scenesJson).map(coerceScene);
 const merged = [...current,...scenes];
 await db
 .update(schema.novelPlans)
@@ -1032,6 +1127,38 @@ return db
 }
 
 /**
+ * 次に生成するシーンのまとまり（2026-12-11、改善案2）。
+ * 未執筆の連続するシーンを、同じ章の中で最大3シーンまで1回の生成で書く。
+ * 章の残りが4シーンの場合は2＋2に分け、残りが1シーンの場合だけ
+ * 1シーンで生成する（章をまたがない）。章が無い作品（短編・シーン級）は
+ * 全体を1つのまとまりの母集団として同じ規則を適用する。
+ * まとまりは1件の仕事（kind=scene、payload の scene_ids）として扱い、
+ * 保存・要約はシーンごとに行う。
+ */
+export function nextSceneBatch(scenes: NovelSceneRow[]): NovelSceneRow[] {
+const firstIdx = scenes.findIndex((s) => s.status === "pending");
+if (firstIdx < 0) return [];
+const first = scenes[firstIdx]!;
+// 同じ章で連続する未執筆シーンの並び（章の残り）。
+const run: NovelSceneRow[] = [];
+for (let i = firstIdx; i < scenes.length; i++) {
+const s = scenes[i]!;
+if (s.status !== "pending" || s.chapterId !== first.chapterId) break;
+run.push(s);
+}
+const take = run.length === 4 ? 2 : Math.min(3, run.length);
+return run.slice(0, take);
+}
+
+/** シーン番号の範囲表記（キュー表示・失敗対象の表示用）。 */
+export function sceneRangeLabel(sceneNos: number[]): string {
+if (!sceneNos.length) return "";
+const first = sceneNos[0]!;
+const last = sceneNos[sceneNos.length - 1]!;
+return first === last ? `シーン${first}` : `シーン${first}〜${last}`;
+}
+
+/**
 * 執筆・推敲の次の仕事を投入する中心関数。未完了の仕事がある間・一時停止中・
 * 完成済み・手動待ちの間は何もしない。優先順位は
 * シーン要約の作り直し → 章要約 → 執筆用資料 → 次のシーン → 推敲の各段。
@@ -1070,9 +1197,13 @@ if (latestMemo && memoItemsOf(latestMemo).length && latestMemo.version > novel.m
 await enqueueNovelWork(db, novel.id, "material", { memo_version: latestMemo.version});
 return;
 }
-const next = scenes.find((s) => s.status === "pending");
-if (next) {
-await enqueueNovelWork(db, novel.id, "scene", { scene_id: next.id});
+const batch = nextSceneBatch(scenes);
+if (batch.length) {
+await enqueueNovelWork(db, novel.id, "scene", {
+scene_id: batch[0]!.id,
+scene_ids: batch.map((s) => s.id),
+scene_nos: batch.map((s) => s.sceneNo),
+});
 }
 return;
 }
@@ -1153,6 +1284,10 @@ if (stage === "fix") {
 const fresh = polishDataOf(novel);
 const nextSceneId = fresh.fix_queue[0];
 if (nextSceneId == null) {
+// 推敲の完了時には、修正段で保存し直されなかったシーンも含め、
+// 全シーンの本文から字下げを機械的に除去してから完成にする
+// （stripAllSceneIndents のコメント参照、2026-12-09）。
+await stripAllSceneIndents(db, novel.id);
 await finishNovel(db, novel);
 return;
 }
@@ -1163,6 +1298,41 @@ light: novel.lengthTier === "scene",
 return;
 }
 if (stage === "done") return;
+}
+
+/**
+ * 段落頭の全角スペース（字下げ）を機械的に除去する（2026-12-08、利用者要望）。
+ * 字下げへの対処は生成・推敲のプロンプトではなくこの機械処理で行う方針の
+ * ため、プロンプトには字下げに関する文言を一切入れない。行頭の全角スペース
+ * （U+3000）の連続だけを対象にし、行頭以外の全角スペースや半角スペースには
+ * 触らない。本文を保存する経路（推敲の修正段・推敲完了時の一括除去）から
+ * 共通で使う。
+ */
+export function stripParagraphIndents(body: string): string {
+return body
+.split("\n")
+.map((line) => line.replace(/^\u3000+/, ""))
+.join("\n");
+}
+
+/**
+ * 作品の全シーン本文へ stripParagraphIndents を適用し、変わったシーンだけ
+ * 保存し直す（2026-12-09）。推敲の修正段が保存するのは修正対象になった
+ * シーンだけで、「修正なし」と判定されたシーンや修正キューに入らなかった
+ * シーンは保存し直されず、字下げが残り続けた（小説 id 12 の再推敲後に
+ * 366段落の字下げが残った実測への対策）。推敲の完了時に全シーンへ機械的
+ * 除去を通すことで、どの経路で推敲が進んでも完了時点で字下げが残らない
+ * ようにする。本文以外の項目（要約・状態など）には触らない。
+ */
+export async function stripAllSceneIndents(db: Db, novelId: number): Promise<void> {
+const scenes = await novelScenes(db, novelId);
+for (const s of scenes) {
+if (!s.body) continue;
+const stripped = stripParagraphIndents(s.body);
+if (stripped !== s.body) {
+await db.update(schema.novelScenes).set({ body: stripped }).where(eq(schema.novelScenes.id, s.id));
+}
+}
 }
 
 export async function finishNovel(db: Db, novel: NovelRow) {
@@ -1232,19 +1402,33 @@ return;
 case "material":
 case "scene":
 case "summary": {
-const sceneId =
+// シーン生成はまとまり全体を1件の仕事として扱う（改善案2）:
+// 試行回数はまとまりの全シーンへ同じく加算し、上限判定もまとまり
+// 単位で行う。資料・要約の失敗は従来通り対象シーン1件分。
+const batchIds = Array.isArray(payload.scene_ids)
+? payload.scene_ids.filter((x): x is number => typeof x === "number")
+: [];
+const sceneIds = batchIds.length
+? batchIds
+: [
 typeof payload.scene_id === "number"
 ? payload.scene_id
-: (await novelScenes(db, novel.id)).find((s) => s.status === "pending")?.id;
+: (await novelScenes(db, novel.id)).find((s) => s.status === "pending")?.id,
+].filter((x): x is number => typeof x === "number");
 let attempts = 0;
-if (sceneId!= null) {
+const sceneNos: number[] = [];
+for (const sceneId of sceneIds) {
 const rows = await db.select().from(schema.novelScenes).where(eq(schema.novelScenes.id, sceneId));
 if (rows[0]) {
-attempts = rows[0].attempts + 1;
-await db.update(schema.novelScenes).set({ attempts}).where(eq(schema.novelScenes.id, sceneId));
+attempts = Math.max(attempts, rows[0].attempts + 1);
+sceneNos.push(rows[0].sceneNo);
+await db
+.update(schema.novelScenes)
+.set({ attempts: rows[0].attempts + 1})
+.where(eq(schema.novelScenes.id, sceneId));
 }
 }
-const target = sceneId!= null? `シーン（ID ${sceneId}）`: stageLabel;
+const target = sceneNos.length? sceneRangeLabel(sceneNos): stageLabel;
 if (attempts >= 3 || novel.lengthTier === "scene" || novel.intervalKind === "immediate") {
 await setNovelFail(db, novel.id, work.kind, target, reason, detail, true);
 if (novel.status!== "paused") await updateNovel(db, novel.id, { status: "writing", nextRunAt: null});
@@ -1339,8 +1523,12 @@ return;
 await kickWriting(db, fresh);
 }
 
-/** 章別シーン割りの構造化出力（{"scenes": [...]}）を検証・変換する。 */
+/** 章別シーン割りの構造化出力（{"scenes": [...]}）を検証・変換する。
+* scenes が無い・空の出力は JsonFormatError（JSON形式の自動修正の対象）。 */
 export function parseSceneListOutput(text: string): PlanScene[] {
 const o = parseJsonObject(text);
-return (Array.isArray(o.scenes) ? o.scenes : []).map(coerceScene);
+if (!Array.isArray(o.scenes) || !o.scenes.length) {
+throw new JsonFormatError("必須項目 scenes（シーン割りの配列）が欠けているか、空です");
+}
+return o.scenes.map(coerceScene);
 }
