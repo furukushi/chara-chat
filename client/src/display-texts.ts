@@ -154,7 +154,7 @@ export const TEXTS = {
   imageEdit: {
     title: (name: string) => `${name}の画像を変更`,
     description:
-      "画像ファイルを選ぶか、画像URLを指定して取得して保存します。
+      "画像ファイルを選ぶか、画像URLを指定して取得して保存します。",
     fileInputAria: "画像ファイルを選ぶ",
     chooseFile: "画像ファイルを選ぶ",
     chooseAnother: "別の画像を選ぶ",
