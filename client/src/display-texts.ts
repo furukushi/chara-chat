@@ -46,6 +46,7 @@ export const TEXTS = {
     saving: "保存中…",
     loading: "読み込み中…",
     loadFailed: "読み込みに失敗しました。",
+    renderFailed: "表示に失敗しました。",
     reload: "再読み込み",
     delete: "削除",
     deleteConfirm: "削除する",
@@ -76,8 +77,6 @@ export const TEXTS = {
     stepOutput: "出力の設定",
     // 開閉できる枠（CollapsibleFrame）の見出しボタンの読み上げ名。
     sectionToggleAria: (title: string, open: boolean) => `「${title}」を${open ? "閉じる" : "開く"}`,
-    selectedSummary: (names: string[], count: number) =>
-      count === 0 ? "まだ選ばれていません" : names.length ? names.join("、") : `${count}人を選択中`,
   },
 
   // ------------------------------------------------------------ 失敗通知（setFailureNoticeText）
@@ -362,7 +361,6 @@ export const TEXTS = {
     addDesc: "一覧の右上に★が付き、並び替えで優先して表示されます",
     removeDesc: "お気に入り登録を解除します",
     saveFailed: "お気に入りの切り替えに失敗しました",
-    markAria: "お気に入り",
   },
 
   // ------------------------------------------------------------ レビュー
@@ -696,6 +694,13 @@ export const TEXTS = {
     engineMuseCaution:
       "Museの注意点: 生成は実行側のMuseがそのまま自分で考えて行います。実行側は生成専用ではなく仲介の作業と兼務でエージェント側で要約されて渡ることもあるため、専用の生成プロセスで作るClaudeよりキャラの再現精度が落ちることがあります。また、実行側のモデルはこのアプリからは選べません。",
     globalSettingsSaveFailed: "設定の保存に失敗しました。もう一度お試しください。",
+    themeColor: "テーマカラー",
+    themeColorDesc: "システム全体の色を変更します。",
+    themeColorDefault: "デフォルト",
+    themeColorLight: "ライト",
+    themeColorLight2: "ライト2",
+    themeColorDark: "ダーク",
+    themeColorDark2: "ダーク2",
     logsLink: "履歴（全体ログ）",
     deleteCharacterTitle: (name: string) => `${name}を削除しますか？`,
     deleteCharacterBody:
@@ -1022,7 +1027,6 @@ export const TEXTS = {
     memoViewLabel: "表示するメモ",
     memoViewAfter: "確定後",
     memoViewBefore: "確定前",
-    frozenMemoHeading: "確定時のメモ",
     frozenMemoDesc: "構想を確定した時点の作品メモです。読み取り専用で、生成には使われません。",
     frozenMemoEmpty: "確定時のメモはありません。",
     materialHeading: "執筆用資料",
@@ -1035,15 +1039,12 @@ export const TEXTS = {
     blurbGenerateButton: "紹介文を生成する",
     blurbEmpty: "紹介文はまだ生成されていません。",
     // 表紙画像（Kindle風の一覧グリッドと作品ページの表紙設定）
-    coverHeading: "表紙",
     coverAlt: (title: string) => `${title}の表紙`,
     // 作品ページの表紙をタップして原寸を大きく表示する拡大表示用。
     coverExpandAria: (title: string) => `${title}の表紙を大きく表示`,
     coverExpandLoadFailed: "表紙画像を読み込めませんでした。",
-    coverNoneLabel: "表紙なし",
     coverSetButton: "表紙を設定",
     coverSheetTitle: "表紙の設定",
-    coverSheetDesc: "表紙は縦長（2:3）の画像です。自分の画像を選んで設定するか、生成をリクエストできます。",
     coverUploadButton: "画像を選んで設定",
     coverUploading: "設定中…",
     coverUploadNote: "選んだ画像は、切り取る範囲を指定してから縦長（2:3）で設定します。",
@@ -1063,7 +1064,6 @@ export const TEXTS = {
     bodyHeading: "本文",
     bodyEmpty: "本文はまだ生成されていません。",
     readBodyButton: "本文を読む",
-    readBodyDesc: (done: number, total: number) => `生成済み ${done} / ${total} シーン。本文は専用ページで読めます。`,
     // 作品ページの本文欄に出す、最後に本文ページで開いた章の表示。
     lastReadChapter: (title: string) => `最後に読んだ章："${title}"`,
     // 目次ページの戻るボタンの aria-label（作品ページから入った時）。
@@ -1077,6 +1077,16 @@ export const TEXTS = {
     tocNotGenerated: "未生成",
     tocChapterProgress: (done: number, total: number) => `${done} / ${total} シーン生成済み`,
     tocOpenChapterAria: (label: string) => `${label}を読む`,
+    // 目次ページ上部の「続きから読む」ボタン（一度でも章を読んだ時だけ表示）
+    tocContinueReading: "続きから読む",
+    tocContinueReadingAria: (label: string) => `続きから読む（${label}）`,
+    // 一覧ページ下部の「最後に読んだ小説」セル
+    lastReadNovelOpenAria: (title: string, chapter: string) => `「${title}」の続きを読む（${chapter}）`,
+    lastReadNovelDismissAria: "最後に読んだ小説の表示を閉じる",
+    // 章タイトルの横に出す進捗％（割り出せない時は出さない）
+    lastReadNovelProgress: (percent: number) => `· ${percent}%`,
+    lastReadNovelChapterWithProgress: (chapter: string, percent: number) =>
+      `${chapter} · ${percent}%`,
     tocSummaryToggleAria: (expanded: boolean) => (expanded ? "要約を閉じる" : "要約を全文表示する"),
     prevChapterButton: "前の章に戻る",
     nextChapterButton: "次の章に進む",
@@ -1090,19 +1100,41 @@ export const TEXTS = {
     readerDisplayDetail: "詳細",
     readerDisplayJson: "JSON",
     readerSceneHeading: (no: number) => `シーン${no}`,
+    // 縦書きの章の始まりに出す見出し（横書きでは出さない）
+    readerChapterHeading: (no: number) => `第${no}章`,
     readerDisplaySaveFailed: "表示オプションを保存できませんでした。",
+    // 本文ページ上部の小さいボタンと、文字の向き（縦書きページ送り）
+    readerTocButton: "目次",
+    readerOrientationOption: "文字の向き",
+    readerOrientationHorizontal: "横書き",
+    readerOrientationVertical: "縦書き",
+    readerOrientationSaveFailed: "文字の向きを保存できませんでした。",
+    readerNextPageAria: "次のページへ",
+    readerPrevPageAria: "前のページへ",
+    readerPageIndicator: (page: number, total: number) => `${page} / ${total}`,
+    // スライダーを押している間だけ上に出る吹き出しのページ表示
+    readerPageBubble: (page: number, total: number) => `${page} / ${total} ページ`,
+    readerPageSliderAria: "ページ移動",
+    readerFontOption: "フォント",
+    readerTypographyFor: (orientationLabel: string) => `（${orientationLabel}用）`,
+    readerFontStandard: "標準",
+    readerFontGothic: "ゴシック",
+    readerFontMincho: "明朝体",
+    readerFontMaru: "丸ゴシック",
+    readerFontSaveFailed: "フォントを保存できませんでした。",
+    readerFontSizeOption: "文字サイズ",
+    readerFontSizeValue: (size: number) => `${size}px`,
+    readerFontSizeSaveFailed: "文字サイズを保存できませんでした。",
+    readerLineHeightOption: "行間",
+    readerLineHeightValue: (value: number) => value.toFixed(1),
+    readerLineHeightSaveFailed: "行間を保存できませんでした。",
+    readerChromeToggleAria: (visible: boolean) => (visible ? "メニューを隠す" : "メニューを表示する"),
     // 生成設定（生成間隔とAIだけを後から変更するシート）
     genSettingsButton: "生成設定",
     genSettingsTitle: "生成設定",
     genSettingsDesc: "生成間隔と生成に使うAIを変更できます。変更は次の生成から反映されます。",
     completedSettingsNote: "完成した作品では、生成間隔・文体・生成に使うAIは変更できません。文体見本は変更できます。",
-    readerTitleFallback: "本文",
     sectionToggleAria: (title: string, open: boolean) => `「${title}」を${open ? "閉じる" : "開く"}`,
-    expandLabel: "開く",
-    collapseLabel: "閉じる",
-    scenePending: "未生成",
-    sceneSummary: "要約",
-    chapterSummary: "章の要約",
     polishHeading: "推敲",
     polishStageLabels: { overall: "全体チェック", style: "文体チェック", fix: "修正" } as Record<string, string>,
     polishStageNow: (s: string) => `現在の段: ${s}`,
@@ -1192,15 +1224,10 @@ export const TEXTS = {
     importRequired: "JSONを貼るか、ファイルを選んでください。",
     importFileReadFailed: "ファイルの読み取りに失敗しました",
     importFailed: "取り込みに失敗しました",
-    importDone: (title: string) => `「${title}」を取り込みました`,
-    importUnmatched: (names: string) => `登録キャラと対応付けられなかった登場人物: ${names}`,
-    importUnmatchedNote: "対応付けられなかった人物は、この小説限りの登場人物として残ります（登録キャラとは紐付きません）。",
-    importOpenButton: "作品を開く",
     deleteButton: "この作品を削除する",
     deleteTitle: "作品を完全に削除しますか",
     deleteBody: "本文・構想・レビュー履歴・作品メモ・推敲履歴・生成条件スナップショットをすべて削除します。元に戻せません。",
     saveSettings: "保存する",
-    settingsSaved: "保存しました",
     actionFailed: "操作に失敗しました",
   },
 
@@ -1220,12 +1247,14 @@ export const TEXTS = {
     bodyEmpty: "（本文なし）",
     requestHeading: "リクエスト（AIへ送った内容）",
     responseHeading: "レスポンス（AIから貰った返信）",
+    requestHeadingJsonFix: "リクエスト（JSON形式の修正指示）",
+    responseHeadingJsonFix: "レスポンス（JSON形式の修正指示の返信）",
     filterGroupAria: "ログの種別で絞り込む",
     filterAll: "すべて",
     filterAria: (label: string) => `「${label}」のログだけ表示`,
     title: "履歴（全体ログ）",
     description:
-      "あなたの送信、生成と再生成に使ったプロンプトと生レスポンス、レビュー、キャラクター設定の変更、自動生成、取り込みの記録です。新しい順に最大500件まで残ります（古い物から消えます）。見出しをタップすると本文を開きます。上のボタンで種別ごとに絞り込めます。",
+      "あなたの送信、生成・再生成・小説の各工程に使ったプロンプトと生レスポンス、レビュー、キャラクター設定の変更、自動生成、取り込みの記録です。新しい順に最大500件まで残ります（古い物から消えます）。見出しをタップすると本文を開きます。上のボタンで種別ごとに絞り込めます。",
     empty:
       "まだログがありません。チャットで送信したり、設定を変更したりすると、ここに記録されます。",
     emptyForKind: (label: string) => `「${label}」のログはまだありません。`,
@@ -1255,11 +1284,6 @@ export const TEXTS = {
       regen: "再生成",
       topic: "議題作成",
       novel: "小説生成",
-    } as Record<string, string>,
-    reviewKindLabels: {
-      manual: "手動レビュー",
-      auto: "自動レビュー",
-      rereview: "再レビュー",
     } as Record<string, string>,
     statusLabels: {
       pending: "待機中",
@@ -1325,7 +1349,7 @@ export const TEXTS = {
   characterExport: {
     title: "キャラ情報を出力",
     description:
-      "選んだキャラクターの設定JSONを書き出します。1人だけの場合は character.json ファイルとして、その他の場合は「キャラ名」フォルダに character.json を入れた zip として出力します。",
+      "選んだキャラクターの設定JSONを書き出します。「画像も書き出す」がオフの場合は「キャラ名.json」をまとめた zip、オンの場合は「キャラ名」フォルダに character.json と画像を入れた zip として出力します。",
     selectAll: "全て選択",
     clearAll: "選択を解除",
     includeImages: "画像も書き出す",

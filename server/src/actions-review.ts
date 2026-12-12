@@ -1,12 +1,10 @@
 import { defineAction, z } from "@hatch/space-sdk";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import * as schema from "./schema";
-import { okResponse, bourbonNoteResponse, stillLoveNoteResponse } from "./action-shared";
+import { okResponse } from "./action-shared";
 import { addAppLog } from "./app-log";
-import { getDb, getCharacterOrThrow, findCharacter, objVal } from "./core";
-import { collectDiff } from "./diff";
-import type { DiffEntry } from "./diff";
-import { parseAvatarProfile, parseJsonRecord } from "./profile";
+import { getDb, getCharacterOrThrow, findCharacter } from "./core";
+import { parseAvatarProfile } from "./profile";
 import { sweepReviewTimeouts, reviewHistoryEntryOut, reviewHistoryEntry, applyProfileToCharacter } from "./reviews";
 import { runSignalAll } from "./signal";
 export const reviewActions = {
@@ -273,147 +271,6 @@ export const reviewActions = {
       await addAppLog(db, "settings", `キャラ設定を変更: ${c.displayName}`, "レビューによる設定改訂を取り消し、変更前の設定に戻しました。", "character", c.id);
       ctx.invalidateQueries();
       return { ok: true };
-    },
-  }),
-
-  applyBourbonTrainerNote: defineAction({
-    description: "対象のウマ娘キャラ（characters id 86）のキャラクターチャット内設定へ、「マスター」呼び分けの注意を話し方のメモへ追記します（2026-11-30の日次分析・改善案4、利用者承認済み）。追記は設定改訂として記録され、改訂履歴から変更前に戻せます。アバター総合管理側の正本には触れません。すでに追記済みの場合は何もしません（冪等）。",
-    request: z.object({}),
-    response: bourbonNoteResponse,
-    async handler(ctx): Promise<z.infer<typeof bourbonNoteResponse>> {
-      const db = getDb(ctx);
-      const NOTE =
-        "『マスター』とは自分の担当トレーナーのこと。グループの利用者（他のキャラのトレーナー）は『あるウマ娘キャラのトレーナー』のように呼び分け、自分のトレーナーのように扱わない。";
-      const c = await findCharacter(db, 86);
-      if (!c) return { status: "character_not_found", revision_id: null };
-      if (!c.name.includes("対象のウマ娘キャラ")) return { status: "name_mismatch", revision_id: null };
-      const profile = parseAvatarProfile(c.sourceJson);
-      if (!profile) return { status: "invalid_profile", revision_id: null };
-      const speech = objVal(profile["speech"]);
-      const structured = objVal(speech["structured"]);
-      const memo = typeof structured["memo"] === "string" ? (structured["memo"] as string) : "";
-      if (memo.includes("『マスター』とは自分の担当トレーナー")) {
-        return { status: "already_applied", revision_id: null };
-      }
-      structured["memo"] = memo.trim() ? `${memo.trim()}\n${NOTE}` : NOTE;
-      speech["structured"] = structured;
-      profile["speech"] = speech;
-      const afterJson = JSON.stringify(profile, null, 2);
-      const beforeParsed: unknown = parseJsonRecord(c.sourceJson) ?? {};
-      const diff: DiffEntry[] = [];
-      collectDiff("", beforeParsed, profile, diff);
-      const intent =
-        "「マスター」は自分の担当トレーナーを指す語として固定し、グループの利用者（他のキャラクターのトレーナー）は担当トレーナーと呼び分けて、自分のトレーナーのように扱わないよう明記した。";
-      const revIns = await db
-        .insert(schema.reviews)
-        .values({
-          characterId: c.id,
-          reviewKind: "manual",
-          targetKind: "settings",
-          targetId: c.id,
-          messageId: null,
-          messageBody: "",
-          feedback:
-            "改善案4（利用者承認済み）: 対象のウマ娘キャラの「マスター」の指す相手が曖昧で、グループの利用者を自分のトレーナーのように扱う疑いがあったため、話し方のメモへ呼び分けの注意を追記する。",
-          intent,
-          status: "done",
-          finishedAt: new Date(),
-        })
-        .returning({ id: schema.reviews.id });
-      const reviewId = revIns[0]?.id;
-      if (!reviewId) return { status: "invalid_profile", revision_id: null };
-      const ins = await db
-        .insert(schema.settingRevisions)
-        .values({
-          characterId: c.id,
-          reviewId,
-          beforeJson: c.sourceJson,
-          afterJson,
-          diff: JSON.stringify(diff),
-        })
-        .returning({ id: schema.settingRevisions.id });
-      if (!ins[0]) return { status: "invalid_profile", revision_id: null };
-      await applyProfileToCharacter(db, c, profile, afterJson);
-      await addAppLog(
-        db,
-        "settings",
-        `キャラ設定を変更: ${c.displayName}`,
-        `改善案4の承認済み追記を適用しました（話し方のメモへ「マスター」呼び分けの注意を追記）。変更項目: ${diff.map((d) => d.path).join("、")}`,
-        "review",
-        reviewId,
-      );
-      ctx.invalidateQueries();
-      return { status: "applied", revision_id: ins[0].id };
-    },
-  }),
-
-  applyStillInLoveNote: defineAction({
-    description: "あるウマ娘キャラ（characters id 89）のキャラクターチャット内設定へ、「周囲からは主に『愛称』と呼ばれる。」を話し方のメモへ追記します（2026-12-02の日次分析・改善案3、利用者承認済み）。追記は設定改訂として記録され、改訂履歴から変更前に戻せます。アバター総合管理側の正本には触れません。すでに追記済みの場合は何もしません（冪等）。",
-    request: z.object({}),
-    response: stillLoveNoteResponse,
-    async handler(ctx): Promise<z.infer<typeof stillLoveNoteResponse>> {
-      const db = getDb(ctx);
-      const NOTE = "周囲からは主に『愛称』と呼ばれる。";
-      const c = await findCharacter(db, 89);
-      if (!c) return { status: "character_not_found", revision_id: null };
-      if (!c.name.includes("あるウマ娘キャラ")) return { status: "name_mismatch", revision_id: null };
-      const profile = parseAvatarProfile(c.sourceJson);
-      if (!profile) return { status: "invalid_profile", revision_id: null };
-      const speech = objVal(profile["speech"]);
-      const structured = objVal(speech["structured"]);
-      const memo = typeof structured["memo"] === "string" ? (structured["memo"] as string) : "";
-      if (memo.includes("『愛称』と呼ばれる")) {
-        return { status: "already_applied", revision_id: null };
-      }
-      structured["memo"] = memo.trim() ? `${memo.trim()}\n${NOTE}` : NOTE;
-      speech["structured"] = structured;
-      profile["speech"] = speech;
-      const afterJson = JSON.stringify(profile, null, 2);
-      const beforeParsed: unknown = parseJsonRecord(c.sourceJson) ?? {};
-      const diff: DiffEntry[] = [];
-      collectDiff("", beforeParsed, profile, diff);
-      const intent =
-        "周囲からは主に『愛称』と呼ばれることを、話し方のメモ（speech.structured.memo）へ1文追記した。他の項目は変更していない。";
-      const revIns = await db
-        .insert(schema.reviews)
-        .values({
-          characterId: c.id,
-          reviewKind: "manual",
-          targetKind: "settings",
-          targetId: c.id,
-          messageId: null,
-          messageBody: "",
-          feedback:
-            "改善案3（利用者承認済み）: あるウマ娘キャラの設定に周囲からの呼び名の明記が無かったため、話し方のメモへ「周囲からは主に『愛称』と呼ばれる。」を追記する。",
-          intent,
-          status: "done",
-          finishedAt: new Date(),
-        })
-        .returning({ id: schema.reviews.id });
-      const reviewId = revIns[0]?.id;
-      if (!reviewId) return { status: "invalid_profile", revision_id: null };
-      const ins = await db
-        .insert(schema.settingRevisions)
-        .values({
-          characterId: c.id,
-          reviewId,
-          beforeJson: c.sourceJson,
-          afterJson,
-          diff: JSON.stringify(diff),
-        })
-        .returning({ id: schema.settingRevisions.id });
-      if (!ins[0]) return { status: "invalid_profile", revision_id: null };
-      await applyProfileToCharacter(db, c, profile, afterJson);
-      await addAppLog(
-        db,
-        "settings",
-        `キャラ設定を変更: ${c.displayName}`,
-        `改善案3の承認済み追記を適用しました（話し方のメモへ「周囲からは主に『愛称』と呼ばれる。」を追記）。変更項目: ${diff.map((d) => d.path).join("、")}`,
-        "review",
-        reviewId,
-      );
-      ctx.invalidateQueries();
-      return { status: "applied", revision_id: ins[0].id };
     },
   }),
 };

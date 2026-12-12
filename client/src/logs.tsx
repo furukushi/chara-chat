@@ -2,7 +2,8 @@ import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
-import { ReviewPromptResponse, DiffList, RevisionJsonDetails, formatDateTime, RereviewPanel } from "./review";
+import { ReviewPromptResponse, PromptResponseBlocks, DiffList, RevisionJsonDetails, formatDateTime, RereviewPanel } from "./review";
+import { splitPromptResponseLog } from "./log-split";
 import { saveFile, errMsg, useScrollToTopOnMount } from "./shared";
 import type { AppLogItem } from "./shared";
 
@@ -10,34 +11,6 @@ import type { AppLogItem } from "./shared";
 // ------------------------------------------------------------------ app logs (v2.0 / D)
 
 // 種別ラベルは display-texts.ts に集約（設計書 v3.3）。
-
-/** 生成ログの本文を「リクエスト（プロンプト）」と「レスポンス（生の返信文）」へ
- * 分ける。生成ログの本文は `--- 見出し ---` 区切りの節の並びで、システム
- * プロンプト／ユーザープロンプトがリクエスト、「生レスポンス」節が
- * レスポンス、「失敗」節は失敗時の記録。分けられない形（節が無い等）は
- * null を返し、呼び出し側は従来通り本文をそのまま表示する。 */
-function splitGenerationLogBody(body: string): { request: string; response: string } | null {
-  const rebuilt: { title: string; text: string }[] = [];
-  let cur: { title: string; lines: string[] } | null = null;
-  for (const line of body.split("\n")) {
-    const m = /^--- (.+) ---$/.exec(line);
-    if (m) {
-      if (cur) rebuilt.push({ title: cur.title, text: cur.lines.join("\n").trim() });
-      cur = { title: m[1]!, lines: [] };
-      continue;
-    }
-    if (cur) cur.lines.push(line);
-  }
-  if (cur) rebuilt.push({ title: cur.title, text: cur.lines.join("\n").trim() });
-  if (!rebuilt.length) return null;
-  const requestParts = rebuilt.filter((s) => s.title === "システムプロンプト" || s.title === "ユーザープロンプト");
-  const responseParts = rebuilt.filter((s) => s.title === "生レスポンス" || s.title === "失敗");
-  if (!requestParts.length && !responseParts.length) return null;
-  const others = rebuilt.filter((s) => !requestParts.includes(s) && !responseParts.includes(s));
-  const request = [...requestParts, ...others].map((s) => `--- ${s.title} ---\n${s.text}`).join("\n\n");
-  const response = responseParts.map((s) => (s.title === "失敗" ? `--- ${s.title} ---\n${s.text}` : s.text)).join("\n\n");
-  return { request, response };
-}
 
 function LogBody({ id }: { id: number }) {
   const q = useQuery({ queryKey: ["app-log", id], queryFn: () => api.getAppLogBody({ id }) });
@@ -53,10 +26,21 @@ function LogBody({ id }: { id: number }) {
     );
   }
   const body = q.data?.body ?? "";
-  // 生成ログは、AIへ送ったリクエストとAIから貰ったレスポンスを別々に表示する。
-  const split = (q.data?.kind === "generation" || q.data?.kind === "regeneration") && body ? splitGenerationLogBody(body) : null;
-  if (split) {
-    return <ReviewPromptResponse prompt={split.request} response={split.response} wrapperClassName="mt-2" />;
+  // 生成記録（チャット生成・再生成・小説の各工程・レビューのJSON形式
+  // 修正）は、AIへ送ったリクエストとAIから貰ったレスポンスを分けて
+  // 表示する（2026-12-11 に小説・レビュー分も同じ形へ揃えた。過去の
+  // ログも保存形式が同じため、そのまま分けられる）。生成記録でない
+  // ログ（小説の取り込み・複製、レビュー結果の要約など）は分割が
+  // null になり、従来通り本文をそのまま表示する。
+  const kind = q.data?.kind ?? "";
+  const split =
+    body && (kind === "generation" || kind === "regeneration" || kind === "novel" || kind === "review")
+      ? splitPromptResponseLog(body)
+      : null;
+  // 印の節が付く前のレビュー修正指示ログは、見出しで修正指示と分かる
+  // ため、リクエストの見出しだけ修正指示用に寄せる。
+  if (split && kind === "review" && (q.data?.title ?? "").endsWith("（JSON形式の修正指示）")) {
+    for (const b of split.blocks) if (b.side === "request") b.jsonFix = true;
   }
   const revision = q.data?.review_revision ?? null;
   // レビュー結果のログで生記録（自動レビュー分）が残っている場合は、
@@ -68,9 +52,13 @@ function LogBody({ id }: { id: number }) {
   const targetFinished = !!target && (target.status === "done" || target.status === "no_change");
   return (
     <>
-      <pre className="mt-2 max-h-80 overflow-auto rounded-xl p-3 text-xs leading-relaxed whitespace-pre-wrap break-words" style={{ background: "var(--surface)", color: "var(--text)" }}>
-        {body || T.logs.bodyEmpty}
-      </pre>
+      {split ? (
+        <PromptResponseBlocks split={split} wrapperClassName="mt-2" />
+      ) : (
+        <pre className="mt-2 max-h-80 overflow-auto rounded-xl p-3 text-xs leading-relaxed whitespace-pre-wrap break-words" style={{ background: "var(--surface)", color: "var(--text)" }}>
+          {body || T.logs.bodyEmpty}
+        </pre>
+      )}
       {record && <ReviewPromptResponse prompt={record.prompt_text} response={record.response_text} />}
       {revision && (
         <>

@@ -1,4 +1,6 @@
-@import url('https://fonts.googleapis.com/css2?family=Zen+Maru+Gothic:wght@500;700;900&display=swap');
+/* 外部フォントの読み込みは撤去した（2026-12-12 表示消失の調査）。
+   開くたびにフォント到着で見出しが差し替わり全画面の再描画が走る
+   ため。丸ゴシックは端末標準（Hiragino Maru Gothic 等）で表示する。 */
 @import "tailwindcss";
 @import "tailwindcss-safe-area";
 
@@ -23,8 +25,29 @@
   --text-5xl--line-height: 52px;
 }
 
+/* テーマカラーの選択（個人タブ「その他」。保存値はデバイスごとに
+   サーバの meta で、App が外枠 div の data-theme-color へ反映する）。
+   default = デフォルト（システムのライト／ダークに合わせる。ダーク側は
+   dark と同じ #22242A 系）。light = 常にライト。light2 = 常にライト2
+   （本の紙に近い薄クリーム色）。dark = 常にダーク。dark2 = 常にダーク2
+   （以前デフォルトのダーク側だった紫系）。
+
+   変数の定義先はルート（:root）と外枠で分ける（2026-12-12 表示消失の
+   調査）。以前は <html data-theme-color> を描画後に切り替えており、
+   ルートの CSS変数と color-scheme が一斉に変わる経路が iOS の
+   埋め込み表示で再描画を壊し、「チカついて何も表示されなくなる」
+   主因と判断した。:root にはデフォルト配色（ライト／システムダーク
+   時は dark と同じ色）だけを置き、読み込み後にルートは一切切り替え
+   ない。light / light2 / dark / dark2 の固定は外枠 div の属性で
+   上書きする。default は :root の値をそのまま継承する。 */
 :root {
   color-scheme: light dark;
+  --radius: 16px;
+  /* レビュー中バッジ用の青。一覧の状態表示でのみ使う。
+     グループ一覧の枠色（--auto-frame / --schedule-frame）は、
+     自動設定が有効な行とスケジュール対象の行に付ける青で、
+     自動の方が明るく、両方ある行は自動の色を優先する。
+     --good はレビューのグッドボタン用の緑（バッドは --danger 系）。 */
   --bg: #f4efe7;
   --surface: #fffdf8;
   --surface-alt: #efe7da;
@@ -34,27 +57,19 @@
   --accent: #d95f33;
   --on-accent: #ffffff;
   --accent-soft: #fbe9df;
-  /* レビュー中バッジ用の青。一覧の状態表示でのみ使う。 */
   --info: #1d6fd1;
   --info-soft: #e1eefb;
-  --gold: #b07d2b;
-  /* グループ一覧で「自動設定」が有効なグループの行に付ける枠色。
-     ささやかな明るい青にする（ダークモード側は少し落として馴染ませる）。 */
   --auto-frame: #9cc8f5;
-  /* グループ一覧で、対象スケジュールが1個以上あるグループの行に付ける枠色。
-     自動の明るい青より暗い青にする。自動とスケジュールの両方がある行は
-     自動の色（--auto-frame）を優先する。 */
   --schedule-frame: #4a7fc1;
+  --gold: #b07d2b;
   --danger: #c24343;
   --danger-soft: #fbe7e7;
-  /* レビューのグッドボタン用の緑。バッドは --danger / --danger-soft を使う。 */
   --good: #2b8a3e;
   --good-soft: #e6f4ea;
-  --radius: 16px;
   /* 区間フレーム（履歴の区切り）: 区間の地は通常の背景色（--bg）と同一にし、
      区間の区別は区切りの帯の裏に敷く更に暗い色（--segment-band）だけで行う。
      --segment-band は --bg から color-mix で作るため、ダークモードでも
-     自動で追随する。 */
+     自動で追随する。外枠でも解決し直す（下の [data-theme-color] 参照）。 */
   --segment: var(--bg);
   --segment-band: color-mix(in srgb, var(--bg) 76%, #000 24%);
   --space-surface: var(--surface);
@@ -65,16 +80,19 @@
 }
 
 @media (prefers-color-scheme: dark) {
+  /* デフォルトのダーク側: dark と同じ配色（2026-12-12 利用者要望。
+     以前の紫系は dark2 へ移した）。light / light2 / dark / dark2
+     選択時は外枠の固定定義が上書きする。 */
   :root {
-    --bg: #191524;
-    --surface: #251e36;
-    --surface-alt: #2e2544;
-    --text: #f3eee7;
-    --dim: #a79bb8;
-    --border: #3a3153;
+    --bg: #22242a;
+    --surface: #2a2d35;
+    --surface-alt: #333742;
+    --text: #eceef3;
+    --dim: #a6abb8;
+    --border: #3e424e;
     --accent: #ff8a5c;
-    --on-accent: #2b2135;
-    --accent-soft: #3d2b33;
+    --on-accent: #2a211c;
+    --accent-soft: #3b2d28;
     --info: #7db8ff;
     --info-soft: #22354d;
     --auto-frame: #5b87b8;
@@ -85,6 +103,109 @@
     --good: #40b45c;
     --good-soft: #1e3a29;
   }
+}
+
+[data-theme-color="light"] {
+  color-scheme: light;
+  --bg: #f4efe7;
+  --surface: #fffdf8;
+  --surface-alt: #efe7da;
+  --text: #2b2135;
+  --dim: #7d7189;
+  --border: #e2d7c8;
+  --accent: #d95f33;
+  --on-accent: #ffffff;
+  --accent-soft: #fbe9df;
+  --info: #1d6fd1;
+  --info-soft: #e1eefb;
+  --auto-frame: #9cc8f5;
+  --schedule-frame: #4a7fc1;
+  --gold: #b07d2b;
+  --danger: #c24343;
+  --danger-soft: #fbe7e7;
+  --good: #2b8a3e;
+  --good-soft: #e6f4ea;
+}
+
+/* ライト2: 本の紙に近い薄クリーム色（2026-12-12 利用者要望）。
+   light の白っぽい面より黄みを強くし、文字も温かい茶系に寄せる。 */
+[data-theme-color="light2"] {
+  color-scheme: light;
+  --bg: #f6ecd7;
+  --surface: #fdf6e3;
+  --surface-alt: #efe0c3;
+  --text: #3d3125;
+  --dim: #7d6a52;
+  --border: #e0cda6;
+  --accent: #c25e2e;
+  --on-accent: #fffaf0;
+  --accent-soft: #f6dfc2;
+  --info: #1f639f;
+  --info-soft: #e2e6d4;
+  --auto-frame: #9cc8f5;
+  --schedule-frame: #4a7fc1;
+  --gold: #a8741f;
+  --danger: #b93f3f;
+  --danger-soft: #f7ddd2;
+  --good: #2b7a3e;
+  --good-soft: #e0ead0;
+}
+
+[data-theme-color="dark"] {
+  color-scheme: dark;
+  --bg: #22242a;
+  --surface: #2a2d35;
+  --surface-alt: #333742;
+  --text: #eceef3;
+  --dim: #a6abb8;
+  --border: #3e424e;
+  --accent: #ff8a5c;
+  --on-accent: #2a211c;
+  --accent-soft: #3b2d28;
+  --info: #7db8ff;
+  --info-soft: #22354d;
+  --auto-frame: #5b87b8;
+  --schedule-frame: #33517a;
+  --gold: #e8b34b;
+  --danger: #e05d5d;
+  --danger-soft: #3d2429;
+  --good: #40b45c;
+  --good-soft: #1e3a29;
+}
+
+/* ダーク2: 以前デフォルトのダーク側だった紫系（2026-12-12 利用者要望）。 */
+[data-theme-color="dark2"] {
+  color-scheme: dark;
+  --bg: #191524;
+  --surface: #251e36;
+  --surface-alt: #2e2544;
+  --text: #f3eee7;
+  --dim: #a79bb8;
+  --border: #3a3153;
+  --accent: #ff8a5c;
+  --on-accent: #2b2135;
+  --accent-soft: #3d2b33;
+  --info: #7db8ff;
+  --info-soft: #22354d;
+  --auto-frame: #5b87b8;
+  --schedule-frame: #33517a;
+  --gold: #e8b34b;
+  --danger: #e05d5d;
+  --danger-soft: #3d2429;
+  --good: #40b45c;
+  --good-soft: #1e3a29;
+}
+
+/* 他の変数を参照する変数は、外枠の配色で解決し直す。:root で解決した
+   値は継承されるだけなので、外枠で --bg 等を上書きしても追随しない。 */
+[data-theme-color] {
+  --segment: var(--bg);
+  --segment-band: color-mix(in srgb, var(--bg) 76%, #000 24%);
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface-alt);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
 }
 
 .font-display {
@@ -106,11 +227,81 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(10, 6, 20, 0.55);
+  background: rgba(0, 0, 0, 0.55);
   padding-left: 1rem;
   padding-right: 1rem;
   padding-top: calc(1rem + var(--header-height, 0px));
   padding-bottom: calc(1rem + var(--hatch-space-bottom-padding, 0px));
+}
+
+/* 一覧セル（個人の行／カード・グループの行）のホバー色。
+   土台の button:hover は内側の開くボタン（矩形）に色を付けるため、
+   角丸のセルと形がずれて見えた。色付けはセル全体へ移し、内側
+   ボタンの矩形の色は消す。濃さは土台と同じ（ホバー9%・押下16%）。 */
+@media (hover: hover) {
+  .list-cell:hover {
+    background-image: linear-gradient(
+      color-mix(in srgb, var(--text) 9%, transparent),
+      color-mix(in srgb, var(--text) 9%, transparent)
+    );
+  }
+  .list-cell-main:hover {
+    background-image: none;
+  }
+}
+.list-cell:active {
+  background-image: linear-gradient(
+    color-mix(in srgb, var(--text) 16%, transparent),
+    color-mix(in srgb, var(--text) 16%, transparent)
+  );
+}
+.list-cell-main:active {
+  background-image: none;
+}
+
+/* 縦書きのページ移動スライダー。右端が最初のページで左へ進むほど
+   後のページになるため、色の染まりも右から左へ進む向きに自前で描く
+   （2026-12-12 利用者要望。標準の range は左から染まるため使えない）。
+   染まる割合は画面側が --page-slider-fill（0%＝最初のページ、
+   100%＝最後のページ）で渡す。つまみの位置は値の反転で右→左へ動く。 */
+.page-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 2rem;
+  background:
+    linear-gradient(
+      to left,
+      var(--accent) var(--page-slider-fill, 0%),
+      var(--border) var(--page-slider-fill, 0%)
+    )
+    center / 100% 4px no-repeat;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.page-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--surface);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+}
+.page-slider::-moz-range-track {
+  height: 4px;
+  background: transparent;
+}
+.page-slider::-moz-range-progress {
+  background: transparent;
+}
+.page-slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--surface);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
 }
 
 /* Phone tap targets: at least 32px tall. */

@@ -6,6 +6,8 @@ import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
 import { labelFrom, FIELDS, errMsg, useTopScrollRef } from "./shared";
 import { SheetHeader } from "./sheets";
+import { splitPromptResponseLog } from "./log-split";
+import type { SplitLogBody } from "./log-split";
 
 
 // ------------------------------------------------------------------ review (v1.5)
@@ -705,12 +707,55 @@ export function ConversationReviewHistorySheet({ targetKind, targetId, messageId
   );
 }
 
+/** 生成記録をリクエスト／レスポンスのブロック列で見せる共用部品。
+ * 全体ログ（生成・再生成・小説の各工程・レビューのJSON形式修正）と
+ * レビュー履歴の生記録で同じ分け方・見出し・見た目を使う。
+ * JSON形式の修正指示の往復は見出しで区別する。 */
+export function PromptResponseBlocks({ split, wrapperClassName = "mt-3" }: { split: SplitLogBody; wrapperClassName?: string }) {
+  const heading = (side: "request" | "response", jsonFix: boolean) =>
+    side === "request"
+      ? jsonFix
+        ? T.logs.requestHeadingJsonFix
+        : T.logs.requestHeading
+      : jsonFix
+        ? T.logs.responseHeadingJsonFix
+        : T.logs.responseHeading;
+  const preClassName =
+    "mt-1 max-h-80 overflow-auto rounded-xl p-3 text-xs leading-relaxed whitespace-pre-wrap break-words";
+  const preStyle = { background: "var(--surface)", color: "var(--text)" };
+  return (
+    <div className={`${wrapperClassName} flex flex-col gap-3`}>
+      {split.preface && (
+        <pre className={preClassName} style={preStyle}>
+          {split.preface}
+        </pre>
+      )}
+      {split.blocks.map((b, i) => (
+        <div key={i}>
+          <p className="text-xs font-bold" style={{ color: "var(--dim)" }}>{heading(b.side, b.jsonFix)}</p>
+          <pre className={preClassName} style={preStyle}>
+            {b.text}
+          </pre>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** 自動レビューの生記録（送ったプロンプト全文と返ってきたレスポンス全文）。
- * 全体ログの生成記録と同じ分け方・見出し・見た目で2つに分けて見せる。
- * 記録が無い自動レビュー（この記録が始まる前に実行された分など）では
- * 何も表示しない。 */
+ * 全体ログの生成記録と同じ分け方・見出し・見た目で分けて見せる。
+ * JSON形式の修正指示が入った記録は、元のリクエスト→修正指示の
+ * リクエスト→その返信の順に並ぶ。記録が無い自動レビュー（この記録が
+ * 始まる前に実行された分など）では何も表示しない。 */
 export function ReviewPromptResponse({ prompt, response, wrapperClassName = "mt-3" }: { prompt: string; response: string; wrapperClassName?: string }) {
   if (!prompt && !response) return null;
+  // プロンプトが節形式（システム／ユーザープロンプト、修正指示の印）の
+  // 時だけ共通の分割へ通す。それ以外は従来通り2ブロックで見せる。
+  if (prompt.includes("--- システムプロンプト ---") || prompt.includes("--- JSON形式の修正指示 ---")) {
+    const body = [prompt, response ? `--- 生レスポンス ---\n${response}` : ""].filter(Boolean).join("\n\n");
+    const split = splitPromptResponseLog(body);
+    if (split) return <PromptResponseBlocks split={split} wrapperClassName={wrapperClassName} />;
+  }
   return (
     <div className={`${wrapperClassName} flex flex-col gap-3`}>
       {prompt && (

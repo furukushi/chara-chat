@@ -1,5 +1,7 @@
 import * as schema from "./schema";
-import { objVal, strVal } from "./core";
+import { objVal, strVal, parseJsonRecord } from "./core";
+
+export { parseJsonRecord };
 import type { CharacterRow, Db } from "./core";
 
 
@@ -145,16 +147,6 @@ const cand = `${base}${i}`;
 if (!taken.has(cand)) return cand;
 }
 return `${base}-${Date.now()}`;
-}
-
-/** JSON文字列をレコードとして解釈する（解釈できない・レコードでなければ null）。 */
-export function parseJsonRecord(text: string): Record<string, unknown> | null {
-  try {
-    const v = JSON.parse(text) as unknown;
-    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
 }
 
 /** avatar-profile JSON 文字列を解釈する（形式が avatar-profile でなければ null）。

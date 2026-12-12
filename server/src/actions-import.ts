@@ -225,6 +225,8 @@ export const importActions = {
     description: "互換用エイリアス: requestImport と同じ実体へ委譲します（アバター総合管理アプリの現在のプロファイルを一括取り込みする仲介タスクを起動します）。",
     request: z.object({}),
     response: okResponse,
+    // 仲介手順文の slug 解決（環境変数化）に privileged を使う。
+    privileged: [privileged.resolveMediatorPaths],
     async handler(ctx): Promise<z.infer<typeof okResponse>> {
       return runRequestImport(ctx);
     },
@@ -234,6 +236,8 @@ export const importActions = {
     description: "アバター総合管理アプリから最新のプロファイルを再取り込みする仲介タスクを起動します。",
     request: z.object({}),
     response: okResponse,
+    // 仲介手順文の slug 解決（環境変数化）に privileged を使う。
+    privileged: [privileged.resolveMediatorPaths],
     async handler(ctx): Promise<z.infer<typeof okResponse>> {
       return runRequestImport(ctx);
     },
@@ -527,6 +531,8 @@ export const importActions = {
     description: "キャラクターチャット側で登録されているカテゴリ割り当てを、アバター総合管理アプリの同名プロファイルへ適用する仲介タスクを起動します（名前パスの解決と割り当て置き換えは仲介がアバター管理側の既存アクションで行います）。反映中は二重起動しません。",
     request: z.object({}),
     response: okResponse,
+    // 仲介手順文の slug 解決（環境変数化）に privileged を使う。
+    privileged: [privileged.resolveMediatorPaths],
     async handler(ctx): Promise<z.infer<typeof okResponse>> {
       const db = getDb(ctx);
       await kickCategoryPush(ctx, db);

@@ -88,7 +88,7 @@ export function stripLoudMarker(body: string): { body: string; loud: boolean } {
  * 台詞本文の「」包み除去（2026-12-08、12/8の日次分析の改善案1）:
  * 台詞全体が「」で包まれた行（例: 名前：「待ってください！！」）が保存
  * されると、履歴に同型の行が残り、次の生成がその形を真似て「」包みを
- * 再発させる（履歴汚染。あるグループグループで8生成連続発生）。
+ * 再発させる（履歴汚染。あるグループで8生成連続発生した実例がある）。
  * 使い道は2つで、どちらも保存データの本文そのものは対象にしない判定だけ
  * を行う純関数として共有する。
  * (1) 履歴組み立て時（state-builders の groupMessageLine）: 保存済み台詞を
@@ -212,6 +212,30 @@ await db
 .onConflictDoUpdate({ target: schema.meta.key, set: { value}});
 }
 
+/**
+ * デバイス別に保持する設定（テーマカラー・小説本文の読み方）の meta キー。
+ * device_key は端末側で作るデバイス識別子のハッシュで、省略時は従来の
+ * 全体共通のキーになる。保存形式は従来通り `<base>_dev_<device_key>`。
+ */
+export function deviceMetaKey(base: string, deviceKey: string | undefined): string {
+  return deviceKey ? `${base}_dev_${deviceKey}` : base;
+}
+
+/**
+ * デバイス別の値を読み、まだ無い端末では全体共通の値へフォールバックする
+ * （その端末で変更した時からデバイス別の値になる）。空文字は未保存扱い。
+ */
+export async function getDeviceMeta(
+  db: Db,
+  base: string,
+  deviceKey: string | undefined,
+): Promise<string> {
+  if (!deviceKey) return getMeta(db, base);
+  const ownKey = deviceMetaKey(base, deviceKey);
+  const values = await getMetaMany(db, [ownKey, base]);
+  return values.get(ownKey) || values.get(base) || "";
+}
+
 export type ScheduleRow = typeof schema.schedules.$inferSelect;
 
 // ------------------------------------------------------- スケジューリング（設計書 v2.0 / B）
@@ -255,6 +279,18 @@ export function parseJsonIntArray(text: string): number[] {
 
 export function parseJsonStringArray(text: string): string[] {
   return parseJsonArray(text, (x): x is string => typeof x === "string");
+}
+
+/** JSON文字列をレコードとして解釈する（解釈できない・レコードでなければ null）。 */
+export function parseJsonRecord(text: string): Record<string, unknown> | null {
+  try {
+    const v = JSON.parse(text) as unknown;
+    return v && typeof v === "object" && !Array.isArray(v)
+      ? (v as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 /** ミリ秒を JST の暦成分（年・月・日・時・分）に分解する。JST は UTC+9 固定。 */

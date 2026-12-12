@@ -63,7 +63,7 @@ export function sortCharacterLike<T>(
 
 // ひらがなとカタカナを区別しない検索用に、ひらがなをカタカナへ寄せて
 // 小文字化した文字列を返す。検索語とキャラ名の両方に適用して照合すると、
-// 「あるキャラ（ひらがな表記）」で「あるキャラ」が、「あるキャラ」で「あるキャラ（ひらがな表記）」を含む名前が一致する。
+// ひらがなの検索語でカタカナの名前が、その逆も一致する。
 export function normalizeKanaForSearch(s: string): string {
   return s
     .toLowerCase()

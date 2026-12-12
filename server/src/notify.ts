@@ -34,12 +34,19 @@ import type { Db, RequestRow } from "./core";
 // かった。つまり欠けていたのは「報告→チャット表示」の最後の一区間である。
 // そのため v2.3 では通知の受け渡しを仲介から完全に切り離した。配送は、
 // チャット配送先（ユーザーのメインチャット）を明示したエージェント型の
-// 定期実行 chara-chat-notify-delivery（1分間隔、所有者 space:kiyaratiyatuto）
+// 定期実行 chara-chat-notify-delivery（1分間隔、所有者はこのスペース）
 // が担う: getPendingNotifications で未送信の通知を読み、あれば
 // ackNotifications で受け渡し済みにした上で、通知文を原文のまま最終報告
 // とする（その報告がスケジューラの配送でチャットへ表示される）。無ければ
 // 何も報告せずに終わる。仲介は通知に一切触れない（仲介が先に受け渡し済み
 // にしてしまうと、配送経路から通知が消えてしまうため）。
+//
+// 別環境への移行時の前提（2026-12-12 コード見直し）: 次の2つの定期実行は
+// コードの外（スケジューラ側）にあり、移行先でも同じものを作成しないと
+// 生成の合図と通知配送が動かない。(1) 合図の掃除: 1分間隔でこのアプリの
+// signalAll アクションを呼ぶ。(2) 通知配送: 1分間隔で
+// getPendingNotifications を読み、あれば ackNotifications の上で通知文を
+// 原文のままチャットへ報告する（無ければ何も報告しない）。
 
 const AUTH_NOTIFY_COOLDOWN_MS = 30 * 60 * 1000;
 export const NOTIFY_OUTBOX_KEY = "notify_outbox";

@@ -1,7 +1,7 @@
 import type { Ctx } from "@hatch/space-sdk";
 import { setMeta, getMetaMany } from "./core";
 import type { Db } from "./core";
-import { IMPORT_MESSAGE } from "./mediator";
+import { IMPORT_MESSAGE, buildSlugMessage } from "./mediator";
 
 
 // ------------------------------------------------------- 一括取り込みのステータス（ローカル改善4の復元）
@@ -65,7 +65,8 @@ export async function kickImport(ctx: Ctx, db: Db): Promise<boolean> {
   const now = Date.now();
   await writeImportStatus(db, "running", "", { startedAt: now, clearFinished: true });
   try {
-    await ctx.agent.spawnTask(`${IMPORT_MESSAGE}\n\n（batch_id: import-${now}）`);
+    const message = await buildSlugMessage(ctx, db, IMPORT_MESSAGE);
+    await ctx.agent.spawnTask(`${message}\n\n（batch_id: import-${now}）`);
     return true;
   } catch {
     await writeImportStatus(db, "failed", "取り込みの開始に失敗しました。もう一度お試しください。");

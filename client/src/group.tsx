@@ -12,7 +12,7 @@ import { RegenBatchBar, RegenSheet, RegenHistorySheet, DeleteBatchSheet } from "
 import type { RegenBatch } from "./regen";
 import { ReviewModeToggle, ReviewPanel, ReviewHistorySheet, ConversationReviewHistorySheet } from "./review";
 import { RenameSheet } from "./settings-form";
-import { errMsg, FIELDS, sortCharactersBy, useLockBodyScroll, formatClock, loudBubbleClass, isTouchPrimary } from "./shared";
+import { errMsg, FIELDS, sortCharactersBy, useLockBodyScroll, formatClock, loudBubbleClass, isTouchPrimary, CHAT_BOTTOM_PADDING } from "./shared";
 import type { GroupState, CharacterItem } from "./shared";
 import { groupIntoSegments, SegmentBand, NewMessageDivider, ExportSheet, ConfirmSheet, TopActionBar } from "./sheets";
 import { Avatar, CharacterCheckList, SelectedCharacterIcons, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice } from "./widgets";
@@ -990,6 +990,8 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
     queryKey: ["group", groupId],
     queryFn: () => api.getGroupState({ group_id: groupId }),
     refetchInterval: 10000,
+    staleTime: 5000,
+    refetchOnWindowFocus: false,
   });
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState("");
@@ -1237,7 +1239,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   return (
     <div
       className="fixed right-0 left-0 mx-auto flex w-full max-w-2xl flex-col"
-      style={{ top: "var(--header-height, 0px)", height: "calc(100dvh - var(--header-height, 0px))", background: "var(--bg)" }}
+      style={{ top: "var(--header-height, 0px)", bottom: 0, background: "var(--bg)" }}
     >
       <header className="shrink-0 px-3 pt-safe pb-2" style={{ background: "var(--bg)" }}>
         <div className="flex flex-wrap items-center gap-2">
@@ -1435,7 +1437,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
       )}
 
 
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-none py-3">
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-none py-3" style={{ touchAction: "pan-y" }}>
         {state.isPending && <p className="py-8 text-center text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>}
         {state.error && <p className="py-8 text-center text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>}
         {data && data.messages.length === 0 && (
@@ -1658,7 +1660,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
       </div>
 
       {!dissolved && (
-        <div className="shrink-0 px-3 pb-safe" style={{ background: "var(--bg)" }}>
+        <div className="shrink-0 px-3" style={{ background: "var(--bg)", paddingBottom: CHAT_BOTTOM_PADDING }}>
           {data && !data.use_history && (
             <p className="mb-2 rounded-xl px-3 py-2 text-sm" style={{ background: "var(--surface)", color: "var(--dim)", border: "1px solid var(--border)" }} role="note">
               {T.group.historyOffNote}

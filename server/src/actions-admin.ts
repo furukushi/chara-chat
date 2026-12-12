@@ -1,15 +1,20 @@
 import { defineAction, z } from "@hatch/space-sdk";
 import { asc, eq } from "drizzle-orm";
 import * as schema from "./schema";
-import { okResponse } from "./action-shared";
+import { deviceKeyArg, okResponse } from "./action-shared";
 import { APP_LOG_KINDS, APP_LOG_LIMIT } from "./app-log";
-import { getDb, getMeta, setMeta } from "./core";
+import { deviceMetaKey, getDb, getDeviceMeta, getMeta, setMeta } from "./core";
 import { collectQueueItems, cancelQueueItem } from "./queue";
 import { diffEntryOut, parseRevisionDiff } from "./diff";
 import type { DiffEntry } from "./diff";
 import { registerFlavorHistory } from "./flavor-history";
 import { REPLY_ENGINES, CLAUDE_MODELS, readReplyAiSettings, REPLY_ENGINE_KEY, CLAUDE_MODEL_KEY } from "./reply-ai";
 import { scheduleOutSchema, scheduleToOut, scheduleInputSchema, validateScheduleInput, scheduleInputToValues, scheduleRowToInput } from "./schedule-io";
+// アプリ全体のテーマカラー。保存値・応答・検証で共用する。
+const THEME_COLORS = ["default", "light", "light2", "dark", "dark2"] as const;
+type ThemeColor = (typeof THEME_COLORS)[number];
+const THEME_COLOR_META_KEY = "pref_theme_color";
+
 export const adminActions = {
 
   // ----------------------------------------------------- scheduling (v2.0 / B)
@@ -259,30 +264,40 @@ export const adminActions = {
   // ----------------------------------------------------- 全体設定（v2.1）
 
   getGlobalSettings: defineAction({
-    description: "全体設定を返します。notify_reply は「返信が届いたらMuseに通知する」の ON/OFF です（既定は OFF）。Claudeのログイン切れによる生成失敗の通知は、この設定にかかわらず送られます。reply_engine は「返信を考えるAI」（claude = 分離Claude Code / muse = 見張り役のClaudeが自分で考える、未保存時の既定はこちら）で、全チャット・グループ共通です。claude_model は reply_engine が claude の時に使うモデル（sonnet = 既定 / opus / haiku / auto = モデルを指定せず Claude Code 側の既定の選択に任せる）です。レビューの見直し（手動・自動・再レビュー）も reply_engine / claude_model に従います。「自動」の議題作成は reply_engine の影響を受けません。",
-    request: z.object({}),
+    description: "全体設定を返します。notify_reply は「返信が届いたらMuseに通知する」の ON/OFF です（既定は OFF）。Claudeのログイン切れによる生成失敗の通知は、この設定にかかわらず送られます。reply_engine は「返信を考えるAI」（claude = 分離Claude Code / muse = 見張り役のClaudeが自分で考える、未保存時の既定はこちら）で、全チャット・グループ共通です。claude_model は reply_engine が claude の時に使うモデル（sonnet = 既定 / opus / haiku / auto = モデルを指定せず Claude Code 側の既定の選択に任せる）です。レビューの見直し（手動・自動・再レビュー）も reply_engine / claude_model に従います。「自動」の議題作成は reply_engine の影響を受けません。theme_color はアプリ全体のテーマカラー（default = デフォルト（システムのライト／ダークに合わせ、ダーク側は dark と同じ色） / light = ライト / light2 = ライト2（薄クリーム色） / dark = ダーク / dark2 = ダーク2（紫系）、未保存時と、廃止した「システムに従う」が保存されている場合は default）で、デバイスごとに保持されます。device_key（端末側で作るデバイス識別子のハッシュ）を渡すとそのデバイスの値を返し、デバイス別の値が無い端末では従来の全体共通の値を返します。",
+    request: z.object({ device_key: deviceKeyArg }),
     response: z.object({
       notify_reply: z.boolean(),
       reply_engine: z.enum(REPLY_ENGINES),
       claude_model: z.enum(CLAUDE_MODELS),
+      theme_color: z.enum(THEME_COLORS),
     }),
-    async handler(ctx) {
+    async handler(ctx, args) {
       const db = getDb(ctx);
       const ai = await readReplyAiSettings(db);
+      const themeRaw = await getDeviceMeta(db, THEME_COLOR_META_KEY, args.device_key);
+      // 廃止した「システムに従う」（system）が保存されている場合は
+      // デフォルトとして扱う（2026-12-12 利用者要望）。
+      const themeColor: ThemeColor = (THEME_COLORS as readonly string[]).includes(themeRaw ?? "")
+        ? (themeRaw as ThemeColor)
+        : "default";
       return {
         notify_reply: (await getMeta(db, "pref_notify_reply")) === "1",
         reply_engine: ai.engine,
         claude_model: ai.model,
+        theme_color: themeColor,
       };
     },
   }),
 
   saveGlobalSettings: defineAction({
-    description: "全体設定を保存します。notify_reply=true で、返信が届いた時にMuseへ通知メッセージを送るようになります。reply_engine / claude_model は「返信を考えるAI」の選択で、省略した項目は現在の値を維持します。",
+    description: "全体設定を保存します。notify_reply=true で、返信が届いた時にMuseへ通知メッセージを送るようになります。reply_engine / claude_model は「返信を考えるAI」の選択、theme_color はアプリ全体のテーマカラーの選択で、device_key で指定されたデバイス用として保存されます（他のデバイスには影響しません。device_key を省略すると全体共通の値として保存されます）。省略した項目は現在の値を維持します。",
     request: z.object({
       notify_reply: z.boolean(),
       reply_engine: z.enum(REPLY_ENGINES).optional(),
       claude_model: z.enum(CLAUDE_MODELS).optional(),
+      theme_color: z.enum(THEME_COLORS).optional(),
+      device_key: deviceKeyArg,
     }),
     response: okResponse,
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
@@ -290,6 +305,9 @@ export const adminActions = {
       await setMeta(db, "pref_notify_reply", args.notify_reply ? "1" : "0");
       if (args.reply_engine !== undefined) await setMeta(db, REPLY_ENGINE_KEY, args.reply_engine);
       if (args.claude_model !== undefined) await setMeta(db, CLAUDE_MODEL_KEY, args.claude_model);
+      if (args.theme_color !== undefined) {
+        await setMeta(db, deviceMetaKey(THEME_COLOR_META_KEY, args.device_key), args.theme_color);
+      }
       ctx.invalidateQueries();
       return { ok: true };
     },

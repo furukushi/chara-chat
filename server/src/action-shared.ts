@@ -13,17 +13,9 @@ export const createCharacterResponse = z.object({ id: z.number(), display_name: 
 
 export const okResponse = z.object({ ok: z.literal(true) });
 
-// applyBourbonTrainerNote の応答: 適用したか、適用済みだったか、対象が
-// 見つからなかったか等の状態をそのまま返す（投入は冪等）。
-export const bourbonNoteResponse = z.object({
-  status: z.enum(["applied", "already_applied", "character_not_found", "name_mismatch", "invalid_profile"]),
-  revision_id: z.number().nullable(),
-});
-// applyStillInLoveNote の応答: bourbonNoteResponse と同じ形（状態＋改訂ID）。
-export const stillLoveNoteResponse = z.object({
-  status: z.enum(["applied", "already_applied", "character_not_found", "name_mismatch", "invalid_profile"]),
-  revision_id: z.number().nullable(),
-});
+/** デバイス別設定のデバイス識別子（クライアントが端末情報から作るハッシュ）。 */
+export const deviceKeyArg = z.string().regex(/^[a-z0-9]{8,32}$/).optional();
+
 // beginTopic の応答: 主張できたかどうかで ok が true / false の両方を取り得る。
 export const beginTopicResponse = z.object({ ok: z.boolean() });
 

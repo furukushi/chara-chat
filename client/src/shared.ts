@@ -36,11 +36,86 @@ export type View =
   | { kind: "novel-toc"; novelId: number; from: "list" | "novel" }
   // 小説の本文ページ（1章分だけを読むページ）。chapterNo は章番号、
   // 章が無い作品では null で全体を1つのまとまりとして読む。
-  | { kind: "novel-read"; novelId: number; chapterNo: number | null; from: "list" | "novel" }
+  // resume は目次ページの「続きから読む」や一覧下部の「最後に読んだ
+  // 小説」から来た印で、縦書きの時は前回見ていたページ（記録済みの
+  // ページ先頭の文の位置）から開く。from が "footer" の時は一覧下部
+  // から直接開いた本文で、戻るボタンは目次ではなく一覧ページへ戻す
+  // （2026-12-12 利用者要望）。atLast は縦書きでページ端・スライドで
+  // 前の章へ戻った印で、その章の最後のページから開く（同日要望。
+  // 前の章ボタンや目次から選んだ時は付けず、章の先頭から開く）。
+  // 画面側の状態だけに持たせると章移動で画面が作り直された時に
+  // 消えてしまうため、遷移情報にも持たせる。
+  | { kind: "novel-read"; novelId: number; chapterNo: number | null; from: "list" | "novel" | "footer"; resume?: boolean; atLast?: boolean }
   // 全体ログ（履歴ページ、設計書 v2.0 / D）。入口はホーム下部の目立たないリンク。
   | { kind: "logs" }
   // 生成待ちキュー（2026-12-02）。入口は全体ログ画面のボタン。
   | { kind: "queue" };
+
+// デバイス別に保存する設定（小説本文の読み方・テーマカラー）用の
+// デバイス識別子（2026-12-12 利用者要望）。localStorage は埋め込み表示で
+// 保持されないため、端末の種類・画面寸法などから作ったハッシュを
+// device_key としてサーバへ渡し、サーバ側（meta）でデバイス別に保存する。
+// 画面の向きが変わっても同じ値になるよう画面寸法は小さい順に並べる。
+// 個人を特定する値は含まない。
+let cachedDeviceKey: string | null = null;
+export function deviceKey(): string {
+  if (cachedDeviceKey) return cachedDeviceKey;
+  const screenDims = [window.screen.width, window.screen.height].sort((a, b) => a - b);
+  const source = [
+    navigator.userAgent,
+    navigator.platform,
+    navigator.maxTouchPoints,
+    screenDims.join("x"),
+    Math.round(window.devicePixelRatio * 100),
+    window.screen.colorDepth,
+  ].join("|");
+  // cyrb53 ハッシュ（2系統）で16進文字列にする。
+  const hash = (seed: number) => {
+    let h1 = 0xdeadbeef ^ seed;
+    let h2 = 0x41c6ce57 ^ seed;
+    for (let i = 0; i < source.length; i++) {
+      const ch = source.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (h2 >>> 0).toString(16).padStart(8, "0") + (h1 >>> 0).toString(16).padStart(8, "0");
+  };
+  cachedDeviceKey = hash(0) + hash(1);
+  return cachedDeviceKey;
+}
+
+// テーマカラーの起動直後のちらつき対策（2026-12-12 利用者報告）。
+// 保存の正はサーバ（デバイス別 meta）で、取得が終わるまでは既定色で
+// 描画されてしまうため、最後に確定した値を localStorage にも控え、
+// App が外枠 div の data-theme-color の初期値として使う。控えは
+// 初期表示専用で、サーバ値と食い違えばサーバ値で上書きする。
+// テーマ属性を <html>（ルート）に付けて描画後に切り替える経路は
+// 撤去した（理由は App.tsx の注記参照）。
+export type ThemeColor = GlobalSettings["theme_color"];
+const THEME_COLOR_CACHE_KEY = "chara-chat.theme-color";
+
+/** 前回確定したテーマカラーの控えを読む（無ければ null）。 */
+export function readCachedThemeColor(): ThemeColor | null {
+  try {
+    const v = window.localStorage.getItem(THEME_COLOR_CACHE_KEY);
+    return v === "default" || v === "light" || v === "light2" || v === "dark" || v === "dark2"
+      ? v
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** テーマカラーを次回起動時の初期表示用に控えるだけ（画面へは適用しない）。 */
+export function cacheThemeColor(v: ThemeColor): void {
+  try {
+    window.localStorage.setItem(THEME_COLOR_CACHE_KEY, v);
+  } catch {
+    // 控えられなくても表示には影響しない。
+  }
+}
 
 export type SchedulesData = ApiResponse<typeof api, "listSchedules">;
 export type ScheduleItem = SchedulesData["schedules"][number];
@@ -147,6 +222,7 @@ export function useImportStatus() {
     queryKey: ["import-status"],
     queryFn: () => api.getImportStatus({}),
     refetchInterval: (q) => (q.state.data?.state === "running" ? 5000 : 15000),
+    refetchOnWindowFocus: false,
   });
   const prevImportStateRef = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -180,22 +256,41 @@ export function useCategoryPushStatus() {
     queryKey: ["category-push-status"],
     queryFn: () => api.getCategoryPushStatus({}),
     refetchInterval: (q) => (q.state.data?.state === "running" ? 5000 : 15000),
+    refetchOnWindowFocus: false,
   });
   const now = useNow(pushStatus.data?.state === "running");
   return { pushKick, pushStatus, now };
 }
 
 // チャット画面のレイアウト固定（v1.16 で整理）: 対策は次の2つだけに絞る。
-// (1) チャット画面表示中は body のスクロールを止める（このフック）。
+// (1) チャット画面表示中は背面のスクロールを止める（このフック）。
 //     あわせて theme.css の overscroll-behavior: none で引っ張り更新を消す。
-// (2) 画面の箱は 100dvh の固定配置 flex 列とし、入力欄は最下段に置く。
+//     止めるのは body だけにする。実際にスクロールするホスト側ルート
+//     要素（[data-generated-space-root]、position:fixed + overflow:auto）
+//     の overflow まで切り替える対策も入れたが（2026-12-12）、その直後
+//     から「チャットは何も表示されない」報告が出たため撤去した。
+//     スクロール済みの固定スクロール領域の overflow 切り替えは、
+//     描画済みタイルの再配置を伴い、表示消失の引き金になり得る。
+// (2) 画面の箱は固定配置 flex 列とし、上端はホスト側ヘッダーの下、
+//     下端は画面下端に付ける（100dvh の計算は使わない。dvh は
+//     ブラウザのツールバー出入りで変わり、そのたびに固定画面全体の
+//     再配置が走るため）。入力欄は最下段に置き、下余白は端末の
+//     セーフエリア分だけにする。ホスト側フッター分
+//     （--hatch-space-bottom-padding）は無視する（2026-12-12 利用者
+//     要望。縦書き本文・一覧フッターと同じ扱い。サイドチャットから
+//     開いた時にその分だけ入力欄の下に空きができていたため）。
 // キーボード表示時の追従は JS では一切補正せず、index.html の viewport
 // メタ（interactive-widget=resizes-content）でブラウザ自身がレイアウト
-// ビューポートを縮めるのに任せる。100dvh がそのまま縮むので、入力欄は
+// ビューポートを縮めるのに任せる。下端固定のため入力欄は
 // キーボードの真上に来る。
 // v1.13〜v1.15 では visualViewport 追従シェル／計算式インセット／実測
 // フィードバック補正を重ねたが、ブラウザ側の縮小と二重に効いて入力欄の
 // 下に空白が残り続けたため、補正系は全て撤去し仕組みをこの1本に統一した。
+/** チャット画面最下段（入力欄）の下余白。端末のセーフエリア分だけにし、
+ *  ホスト側フッター分は無視する（上の useLockBodyScroll の注記参照）。
+ *  個人チャット・グループチャット共通。 */
+export const CHAT_BOTTOM_PADDING = "var(--twsa-safe-area-inset-bottom, 0px)";
+
 export function useLockBodyScroll() {
   useEffect(() => {
     const body = document.body;
@@ -366,7 +461,7 @@ export function buildZipBlob(entries: { name: string; data: Uint8Array }[]): Blo
   return new Blob([...chunks, ...central, new Uint8Array(end.buffer)], { type: "application/zip" });
 }
 
-/** フォルダ名に使えない文字を除いた表示名（同名が重なったら呼び出し側で連番を付ける）。 */
+/** フォルダ名・ファイル名に使えない文字を除いた表示名（同名が重なったら呼び出し側で連番を付ける）。 */
 export function exportFolderName(name: string): string {
   const cleaned = name.replace(/[\\/:*?"<>|]/g, "_").trim();
   return cleaned || "character";

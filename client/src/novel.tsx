@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { bytesToBase64 } from "@hatch/space-sdk/client";
 import { api } from "./api";
@@ -9,7 +9,7 @@ import { ConfirmSheet, SheetHeader, TopActionBar } from "./sheets";
 import { GearIcon } from "./character-menu";
 import { charMatchesFilter, CategoryFilterSelect } from "./categories";
 import type { CategoryFilter } from "./categories";
-import { errMsg, FIELDS, saveFile, scrollToPageTop, sortCharactersBy, useScrollToTopOnMount, type View } from "./shared";
+import { deviceKey as readerDeviceKey, errMsg, FIELDS, saveFile, scrollToPageTop, sortCharactersBy, useScrollToTopOnMount, type View } from "./shared";
 import { CharacterCheckList, PageNav, SelectedCharacterIcons } from "./widgets";
 import { ImageCropEditor, type ImageCropHandle } from "./image-edit";
 
@@ -25,7 +25,6 @@ type NovelDetail = ApiResponse<typeof api, "getNovel">;
 // 作品ページの段階表示（2026-12-11）: 上部（getNovelHeader）を先に表示し、
 // 残り（getNovelDetail）は読み込み次第その下へ表示する。目次・本文ページは
 // 従来通り getNovel（本文込み）を使う。
-type NovelHeader = ApiResponse<typeof api, "getNovelHeader">;
 type NovelPageDetail = ApiResponse<typeof api, "getNovelDetail">;
 type PlanOut = NonNullable<NovelPageDetail["current_plan"]>;
 type Home = ApiResponse<typeof api, "listHome">;
@@ -93,50 +92,69 @@ function formatNextRun(iso: string): string {
   return d.toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
-/** 表紙が未設定の作品に出す「表紙風」プレースホルダ。
- *  空の枠では淡白になるため、白い紙面に作品タイトルを載せた本の表紙の
- *  見た目にする。白背景はテーマ（ダークモード含む）によらず固定で、
- *  文字は紙面で読める濃い色にする。細い罫の内枠と背表紙風の陰影で
- *  「本の表紙」らしく見せる。呼び出し側が aspect-[2/3] と幅を与える。 */
+/** 表紙が未設定の作品に出す代替表紙（2026-12-12 利用者要望）。
+ *  小説家になろう出版ページの表紙なし表示のように、本の形に白字で
+ *  タイトルを載せる。立体感は付けず、平面的な線画・枠線だけの本の形
+ *  （単色の地に細い内枠と背表紙の線1本）にして主張を抑える。
+ *  角は大きめに丸めて馴染みやすくし、タイトルは少し透明度のある白で
+ *  小さめに載せる。タイトルが長いほど文字を小さくして枠内に収める。
+ *  呼び出し側が aspect-[2/3] と幅を与える。
+ *  xs は一覧下部の「最後に読んだ小説」セル専用で、枠の大きさはそのまま
+ *  タイトルの文字だけを sm の1/3ほどにする（2026-12-12 利用者要望）。 */
+export type PlaceholderCoverSize = "xs" | "sm" | "md" | "lg";
 export function PlaceholderCover({
   title,
   size = "md",
   className = "",
 }: {
   title: string;
-  size?: "sm" | "md" | "lg";
+  size?: PlaceholderCoverSize;
   className?: string;
 }) {
-  // 文字は従来の約3倍の大きさにする（sm: 12px→36px、md: 14px→42px、
-  // lg: 18px→54px）。その分、収まりきらないタイトルは行数制限
-  // （line-clamp）で「…」省略にする。
-  const fontSize = size === "sm" ? 36 : size === "lg" ? 54 : 42;
-  const pad = size === "sm" ? "p-1.5" : size === "lg" ? "p-2" : "p-2";
-  const clamp = size === "sm" ? 3 : size === "lg" ? 3 : 2;
+  const text = title || T.novel.untitled;
+  // 基準の文字サイズ（sm は一覧の小さい枠、lg は作品ページの大きい枠）。
+  // タイトルが長い場合は段階的に縮め、行数制限と合わせて枠内に収める。
+  const base = size === "xs" ? 17 / 3 : size === "sm" ? 17 : size === "lg" ? 25 : 20;
+  const len = [...text].length;
+  const scale = len <= 6 ? 1 : len <= 12 ? 0.78 : len <= 20 ? 0.6 : len <= 32 ? 0.48 : 0.4;
+  // xs は下限も sm の1/3（9px→3px）にし、丸めで大きくならないよう
+  // 小数のまま使う。
+  const fontSize =
+    size === "xs" ? Math.max(3, base * scale) : Math.max(9, Math.round(base * scale));
   return (
     <span
-      className={`relative flex aspect-[2/3] items-center justify-center overflow-hidden rounded-md ${pad} ${className}`}
+      className={`relative flex aspect-[2/3] overflow-hidden ${className}`}
       style={{
-        background: "#fdfcf9",
-        border: "1px solid #d8d2c4",
-        boxShadow: "inset 4px 0 6px -2px rgba(60,45,20,0.18)",
+        background: "#3d4a63",
+        border: "1px solid #323e55",
+        // 枠の大きさによらず同じ丸みになるよう、幅に対する割合で丸める。
+        borderRadius: "13% / 9%",
       }}
       aria-hidden="true"
     >
-      <span className="flex h-full w-full items-center justify-center p-1" style={{ border: "1px solid #e7e1d0" }}>
+      {/* 背表紙の線（左端の細い縦線1本だけ。丸めた角に掛からないよう上下を空ける） */}
+      <span
+        className="absolute"
+        style={{ left: "8%", top: "7%", bottom: "7%", width: 1, background: "rgba(255,255,255,0.28)" }}
+      />
+      {/* 表紙面の内枠と白字タイトル（内枠も丸める） */}
+      <span
+        className={`relative m-[7%] ml-[15%] flex flex-1 items-center justify-center ${size === "xs" ? "p-0.5" : "p-1.5"}`}
+        style={{ border: "1px solid rgba(255,255,255,0.28)", borderRadius: "10% / 7%" }}
+      >
         <span
-          className="font-display text-center font-black break-words"
+          className="font-display text-center font-bold break-words"
           style={{
-            color: "#33302a",
+            color: "rgba(255,255,255,0.82)",
             fontSize,
-            lineHeight: 1.2,
+            lineHeight: 1.35,
             display: "-webkit-box",
             WebkitBoxOrient: "vertical",
-            WebkitLineClamp: clamp,
+            WebkitLineClamp: 5,
             overflow: "hidden",
           }}
         >
-          {title || T.novel.untitled}
+          {text}
         </span>
       </span>
     </span>
@@ -206,27 +224,25 @@ function CoverImage({
   title,
   novelId,
   hasThumb,
+  placeholderSize = "sm",
 }: {
   src: string;
   title: string;
   novelId: number;
   hasThumb: boolean;
+  // 読み込み失敗時の代替表紙の文字サイズ（一覧下部のセルでは xs）。
+  placeholderSize?: PlaceholderCoverSize;
 }) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
-  if (failed) return <PlaceholderCover title={title} size="sm" className="w-full" />;
+  if (failed) return <PlaceholderCover title={title} size={placeholderSize} className="w-full" />;
   return (
     <span
       className="relative block aspect-[2/3] w-full overflow-hidden rounded-md"
       style={{ background: "var(--surface-alt)", border: "1px solid var(--border)" }}
     >
       {!loaded && (
-        <span className="absolute inset-0 animate-pulse" style={{ background: "var(--surface-alt)" }} aria-hidden="true">
-          <span
-            className="absolute top-1/2 left-1/2 h-6 w-6 -translate-x-1/2 -translate-y-1/2 animate-spin rounded-full"
-            style={{ border: "3px solid var(--border)", borderTopColor: "var(--accent)" }}
-          />
-        </span>
+        <span className="absolute inset-0" style={{ background: "var(--surface-alt)" }} aria-hidden="true" />
       )}
       <img
         src={src}
@@ -240,10 +256,148 @@ function CoverImage({
           if (!hasThumb) maybeRegisterCoverThumb(novelId, src, e.currentTarget);
         }}
         onError={() => setFailed(true)}
-        className="absolute inset-0 h-full w-full object-cover transition-opacity duration-300"
+        className="absolute inset-0 h-full w-full object-cover"
         style={{ opacity: loaded ? 1 : 0 }}
       />
     </span>
+  );
+}
+
+/** 一覧ページ下部の「最後に読んだ小説」セル（2026-12-12 利用者要望）。
+ *  Kindle のように画面下部へ浮かせ、左に表紙、右にタイトルと最後に
+ *  読んだ章を出す。章タイトルの横には、縦書きで最後に見ていた
+ *  ページから割り出した作品全体の進捗％を出す（同日要望。横書き等で
+ *  位置が分からず割り出せない時は％を出さない。割り出しはサーバ側）。
+ *  タップでその章の本文へ直接移動し（縦書きでは
+ *  前回見ていたページから。戻るボタンは目次ではなく一覧ページへ
+ *  戻す）、右端の×で閉じると再度小説の本文を開くまで出ない
+ *  （閉じた記録はサーバ側）。一覧ページ（HomeView）でのみ描画する
+ *  ため、チャットや小説ページへ潜ると表示されない。
+ *  背景は少し透明にして背面の一覧が透ける浮いた層として見せ、裏の
+ *  画面に馴染みすぎないようにする（2026-12-12 利用者要望）。
+ *  下端は端末のセーフエリア分だけ空け、ホスト側フッター
+ *  （--hatch-space-bottom-padding に含まれる Muse のフッター分）は
+ *  無視する。サイドチャットから開いた時にその分だけ位置が凄く高く
+ *  なっていたため（2026-12-12 利用者要望。縦書き本文の下余白と同じ
+ *  扱い）。セルが一覧の末尾を覆わないよう同じ高さの空きを流れの
+ *  中にも置く。 */
+export function LastReadNovelFooter({ go }: { go: (v: View) => void }) {
+  const queryClient = useQueryClient();
+  const lastRead = useQuery({
+    queryKey: ["last-read-novel"],
+    // device_key は、ページ数を記録する前の旧い読み位置で進捗％を
+    // 割り出せるか（この端末の向き設定が縦書きか）の判定用。
+    queryFn: () => api.getLastReadNovel({ device_key: readerDeviceKey() }),
+    staleTime: 60000,
+    refetchOnWindowFocus: false,
+  });
+  const dismiss = useMutation({
+    mutationFn: async (novelId: number) => await api.dismissLastReadNovel({ novel_id: novelId }),
+    onMutate: () => {
+      queryClient.setQueryData(["last-read-novel"], { novel: null });
+    },
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: ["last-read-novel"] });
+    },
+  });
+  const novel = lastRead.data?.novel;
+  if (!novel) return null;
+  const title = novel.title || T.novel.untitled;
+  const chapterLabel =
+    novel.last_read_chapter_no != null
+      ? novel.last_read_chapter_title?.trim()
+        ? T.novel.chapterDesign(novel.last_read_chapter_no, novel.last_read_chapter_title)
+        : T.novel.readerChapterHeading(novel.last_read_chapter_no)
+      : T.novel.tocWholeTitle;
+  const chapterAriaLabel =
+    novel.progress_percent != null
+      ? T.novel.lastReadNovelChapterWithProgress(chapterLabel, novel.progress_percent)
+      : chapterLabel;
+  return (
+    <>
+      <div aria-hidden="true" className="h-[5.5rem]" />
+      <div
+        className="pointer-events-none fixed inset-x-0 z-40 px-3"
+        style={{
+          // Muse のフッター分は無視し、端末のセーフエリア分だけ空ける
+          // （上の注記参照）。
+          bottom: "calc(var(--twsa-safe-area-inset-bottom, 0px) + 0.75rem)",
+        }}
+      >
+        <div
+          className="pointer-events-auto mx-auto flex w-full max-w-2xl items-center gap-3 rounded-[1.75rem] py-2 pr-2 pl-3"
+          style={{
+            // 少し透明にして背面が透ける浮いた層として見せる。枠線も
+            // 通常より少し濃くして輪郭をはっきりさせる。
+            background: "color-mix(in srgb, var(--surface) 85%, transparent)",
+            border: "1px solid color-mix(in srgb, var(--border) 55%, var(--dim))",
+          }}
+        >
+          <button
+            type="button"
+            aria-label={T.novel.lastReadNovelOpenAria(title, chapterAriaLabel)}
+            onClick={() =>
+              go({
+                kind: "novel-read",
+                novelId: novel.id,
+                chapterNo: novel.last_read_chapter_no,
+                // フッターから直接開いた印。戻るボタンは目次ではなく
+                // 一覧ページまで戻す（App.tsx）。
+                from: "footer",
+                resume: true,
+              })
+            }
+            className="flex min-w-0 flex-1 items-center gap-3 text-left"
+          >
+            <span className="block w-9 shrink-0">
+              {novel.cover_url ? (
+                <CoverImage
+                  src={novel.cover_url}
+                  title={title}
+                  novelId={novel.id}
+                  hasThumb={novel.cover_has_thumb}
+                  placeholderSize="xs"
+                />
+              ) : (
+                <PlaceholderCover title={title} size="xs" className="w-full" />
+              )}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span
+                className="font-display block truncate text-base leading-6 font-black"
+                style={{ color: "var(--text)" }}
+              >
+                {title}
+              </span>
+              <span
+                className="flex min-w-0 items-baseline gap-1 text-xs leading-5"
+                style={{ color: "var(--dim)" }}
+              >
+                <span className="min-w-0 truncate">{chapterLabel}</span>
+                {novel.progress_percent != null && (
+                  <span className="shrink-0">
+                    {T.novel.lastReadNovelProgress(novel.progress_percent)}
+                  </span>
+                )}
+              </span>
+            </span>
+          </button>
+          <button
+            type="button"
+            aria-label={T.novel.lastReadNovelDismissAria}
+            disabled={dismiss.isPending}
+            onClick={() => dismiss.mutate(novel.id)}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-lg leading-none disabled:opacity-50"
+            style={{
+              background: "color-mix(in srgb, var(--surface-alt) 85%, transparent)",
+              color: "var(--dim)",
+            }}
+          >
+            ×
+          </button>
+        </div>
+      </div>
+    </>
   );
 }
 
@@ -600,7 +754,7 @@ export function NovelListSection({ go }: { go: (v: View) => void }) {
         </div>
       )}
       {/* 一覧は Kindle のライブラリのように、縦長（2:3）の表紙を
-          3列グリッドで並べる。表紙が無い作品は、白背景にタイトルを
+          3列グリッドで並べる。表紙が無い作品は、本の形に白字でタイトルを
           載せた表紙風プレースホルダ（PlaceholderCover）を同じ大きさで
           置く。タイトルと状態は表紙の下にも出して判別できるようにする。 */}
       <div className="mt-3 grid grid-cols-3 gap-x-3 gap-y-5">
@@ -1629,32 +1783,29 @@ function NovelCoverFrame({
   coverUrl,
   thumbUrl,
   onExpand,
+  widthClass = "w-48",
 }: {
   novelId: number;
   title: string;
   coverUrl: string;
   thumbUrl: string | null;
   onExpand: () => void;
+  widthClass?: string;
 }) {
   const src = thumbUrl ?? coverUrl;
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
-  if (failed) return <PlaceholderCover title={title} size="lg" className="w-48 shrink-0" />;
+  if (failed) return <PlaceholderCover title={title} size="lg" className={`${widthClass} shrink-0`} />;
   return (
     <button
       type="button"
       aria-label={T.novel.coverExpandAria(title)}
       onClick={onExpand}
-      className="relative block aspect-[2/3] w-48 shrink-0 cursor-zoom-in overflow-hidden rounded-md"
+      className={`relative block aspect-[2/3] ${widthClass} shrink-0 cursor-zoom-in overflow-hidden rounded-md`}
       style={{ background: "var(--surface-alt)", border: "1px solid var(--border)" }}
     >
       {!loaded && (
-        <span className="absolute inset-0 animate-pulse" style={{ background: "var(--surface-alt)" }} aria-hidden="true">
-          <span
-            className="absolute top-1/2 left-1/2 h-8 w-8 -translate-x-1/2 -translate-y-1/2 animate-spin rounded-full"
-            style={{ border: "3px solid var(--border)", borderTopColor: "var(--accent)" }}
-          />
-        </span>
+        <span className="absolute inset-0" style={{ background: "var(--surface-alt)" }} aria-hidden="true" />
       )}
       <img
         src={src}
@@ -1666,7 +1817,7 @@ function NovelCoverFrame({
           if (!thumbUrl) maybeRegisterCoverThumb(novelId, coverUrl, e.currentTarget);
         }}
         onError={() => setFailed(true)}
-        className="absolute inset-0 h-full w-full object-cover transition-opacity duration-300"
+        className="absolute inset-0 h-full w-full object-cover"
         style={{ opacity: loaded ? 1 : 0 }}
       />
     </button>
@@ -1694,24 +1845,21 @@ function NovelHeaderSkeleton({ back }: { back: () => void }) {
         <span className="mt-2 block h-4 w-3/5 animate-pulse rounded" style={{ background: "var(--surface-alt)" }} aria-hidden="true" />
         <span className="mt-1.5 block h-4 w-2/5 animate-pulse rounded" style={{ background: "var(--surface-alt)" }} aria-hidden="true" />
         <Section title={T.novel.bodyHeading}>
-          <div className="animate-pulse rounded-3xl px-4 py-4" style={{ background: "var(--surface)", border: "1px solid var(--border)" }} aria-hidden="true">
-            <span className="block h-4 w-1/3 rounded" style={{ background: "var(--surface-alt)" }} />
-            <span className="mt-2 block h-4 w-1/2 rounded" style={{ background: "var(--surface-alt)" }} />
-            <span className="mt-3 block h-12 w-full rounded-full" style={{ background: "var(--surface-alt)" }} />
-            <span className="mt-2 block h-10 w-full rounded-full" style={{ background: "var(--surface-alt)" }} />
-          </div>
-        </Section>
-        <Section title={T.novel.coverHeading}>
           <div
-            className="flex flex-col items-center gap-4 rounded-3xl px-4 py-4 sm:flex-row sm:items-start"
+            className="flex gap-3 rounded-3xl px-4 py-4 sm:gap-4"
             style={{ background: "var(--surface)", border: "1px solid var(--border)" }}
             aria-hidden="true"
           >
-            <span className="block aspect-[2/3] w-48 shrink-0 animate-pulse rounded-md" style={{ background: "var(--surface-alt)", border: "1px solid var(--border)" }} />
-            <span className="w-full min-w-0 sm:flex-1">
-              <span className="mx-auto block h-4 w-4/5 animate-pulse rounded sm:mx-0" style={{ background: "var(--surface-alt)" }} />
-              <span className="mx-auto mt-2 block h-4 w-3/5 animate-pulse rounded sm:mx-0" style={{ background: "var(--surface-alt)" }} />
-              <span className="mx-auto mt-3 block h-9 w-28 animate-pulse rounded-full sm:mx-0" style={{ background: "var(--surface-alt)" }} />
+            <span className="w-36 shrink-0 sm:w-48">
+              <span className="block aspect-[2/3] w-full animate-pulse rounded-md" style={{ background: "var(--surface-alt)", border: "1px solid var(--border)" }} />
+              <span className="mt-2 block h-9 w-full animate-pulse rounded-full" style={{ background: "var(--surface-alt)" }} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block h-5 w-3/4 animate-pulse rounded" style={{ background: "var(--surface-alt)" }} />
+              <span className="mt-2 block h-4 w-1/2 animate-pulse rounded" style={{ background: "var(--surface-alt)" }} />
+              <span className="mt-1.5 block h-4 w-2/3 animate-pulse rounded" style={{ background: "var(--surface-alt)" }} />
+              <span className="mt-3 block h-12 w-full animate-pulse rounded-full" style={{ background: "var(--surface-alt)" }} />
+              <span className="mt-2 block h-10 w-full animate-pulse rounded-full" style={{ background: "var(--surface-alt)" }} />
             </span>
           </div>
         </Section>
@@ -2110,70 +2258,80 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
         {head.skip_review ? "／構想レビュー: スキップ" : ""}
       </p>
 
-      {doneScenes > 0 && (
-        <Section title={T.novel.bodyHeading}>
-          <div className="rounded-3xl px-4 py-4" style={{ background: "var(--surface)", border: "1px solid var(--border)" }}>
-            <p className="text-sm" style={{ color: "var(--dim)" }}>
-              {bodyDesc}
-            </p>
-            <p className="mt-1 text-sm font-bold" style={{ color: "var(--text)" }}>
-              {T.novel.lastReadChapter(lastReadChapterLabel)}
-            </p>
-            <button
-              type="button"
-              onClick={() => go({ kind: "novel-toc", novelId, from: "novel" })}
-              className="mt-3 w-full rounded-full px-6 py-3 font-display text-base font-black text-white"
-              style={{ background: "var(--accent)" }}
-            >
-              {T.novel.readBodyButton}
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowGenSettings(true)}
-              disabled={!data}
-              className="mt-2 w-full rounded-full px-6 py-2.5 text-sm font-bold disabled:opacity-50"
-              style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-            >
-              {T.novel.genSettingsButton}
-            </button>
-          </div>
-        </Section>
-      )}
-
-      <Section title={T.novel.coverHeading}>
-        {/* 作品ページの表紙は一覧より大きく見せる（2026-12-11 利用者要望）。
-            枠は従来 w-24（96×144）の縦幅2倍で、2:3 を保つため幅も2倍の
-            w-48（192×288）にする。スマホ幅で横並びにすると説明文の列が
-            狭くなりすぎるため、狭い画面では表紙を中央に置いて縦並びにし、
-            sm 以上では従来通り横並びにする。一覧グリッドの表紙は変えない。 */}
-        <div className="flex flex-col items-center gap-4 rounded-3xl px-4 py-4 sm:flex-row sm:items-start" style={{ background: "var(--surface)", border: "1px solid var(--border)" }}>
-          {head.cover_url ? (
-            // 枠は先に確保し、画像は読み込み次第フェードインする。
-            // タップで原寸の拡大表示を開く（2026-12-11、利用者要望）。
-            <NovelCoverFrame
-              key={head.cover_thumb_url ?? head.cover_url}
-              novelId={head.id}
-              title={head.title || T.novel.untitled}
-              coverUrl={head.cover_url}
-              thumbUrl={head.cover_thumb_url}
-              onExpand={() => setShowCoverFull(true)}
-            />
-          ) : (
-            <PlaceholderCover title={head.title || T.novel.untitled} size="lg" className="w-48 shrink-0" />
-          )}
-          <div className="w-full min-w-0 text-center sm:w-auto sm:flex-1 sm:text-left">
-            <p className="text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
-              {header.data?.work_kind === "cover" || data?.work?.kind === "cover" ? T.novel.coverGenerating : T.novel.coverSheetDesc}
-            </p>
+      {/* 本文と表紙は連結して1つの枠にする（2026-12-12 利用者要望）。
+          左に表紙（タップで原寸拡大）と「表紙を設定」ボタン、右に
+          タイトル・長さ区分・シーン数・最後に読んだ章と「本文を読む」
+          「生成設定」を置く。スマホ幅では表紙を少し小さくして横並びを
+          保ち、右列が潰れないようにする。 */}
+      <Section title={T.novel.bodyHeading}>
+        <div className="flex gap-3 rounded-3xl px-4 py-4 sm:gap-4" style={{ background: "var(--surface)", border: "1px solid var(--border)" }}>
+          <div className="w-36 shrink-0 sm:w-48">
+            {head.cover_url ? (
+              // 枠は先に確保し、画像は読み込み次第フェードインする。
+              // タップで原寸の拡大表示を開く（2026-12-11、利用者要望）。
+              <NovelCoverFrame
+                key={head.cover_thumb_url ?? head.cover_url}
+                novelId={head.id}
+                title={head.title || T.novel.untitled}
+                coverUrl={head.cover_url}
+                thumbUrl={head.cover_thumb_url}
+                onExpand={() => setShowCoverFull(true)}
+                widthClass="w-full"
+              />
+            ) : (
+              <PlaceholderCover title={head.title || T.novel.untitled} size="lg" className="w-full" />
+            )}
             <button
               type="button"
               onClick={() => setShowCover(true)}
               disabled={!data}
-              className="mt-2 rounded-full px-4 py-2 text-sm font-bold disabled:opacity-50"
+              className="mt-2 w-full rounded-full px-3 py-2 text-sm font-bold disabled:opacity-50"
               style={{ background: "var(--surface-alt)", color: "var(--text)" }}
             >
               {T.novel.coverSetButton}
             </button>
+            {(header.data?.work_kind === "cover" || data?.work?.kind === "cover") && (
+              <p className="mt-2 text-xs leading-relaxed" role="status" style={{ color: "var(--info)" }}>
+                {T.novel.coverGenerating}
+              </p>
+            )}
+          </div>
+          <div className="min-w-0 flex-1">
+            <h3 className="font-display text-lg font-black break-words" style={{ color: "var(--text)" }}>
+              {head.title || T.novel.untitled}
+            </h3>
+            <p className="mt-1.5 text-sm" style={{ color: "var(--dim)" }}>
+              {bodyDesc}
+            </p>
+            {head.total_scenes > 0 && (
+              <p className="mt-0.5 text-sm" style={{ color: "var(--dim)" }}>
+                {T.novel.progress(doneScenes, head.total_scenes)}
+              </p>
+            )}
+            {doneScenes > 0 && (
+              <>
+                <p className="mt-1 text-sm font-bold" style={{ color: "var(--text)" }}>
+                  {T.novel.lastReadChapter(lastReadChapterLabel)}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => go({ kind: "novel-toc", novelId, from: "novel" })}
+                  className="mt-3 w-full rounded-full px-4 py-3 font-display text-base font-black text-white"
+                  style={{ background: "var(--accent)" }}
+                >
+                  {T.novel.readBodyButton}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowGenSettings(true)}
+                  disabled={!data}
+                  className="mt-2 w-full rounded-full px-4 py-2.5 text-sm font-bold disabled:opacity-50"
+                  style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+                >
+                  {T.novel.genSettingsButton}
+                </button>
+              </>
+            )}
           </div>
         </div>
       </Section>
@@ -2869,16 +3027,25 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
 //   初期状態では1行だけ表示し、要約行の一番右にある「…」を押した時だけ
 //   全文に開く。要約の他の部分をタップすると章の本文ページへ進む。
 //   章が無い作品（シーン級など）は全体を1つのまとまりとして扱う。
+//   一度でも章を読んだ作品では目次の上に「続きから読む」ボタンを出し、
+//   前回見た章の本文へ移動する（縦書きの時は前回見ていたページへ。
+//   2026-12-12 利用者要望）。
 // 本文ページ: 選んだ1章分の生成済み本文だけを読むページ。要約・他の章の
 //   情報は出さず、シーン本文を繋げて表示する。固定ヘッダー右上の設定
 //   ボタンから開く設定ダイアログの「表示オプション」で表示方法を選べる
 //   （2026-12-11 利用者要望）: 通常（従来通り）／詳細（シーンの区切り目に
 //   「シーンN」の見出しを表示）／JSON（表示中の章の元データをJSON形式の
-//   まま表示）。選択はサーバ側（meta）に保存され、次に本文ページを開いた
-//   時も同じ表示になる。
-//   本文の上部と下部の両方で「前の章に戻る」「次の章に進む」を選べ、
+//   まま表示）。選択はデバイスごとにサーバ側（meta）に保存され、その
+//   デバイスで次に本文ページを開いた時も同じ表示になる（文字の向き・
+//   フォント・文字サイズ・行間も同じくデバイス別）。
+//   本文の上部に小さいボタンで「前の章に戻る」「次の章に進む」（横書きでは「目次」も）、
+//   下部で「前の章に戻る」「次の章に進む」を選べ、
 //   「作品ページに移動」は下部だけに出す（2026-12-08）。開いた章は
-//   「最後に読んだ章」としてサーバへ記録する。
+//   「最後に読んだ章」としてサーバへ記録する。横書き⇄縦書きを
+//   切り替えた時は、今のスクロール位置／ページに近い場所から表示する。
+//   縦書きではページを移動するたびにページ先頭の文の位置をサーバへ
+//   記録し、閉じても「続きから読む」でそのページへ戻れるようにする
+//   （横書きの位置は記録しない。2026-12-12 利用者要望）。
 // 固定ヘッダー（2026-12-08、利用者要望）: 3ページとも、戻るボタン＋
 //   タイトル（本文ページは章タイトル、目次・作品ページは作品タイトル）の
 //   行を sticky にして、スクロールしても常時表示する。
@@ -2920,6 +3087,16 @@ function buildReadUnits(data: NovelDetail): ReadUnit[] {
   });
 }
 
+/** 目次ページ・本文ページで共用する作品詳細（本文込み）の取得。
+ *  読み方設定はデバイス別に保存されるため device_key を渡す。 */
+function useNovelReaderDetail(novelId: number) {
+  return useQuery({
+    queryKey: ["novel", novelId],
+    queryFn: () => api.getNovel({ novel_id: novelId, device_key: readerDeviceKey() }),
+    refetchInterval: (q) => (q.state.data?.work ? 5000 : 15000),
+  });
+}
+
 function unitDoneCount(u: ReadUnit): number {
   return u.scenes.filter((s) => s.status === "done").length;
 }
@@ -2937,11 +3114,7 @@ export function NovelTocView({
   backLabel: string;
   go: (v: View) => void;
 }) {
-  const detail = useQuery({
-    queryKey: ["novel", novelId],
-    queryFn: () => api.getNovel({ novel_id: novelId }),
-    refetchInterval: (q) => (q.state.data?.work ? 5000 : 15000),
-  });
+  const detail = useNovelReaderDetail(novelId);
   const data = detail.data;
   const novel = data?.novel;
   // 目次を開いた時は、前の画面のスクロール位置を引き継がず先頭から表示する
@@ -2959,6 +3132,7 @@ export function NovelTocView({
       else next.add(key);
       return next;
     });
+  const units = useMemo(() => (data ? buildReadUnits(data) : []), [data]);
 
   if (detail.isError) {
     return (
@@ -2979,8 +3153,22 @@ export function NovelTocView({
     );
   }
 
-  const units = buildReadUnits(data);
   const doneTotal = data.scenes.filter((s) => s.status === "done").length;
+  // 「続きから読む」（2026-12-12 利用者要望）: 一度でも章を読んだ作品
+  // では目次の上にボタンを出し、押すと前回見た章の本文へ移動する。
+  // 縦書きの時は記録済みのページ先頭の文の位置のページから開く
+  // （本文ページ側で resume の印を見て復帰する）。読んだかどうかは
+  // 最後に開いた時刻・章・ページ位置の記録の有無で判定し、移動先の
+  // 章が読めない（未生成等）時はボタンを出さない。
+  const lastReadAnchor = data.novel.last_read_anchor;
+  const hasRead =
+    data.novel.last_read_at != null ||
+    data.novel.last_read_chapter_no != null ||
+    lastReadAnchor != null;
+  const continueChapterNo = data.novel.last_read_chapter_no ?? lastReadAnchor?.chapter_no ?? null;
+  const continueUnit = hasRead
+    ? units.find((u) => u.chapterNo === continueChapterNo && unitDoneCount(u) > 0)
+    : undefined;
 
   return (
     <main className="mx-auto w-full max-w-2xl px-4 pb-10">
@@ -2997,6 +3185,25 @@ export function NovelTocView({
       <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>
         {T.novel.tocHeading}／{T.novel.progress(doneTotal, data.scenes.length)}
       </p>
+
+      {continueUnit && (
+        <button
+          type="button"
+          aria-label={T.novel.tocContinueReadingAria(
+            continueUnit.chapterNo != null ? continueUnit.title : T.novel.tocWholeTitle,
+          )}
+          onClick={() =>
+            go({ kind: "novel-read", novelId, chapterNo: continueUnit.chapterNo, from, resume: true })
+          }
+          className="mt-3 flex w-full items-center justify-between gap-3 rounded-full px-5 py-3 text-left font-bold"
+          style={{ background: "var(--accent)", color: "var(--on-accent)" }}
+        >
+          <span className="shrink-0">{T.novel.tocContinueReading}</span>
+          <span className="min-w-0 truncate text-sm opacity-90">
+            {continueUnit.chapterNo != null ? continueUnit.title : T.novel.tocWholeTitle}
+          </span>
+        </button>
+      )}
 
       {data.work && (
         <p className="mt-3 rounded-2xl px-4 py-2.5 text-sm font-bold" style={{ background: "var(--info-soft)", color: "var(--info)" }} role="status">
@@ -3110,25 +3317,1617 @@ export function NovelTocView({
   );
 }
 
+/** 本文ページの文字の向き（横書き／縦書き）。 */
+type ReaderOrientation = NovelDetail["reader_orientation"];
+
+/** 本文ページのフォント（標準／ゴシック／明朝体／丸ゴシック）。小説の
+ *  本文ページだけに効く。標準はフォント指定を入れる前と同じ元々の
+ *  フォント（アプリ全体の継承）で、既定はこちら。丸ゴシックは見出し用の
+ *  Zen Maru Gothic を使う。 */
+type ReaderFont = NovelDetail["reader_typography"][ReaderOrientation]["font"];
+type ReaderTypography = NovelDetail["reader_typography"][ReaderOrientation];
+const READER_FONT_FAMILY: Record<ReaderFont, string> = {
+  default: "inherit",
+  gothic: '"Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic", "Noto Sans JP", sans-serif',
+  mincho: '"Hiragino Mincho ProN", "YuMincho", "Yu Mincho", "Noto Serif JP", serif',
+  maru: '"Zen Maru Gothic", "Hiragino Maru Gothic ProN", sans-serif',
+};
+
+/** 読み込み中表示（スピナー＋文言）。配置は呼び出し側の className / style で決める。 */
+function ReaderLoading({ className, style }: { className: string; style?: CSSProperties }) {
+  return (
+    <div className={className} style={style} role="status" aria-label={T.common.loading} aria-busy="true">
+      <span
+        className="h-10 w-10 animate-spin rounded-full"
+        style={{ border: "4px solid var(--border)", borderTopColor: "var(--accent)" }}
+        aria-hidden="true"
+      />
+      <span className="text-sm font-bold" style={{ color: "var(--dim)" }}>
+        {T.common.loading}
+      </span>
+    </div>
+  );
+}
+
+/** 縦書き表示（2026-12-12 利用者要望）。
+ *  本文を writing-mode: vertical-rl で組み、画面いっぱいの枠の横幅に
+ *  収まる列数分を1ページとして表示する。進む・戻るは左右の端のタップと
+ *  スワイプ／ドラッグ（右へ=次のページ、左へ=前のページ。縦書きの
+ *  読み進め方向に合わせ、ページが右へ送られる向き。ドラッグ中は
+ *  ページが動きに沿って付いてきて、離すと次のページか元のページへ
+ *  スライドして収まる。左右タップ・矢印キーも同じ速さでスライド
+ *  する）と、PCでは左右の矢印キー（左=次、右=前）で受け付け、
+ *  それ以外の部分のタップは
+ *  メニュー（戻る・タイトル・設定・前後の章）の表示／非表示の
+ *  切り替えに使う。タップ領域はホバーでもタップでも色を変えない
+ *  （ハイライト無し）。章の最後のページで進むと次の章へ、最初の
+ *  ページで戻ると前の章へ移る（2026-12-12 利用者要望で、章の境界も
+ *  通常のページ送りと同じスライドで跨げるようにした。前後の章は
+ *  表示中に裏で先に組版（実測）しておき、境界の隣には次章の最初の
+ *  ページ／前章の最後のページを並べてスライドで見せる。先読みが
+ *  終わっていない時は代わりにローディング表示を並べ、跨いだ後に
+ *  組版する。作品全体の最初・最後ではそれ以上スライドさせない。
+ *  移り先の章の表示位置は呼び出し側が決める。前の章へ戻った時は
+ *  startAtLast でその章の最後のページから表示する）。メニュー表示中は
+ *  下部にページ移動スライダーをフェードで出し、スライドで一気に
+ *  ページを移動できる（同日要望。スライダーは右端が最初のページで
+ *  左へ進むほど後のページ）。章の始まりには本文の先頭列に「第N章」
+ *  の見出しを出す（同日要望、縦書きの時だけ）。
+ *
+ *  ページ分けは「列」単位で数える方式（2026-12-12 作り直し）。
+ *  以前は本文を約4000文字ごとのまとまりに分け、まとまりごとに
+ *  ページを数えてレイヤーをずらしていたため、(1) まとまりの境目で
+ *  ページの残りが空白になる、(2) 枠の寸法変化を小さいものは無視して
+ *  いたためページ幅が実際の画面幅とずれて左端に欠けた文字が見える、
+ *  (3) まとまりを跨いで戻る時に前のまとまりの実測幅が残って表示位置が
+ *  大きく戻される、といった不具合があった。
+ *  新方式は、非表示の実測レイヤーで段落（項目）ごとの開始列と列数を
+ *  測り、章全体を通した列番号でページを切る。表示するのは現在の
+ *  ページ（スライド中は前後のページも）に掛かる項目だけを、列の
+ *  境界に正確に合わせて切り取る
+ *  （overflow hidden の窓の幅は列幅の整数倍で、窓の外の列は見えない）。
+ *  枠の幅・高さ、文字サイズ、行間、フォントが変わったら即座に
+ *  ページ数と表示位置を補正し、読み位置（ページ先頭の項目とその中の
+ *  割合）を目印に同じ所から表示し直す。 */
+
+/** 縦書きの1項目（段落または見出し）。blankBefore は直前の空行・
+ *  区切りとして空ける列数。chapter は章の始まりの「第N章」見出しで、
+ *  本文と同じフォント・同じ文字サイズで出す。 */
+type VerticalItem = { text: string; heading?: boolean; chapter?: boolean; blankBefore: number };
+
+/** 本文を行単位の項目に分ける。空行は次の項目の blankBefore（空ける
+ *  列数）に変える。 */
+function verticalItemsFromText(text: string): VerticalItem[] {
+  const items: VerticalItem[] = [];
+  let blank = 0;
+  for (const line of text.split("\n")) {
+    if (!line.trim()) {
+      blank += 1;
+      continue;
+    }
+    items.push({ text: line, blankBefore: items.length === 0 ? 0 : blank });
+    blank = 0;
+  }
+  return items;
+}
+
+/** 通常表示でシーン同士を繋ぐ区切り。空行2行分（2026-12-12 利用者
+ *  要望で従来の1行分からもう1行広げた）。横書きでは空行2行、縦書き
+ *  では空列2列として表示される。詳細表示には使わない。 */
+const NORMAL_SCENE_SEPARATOR = "\n\n\n";
+
+/** 読む単位（章）1つ分の縦書き項目列。詳細はシーン見出しつき、通常は
+ *  本文そのまま（シーンの境目は空列2列分）。前後の章の先読みでも
+ *  同じ作り方を使う。
+ *  章の始まりには「第N章」の見出しを置く（2026-12-12 利用者要望、
+ *  縦書きの時だけ。横書きの本文には出さない）。見出しと本文の間は
+ *  2列空ける（同日、1列から1行分広げた）。章が無い作品（全体で1単位）と、読める本文がまだ無い
+ *  章では見出しを出さない（後者は空表示を出すため項目列も空にする）。 */
+function verticalItemsForUnit(unit: ReadUnit, displayMode: ReaderDisplayMode): VerticalItem[] {
+  const doneScenes = unit.scenes.filter((s) => s.status === "done");
+  if (doneScenes.length === 0) return [];
+  const bodyItems =
+    displayMode === "detail"
+      ? doneScenes.flatMap((sc, i) => [
+          {
+            text: T.novel.readerSceneHeading(sc.scene_no),
+            heading: true,
+            blankBefore: i > 0 ? 1 : 0,
+          },
+          ...verticalItemsFromText(sc.body),
+        ])
+      : verticalItemsFromText(doneScenes.map((s) => s.body).join(NORMAL_SCENE_SEPARATOR));
+  if (unit.chapterNo == null) return bodyItems;
+  const first = bodyItems[0];
+  if (first) bodyItems[0] = { ...first, blankBefore: Math.max(2, first.blankBefore) };
+  return [
+    {
+      text: T.novel.readerChapterHeading(unit.chapterNo),
+      heading: true,
+      chapter: true,
+      blankBefore: 0,
+    },
+    ...bodyItems,
+  ];
+}
+
+/** 読み位置の目印（2026-12-12 利用者要望）。横書き⇄縦書きの切り替えで
+ *  近い場所から読み続けられるようにし、縦書きではページを移動する
+ *  たびにサーバへ記録して、目次ページの「続きから読む」で前回見て
+ *  いたページへ戻れるようにする。ページ数は画面寸法・文字サイズ等で
+ *  変わるため、位置は「その文が本文のどこだったか」で表す:
+ *  itemIndex / charOffset は項目列の中の大体の位置、globalOffset は
+ *  項目列を改行で繋いだ本文中での文字位置、snippet はその位置から
+ *  の本文の抜粋。復帰時は snippet を本文中から探して位置を特定し
+ *  （本文が書き換わって見つからなければ itemIndex / charOffset の
+ *  大体の位置へ戻る）。文が改行やページの境目を跨ぐ等で多少ずれる
+ *  のは許容する。 */
+type ReaderAnchor = {
+  itemIndex: number;
+  charOffset: number;
+  globalOffset: number;
+  snippet: string;
+  // 縦書きで見ていた章内のページ数（1始まり）と総ページ数。
+  // 一覧下部の進捗％を割り出すためにサーバへ一緒に記録する。
+  // 横書きの位置から作った目印には付かない。
+  page?: number;
+  totalPages?: number;
+};
+
+/** 目印に持たせる本文の抜粋の長さ（文字数）。 */
+const READER_ANCHOR_SNIPPET_LEN = 40;
+
+/** 項目列の中の位置（項目番号＋項目内の文字位置）から目印を作る。 */
+function readerAnchorFromItems(
+  items: VerticalItem[],
+  itemIndex: number,
+  charOffset: number,
+): ReaderAnchor {
+  const idx = Math.min(Math.max(itemIndex, 0), Math.max(items.length - 1, 0));
+  const item = items[idx];
+  const offset = Math.min(Math.max(charOffset, 0), item?.text.length ?? 0);
+  let globalOffset = offset;
+  for (let i = 0; i < idx; i++) globalOffset += (items[i]?.text.length ?? 0) + 1;
+  // 抜粋は項目列を改行で繋いだ本文の globalOffset から40字分。章全体を
+  // 繋がず、対象項目の残りと後続項目から必要な分だけ取る（ページ移動の
+  // たびに呼ばれるため）。
+  let snippet = (item?.text ?? "").slice(offset, offset + READER_ANCHOR_SNIPPET_LEN);
+  for (let i = idx + 1; i < items.length && snippet.length < READER_ANCHOR_SNIPPET_LEN; i++) {
+    snippet += ("\n" + (items[i]?.text ?? "")).slice(0, READER_ANCHOR_SNIPPET_LEN - snippet.length);
+  }
+  return { itemIndex: idx, charOffset: offset, globalOffset, snippet };
+}
+
+/** 目印を現在の項目列の中の位置へ解決する。snippet を本文中から探し、
+ *  複数見つかったら記録時の globalOffset に最も近いものを選ぶ。
+ *  表示オプションの切り替え（シーン見出しの有無）で境目の文がそのまま
+ *  見つからない時は、抜粋を短くして探し直す。それでも見つからなければ
+ *  記録時の項目番号・文字位置をそのまま使う。 */
+function resolveReaderAnchor(
+  items: VerticalItem[],
+  anchor: ReaderAnchor,
+): { itemIndex: number; charOffset: number } | null {
+  if (items.length === 0) return null;
+  const joined = items.map((i) => i.text).join("\n");
+  const toItemPos = (globalPos: number) => {
+    let rest = globalPos;
+    for (let i = 0; i < items.length; i++) {
+      const len = items[i]?.text.length ?? 0;
+      if (rest <= len) return { itemIndex: i, charOffset: rest };
+      rest -= len + 1;
+    }
+    const last = items.length - 1;
+    return { itemIndex: last, charOffset: items[last]?.text.length ?? 0 };
+  };
+  const snippet = anchor.snippet;
+  if (snippet) {
+    const lengths = [snippet.length, 24, 12].filter(
+      (len, i, arr) => len > 0 && len <= snippet.length && arr.indexOf(len) === i,
+    );
+    for (const len of lengths) {
+      const needle = snippet.slice(0, len);
+      let best = -1;
+      let from = 0;
+      for (;;) {
+        const found = joined.indexOf(needle, from);
+        if (found < 0) break;
+        if (best < 0 || Math.abs(found - anchor.globalOffset) < Math.abs(best - anchor.globalOffset)) {
+          best = found;
+        }
+        from = found + 1;
+      }
+      if (best >= 0) return toItemPos(best);
+    }
+  }
+  const idx = Math.min(Math.max(anchor.itemIndex, 0), items.length - 1);
+  return {
+    itemIndex: idx,
+    charOffset: Math.min(Math.max(anchor.charOffset, 0), items[idx]?.text.length ?? 0),
+  };
+}
+
+/** 項目列を、実測レイヤーが巨大になり過ぎない大きさのまとまりに分ける。
+ *  区切りは項目の境界でだけ行う（段落の途中で切らない）。まとまりは
+ *  実測のためだけに使い、ページ分けは章全体の列番号で行うため、
+ *  まとまりの境目でページが空白になることはない。 */
+function segmentVerticalItems(items: VerticalItem[]): VerticalItem[][] {
+  const segments: VerticalItem[][] = [];
+  let segment: VerticalItem[] = [];
+  let chars = 0;
+  for (const item of items) {
+    const len = [...item.text].length;
+    if (segment.length > 0 && chars + len > 4000) {
+      segments.push(segment);
+      segment = [];
+      chars = 0;
+    }
+    segment.push(item);
+    chars += len;
+  }
+  if (segment.length > 0 || segments.length === 0) segments.push(segment);
+  return segments;
+}
+
+/** タップ領域の共通クラス。ホバー・タップ・フォーカスで色を一切変えず、
+ *  タップ時のハイライトも出さない。キーボード操作の時だけ枠線を出す。 */
+const READER_TAP_CLASS =
+  "absolute cursor-pointer touch-manipulation bg-transparent select-none outline-none hover:bg-transparent active:bg-transparent focus:bg-transparent focus-visible:outline-2 focus-visible:-outline-offset-2";
+
+/** 縦書き本文の上下の余白（px）。下はページ数表示（下端から約18px）と
+ *  重ならない範囲でできるだけ詰め、本文を下まで表示する
+ *  （2026-12-12 利用者要望。以前は64pxで下に無駄な空白があった。
+ *  同日さらに2px詰めて24px→22pxにした）。 */
+const VERTICAL_PAD_TOP = 28;
+const VERTICAL_PAD_BOTTOM = 22;
+
+/** ページ送りのスライド時間（ms）。スワイプ／ドラッグを離した後の
+ * 吸着も、左右タップ・矢印キーでの送りも同じ速さにする。 */
+const VERTICAL_SLIDE_MS = 240;
+
+/** 全章通しスライダーを引いている間の章切り替えの最小間隔（ms）。
+ *  別の章が着地先になったら引いている間でも切り替えてヘッダーと
+ *  本文を更新するが、速く引いて章を何度も跨ぐ時に組版が連続して
+ *  引く操作が重くならないよう、この間隔で間引く。 */
+const SLIDER_CHAPTER_NAV_INTERVAL_MS = 120;
+
+/** ページとページの間に空ける空白（列数。1列＝行間1行分）。
+ *  ページ同士を隙間なく並べると、(1) 現在のページの左右の余白分だけ
+ *  隣のページの列が枠内にはみ出して見え、(2) スライド開始・終了の
+ *  瞬間に隣のページの描画が始まる／終わるのが「隠れていた文字が
+ *  出てくる／消える」形で見え、(3) 別ページの文字同士が1列間隔で
+ *  詰まって見えた（2026-12-12 利用者報告）。2.5列分の空白を挟むと
+ *  隣のページは止まっている位置では枠の外に完全に出るため、描画の
+ *  開始・終了は見えず、スライドで滑らかに入ってくる／出ていく。
+ *  空白は左右の余白（最大でも 12px＋列幅の半分）より常に広い。 */
+const VERTICAL_PAGE_GAP_COLS = 2.5;
+
+/** 実測した列配置。starts / cols は項目ごとの開始列と列数（章全体を通した
+ *  列番号）、totalCols は章全体の列数。 */
+type VerticalLayout = { key: string; starts: number[]; cols: number[]; totalCols: number };
+
+/** 項目列の同一性（本文が変わったら測り直すための署名）。 */
+function verticalItemsSig(items: VerticalItem[]): string {
+  let hash = items.length;
+  let chars = 0;
+  for (const item of items) {
+    chars += item.text.length;
+    hash = (hash * 31 + item.blankBefore * 7 + (item.heading ? 1 : 0) + (item.chapter ? 2 : 0)) | 0;
+    for (let i = 0; i < item.text.length; i++) {
+      hash = (hash * 31 + item.text.charCodeAt(i)) | 0;
+    }
+  }
+  return `${items.length}:${chars}:${hash}`;
+}
+
+/** 組版（実測）結果のキャッシュ。章を跨いだ直後に測り直さず即座に
+ *  表示できるよう、コンポーネントの外に保持する（前後の章の先読みも
+ *  ここへ入れる）。キーは文字サイズ・フォント・行間・枠の高さ・本文の
+ *  署名を含むため、条件が変われば自然に測り直しになる。 */
+const verticalLayoutCache = new Map<string, VerticalLayout>();
+function cacheVerticalLayout(layout: VerticalLayout) {
+  verticalLayoutCache.set(layout.key, layout);
+  while (verticalLayoutCache.size > 16) {
+    const oldest = verticalLayoutCache.keys().next().value;
+    if (oldest === undefined) break;
+    verticalLayoutCache.delete(oldest);
+  }
+}
+
+/** 実測した列配置の総ページ数（1ページの列数で割る）。 */
+function verticalTotalPages(layout: VerticalLayout, colsPerPage: number): number {
+  return Math.max(1, Math.ceil(layout.totalCols / colsPerPage));
+}
+
+/** 指定した列を含む項目の番号（列より後ろに項目が無ければ最後の項目）。 */
+function verticalItemIndexAtCol(layout: VerticalLayout, col: number, itemCount: number): number {
+  const idx = layout.starts.findIndex((start, i) => start + (layout.cols[i] ?? 1) > col);
+  return idx < 0 ? itemCount - 1 : idx;
+}
+
+/** 項目列の実測用まとまりと署名（現在の章・前後の章で共通）。項目列が
+ *  同じ間は作り直さない（署名は本文全体のハッシュのため）。 */
+function useVerticalItemsMeta(
+  items: VerticalItem[] | null,
+): { segments: VerticalItem[][]; sig: string } | null {
+  return useMemo(
+    () =>
+      items ? { segments: segmentVerticalItems(items), sig: verticalItemsSig(items) } : null,
+    [items],
+  );
+}
+
+/** 非表示の実測レイヤー（まとまりごとの子要素）から項目ごとの開始列と
+ *  列数を測る。項目数が合わなければ null。 */
+function measureVerticalLayout(
+  root: HTMLElement,
+  itemCount: number,
+  pitch: number,
+  key: string,
+): VerticalLayout | null {
+  const starts = new Array<number>(itemCount).fill(0);
+  const cols = new Array<number>(itemCount).fill(1);
+  let cumulative = 0;
+  let index = 0;
+  let maxEnd = 0;
+  for (const segmentEl of Array.from(root.children)) {
+    const segWidth = (segmentEl as HTMLElement).offsetWidth;
+    for (const itemEl of Array.from(segmentEl.children)) {
+      const el = itemEl as HTMLElement;
+      const itemCols = Math.max(1, Math.round(el.offsetWidth / pitch));
+      // 縦書きは右から左へ列が進むため、開始列は右端からの距離で求める。
+      const start =
+        cumulative + Math.max(0, Math.round((segWidth - (el.offsetLeft + el.offsetWidth)) / pitch));
+      starts[index] = start;
+      cols[index] = itemCols;
+      maxEnd = Math.max(maxEnd, start + itemCols);
+      index += 1;
+    }
+    cumulative += Math.round(segWidth / pitch);
+  }
+  if (index !== itemCount) return null;
+  return { key, starts, cols, totalCols: Math.max(cumulative, maxEnd) };
+}
+
+/** 縦書き項目列の描画（表示・実測・ページ数計測で共通）。
+ *  firstBlank は、先頭項目の blankBefore（空ける列数）を余白として
+ *  付けるかどうか。実測ではまとまりの先頭以外で付け、表示では先頭項目の
+ *  位置を開始列で直接合わせるため付けない。 */
+function renderVerticalItems(
+  segmentItems: VerticalItem[],
+  firstBlank: boolean,
+  fontSize: number,
+  fontFamily: string,
+  pitch: number,
+) {
+  return segmentItems.map((item, i) =>
+    item.heading ? (
+      <h3
+        key={i}
+        className="font-display font-black"
+        style={{
+          // 章見出し（第N章）は本文より濃く出すが、フォントも
+          // 文字サイズも本文の設定と同じものを使う（2026-12-12
+          // 利用者要望。font-display の指定をインラインで上書きする）。
+          // 数字が横倒しにならないよう縦中横ではなく1文字ずつ
+          // 正立させる。
+          color: item.chapter ? "var(--text)" : "var(--dim)",
+          fontFamily: item.chapter ? fontFamily : undefined,
+          fontSize: item.chapter
+            ? fontSize
+            : Math.max(12, Math.round(fontSize * 0.875)),
+          lineHeight: `${pitch}px`,
+          textOrientation: item.chapter ? "upright" : undefined,
+          marginBlockStart: i > 0 || firstBlank ? item.blankBefore * pitch : 0,
+        }}
+      >
+        {item.text}
+      </h3>
+    ) : (
+      <p
+        key={i}
+        style={{
+          color: "var(--text)",
+          fontSize,
+          fontFamily,
+          lineHeight: `${pitch}px`,
+          marginBlockStart: i > 0 || firstBlank ? item.blankBefore * pitch : 0,
+        }}
+      >
+        {item.text}
+      </p>
+    ),
+  );
+}
+
+/** 縦書きレイヤーの共通スタイル（表示・実測・ページ数計測で共通）。 */
+function verticalLayerStyle(): CSSProperties {
+  return {
+    height: "100%",
+    width: "max-content",
+    writingMode: "vertical-rl",
+    paddingTop: VERTICAL_PAD_TOP,
+    paddingBottom: VERTICAL_PAD_BOTTOM,
+    boxSizing: "border-box",
+    // iOS の文字自動拡大（text-size-adjust）を止める。拡大されると
+    // 指定した文字サイズより大きく組まれ、列幅や1列の文字数が
+    // 実測・ページ分けの前提とずれて端の文字が見切れる。
+    WebkitTextSizeAdjust: "100%",
+    textSizeAdjust: "100%",
+  };
+}
+
+/** 空き時間に少しずつ進める作業の予約。requestIdleCallback が無い
+ *  環境では短いタイマーで代用する。戻り値は予約の取り消し。 */
+function scheduleIdleWork(work: () => void): () => void {
+  const w = window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    cancelIdleCallback?: (id: number) => void;
+  };
+  if (w.requestIdleCallback && w.cancelIdleCallback) {
+    const id = w.requestIdleCallback(work, { timeout: 250 });
+    return () => w.cancelIdleCallback?.(id);
+  }
+  const id = setTimeout(work, 30);
+  return () => clearTimeout(id);
+}
+
+/** 全章通しのページ数を数えるための、章1つ分の計測対象。
+ *  version は章の本文の版（生成済みシーンのIDと本文長の並び）で、
+ *  本文が変わったら数え直す判定に使う。 */
+type VerticalCountUnit = { unitKey: string; version: string; unit: ReadUnit };
+
+/** 全章のページ数を裏で少しずつ数える部品（2026-12-12 利用者要望）。
+ *  縦書きのページ数は全章まとめて表示し、スライダーで別の章まで
+ *  一気に移動できるようにするため、各章のページ数が要る。全章を
+ *  一度に組版すると重いため、開いた時に空き時間を使って1章ずつ、
+ *  章の中でも実測用のまとまり（約4000文字）ごとに分けて測り、
+ *  数え終わった章から呼び出し側へ知らせる。数え終わるまでは
+ *  呼び出し側が文字数から見積もったページ数で表示する。
+ *  文字サイズ・行間・フォント・表示オプション・枠の寸法が変わったら
+ *  countKey が変わり、古い計測は捨てて同じく裏で数え直す。
+ *  スライダーを操作している間（paused）は新しい計測を始めず、
+ *  総ページ数が操作の途中で変わらないようにする。
+ *  測った列配置は組版キャッシュへも入れるため、その章を開いた時に
+ *  測り直さずに表示できる。 */
+function VerticalPageCounter({
+  units,
+  countedKeys,
+  countKey,
+  displayMode,
+  fontSize,
+  fontFamily,
+  lineHeight,
+  frameH,
+  colsPerPage,
+  fontEpoch,
+  paused,
+  onCounted,
+}: {
+  /** 計測対象の章（読める章だけ。数える順に並べて渡す）。 */
+  units: VerticalCountUnit[];
+  /** 数え終わった章のキー（countKey と本文の版を含む）の集合。 */
+  countedKeys: ReadonlySet<string>;
+  /** 組版条件（表示オプション・文字サイズ等・枠寸法）のキー。 */
+  countKey: string;
+  displayMode: ReaderDisplayMode;
+  fontSize: number;
+  fontFamily: string;
+  lineHeight: number;
+  frameH: number;
+  colsPerPage: number;
+  fontEpoch: number;
+  paused: boolean;
+  onCounted: (unitKey: string, key: string, pages: number) => void;
+}) {
+  const pitch = Math.max(1, Math.round(fontSize * lineHeight));
+  const fullKey = (u: VerticalCountUnit) => `${countKey}|${u.version}`;
+  const pending = units.filter((u) => !countedKeys.has(fullKey(u)));
+  const pendingSignature = pending.map((u) => `${u.unitKey}|${u.version}`).join(",");
+  const [job, setJob] = useState<{
+    unitKey: string;
+    version: string;
+    countKey: string;
+    measureKey: string;
+    segments: VerticalItem[][];
+    segmentIndex: number;
+    starts: number[];
+    cols: number[];
+    totalCols: number;
+    itemCount: number;
+  } | null>(null);
+  const segmentRef = useRef<HTMLDivElement | null>(null);
+  // 予約した空き時間の作業が最新の props で動くよう控えておく
+  // （再描画のたびに予約し直すと計測が進まなくなるため）。
+  const propsRef = useRef({
+    units,
+    countedKeys,
+    countKey,
+    displayMode,
+    fontSize,
+    fontFamily,
+    lineHeight,
+    frameH,
+    colsPerPage,
+    fontEpoch,
+    onCounted,
+  });
+  propsRef.current = {
+    units,
+    countedKeys,
+    countKey,
+    displayMode,
+    fontSize,
+    fontFamily,
+    lineHeight,
+    frameH,
+    colsPerPage,
+    fontEpoch,
+    onCounted,
+  };
+
+  // 次の章の計測を空き時間に始める。組版キャッシュに既にある章は
+  // 測り直さずその場で確定させる。
+  useEffect(() => {
+    if (paused || job || frameH <= 0 || colsPerPage <= 0 || pendingSignature === "") return;
+    return scheduleIdleWork(() => {
+      const p = propsRef.current;
+      const target = p.units.find(
+        (u) => !p.countedKeys.has(`${p.countKey}|${u.version}`),
+      );
+      if (!target) return;
+      const key = `${p.countKey}|${target.version}`;
+      const items = verticalItemsForUnit(target.unit, p.displayMode);
+      if (items.length === 0) {
+        p.onCounted(target.unitKey, key, 1);
+        return;
+      }
+      const measureKey = `${p.fontSize}|${p.fontFamily}|${p.lineHeight}|${p.frameH}|${p.fontEpoch}|${verticalItemsSig(items)}`;
+      const cached = verticalLayoutCache.get(measureKey);
+      if (cached) {
+        p.onCounted(target.unitKey, key, verticalTotalPages(cached, p.colsPerPage));
+        return;
+      }
+      setJob({
+        unitKey: target.unitKey,
+        version: target.version,
+        countKey: p.countKey,
+        measureKey,
+        segments: segmentVerticalItems(items),
+        segmentIndex: 0,
+        starts: [],
+        cols: [],
+        totalCols: 0,
+        itemCount: items.length,
+      });
+    });
+  }, [paused, job, frameH, colsPerPage, pendingSignature]);
+
+  // 描画したまとまり1つ分を測り、空き時間に次へ進める。まとまりごとに
+  // 描画と実測を分けることで、長い章でも操作を止めない。
+  useLayoutEffect(() => {
+    if (!job || paused) return;
+    if (job.countKey !== countKey) {
+      setJob(null);
+      return;
+    }
+    const current = propsRef.current.units.find((u) => u.unitKey === job.unitKey);
+    if (!current || current.version !== job.version) {
+      setJob(null);
+      return;
+    }
+    const segmentEl = segmentRef.current;
+    if (!segmentEl) return;
+    const segWidth = segmentEl.offsetWidth;
+    const starts = [...job.starts];
+    const cols = [...job.cols];
+    let maxEnd = job.totalCols;
+    for (const itemEl of Array.from(segmentEl.children)) {
+      const el = itemEl as HTMLElement;
+      const itemCols = Math.max(1, Math.round(el.offsetWidth / pitch));
+      const start =
+        job.totalCols +
+        Math.max(0, Math.round((segWidth - (el.offsetLeft + el.offsetWidth)) / pitch));
+      starts.push(start);
+      cols.push(itemCols);
+      maxEnd = Math.max(maxEnd, start + itemCols);
+    }
+    const totalCols = Math.max(job.totalCols + Math.round(segWidth / pitch), maxEnd);
+    const isLast = job.segmentIndex >= job.segments.length - 1;
+    return scheduleIdleWork(() => {
+      const p = propsRef.current;
+      if (isLast) {
+        const layout: VerticalLayout = {
+          key: job.measureKey,
+          starts,
+          cols,
+          totalCols,
+        };
+        if (starts.length === job.itemCount) cacheVerticalLayout(layout);
+        p.onCounted(
+          job.unitKey,
+          `${job.countKey}|${job.version}`,
+          verticalTotalPages(layout, p.colsPerPage),
+        );
+        setJob(null);
+      } else {
+        setJob({
+          ...job,
+          segmentIndex: job.segmentIndex + 1,
+          starts,
+          cols,
+          totalCols,
+        });
+      }
+    });
+  }, [job, paused, countKey, pitch]);
+
+  if (!job) return null;
+  const segment = job.segments[job.segmentIndex];
+  if (!segment) return null;
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none absolute top-0 left-0 overflow-hidden"
+      style={{ height: frameH, width: 1, visibility: "hidden" }}
+    >
+      <div
+        ref={segmentRef}
+        style={{ ...verticalLayerStyle(), position: "absolute", top: 0, left: 0 }}
+      >
+        {renderVerticalItems(segment, job.segmentIndex > 0, fontSize, fontFamily, pitch)}
+      </div>
+    </div>
+  );
+}
+
+function VerticalReader({
+  items,
+  prevItems,
+  nextItems,
+  fontSize,
+  fontFamily,
+  lineHeight,
+  startAtLast,
+  initialAnchor,
+  initialPage,
+  pageIndicator,
+  hidePageIndicator,
+  onAnchorChange,
+  chromeVisible,
+  onToggleChrome,
+  onPageInfoChange,
+  jumpToPageRef,
+  emptyText,
+  onNextChapter,
+  onPrevChapter,
+}: {
+  items: VerticalItem[];
+  /** 前後の章の項目列（章の境界をスライドで跨ぐための先読み用。
+   *  読める前後の章が無い時は null で、その方向へはスライドしない）。 */
+  prevItems: VerticalItem[] | null;
+  nextItems: VerticalItem[] | null;
+  fontSize: number;
+  fontFamily: string;
+  lineHeight: number;
+  startAtLast: boolean;
+  /** 開いた時に表示する読み位置の目印（横書きからの切り替え・
+   *  「続きから読む」の復帰先。マウント時の値だけを使い、その文の
+   *  あるページから表示する。startAtLast が優先）。 */
+  initialAnchor?: ReaderAnchor | null;
+  /** 開いた時に表示する章内のページ（0始まり）。全章通しの
+   *  スライダーで別の章へ跳んだ時の着地先で、startAtLast や
+   *  initialAnchor より優先する。章の実際のページ数を超えていたら
+   *  最後のページに丸める（見積もりで跳んだ場合）。 */
+  initialPage?: number;
+  /** 下部に出すページ数表記（全章通しの現在ページ／総ページ数）。
+   *  呼び出し側が全章分のページ数から求めて渡す。 */
+  pageIndicator?: { page: number; total: number };
+  /** ページ数表記を隠すかどうか（メニュー表示でスライダーが
+   *  出ている間は役割が重なるためフェードで消す）。 */
+  hidePageIndicator?: boolean;
+  /** 現在のページの先頭の文の目印を、ページが確定するたびに知らせる
+   *  （横書きへ切り替えた時のスクロール先と、サーバへの記録用）。 */
+  onAnchorChange?: (anchor: ReaderAnchor) => void;
+  chromeVisible: boolean;
+  onToggleChrome: () => void;
+  /** 章内の現在ページ・総ページ数を呼び出し側へ知らせる。呼び出し側は
+   *  全章分のページ数と合わせて全章通しのページ数を求め、フッターの
+   *  スライダーとページ数表記に使う（2026-12-12 利用者要望）。 */
+  onPageInfoChange?: (info: { page: number; totalPages: number }) => void;
+  /** フッターのスライダーから指定ページへ跳ぶための受け渡し。 */
+  jumpToPageRef?: RefObject<((target: number) => void) | null>;
+  emptyText?: string;
+  onNextChapter?: () => void;
+  onPrevChapter?: () => void;
+}) {
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const measureRef = useRef<HTMLDivElement | null>(null);
+  const prevMeasureRef = useRef<HTMLDivElement | null>(null);
+  const nextMeasureRef = useRef<HTMLDivElement | null>(null);
+  const [frameSize, setFrameSize] = useState({ w: 0, h: 0 });
+  const itemsMeta = useVerticalItemsMeta(items);
+  const prevItemsMeta = useVerticalItemsMeta(prevItems);
+  const nextItemsMeta = useVerticalItemsMeta(nextItems);
+  const segments = itemsMeta?.segments ?? [];
+  const prevSegments = prevItemsMeta?.segments ?? null;
+  const nextSegments = nextItemsMeta?.segments ?? null;
+  const itemsSig = itemsMeta?.sig ?? "";
+  // 列幅は文字サイズ×行間を整数pxに丸めて固定する（2026-12-12 修正）。
+  // 以前は小数pxのまま使っていたため、iOS の WebKit が実際の列幅を
+  // 整数へ寄せる分だけ列位置が少しずつずれ、ページの窓（列境界で
+  // 切り取る overflow hidden）の左右端で文字が見切れたり、実測の列数と
+  // 実際の列数が食い違って境界の1列がどのページにも出ずに飛んだり
+  // していた（文字サイズ・行間の組み合わせで小数の出方が変わるため、
+  // サイズによって起きたり起きなかったりした）。整数pxなら列幅・
+  // 空行の余白・ページ幅・ずらし量が全て整数になり、実測と表示が
+  // 一致する。1ページの横幅は列幅の整数倍に揃え、左右には少し
+  // 余白を残す。
+  const pitch = Math.max(1, Math.round(fontSize * lineHeight));
+  const colsPerPage =
+    frameSize.w > 0 ? Math.max(1, Math.floor((frameSize.w - 24) / pitch)) : 1;
+  const pageWidth = colsPerPage * pitch;
+  // ページの窓の左右端に付ける逃げ（px）。窓の切り取り境界を最外列の
+  // 箱の端ちょうどに置かず、数px外へずらして、字形が列の箱からはみ出す
+  // 分や描画の丸めで端の文字が見切れないようにする。逃げは列の中で
+  // 文字の左右に残る余白（(列幅−文字サイズ)/2）より小さく保つため、
+  // 窓の外にある隣の列の文字が逃げの範囲へ入って見える事はない。
+  const edgeSlack = Math.max(0, Math.min(3, Math.floor((pitch - fontSize) / 2) - 1));
+  // 隣のページまでの距離。ページ幅に2.5列分の空白を挟む
+  // （VERTICAL_PAGE_GAP_COLS のコメント参照）。スライドで送る量も
+  // ドラッグで引ける上限もこの距離になる。
+  const pageStep = pageWidth + pitch * VERTICAL_PAGE_GAP_COLS;
+
+  // Webフォント（丸ゴシック等）の読み込み完了後に列数が変わる事がある
+  // ため、完了したら測り直す。
+  const [fontEpoch, setFontEpoch] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    document.fonts?.ready.then(() => {
+      if (!cancelled) setFontEpoch(1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // 列配置の実測。枠の高さ・文字サイズ・行間・フォント・本文が変わったら
+  // 測り直す（枠の幅だけの変化では列配置は変わらないため測り直さず、
+  // 1ページの列数だけが即座に変わる）。
+  const measureKeyFor = (meta: { sig: string } | null) =>
+    frameSize.h > 0 && meta
+      ? `${fontSize}|${fontFamily}|${lineHeight}|${frameSize.h}|${fontEpoch}|${meta.sig}`
+      : "";
+  const measureKey = measureKeyFor(itemsMeta);
+  const prevMeasureKey = measureKeyFor(prevItemsMeta);
+  const nextMeasureKey = measureKeyFor(nextItemsMeta);
+  const [measured, setMeasured] = useState<VerticalLayout | null>(null);
+  // 先読み済み（キャッシュ入り）の章は測り直さず即座に表示する。
+  const cachedLayout = (key: string) =>
+    key ? (verticalLayoutCache.get(key) ?? null) : null;
+  const layout =
+    measured && measured.key === measureKey ? measured : cachedLayout(measureKey);
+  // 前後の章の先読み組版。測れたらキャッシュへ入れ、境界の隣に
+  // そのページを並べられるようにする（測れるまではローディング表示）。
+  const [, setPrefetchTick] = useState(0);
+  const prevLayout = cachedLayout(prevMeasureKey);
+  const nextLayout = cachedLayout(nextMeasureKey);
+
+  // 表示位置（ページ番号）。startAtLast や読み位置の目印（initialAnchor）
+  // がある時はページ数が測れるまで表示位置を決めない（最初のページが
+  // 一瞬見えてから目的のページへ飛ぶのを防ぐ）。目印はマウント時の
+  // 値だけを使い、表示後に変わっても表示位置は動かさない。
+  const startAtLastRef = useRef(startAtLast);
+  const initialAnchorRef = useRef(initialAnchor ?? null);
+  const [pos, setPos] = useState<number | null>(
+    initialPage != null
+      ? Math.max(0, initialPage)
+      : startAtLast || initialAnchor
+        ? null
+        : 0,
+  );
+  const totalPages = layout ? verticalTotalPages(layout, colsPerPage) : 1;
+  const page = Math.min(Math.max(pos ?? 0, 0), totalPages - 1);
+  // 見積もりで跳んだ着地先が章の実際のページ数を超えていたら、
+  // 最後のページに確定させる（表示は page 側で既に丸めている）。
+  useEffect(() => {
+    if (layout && pos != null && pos > totalPages - 1) setPos(totalPages - 1);
+  }, [layout, pos, totalPages]);
+
+  // 枠の実寸をそのまま追う。小さい変化も無視しない（無視するとページ幅が
+  // 実際の画面幅とずれ、左端に次のページの欠けた文字が見えたり、
+  // ページ数が合わなくなったりする）。高さは 100dvh 基準の枠で、
+  // ツールバーの出入り等で変わったら測り直して読み位置を補正する。
+  useLayoutEffect(() => {
+    const frame = frameRef.current;
+    if (!frame) return;
+    const measure = () =>
+      setFrameSize((prev) => {
+        const w = frame.clientWidth;
+        const h = frame.clientHeight;
+        return prev.w === w && prev.h === h ? prev : { w, h };
+      });
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(frame);
+    return () => ro.disconnect();
+  }, []);
+
+  // 非表示の実測用レイヤーで項目ごとの開始列と列数を測る。
+  useLayoutEffect(() => {
+    if (!measureKey || layout) return;
+    const root = measureRef.current;
+    if (!root) return;
+    const result = measureVerticalLayout(root, items.length, pitch, measureKey);
+    if (result) {
+      cacheVerticalLayout(result);
+      setMeasured(result);
+    }
+  }, [measureKey, layout, pitch, items.length]);
+
+  // 前後の章の先読み（2026-12-12 利用者要望）: 現在の章の組版が終わって
+  // 少し置いてから、非表示レイヤーで前後の章も測ってキャッシュへ入れる。
+  // 章の境界をスライドで跨ぐ時に、隣のページをすぐ並べられるようにする
+  // ため。本文データ自体は作品全体分が取得済みなので、残る待ちは組版
+  // だけ。先読みが終わる前に境界へ来た時はローディング表示を並べ、
+  // 跨いだ後にその章を組版する。
+  const [prefetchArmed, setPrefetchArmed] = useState(false);
+  useEffect(() => {
+    setPrefetchArmed(false);
+    if (!layout) return;
+    const timer = setTimeout(() => setPrefetchArmed(true), 500);
+    return () => clearTimeout(timer);
+  }, [layout, prevMeasureKey, nextMeasureKey]);
+  useLayoutEffect(() => {
+    if (!prefetchArmed) return;
+    let changed = false;
+    const targets = [
+      { items: prevItems, key: prevMeasureKey, layout: prevLayout, ref: prevMeasureRef },
+      { items: nextItems, key: nextMeasureKey, layout: nextLayout, ref: nextMeasureRef },
+    ];
+    for (const target of targets) {
+      if (!target.items || !target.key || target.layout || !target.ref.current) continue;
+      const result = measureVerticalLayout(
+        target.ref.current,
+        target.items.length,
+        pitch,
+        target.key,
+      );
+      if (result) {
+        cacheVerticalLayout(result);
+        changed = true;
+      }
+    }
+    if (changed) setPrefetchTick((t) => t + 1);
+  });
+
+  // startAtLast・読み位置の目印がある時の表示位置は、ページ数が
+  // 測れてから決める。章の境界をスライドで跨いで来た時や「続きから
+  // 読む」で復帰した時に、空白や最初のページが一瞬見えないよう、
+  // 描画前に決める。目印の文があるページ（その文がページの途中に
+  // 来る場合はそのページ）を表示する。
+  useLayoutEffect(() => {
+    if (pos != null || !layout) return;
+    if (startAtLastRef.current) {
+      setPos(totalPages - 1);
+      return;
+    }
+    const anchor = initialAnchorRef.current;
+    const resolved = anchor ? resolveReaderAnchor(items, anchor) : null;
+    if (resolved) {
+      const item = items[resolved.itemIndex];
+      const ratio =
+        item && item.text.length > 0 ? resolved.charOffset / item.text.length : 0;
+      const anchorCol =
+        (layout.starts[resolved.itemIndex] ?? 0) +
+        ratio * (layout.cols[resolved.itemIndex] ?? 1);
+      setPos(
+        Math.min(Math.max(Math.floor(anchorCol / colsPerPage), 0), totalPages - 1),
+      );
+      return;
+    }
+    setPos(0);
+  }, [pos, layout, totalPages, colsPerPage, items]);
+
+  // 読み位置の目印（ページ先頭の項目と、その項目の中の割合）。
+  // ページ幅・文字サイズ・行間などが変わったら、この目印から表示位置を
+  // 即座に補正する。
+  const anchorRef = useRef<{ item: number; ratio: number } | null>(null);
+  const settledLayoutRef = useRef("");
+  const layoutKey = layout ? `${measureKey}|${colsPerPage}` : "";
+  useLayoutEffect(() => {
+    if (!layout || pos == null) return;
+    const anchorFromPage = (p: number) => {
+      if (items.length === 0) return null;
+      const col = p * colsPerPage;
+      const idx = verticalItemIndexAtCol(layout, col, items.length);
+      const start = layout.starts[idx] ?? 0;
+      const itemCols = Math.max(1, layout.cols[idx] ?? 1);
+      const ratio = Math.min(1, Math.max(0, (col - start) / itemCols));
+      return { item: idx, ratio };
+    };
+    if (settledLayoutRef.current !== layoutKey) {
+      const isFirst = settledLayoutRef.current === "";
+      settledLayoutRef.current = layoutKey;
+      const anchor = anchorRef.current;
+      if (!isFirst && anchor && items.length > 0) {
+        const idx = Math.min(anchor.item, items.length - 1);
+        const anchorCol = (layout.starts[idx] ?? 0) + anchor.ratio * (layout.cols[idx] ?? 1);
+        const newPage = Math.min(
+          Math.max(Math.floor(anchorCol / colsPerPage), 0),
+          totalPages - 1,
+        );
+        if (newPage !== pos) setPos(newPage);
+        anchorRef.current = anchorFromPage(newPage);
+        return;
+      }
+    }
+    anchorRef.current = anchorFromPage(page);
+  });
+
+  // 現在のページの先頭の文の目印を呼び出し側へ知らせる（2026-12-12
+  // 利用者要望）。横書きへ切り替えた時に近い場所へスクロールする
+  // ためと、ページを移動するたびにサーバへ記録して「続きから読む」
+  // でこのページへ戻れるようにするため。ページ先頭の列が項目の
+  // 途中にある場合は、列数×1列の文字数で大体の文字位置を求める
+  // （多少ずれても良い）。同じ目印は繰り返し知らせない。
+  const onAnchorChangeRef = useRef(onAnchorChange);
+  onAnchorChangeRef.current = onAnchorChange;
+  const reportedAnchorKeyRef = useRef("");
+  useEffect(() => {
+    if (!layout || pos == null || items.length === 0) return;
+    const col = page * colsPerPage;
+    const idx = verticalItemIndexAtCol(layout, col, items.length);
+    const item = items[idx];
+    if (!item) return;
+    const colsInto = Math.max(0, col - (layout.starts[idx] ?? 0));
+    const charsPerCol = Math.max(
+      1,
+      Math.floor((frameSize.h - VERTICAL_PAD_TOP - VERTICAL_PAD_BOTTOM) / fontSize),
+    );
+    const charOffset = Math.min(item.text.length, colsInto * charsPerCol);
+    // ページ数・総ページ数も進捗％用に記録するため、組版の変化で
+    // ページ数だけ変わった時も知らせ直す。
+    const key = `${itemsSig}:${idx}:${charOffset}:${page + 1}/${totalPages}`;
+    if (reportedAnchorKeyRef.current === key) return;
+    reportedAnchorKeyRef.current = key;
+    onAnchorChangeRef.current?.({
+      ...readerAnchorFromItems(items, idx, charOffset),
+      page: page + 1,
+      totalPages,
+    });
+  });
+
+  // フッターのページ移動スライダー用に、現在ページ・総ページ数を
+  // 呼び出し側へ知らせる。組版が終わるまでは知らせない（章を跨いだ
+  // 直後にスライダーと本文の縮小量が一瞬戻ってしまうのを防ぐため、
+  // 前の章の値をそのまま残す）。
+  const onPageInfoChangeRef = useRef(onPageInfoChange);
+  onPageInfoChangeRef.current = onPageInfoChange;
+  useEffect(() => {
+    if (!layout || pos == null) return;
+    onPageInfoChangeRef.current?.({ page, totalPages });
+  }, [layout, pos, page, totalPages]);
+
+  // ページ送りのスライド（2026-12-12 利用者要望）: スワイプ／ドラッグ
+  // 中はページが指・マウスの動きに沿って動き、離した時に十分動いて
+  // いれば次のページまで、少ししか動いていなければ元のページへ、
+  // 滑らかにスライドして収まる。左右タップ・矢印キーでの送りも同じ
+  // 速さ（VERTICAL_SLIDE_MS）でスライドする。スライド中は前後のページ
+  // も並べて描画し、止まっている時は現在のページだけを見せる。
+  // ページ間には2.5列分の空白（pageStep）があるため、隣のページは
+  // 止まった位置では枠の外に完全に出ており、描画の開始・終了が
+  // 見える事も、隣の欠けた列が端に見える事もない。
+  const [slide, setSlide] = useState<{ dx: number; animate: boolean }>({ dx: 0, animate: false });
+  const [sliding, setSliding] = useState(false);
+  const slideDxRef = useRef(0);
+  const slideBusyRef = useRef(false);
+  const slideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (slideTimerRef.current) clearTimeout(slideTimerRef.current);
+    },
+    [],
+  );
+  const setSlideDx = (dx: number, animate: boolean) => {
+    slideDxRef.current = dx;
+    setSlide({ dx, animate });
+  };
+  // 枠幅が変わったら（回転・ウィンドウリサイズ）スライドを打ち切って
+  // 現在のページへ戻す。ページ分けの補正は読み位置の目印側で行う。
+  const prevPageStepRef = useRef(pageStep);
+  useEffect(() => {
+    if (prevPageStepRef.current === pageStep) return;
+    prevPageStepRef.current = pageStep;
+    if (slideTimerRef.current) clearTimeout(slideTimerRef.current);
+    slideTimerRef.current = null;
+    slideBusyRef.current = false;
+    setSlideDx(0, false);
+    setSliding(false);
+  }, [pageStep]);
+
+  const animateSlide = (targetDx: number, done: () => void) => {
+    if (slideBusyRef.current) return;
+    const reduced =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (reduced || pageWidth <= 0) {
+      setSlideDx(0, false);
+      setSliding(false);
+      done();
+      return;
+    }
+    slideBusyRef.current = true;
+    // 先に前後のページを描画してから動かし始める（隣のページが
+    // 途中から現れないようにする）。
+    setSliding(true);
+    requestAnimationFrame(() => {
+      setSlideDx(targetDx, true);
+      slideTimerRef.current = setTimeout(() => {
+        slideTimerRef.current = null;
+        slideBusyRef.current = false;
+        // ページの確定とずれのリセットを同じ描画で行い、確定後の
+        // ページがずれた位置で一瞬見えないようにする。
+        done();
+        setSlideDx(0, false);
+        setSliding(false);
+      }, VERTICAL_SLIDE_MS + 30);
+    });
+  };
+
+  const canGoNext = page < totalPages - 1 || !!onNextChapter;
+  const canGoPrev = page > 0 || !!onPrevChapter;
+  // direction: 1 = 次のページ（右へ送る）、-1 = 前のページ（左へ送る）。
+  // 章の境界でも通常のページ送りと同じスライドで跨ぐ（2026-12-12
+  // 利用者要望）。隣には隣の章の端のページ（先読み未完了なら
+  // ローディング表示）を並べてあり、スライドし切ってから章を
+  // 切り替える。作品全体の端では何も起きない。
+  const goPage = (direction: 1 | -1) => {
+    if (slideBusyRef.current) return;
+    if (direction === 1) {
+      if (!canGoNext) return;
+      if (page < totalPages - 1) animateSlide(pageStep, () => setPos(page + 1));
+      else if (nextItems) animateSlide(pageStep, () => onNextChapter?.());
+      else onNextChapter?.();
+    } else {
+      if (!canGoPrev) return;
+      if (page > 0) animateSlide(-pageStep, () => setPos(page - 1));
+      else if (prevItems) animateSlide(-pageStep, () => onPrevChapter?.());
+      else onPrevChapter?.();
+    }
+  };
+  const goNext = () => goPage(1);
+  const goPrev = () => goPage(-1);
+  // ページ移動スライダーで一気に移動する（スライド中でも打ち切って
+  // 指定ページへ即座に移る）。組版が終わる前に跳んだ場合は、ページ数が
+  // 分かってから最後のページに丸めるため、ここでは下限だけ付ける。
+  const jumpToPage = (target: number) => {
+    if (slideTimerRef.current) clearTimeout(slideTimerRef.current);
+    slideTimerRef.current = null;
+    slideBusyRef.current = false;
+    setSlideDx(0, false);
+    setSliding(false);
+    setPos(layout ? Math.min(Math.max(target, 0), totalPages - 1) : Math.max(target, 0));
+  };
+  if (jumpToPageRef) jumpToPageRef.current = jumpToPage;
+
+  // PCでは左右の矢印キーでもページ送りする（左=次、右=前。縦書きの
+  // 読み進め方向に合わせる）。入力欄や設定ダイアログを開いている時は
+  // 反応しない。
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("input, select, textarea, [contenteditable='true']")) return;
+      if (document.querySelector('[role="dialog"]')) return;
+      e.preventDefault();
+      if (e.key === "ArrowLeft") goNext();
+      else goPrev();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  // スワイプ／マウスドラッグでページを引っ張る（右へ=次、左へ=前）。
+  // スマホのタッチとPCのマウス（ペン含む）をポインターイベントで
+  // 共通に受け、ドラッグ中はページが動きに沿って付いてくる。離した
+  // 時に、十分引いていれば（または勢いよく弾けば）次のページまで
+  // スライドし、少ししか動いていなければ元のページへ戻る。移動後の
+  // クリック（中央タップ・端タップ）で二重に反応しないよう、直後の
+  // クリックは1回だけ握り潰す。
+  const suppressClickUntilRef = useRef(0);
+  const dragRef = useRef<{ id: number } | null>(null);
+  const onPointerDown = (e: PointerEvent) => {
+    if (slideBusyRef.current || dragRef.current) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const drag = {
+      id: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      moved: false,
+      cancelled: false,
+      samples: [{ x: e.clientX, t: performance.now() }],
+    };
+    dragRef.current = drag;
+    const cleanup = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      if (dragRef.current === drag) dragRef.current = null;
+    };
+    const move = (ev: globalThis.PointerEvent) => {
+      if (ev.pointerId !== drag.id || drag.cancelled) return;
+      const dx = ev.clientX - drag.startX;
+      const dy = ev.clientY - drag.startY;
+      if (!drag.moved && Math.hypot(dx, dy) < 6) return;
+      drag.moved = true;
+      // 縦の動きが明らかに大きい時はページ送りのドラッグではないと
+      // みなし、引いていた分を元のページへ戻す。
+      if (Math.abs(dy) > Math.abs(dx) * 1.5 && Math.abs(dx) < 48) {
+        drag.cancelled = true;
+        if (slideDxRef.current !== 0) animateSlide(0, () => {});
+        return;
+      }
+      const now = performance.now();
+      drag.samples.push({ x: ev.clientX, t: now });
+      drag.samples = drag.samples.filter((s) => now - s.t <= 120);
+      // 作品全体の端（最後の章の最後のページで進む向き／最初の章の
+      // 最初のページで戻る向き）へはページを一切動かさない（空の方向
+      // へのスライド／オーバースクロールをしない。2026-12-12 利用者
+      // 要望）。前後の章がある境界では、通常のページ送りと同じく
+      // 指・マウスに沿って隣の章のページが入ってくる。
+      let effective = dx;
+      if (
+        (dx > 0 && page >= totalPages - 1 && !nextItems) ||
+        (dx < 0 && page <= 0 && !prevItems)
+      ) {
+        effective = 0;
+      }
+      effective = Math.max(-pageStep, Math.min(pageStep, effective));
+      if (Math.abs(effective) > 2) setSliding(true);
+      setSlideDx(effective, false);
+    };
+    const finish = (ev: globalThis.PointerEvent, cancelled: boolean) => {
+      if (ev.pointerId !== drag.id) return;
+      cleanup();
+      if (drag.moved) suppressClickUntilRef.current = Date.now() + 500;
+      if (cancelled || drag.cancelled || !drag.moved) {
+        if (slideDxRef.current !== 0) animateSlide(0, () => {});
+        return;
+      }
+      const dx = ev.clientX - drag.startX;
+      const now = performance.now();
+      const oldest = drag.samples[0];
+      const velocity =
+        oldest && now > oldest.t ? (ev.clientX - oldest.x) / (now - oldest.t) : 0;
+      const threshold = Math.max(56, pageWidth * 0.18);
+      const flickNext = dx > 28 && velocity > 0.45;
+      const flickPrev = dx < -28 && velocity < -0.45;
+      if ((dx > threshold || flickNext) && canGoNext) goNext();
+      else if ((dx < -threshold || flickPrev) && canGoPrev) goPrev();
+      else animateSlide(0, () => {});
+    };
+    const up = (ev: globalThis.PointerEvent) => finish(ev, false);
+    const cancel = (ev: globalThis.PointerEvent) => finish(ev, true);
+    // setPointerCapture はクリック先を枠へ奪って端タップ・中央タップの
+    // クリックが届かなくなるため使わず、動きと離した位置は window で受ける。
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+  };
+  const onClickCapture = (e: MouseEvent) => {
+    if (Date.now() < suppressClickUntilRef.current) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
+  const tapStyle = {
+    background: "transparent",
+    WebkitTapHighlightColor: "transparent",
+  } as const;
+
+  const renderItems = (segmentItems: VerticalItem[], firstBlank: boolean) =>
+    renderVerticalItems(segmentItems, firstBlank, fontSize, fontFamily, pitch);
+
+  const layerStyle = verticalLayerStyle();
+
+  // 指定ページに掛かる項目だけを描画する窓。先頭項目の開始列がページ
+  // 先頭より前なら、その分だけ右へずらして前の列を窓の外へ出し、後
+  // なら左へずらして右側に空き列を残す。窓の幅は列幅の整数倍に
+  // 左右の逃げ（edgeSlack）を足したもので、切り取り境界は最外列の
+  // 箱の外にあるため列の途中で切れた文字は見えない。offsetPages は現在のページから
+  // 見た位置（次のページは左隣 -1、前のページは右隣 +1）で、スライド
+  // 中だけ前後のページも並べる。隣とは2.5列分の空白を空ける。
+  const panelStyle = (offsetPages: number): CSSProperties => ({
+    width: frameSize.w > 0 ? pageWidth + edgeSlack * 2 : "100%",
+    left:
+      frameSize.w > 0
+        ? Math.floor((frameSize.w - pageWidth - edgeSlack * 2) / 2) + offsetPages * pageStep
+        : offsetPages * pageStep,
+  });
+  const renderPagePanel = (
+    pageNum: number,
+    offsetPages: number,
+    srcItems: VerticalItem[] = items,
+    srcLayout: VerticalLayout | null = layout,
+    srcTotalPages: number = totalPages,
+  ) => {
+    if (!srcLayout || pageNum < 0 || pageNum > srcTotalPages - 1) return null;
+    const startCol = pageNum * colsPerPage;
+    const endCol = startCol + colsPerPage;
+    let first = srcLayout.starts.findIndex((s, i) => s + (srcLayout.cols[i] ?? 1) > startCol);
+    if (first < 0 || (srcLayout.starts[first] ?? 0) >= endCol) {
+      first = -1;
+    }
+    let last = first;
+    if (first >= 0) {
+      while (
+        last + 1 < srcItems.length &&
+        (srcLayout.starts[last + 1] ?? Number.POSITIVE_INFINITY) < endCol
+      ) {
+        last += 1;
+      }
+    }
+    const firstStartCol = first >= 0 ? (srcLayout.starts[first] ?? startCol) : startCol;
+    return (
+      <div
+        key={pageNum}
+        className="absolute inset-y-0 overflow-hidden"
+        style={{ ...panelStyle(offsetPages), clipPath: "inset(0px)" }}
+      >
+        <div
+          style={{
+            ...layerStyle,
+            position: "absolute",
+            top: 0,
+            right: edgeSlack,
+            transform: `translateX(${(startCol - firstStartCol) * pitch}px)`,
+          }}
+        >
+          {first >= 0 ? renderItems(srcItems.slice(first, last + 1), false) : null}
+        </div>
+      </div>
+    );
+  };
+
+  // 章の境界の隣に並べるパネル。先読み組版が済んでいれば次章の最初の
+  // ページ／前章の最後のページを、済んでいなければローディング表示を
+  // 並べる（2026-12-12 利用者要望）。跨いだ後の組版待ちでも同じ表示を
+  // 使う。
+  const boundaryPanel = (
+    boundaryItems: VerticalItem[] | null,
+    boundaryLayout: VerticalLayout | null,
+    offsetPages: number,
+    pageNumFor: (pages: number) => number,
+  ) => {
+    if (!boundaryItems) return null;
+    if (!boundaryLayout) {
+      return (
+        <ReaderLoading
+          key={`loading-${offsetPages}`}
+          className="absolute inset-y-0 flex flex-col items-center justify-center gap-3"
+          style={panelStyle(offsetPages)}
+        />
+      );
+    }
+    const pages = verticalTotalPages(boundaryLayout, colsPerPage);
+    return renderPagePanel(pageNumFor(pages), offsetPages, boundaryItems, boundaryLayout, pages);
+  };
+  const nextBoundaryPanel = () => boundaryPanel(nextItems, nextLayout, -1, () => 0);
+  const prevBoundaryPanel = () =>
+    boundaryPanel(prevItems, prevLayout, 1, (pages) => pages - 1);
+
+  // 組版待ちのローディング表示（跨いだ先の章がまだ測れていない時など）。
+  // 測り終わるのが速い時は点滅しないよう、少し待ってから出す。
+  const [showLoading, setShowLoading] = useState(false);
+  const waitingLayout = items.length > 0 && (!layout || pos == null);
+  useEffect(() => {
+    if (!waitingLayout) {
+      setShowLoading(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowLoading(true), 200);
+    return () => clearTimeout(timer);
+  }, [waitingLayout]);
+
+  const renderMeasureLayer = (
+    ref: RefObject<HTMLDivElement | null>,
+    layerSegments: VerticalItem[][],
+  ) => (
+    <div
+      ref={ref}
+      aria-hidden="true"
+      className="pointer-events-none absolute top-0 left-0 overflow-hidden"
+      style={{ height: "100%", width: 1, visibility: "hidden" }}
+    >
+      {layerSegments.map((segmentItems, i) => (
+        <div key={i} style={{ ...layerStyle, position: "absolute", top: 0, left: 0 }}>
+          {renderItems(segmentItems, i > 0)}
+        </div>
+      ))}
+    </div>
+  );
+
+  return (
+    <div
+      ref={frameRef}
+      className="relative h-full w-full overflow-hidden select-none"
+      style={{
+        // 枠組みは見せない。本文は背景に直接置かれる形にする。
+        background: "transparent",
+        WebkitTapHighlightColor: "transparent",
+        // スワイプをページ移動に使うため、ブラウザのスクロールや
+        // 引っ張り更新に横取りさせない。
+        touchAction: "none",
+      }}
+      onPointerDown={onPointerDown}
+      onDragStart={(e) => e.preventDefault()}
+      onClickCapture={onClickCapture}
+    >
+      {/* ページの帯。止まっている時は現在のページだけを中央に見せ、
+          スライド／ドラッグ中は前後のページも2.5列分の空白を空けて
+          左右に並べ、帯ごと指・マウスの動きやスライドに合わせて横へ
+          動かす。各ページの窓の幅は列幅の整数倍で、窓の外の列は
+          切り取って見せない。 */}
+      <div
+        className="absolute inset-0"
+        style={{
+          transform: `translateX(${slide.dx}px)`,
+          transition: slide.animate
+            ? `transform ${VERTICAL_SLIDE_MS}ms cubic-bezier(0.22, 0.61, 0.36, 1)`
+            : "none",
+          visibility: pos == null || !layout ? "hidden" : "visible",
+          willChange: sliding ? "transform" : undefined,
+        }}
+      >
+        {sliding &&
+          (page < totalPages - 1 ? renderPagePanel(page + 1, -1) : nextBoundaryPanel())}
+        {renderPagePanel(page, 0)}
+        {sliding && (page > 0 ? renderPagePanel(page - 1, 1) : prevBoundaryPanel())}
+      </div>
+      {/* 項目ごとの開始列と列数を測るための非表示レイヤー（測れたら外す）。
+          前後の章の先読み組版も同じ形で、現在の章の組版後少し置いてから
+          測る。 */}
+      {measureKey && !layout && renderMeasureLayer(measureRef, segments)}
+      {prefetchArmed &&
+        prevSegments &&
+        prevMeasureKey &&
+        !prevLayout &&
+        renderMeasureLayer(prevMeasureRef, prevSegments)}
+      {prefetchArmed &&
+        nextSegments &&
+        nextMeasureKey &&
+        !nextLayout &&
+        renderMeasureLayer(nextMeasureRef, nextSegments)}
+      {showLoading && waitingLayout && (
+        <ReaderLoading className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-3" />
+      )}
+      {items.length === 0 && emptyText && (
+        <p
+          className="pointer-events-none absolute inset-0 flex items-center justify-center px-6 text-center text-sm"
+          style={{ color: "var(--dim)" }}
+        >
+          {emptyText}
+        </p>
+      )}
+      {/* 中央（進む・戻るに該当しない部分）のタップでメニューを出し入れする。
+          進む・戻るは左右に置き、中央より手前に置く。タップ範囲は
+          左右とも画面の約36%（最大216px）まで広げる（2026-12-12 要望で
+          従来の約2倍）。中央タップの範囲が残るよう42%を上限にする。 */}
+      <button
+        type="button"
+        aria-label={T.novel.readerChromeToggleAria(chromeVisible)}
+        aria-expanded={chromeVisible}
+        onClick={onToggleChrome}
+        className={`${READER_TAP_CLASS} inset-0 z-10`}
+        style={{ ...tapStyle, cursor: "grab" }}
+      />
+      <button
+        type="button"
+        aria-label={T.novel.readerNextPageAria}
+        onClick={goNext}
+        className={`${READER_TAP_CLASS} inset-y-0 left-0 z-20`}
+        style={{ ...tapStyle, width: "min(clamp(132px, 36vw, 216px), 42%)" }}
+      />
+      <button
+        type="button"
+        aria-label={T.novel.readerPrevPageAria}
+        onClick={goPrev}
+        className={`${READER_TAP_CLASS} inset-y-0 right-0 z-20`}
+        style={{ ...tapStyle, width: "min(clamp(132px, 36vw, 216px), 42%)" }}
+      />
+      {/* ページ数表記は全章通しの現在ページ／総ページ数（2026-12-12
+          利用者要望。呼び出し側が求めて渡す）。メニュー表示でページ移動
+          スライダー（下）が出ている間は役割が重なるため、スライダーの
+          フェードインと入れ替わるよう同じ速さでフェードアウトする
+          （同日要望）。スライダーが出ない作品では表記のまま残す。 */}
+      <p
+        className="pointer-events-none absolute right-0 bottom-0.5 left-0 z-10 text-center text-xs motion-safe:transition-opacity motion-safe:duration-[250ms] motion-safe:ease-out"
+        style={{
+          color: "var(--dim)",
+          visibility: pos == null || !layout ? "hidden" : "visible",
+          opacity: hidePageIndicator ? 0 : 1,
+        }}
+        aria-live="polite"
+        aria-hidden={hidePageIndicator}
+      >
+        {T.novel.readerPageIndicator(
+          pageIndicator?.page ?? page + 1,
+          pageIndicator?.total ?? totalPages,
+        )}
+      </p>
+    </div>
+  );
+}
+
+/** フォント・文字サイズ・行間の保存（向きごと）。成功時はキャッシュ側の
+ *  保存済み選択を合わせ、失敗時は手元の上書きを外して保存済みの表示へ戻す。 */
+function useReaderTypographyMutation<K extends keyof ReaderTypography>(
+  field: K,
+  save: (orientation: ReaderOrientation, value: ReaderTypography[K]) => Promise<unknown>,
+  callbacks: {
+    onSaved: (orientation: ReaderOrientation, patch: Partial<ReaderTypography>) => void;
+    onFailed: (orientation: ReaderOrientation, field: K) => void;
+  },
+) {
+  return useMutation({
+    mutationFn: async (v: { orientation: ReaderOrientation; value: ReaderTypography[K] }) => {
+      await save(v.orientation, v.value);
+    },
+    onSuccess: (_res, v) =>
+      callbacks.onSaved(v.orientation, { [field]: v.value } as Partial<ReaderTypography>),
+    onError: (_e, v) => callbacks.onFailed(v.orientation, field),
+  });
+}
+
+/** 本文ページ設定シートの1行（項目名＋操作部品＋保存失敗の表示）。 */
+function ReaderSettingRow({
+  id,
+  label,
+  error,
+  children,
+}: {
+  id: string;
+  label: string;
+  error: string;
+  children: ReactNode;
+}) {
+  return (
+    <>
+      <div className="mt-4 flex items-center justify-between gap-3">
+        <label htmlFor={id} className="font-display text-sm font-black" style={{ color: "var(--text)" }}>
+          {label}
+        </label>
+        {children}
+      </div>
+      {error && (
+        <p className="mt-3 text-sm font-bold" role="alert" style={{ color: "var(--danger)" }}>{error}</p>
+      )}
+    </>
+  );
+}
+
+const READER_SETTING_SELECT_CLASS =
+  "rounded-full px-3 py-2 text-sm font-bold disabled:opacity-50";
+const READER_SETTING_SELECT_STYLE = {
+  background: "var(--surface)",
+  color: "var(--text)",
+  border: "1px solid var(--border)",
+} as const;
+
+/** 設定シートの選択行（表示オプション・文字の向き・フォント）。 */
+function ReaderSettingSelect({
+  id,
+  label,
+  ariaLabel,
+  error,
+  value,
+  disabled,
+  onChange,
+  children,
+}: {
+  id: string;
+  label: string;
+  ariaLabel: string;
+  error: string;
+  value: string;
+  disabled: boolean;
+  onChange: (value: string) => void;
+  children: ReactNode;
+}) {
+  return (
+    <ReaderSettingRow id={id} label={label} error={error}>
+      <select
+        id={id}
+        aria-label={ariaLabel}
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value)}
+        className={READER_SETTING_SELECT_CLASS}
+        style={READER_SETTING_SELECT_STYLE}
+      >
+        {children}
+      </select>
+    </ReaderSettingRow>
+  );
+}
+
+/** 設定シートのスライダー行（文字サイズ・行間）。 */
+function ReaderSettingSlider({
+  id,
+  label,
+  ariaLabel,
+  error,
+  min,
+  max,
+  step,
+  value,
+  valueLabel,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  ariaLabel: string;
+  error: string;
+  min: number;
+  max: number;
+  step: number;
+  value: number;
+  valueLabel: string;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <ReaderSettingRow id={id} label={label} error={error}>
+      <span className="flex items-center gap-2">
+        <input
+          id={id}
+          type="range"
+          aria-label={ariaLabel}
+          min={min}
+          max={max}
+          step={step}
+          value={value}
+          onChange={(e) => onChange(Number(e.target.value))}
+          className="w-24 sm:w-36"
+        />
+        <span className="w-12 text-right text-sm font-bold" style={{ color: "var(--text)" }}>
+          {valueLabel}
+        </span>
+      </span>
+    </ReaderSettingRow>
+  );
+}
+
 export function NovelReaderView({
   novelId,
   chapterNo,
   from,
+  resume,
+  atLast,
   back,
   go,
 }: {
   novelId: number;
   chapterNo: number | null;
-  from: "list" | "novel";
+  // "footer" は一覧下部の「最後に読んだ小説」から直接開いた本文。
+  // 戻るボタン（back）は目次ではなく一覧ページへ戻り、横書きの
+  // 「目次」ボタンだけが目次へ進む。章を移動してもこの区別は保つ。
+  from: "list" | "novel" | "footer";
+  /** 目次ページの「続きから読む」や一覧下部のセルから来た印。縦書きの
+   *  時は記録済みのページ先頭の文の位置のページから開く（横書きは
+   *  章の先頭から）。 */
+  resume?: boolean;
+  /** 縦書きでページ端・スライドで前の章へ戻った印。その章の最後の
+   *  ページから開く（前の章ボタン・目次から選んだ時は付かず先頭から）。 */
+  atLast?: boolean;
   back: () => void;
   go: (v: View) => void;
 }) {
+  // 戻るボタンの読み上げ名は実際の戻り先に合わせる。
+  const backAriaLabel = from === "footer" ? T.novel.backToList : T.novel.tocBackToToc;
   const queryClient = useQueryClient();
-  const detail = useQuery({
-    queryKey: ["novel", novelId],
-    queryFn: () => api.getNovel({ novel_id: novelId }),
-    refetchInterval: (q) => (q.state.data?.work ? 5000 : 15000),
-  });
+  const detail = useNovelReaderDetail(novelId);
   const data = detail.data;
   const novel = data?.novel;
   const [actionError, setActionError] = useState("");
@@ -3140,14 +4939,14 @@ export function NovelReaderView({
     },
     onError: (e) => setActionError(errMsg(e, T.novel.actionFailed)),
   });
-  // 設定ダイアログ（表示オプション）。選択の正はサーバ保存値
+  // 設定ダイアログ（表示オプション）。選択の正はデバイス別のサーバ保存値
   // （data.reader_display_mode）で、変更した直後だけ手元の上書きで即座に
   // 反映する。保存に失敗したら上書きを外して保存済みの表示へ戻す。
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [displayOverride, setDisplayOverride] = useState<ReaderDisplayMode | null>(null);
   const [displayError, setDisplayError] = useState("");
   const setDisplayM = useMutation({
-    mutationFn: async (mode: ReaderDisplayMode) => await api.setNovelReaderDisplayMode({ mode }),
+    mutationFn: async (mode: ReaderDisplayMode) => await api.setNovelReaderDisplayMode({ mode, device_key: readerDeviceKey() }),
     onSuccess: (_res, mode) => {
       setDisplayError("");
       // キャッシュ側の保存済み選択も合わせておく（目次へ戻って開き直した
@@ -3161,20 +4960,610 @@ export function NovelReaderView({
       setDisplayError(T.novel.readerDisplaySaveFailed);
     },
   });
-  const changeDisplayMode = (mode: ReaderDisplayMode) => {
-    setDisplayOverride(mode);
-    setDisplayError("");
-    setDisplayM.mutate(mode);
+  // 文字の向き（横書き／縦書き）も表示オプションと同じくサーバ保存値が正。
+  const [orientationOverride, setOrientationOverride] = useState<ReaderOrientation | null>(null);
+  const [orientationError, setOrientationError] = useState("");
+  const setOrientationM = useMutation({
+    mutationFn: async (orientation: ReaderOrientation) =>
+      await api.setNovelReaderOrientation({ orientation, device_key: readerDeviceKey() }),
+    onSuccess: (_res, orientation) => {
+      setOrientationError("");
+      queryClient.setQueryData<NovelDetail>(["novel", novelId], (prev) =>
+        prev ? { ...prev, reader_orientation: orientation } : prev,
+      );
+    },
+    onError: () => {
+      setOrientationOverride(null);
+      setOrientationError(T.novel.readerOrientationSaveFailed);
+    },
+  });
+  // changeDisplayMode / changeOrientation は、切り替え前の読み位置の
+  // 目印を取るために本文データが揃った後（下の方）で定義する。
+  // フォント・文字サイズ・行間も同じくサーバ保存値が正（本文ページ
+  // だけに効く）。横書き用と縦書き用で別々の値を保持し（デバイス×向き
+  // の組み合わせごと、2026-12-12 利用者要望）、設定シートで向きを
+  // 切り替えるとその向き用の値に切り替わる。変更は表示中の向きの
+  // 値として保存し、もう一方の向きには影響しない。
+  const [typographyOverride, setTypographyOverride] = useState<
+    Partial<Record<ReaderOrientation, Partial<ReaderTypography>>>
+  >({});
+  const displayMode: ReaderDisplayMode =
+    displayOverride ?? data?.reader_display_mode ?? "normal";
+  const orientation: ReaderOrientation =
+    orientationOverride ?? data?.reader_orientation ?? "horizontal";
+  const setTypographyField = (
+    orientation: ReaderOrientation,
+    patch: Partial<ReaderTypography>,
+  ) =>
+    setTypographyOverride((prev) => ({
+      ...prev,
+      [orientation]: { ...prev[orientation], ...patch },
+    }));
+  const clearTypographyField = (
+    orientation: ReaderOrientation,
+    field: keyof ReaderTypography,
+  ) =>
+    setTypographyOverride((prev) => {
+      const next: Partial<ReaderTypography> = { ...prev[orientation] };
+      delete next[field];
+      return { ...prev, [orientation]: next };
+    });
+  // キャッシュ側の保存済み選択も合わせておく（目次へ戻って開き直した時に、
+  // 再取得が終わるまで古い表示にならないように）。画面が使うのは向き別の
+  // reader_typography だけなので、互換用の reader_font 等は合わせない
+  // （再取得でサーバの値に置き換わる）。
+  const updateTypographyCache = (
+    orientation: ReaderOrientation,
+    patch: Partial<ReaderTypography>,
+  ) =>
+    queryClient.setQueryData<NovelDetail>(["novel", novelId], (prev) =>
+      prev
+        ? {
+            ...prev,
+            reader_typography: {
+              ...prev.reader_typography,
+              [orientation]: { ...prev.reader_typography[orientation], ...patch },
+            },
+          }
+        : prev,
+    );
+  const [typographyErrors, setTypographyErrors] = useState<
+    Partial<Record<keyof ReaderTypography, string>>
+  >({});
+  const typographyErrorTexts: Record<keyof ReaderTypography, string> = {
+    font: T.novel.readerFontSaveFailed,
+    font_size: T.novel.readerFontSizeSaveFailed,
+    line_height: T.novel.readerLineHeightSaveFailed,
   };
+  const typographyCallbacks = {
+    onSaved: (orientation: ReaderOrientation, patch: Partial<ReaderTypography>) => {
+      const field = Object.keys(patch)[0] as keyof ReaderTypography;
+      setTypographyErrors((prev) => ({ ...prev, [field]: "" }));
+      updateTypographyCache(orientation, patch);
+    },
+    onFailed: (orientation: ReaderOrientation, field: keyof ReaderTypography) => {
+      clearTypographyField(orientation, field);
+      setTypographyErrors((prev) => ({ ...prev, [field]: typographyErrorTexts[field] }));
+    },
+  };
+  const setFontM = useReaderTypographyMutation(
+    "font",
+    (orientation, font) =>
+      api.setNovelReaderFont({ font, orientation, device_key: readerDeviceKey() }),
+    typographyCallbacks,
+  );
+  const setFontSizeM = useReaderTypographyMutation(
+    "font_size",
+    (orientation, size) =>
+      api.setNovelReaderFontSize({ size, orientation, device_key: readerDeviceKey() }),
+    typographyCallbacks,
+  );
+  const setLineHeightM = useReaderTypographyMutation(
+    "line_height",
+    (orientation, lineHeight) =>
+      api.setNovelReaderLineHeight({
+        line_height: lineHeight,
+        orientation,
+        device_key: readerDeviceKey(),
+      }),
+    typographyCallbacks,
+  );
+  const changeTypography = <K extends keyof ReaderTypography>(
+    field: K,
+    mutation: ReturnType<typeof useReaderTypographyMutation<K>>,
+    value: ReaderTypography[K],
+  ) => {
+    setTypographyField(orientation, { [field]: value } as Partial<ReaderTypography>);
+    setTypographyErrors((prev) => ({ ...prev, [field]: "" }));
+    mutation.mutate({ orientation: orientation, value });
+  };
+  const changeFont = (font: ReaderFont) => changeTypography("font", setFontM, font);
+  const changeFontSize = (size: number) =>
+    changeTypography("font_size", setFontSizeM, size);
+  const changeLineHeight = (lineHeight: number) =>
+    changeTypography("line_height", setLineHeightM, lineHeight);
+  // 読み位置の目印（2026-12-12 利用者要望）。
+  // - entryAnchor: 横書き⇄縦書きや表示オプションを切り替えた時に、
+  //   切り替え先でも近い場所から表示するための目印。切り替えの直前に
+  //   現在位置から取り、縦書きでは開くページの決定に、横書きでは
+  //   スクロール先の決定に使う（横書きで使ったら消す）。
+  // - verticalAnchorRef: 縦書きで現在見ているページ先頭の目印
+  //   （VerticalReader がページ確定のたびに知らせる）。
+  // - 縦書きのページ移動のたびに目印をサーバへ記録し、閉じても
+  //   「続きから読む」でそのページへ戻れるようにする。記録は少し
+  //   まとめて送り（スライダーの連続移動で送り過ぎないため）、
+  //   画面を離れる時にも送り切る。横書きの位置は記録しない。
+  const [entryAnchor, setEntryAnchor] = useState<{
+    anchor: ReaderAnchor;
+    nonce: number;
+  } | null>(null);
+  const entryAnchorNonceRef = useRef(0);
+  const verticalAnchorRef = useRef<{
+    chapterNo: number | null;
+    anchor: ReaderAnchor;
+  } | null>(null);
+  // 「続きから読む」の復帰先は開いた直後だけ使い、ページが確定したら
+  // 使い終わりにする（表示オプションの切り替え等で再表示される時に、
+  // 古い復帰先へ戻ってしまわないようにするため）。
+  const [resumeConsumed, setResumeConsumed] = useState(false);
+  const articleRef = useRef<HTMLElement | null>(null);
+  const headerRef = useRef<HTMLDivElement | null>(null);
+  const pendingSaveRef = useRef<{
+    chapterNo: number | null;
+    anchor: ReaderAnchor;
+  } | null>(null);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const patchReadPositionCache = (targetChapterNo: number | null, anchor: ReaderAnchor) =>
+    queryClient.setQueryData<NovelDetail>(["novel", novelId], (prev) =>
+      prev
+        ? {
+            ...prev,
+            novel: {
+              ...prev.novel,
+              last_read_chapter_no: targetChapterNo,
+              last_read_at: new Date().toISOString(),
+              last_read_anchor: {
+                chapter_no: targetChapterNo,
+                item_index: anchor.itemIndex,
+                char_offset: anchor.charOffset,
+                global_offset: anchor.globalOffset,
+                snippet: anchor.snippet,
+                ...(anchor.page != null && anchor.totalPages != null
+                  ? {
+                      page: anchor.page,
+                      total_pages: anchor.totalPages,
+                      progress_known: true,
+                    }
+                  : { progress_known: false }),
+              },
+            },
+          }
+        : prev,
+    );
+  const flushSavePosition = async (): Promise<void> => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const pending = pendingSaveRef.current;
+    if (!pending) return;
+    pendingSaveRef.current = null;
+    try {
+      await api.saveNovelReadPosition({
+        novel_id: novelId,
+        chapter_no: pending.chapterNo,
+        item_index: pending.anchor.itemIndex,
+        char_offset: pending.anchor.charOffset,
+        global_offset: pending.anchor.globalOffset,
+        snippet: pending.anchor.snippet,
+        page: pending.anchor.page,
+        total_pages: pending.anchor.totalPages,
+      });
+      patchReadPositionCache(pending.chapterNo, pending.anchor);
+      // 一覧へ戻った時にフッターの章・進捗％が最新になるよう、
+      // 控えを古い扱いにしておく（表示中の画面には影響しない）。
+      void queryClient.invalidateQueries({ queryKey: ["last-read-novel"] });
+    } catch {
+      // 記録に失敗しても次のページ移動で送り直されるため、表示は
+      // 止めない。
+    }
+  };
+  // 横書き・JSON表示へ切り替えたら、読み位置が分からなくなるため
+  // フッターの進捗％を出さないよう記録する。切り替え直前の縦書き
+  // ページ記録が後から届いて％を復活させないよう、先に送り切って
+  // から無効化する。
+  const invalidateReadProgress = () => {
+    void flushSavePosition().then(async () => {
+      try {
+        await api.markNovelChapterRead({
+          novel_id: novelId,
+          chapter_no: chapterNo,
+          position_known: false,
+        });
+        void queryClient.invalidateQueries({ queryKey: ["last-read-novel"] });
+      } catch {
+        // 記録に失敗しても表示は止めない（次に横書き等で開いた時に
+        // 改めて無効化される）。
+      }
+    });
+  };
+  const scheduleSavePosition = (targetChapterNo: number | null, anchor: ReaderAnchor) => {
+    // 章を跨いだ直後は、前の章の記録を先に送り切ってから新しい章の
+    // 記録に切り替える。
+    if (pendingSaveRef.current && pendingSaveRef.current.chapterNo !== targetChapterNo) {
+      flushSavePosition();
+    }
+    pendingSaveRef.current = { chapterNo: targetChapterNo, anchor };
+    // 目次へ戻った直後でも「続きから読む」が最新の位置を指すよう、
+    // キャッシュ側は先に合わせておく。
+    patchReadPositionCache(targetChapterNo, anchor);
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(flushSavePosition, 300);
+  };
+  // 画面を離れる時に、まとめて送る待ちの記録を送り切る。
+  useEffect(
+    () => () => {
+      flushSavePosition();
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  const handleVerticalAnchor = (anchor: ReaderAnchor) => {
+    verticalAnchorRef.current = { chapterNo, anchor };
+    setResumeConsumed(true);
+    scheduleSavePosition(chapterNo, anchor);
+  };
+  // 縦書きでページ端・スライドで前の章へ戻った時、その章の最後の
+  // ページから表示するための印。それ以外の章移動（前の章ボタン・
+  // 目次から）では先頭から表示する。初期値は遷移情報の atLast
+  // （画面が作り直されても消えないよう遷移側にも持たせている）。
+  // 表示位置が決まったら使い終わりにして消す（残したままだと、
+  // 向きや表示オプションを切り替えて縦書きを作り直した時に
+  // 最後のページへ戻ってしまうため）。
+  const [entryAtLast, setEntryAtLast] = useState(atLast ?? false);
+  // 縦書きでは既定で本文だけを画面いっぱいに表示し、戻る・タイトル・
+  // 設定・前後の章は中央タップで上から被せて出す（もう一度タップで
+  // 本文だけに戻る）。章を移動したら本文だけの表示に戻す。ただし
+  // ヘッダーが出ている時にヘッダー内の「次の章に進む」「前の章に戻る」
+  // をタップした場合は、移動先の章でもヘッダーを開いたままにする
+  // （2026-12-12 利用者要望）。
+  const [chromeVisible, setChromeVisible] = useState(false);
+  // 章移動後のメニュー表示: "show" は開いたまま、"keep" は現在の
+  // 開閉のまま（ページ送りで章を跨いだ時）、null は本文だけに戻す。
+  const keepChromeRef = useRef<"show" | "keep" | null>(null);
+  // 章移動中のロード表示（goChapter で出し、少し置いて外す）。
+  const [chapterLoading, setChapterLoading] = useState(false);
+  const chapterLoadingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (chapterLoadingTimerRef.current) clearTimeout(chapterLoadingTimerRef.current);
+    },
+    [],
+  );
+  useEffect(() => {
+    if (keepChromeRef.current === "show") {
+      keepChromeRef.current = null;
+      setChromeVisible(true);
+    } else if (keepChromeRef.current === "keep") {
+      keepChromeRef.current = null;
+    } else {
+      setChromeVisible(false);
+    }
+  }, [novelId, chapterNo]);
+  // 中央タップでメニューが上から降りてくる時、本文が隠れないよう
+  // Kindle アプリのように本文全体を滑らかに縮小してメニューの下へ
+  // 収める（2026-12-12 利用者要望）。下部のページ移動スライダーにも
+  // 本文が被らないよう、スライダーは縮小範囲の外（フッター）に置き、
+  // その高さ分も差し引いて縮小する（同日要望）。縮小は transform で
+  // 行うため本文の枠の実寸は変わらず、ページ分け（映す範囲）は
+  // 変わらない。
+  const chromeOverlayRef = useRef<HTMLDivElement | null>(null);
+  const sliderOverlayRef = useRef<HTMLDivElement | null>(null);
+  const readerWrapRef = useRef<HTMLDivElement | null>(null);
+  const [chromeOverlayH, setChromeOverlayH] = useState(0);
+  const [sliderOverlayH, setSliderOverlayH] = useState(0);
+  const [readerWrapH, setReaderWrapH] = useState(0);
+  // 本文枠の下余白（セーフエリア分）の実測。スライダー表示時の縮小率を
+  // 「文字の下端がスライダーの上端にちょうど届く」値にするために使う
+  // （下の immersiveVertical の縮小計算を参照）。
+  const [readerSafeBottomH, setReaderSafeBottomH] = useState(0);
+  // 本文枠の横幅の実測。全章のページ数の見積もりと計測
+  // （1ページの列数）に使う。
+  const [readerFrameW, setReaderFrameW] = useState(0);
+  // フッターのスライダーに使う章内の現在ページ・総ページ数
+  // （VerticalReader から知らされる。どの章の値かも持つ）と、
+  // スライダー操作で指定ページへ跳ぶための受け渡し。
+  const [readerPageInfo, setReaderPageInfo] = useState<{
+    unitKey: string;
+    page: number;
+    totalPages: number;
+  } | null>(null);
+  // 全章通しのページ数（2026-12-12 利用者要望）: 章ごとに数え終わった
+  // ページ数。キーは組版条件と本文の版を含むため、文字サイズ等を
+  // 変えたり本文が変わったりしたら古い値は使われず、裏で数え直す
+  // （VerticalPageCounter）。数え終わるまでは文字数からの見積もりで
+  // 表示し、確定した章から差し替える。
+  const [countedPages, setCountedPages] = useState<
+    Record<string, { key: string; pages: number }>
+  >({});
+  // 全章通しのスライダーで別の章へ跳ぶ時の着地先。移動先の章の
+  // 表示位置が確定するまでスライダーと吹き出しに着地先のページ数を
+  // 出し続ける（移動直後に前の章のページ数へ戻って見えないように）。
+  const [pendingJump, setPendingJump] = useState<{
+    chapterNo: number | null;
+    unitKey: string;
+    localPage: number;
+    globalPage: number;
+  } | null>(null);
+  // スライダーを引いている間も、別の章が着地先になったらその場で
+  // 章を切り替えてヘッダーと本文を更新する（2026-12-12 利用者要望。
+  // 以前は離すまで移動せず、止めるまで表示が更新されなかった）。
+  // ただし速く引いて章を何度も跨ぐと、そのたびに本文の組版が走って
+  // 引く操作自体が重くなるため、章の切り替えは短い間隔で間引き、
+  // 間引きの間に着地先が変わったら最新の着地先へ切り替える。
+  // スライダーを離した時は間引き待ちを待たずに切り替える。
+  const jumpNavTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jumpNavTargetRef = useRef<{ chapterNo: number | null } | null>(null);
+  const lastJumpNavAtRef = useRef(0);
+  useEffect(
+    () => () => {
+      if (jumpNavTimerRef.current) clearTimeout(jumpNavTimerRef.current);
+    },
+    [],
+  );
+  // Webフォントの読み込み完了で組版が変わり得るため、完了したら
+  // 全章の数え直し対象にする（VerticalReader 側の測り直しと合わせる）。
+  const [readerFontEpoch, setReaderFontEpoch] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    document.fonts?.ready.then(() => {
+      if (!cancelled) setReaderFontEpoch(1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const jumpToPageRef = useRef<((target: number) => void) | null>(null);
+  // ページ移動スライダーを押している間だけ、スライダーの上に今の
+  // ページ数の吹き出しを出す（2026-12-12 利用者要望）。離したら消す。
+  // スライダーの外で離した場合も消えるよう、押している間は窓全体の
+  // 離す操作（pointerup / pointercancel）も見張る。
+  const [sliderPressed, setSliderPressed] = useState(false);
+  useEffect(() => {
+    if (!sliderPressed) return;
+    const release = () => setSliderPressed(false);
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    return () => {
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+    };
+  }, [sliderPressed]);
+  // メニューを閉じたら吹き出しも残さない。
+  useEffect(() => {
+    if (!chromeVisible) setSliderPressed(false);
+  }, [chromeVisible]);
+  // 全章通しのスライダーで別の章が着地先になったら、引いている間でも
+  // その章へ切り替える（上の pendingJump のコメント参照）。切り替えは
+  // SLIDER_CHAPTER_NAV_INTERVAL_MS 間隔に間引き、間引き待ちの間に
+  // 着地先が変わったら最新の着地先へ切り替える。メニューの開閉は
+  // そのまま保つ。
+  const navigateSliderJump = (targetChapterNo: number | null) => {
+    if (jumpNavTimerRef.current) {
+      clearTimeout(jumpNavTimerRef.current);
+      jumpNavTimerRef.current = null;
+    }
+    jumpNavTargetRef.current = null;
+    lastJumpNavAtRef.current = Date.now();
+    keepChromeRef.current = "keep";
+    setEntryAtLast(false);
+    setEntryAnchor(null);
+    go({ kind: "novel-read", novelId, chapterNo: targetChapterNo, from, atLast: false });
+  };
+  const scheduleSliderJump = (targetChapterNo: number | null) => {
+    jumpNavTargetRef.current = { chapterNo: targetChapterNo };
+    const wait =
+      SLIDER_CHAPTER_NAV_INTERVAL_MS - (Date.now() - lastJumpNavAtRef.current);
+    if (wait <= 0) {
+      navigateSliderJump(targetChapterNo);
+      return;
+    }
+    if (jumpNavTimerRef.current) return;
+    jumpNavTimerRef.current = setTimeout(() => {
+      jumpNavTimerRef.current = null;
+      const target = jumpNavTargetRef.current;
+      if (target) navigateSliderJump(target.chapterNo);
+    }, wait);
+  };
+  const cancelSliderJump = () => {
+    if (jumpNavTimerRef.current) {
+      clearTimeout(jumpNavTimerRef.current);
+      jumpNavTimerRef.current = null;
+    }
+    jumpNavTargetRef.current = null;
+  };
+  // スライダーを離したら、間引き待ちの章切り替えを待たずに実行する。
+  useEffect(() => {
+    if (sliderPressed) return;
+    const target = jumpNavTargetRef.current;
+    if (target && target.chapterNo !== chapterNo) {
+      navigateSliderJump(target.chapterNo);
+    } else if (target) {
+      cancelSliderJump();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sliderPressed]);
+  // フッターの余白部分を直接タップした時だけメニューを閉じるための印
+  // （スライダーを引いて余白で離した時に閉じてしまわないように）。
+  const sliderFooterTapRef = useRef(false);
+  const immersiveVertical = !!data && orientation === "vertical" && displayMode !== "json";
+  useLayoutEffect(() => {
+    if (!immersiveVertical) return;
+    const overlay = chromeOverlayRef.current;
+    const slider = sliderOverlayRef.current;
+    const wrap = readerWrapRef.current;
+    if (!overlay || !slider || !wrap) return;
+    const measure = () => {
+      setChromeOverlayH((prev) => (prev === overlay.offsetHeight ? prev : overlay.offsetHeight));
+      setSliderOverlayH((prev) => (prev === slider.offsetHeight ? prev : slider.offsetHeight));
+      setReaderWrapH((prev) => (prev === wrap.clientHeight ? prev : wrap.clientHeight));
+      const safeBottom = Number.parseFloat(getComputedStyle(wrap).paddingBottom) || 0;
+      setReaderSafeBottomH((prev) => (prev === safeBottom ? prev : safeBottom));
+      const wrapStyle = getComputedStyle(wrap);
+      const frameW =
+        wrap.clientWidth -
+        (Number.parseFloat(wrapStyle.paddingLeft) || 0) -
+        (Number.parseFloat(wrapStyle.paddingRight) || 0);
+      setReaderFrameW((prev) => (prev === frameW ? prev : frameW));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(overlay);
+    ro.observe(slider);
+    ro.observe(wrap);
+    return () => ro.disconnect();
+  }, [immersiveVertical]);
+  // 縦書き表示中は背面のページをスクロールさせない（枠は画面固定）。
+  // スクロールは body ではなくルート要素が担うため、そちらも止める
+  // （スワイプで背面が動いて表示位置がずれるのを防ぐ）。
+  useEffect(() => {
+    if (!immersiveVertical) return;
+    const bodyEl = document.body;
+    const rootEl = document.querySelector<HTMLElement>("[data-generated-space-root]");
+    const prevOverflow = bodyEl.style.overflow;
+    const prevOverscroll = bodyEl.style.overscrollBehavior;
+    const prevRootOverflow = rootEl?.style.overflow ?? "";
+    const prevRootOverscroll = rootEl?.style.overscrollBehavior ?? "";
+    bodyEl.style.overflow = "hidden";
+    bodyEl.style.overscrollBehavior = "none";
+    if (rootEl) {
+      rootEl.style.overflow = "hidden";
+      rootEl.style.overscrollBehavior = "none";
+    }
+    return () => {
+      bodyEl.style.overflow = prevOverflow;
+      bodyEl.style.overscrollBehavior = prevOverscroll;
+      if (rootEl) {
+        rootEl.style.overflow = prevRootOverflow;
+        rootEl.style.overscrollBehavior = prevRootOverscroll;
+      }
+    };
+  }, [immersiveVertical]);
+
+  // 横書きへ切り替えた時（・横書きのまま表示オプションを変えた時）は、
+  // 切り替え前の読み位置の目印の文が固定ヘッダーのすぐ下に来るよう
+  // スクロールする（2026-12-12 利用者要望）。縦書きの時は
+  // VerticalReader が目印のページから開くため、ここでは何もせず
+  // 目印を保持する（再表示の時に同じページから開けるように）。
+  const consumedEntryNonceRef = useRef(0);
+  useEffect(() => {
+    if (!entryAnchor || !data) return;
+    if (displayMode === "json" || orientation === "vertical") return;
+    if (consumedEntryNonceRef.current === entryAnchor.nonce) return;
+    consumedEntryNonceRef.current = entryAnchor.nonce;
+    const anchor = entryAnchor.anchor;
+    const raf = requestAnimationFrame(() => {
+      const article = articleRef.current;
+      if (!article) return;
+      const unitsNow = buildReadUnits(data);
+      const unitNow = unitsNow.find((u) => u.chapterNo === chapterNo) ?? unitsNow[0];
+      if (!unitNow) return;
+      const itemsNow = verticalItemsForUnit(unitNow, displayMode);
+      const resolved = resolveReaderAnchor(itemsNow, anchor);
+      if (!resolved) return;
+      const els = Array.from(
+        article.querySelectorAll<HTMLElement>("[data-reader-item]"),
+      );
+      // 目印の項目の段落を探す。横書きに出ない項目（章見出し等）の
+      // 目印では、その次の段落の先頭へ合わせる。
+      let target: HTMLElement | null = null;
+      let ratio = 0;
+      for (const el of els) {
+        const idx = Number(el.dataset.readerItem ?? -1);
+        if (idx === resolved.itemIndex) {
+          target = el;
+          const len = itemsNow[idx]?.text.length ?? 0;
+          ratio = len > 0 ? resolved.charOffset / len : 0;
+          break;
+        }
+        if (idx > resolved.itemIndex) {
+          target = el;
+          ratio = 0;
+          break;
+        }
+      }
+      if (!target && els.length > 0) {
+        target = els[els.length - 1] ?? null;
+        ratio = 1;
+      }
+      if (!target) return;
+      const rect = target.getBoundingClientRect();
+      const headerBottom = headerRef.current?.getBoundingClientRect().bottom ?? 0;
+      // 目印の文字のある行の頭がヘッダーのすぐ下に来るよう、行の高さ
+      // 単位に切り下げて合わせる（行の途中で切れて隠れないように）。
+      const lineHeightPx = parseFloat(getComputedStyle(target).lineHeight) || rect.height;
+      const offsetInItem =
+        lineHeightPx > 0
+          ? Math.floor((ratio * rect.height) / lineHeightPx) * lineHeightPx
+          : ratio * rect.height;
+      const delta = rect.top + offsetInItem - (headerBottom + 8);
+      const root = document.querySelector<HTMLElement>("[data-generated-space-root]");
+      if (root && root.scrollHeight > root.clientHeight) {
+        root.scrollTop += delta;
+      } else {
+        window.scrollBy(0, delta);
+      }
+      setEntryAnchor(null);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [entryAnchor, data, orientation, displayMode, chapterNo]);
 
   // 章を移動したら先頭から読む（目次から開いた直後も含む）。
   useEffect(() => {
     scrollToPageTop();
   }, [novelId, chapterNo]);
 
+  const units = useMemo(() => (data ? buildReadUnits(data) : []), [data]);
+  const foundUnitIndex = units.findIndex((u) => u.chapterNo === chapterNo);
+  const unitIndexForItems = foundUnitIndex >= 0 ? foundUnitIndex : 0;
+  const unitForItems = units[unitIndexForItems];
+  const prevUnitForItems =
+    unitIndexForItems > 0 ? units[unitIndexForItems - 1] : undefined;
+  const nextUnitForItems =
+    unitIndexForItems < units.length - 1 ? units[unitIndexForItems + 1] : undefined;
+  const verticalItems = useMemo(
+    () => (unitForItems ? verticalItemsForUnit(unitForItems, displayMode) : []),
+    [unitForItems, displayMode],
+  );
+  const prevVerticalItems = useMemo(
+    () =>
+      prevUnitForItems && unitDoneCount(prevUnitForItems) > 0
+        ? verticalItemsForUnit(prevUnitForItems, displayMode)
+        : null,
+    [prevUnitForItems, displayMode],
+  );
+  const nextVerticalItems = useMemo(
+    () =>
+      nextUnitForItems && unitDoneCount(nextUnitForItems) > 0
+        ? verticalItemsForUnit(nextUnitForItems, displayMode)
+        : null,
+    [nextUnitForItems, displayMode],
+  );
+  const horizontalItems = useMemo(
+    () =>
+      verticalItems
+        .map((item, i) => ({ item, i }))
+        .filter(({ item }) => !item.chapter),
+    [verticalItems],
+  );
+
   // 開いた章を「最後に読んだ章」として記録する（作品ページの本文欄に
   // 表示するため）。同じ作品・同じ章では再送しない。記録に失敗したら
-  // 印を戻し、次の再取得のタイミングで送り直す。
+  // 印を戻し、次の再取得のタイミングで送り直す。横書き・JSON表示で
+  // 開いた時は position_known=false で、フッターの進捗％を出さない
+  // ようにする（向き・表示の切り替え時は changeOrientation /
+  // changeDisplayMode 側で無効化するため、ここでは章が変わった時だけ
+  // 送る）。
   // 記録できたら詳細クエリを無効化して取り直す（2026-12-08 修正）:
   // 以前は記録してもキャッシュが古いまま残り、目次から章を選んで
   // すぐ作品ページへ戻ると、定期再取得（15秒）が効くまで作品ページの
@@ -3187,11 +5576,18 @@ export function NovelReaderView({
     if (recordedChapterRef.current === key) return;
     recordedChapterRef.current = key;
     api
-      .markNovelChapterRead({ novel_id: novelId, chapter_no: chapterNo })
+      .markNovelChapterRead({
+        novel_id: novelId,
+        chapter_no: chapterNo,
+        position_known: orientation === "vertical" && displayMode !== "json",
+      })
       .then(() => {
         queryClient.invalidateQueries({ queryKey: ["novel", novelId] });
         // 作品ページ上部の「最後に読んだ章」も取り直す。
         queryClient.invalidateQueries({ queryKey: ["novel-header", novelId] });
+        // 一覧下部の「最後に読んだ小説」もこの作品へ更新する
+        // （×で閉じた後でも、本文を開き直したら再び表示される）。
+        queryClient.invalidateQueries({ queryKey: ["last-read-novel"] });
       })
       .catch(() => {
         recordedChapterRef.current = "";
@@ -3202,7 +5598,7 @@ export function NovelReaderView({
     return (
       <main className="mx-auto w-full max-w-2xl px-4 pb-10">
         <div className="sticky top-0 z-30 -mx-4 flex items-center gap-3 px-4 pt-4 pb-2" style={{ background: "var(--bg)" }}>
-          <button type="button" onClick={back} aria-label={T.novel.tocBackToToc} className="flex h-10 w-10 items-center justify-center rounded-full text-xl" style={{ background: "var(--surface)", color: "var(--text)" }}>←</button>
+          <button type="button" onClick={back} aria-label={backAriaLabel} className="flex h-10 w-10 items-center justify-center rounded-full text-xl" style={{ background: "var(--surface)", color: "var(--text)" }}>←</button>
           <h2 className="font-display text-lg font-black" style={{ color: "var(--text)" }}>{T.novel.bodyHeading}</h2>
         </div>
         <p className="mt-6 text-sm font-bold" style={{ color: "var(--danger)" }}>{T.novel.detailLoadFailed}</p>
@@ -3217,12 +5613,10 @@ export function NovelReaderView({
     );
   }
 
-  const units = buildReadUnits(data);
   const foundIdx = units.findIndex((u) => u.chapterNo === chapterNo);
   const idx = foundIdx >= 0 ? foundIdx : 0;
   const unit = units[idx]!;
   const doneScenes = unit.scenes.filter((s) => s.status === "done");
-  const body = doneScenes.map((s) => s.body).join("\n\n");
   const prev = idx > 0 ? units[idx - 1] : undefined;
   const next = idx < units.length - 1 ? units[idx + 1] : undefined;
   const nextReadable = next != null && unitDoneCount(next) > 0;
@@ -3235,7 +5629,126 @@ export function NovelReaderView({
     (novel.status === "waiting" || novel.status === "writing") &&
     !novel.needs_attention;
   const heading = unit.chapterNo != null ? unit.title : novel.title || T.novel.untitled;
-  const displayMode: ReaderDisplayMode = displayOverride ?? data.reader_display_mode;
+  // 表示中の向き用のフォント・文字サイズ・行間（向きごとに別々に保持）。
+  const readerTypography = {
+    ...data.reader_typography[orientation],
+    ...typographyOverride[orientation],
+  };
+  const readerFont: ReaderFont = readerTypography.font;
+  const readerFontSize = readerTypography.font_size;
+  const readerLineHeight = readerTypography.line_height;
+  const bodyTextStyle = {
+    color: "var(--text)",
+    fontSize: readerFontSize,
+    fontFamily: READER_FONT_FAMILY[readerFont],
+    lineHeight: readerLineHeight,
+    // iOS の文字自動拡大を止め、指定した文字サイズのまま表示する。
+    WebkitTextSizeAdjust: "100%",
+    textSizeAdjust: "100%",
+  } as const;
+  // 縦書きの項目列（詳細はシーン見出しつき、通常は本文そのまま）と
+  // 前後の章の分（境界をスライドで跨ぐための先読み用。読める章が無い
+  // 方向は null で、その方向へはスライドしない）は、上のメモ化した
+  // verticalItems / prevVerticalItems / nextVerticalItems を使う。
+  // 現在の読み位置の目印を取る（横書き⇄縦書き・表示オプションの
+  // 切り替えで、切り替え先でも近い場所から表示するため）。
+  // 縦書きは現在ページ先頭の目印、横書きは固定ヘッダーのすぐ下に
+  // ある段落とその中の割合から求める。JSON表示では位置を取らない。
+  const captureCurrentAnchor = (): ReaderAnchor | null => {
+    if (displayMode === "json" || doneScenes.length === 0) return null;
+    if (orientation === "vertical") {
+      const saved = verticalAnchorRef.current;
+      return saved && saved.chapterNo === chapterNo ? saved.anchor : null;
+    }
+    const article = articleRef.current;
+    if (!article) return null;
+    const els = Array.from(article.querySelectorAll<HTMLElement>("[data-reader-item]"));
+    if (els.length === 0) return null;
+    const headerBottom = headerRef.current?.getBoundingClientRect().bottom ?? 0;
+    const refY = headerBottom + 8;
+    let chosen = els[els.length - 1]!;
+    let ratio = 1;
+    for (const el of els) {
+      const rect = el.getBoundingClientRect();
+      if (rect.bottom > refY) {
+        chosen = el;
+        ratio =
+          rect.height > 0
+            ? Math.min(1, Math.max(0, (refY - rect.top) / rect.height))
+            : 0;
+        break;
+      }
+    }
+    const itemIndex = Number(chosen.dataset.readerItem ?? -1);
+    const item = verticalItems[itemIndex];
+    if (!item) return null;
+    return readerAnchorFromItems(
+      verticalItems,
+      itemIndex,
+      Math.round(ratio * item.text.length),
+    );
+  };
+  const rememberEntryAnchor = () => {
+    const anchor = captureCurrentAnchor();
+    entryAnchorNonceRef.current += 1;
+    setEntryAnchor(
+      anchor ? { anchor, nonce: entryAnchorNonceRef.current } : null,
+    );
+  };
+  const changeDisplayMode = (mode: ReaderDisplayMode) => {
+    if (mode !== displayMode) {
+      // 表示オプションが変わるとページ分けも変わるため、スライダーの
+      // 着地先の控えは捨てる（全章のページ数は裏で数え直す）。
+      setPendingJump(null);
+      // JSON表示へ／からの切り替えでは読み位置を引き継がない。
+      if (mode === "json" || displayMode === "json") setEntryAnchor(null);
+      else rememberEntryAnchor();
+      // 縦書き本文からJSON表示へ移ったら、読み位置が分からなくなる
+      // ためフッターの進捗％を無効化する。
+      if (orientation === "vertical" && displayMode !== "json" && mode === "json") {
+        invalidateReadProgress();
+      }
+    }
+    setDisplayOverride(mode);
+    setDisplayError("");
+    setDisplayM.mutate(mode);
+  };
+  const changeOrientation = (nextOrientation: ReaderOrientation) => {
+    if (nextOrientation !== orientation) {
+      setPendingJump(null);
+      rememberEntryAnchor();
+      // 縦書き本文から横書きへ移ったら、スクロール位置を記録しない
+      // ためフッターの進捗％を無効化する。
+      if (
+        orientation === "vertical" &&
+        displayMode !== "json" &&
+        nextOrientation === "horizontal"
+      ) {
+        invalidateReadProgress();
+      }
+    }
+    setOrientationOverride(nextOrientation);
+    setOrientationError("");
+    setOrientationM.mutate(nextOrientation);
+  };
+  // 「続きから読む」の復帰先（記録済みのページ先頭の文）。同じ章の
+  // 記録で、まだ使い終わっていない時だけ縦書きの開くページに使う。
+  const savedAnchor = data.novel.last_read_anchor;
+  const resumeAnchor: ReaderAnchor | null =
+    resume && !resumeConsumed && savedAnchor && savedAnchor.chapter_no === chapterNo
+      ? {
+          itemIndex: savedAnchor.item_index,
+          charOffset: savedAnchor.char_offset,
+          globalOffset: savedAnchor.global_offset,
+          snippet: savedAnchor.snippet,
+        }
+      : null;
+  // 横書きの本文は縦書きと同じ項目列を段落ごとに描画する（章見出し
+  // 「第N章」だけは横書きに出さない）。段落ごとに分けることで、
+  // 読み位置の目印からスクロール先を求めたり、現在のスクロール位置
+  // から目印を取ったりできる。空行は項目の blankBefore を行間分の
+  // 余白に変える（通常表示のシーン境目は空行2行分で縦書きと同じ）。
+  // （横書き用の項目列は上のメモ化した horizontalItems を使う）
   // JSON表示の元データ: 表示中の章（章が無い作品は全体）の章情報と、その
   // 範囲のシーン全件（未生成シーンも含む）を、取得したままの形で出す。
   const rawJson =
@@ -3254,89 +5767,730 @@ export function NovelReaderView({
         )
       : "";
 
-  // 章の移動ボタン一式。本文の上と下の両方に出す。並びと色は上下で
-  // 違う: 上の「次の章に進む」は強調せず通常のボタンの色にし、下は
-  // 「次の章に進む」をオレンジで強調する。次章が未生成の時は
-  // 「次の章に進む」が「次のシーンを生成する」に切り替わる挙動は
-  // 上下で同じにする。「作品ページに移動」ボタンは置かない
-  // （2026-12-08 利用者要望）: 戻るボタンで目次へ戻り、さらに戻れば
-  // 作品ページへ戻れるため。
-  const chapterNav = (className: string, position: "top" | "bottom") => {
-    return (
-      <div className={`${className} flex flex-col gap-2`}>
-        {actionError && (
-          <p className="text-sm font-bold" role="alert" style={{ color: "var(--danger)" }}>{actionError}</p>
-        )}
-        {(prev || nextReadable || showGenerate) && (
-          <div className="flex gap-2">
-            {prev && (
-              <button
-                type="button"
-                onClick={() => go({ kind: "novel-read", novelId, chapterNo: prev.chapterNo, from })}
-                className="flex-1 rounded-full px-4 py-3 text-sm font-bold"
-                style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-              >
-                {T.novel.prevChapterButton}
-              </button>
-            )}
-            {nextReadable && next && (
-              <button
-                type="button"
-                onClick={() => go({ kind: "novel-read", novelId, chapterNo: next.chapterNo, from })}
-                className={
-                  position === "top"
-                    ? "flex-1 rounded-full px-4 py-3 text-sm font-bold"
-                    : "flex-1 rounded-full px-4 py-3 text-sm font-bold text-white"
-                }
-                style={
-                  position === "top"
-                    ? { background: "var(--surface-alt)", color: "var(--text)" }
-                    : { background: "var(--accent)" }
-                }
-              >
-                {T.novel.nextChapterButton}
-              </button>
-            )}
-            {showGenerate && (
-              <button
-                type="button"
-                onClick={() => generateM.mutate()}
-                disabled={!!data.work || generateM.isPending}
-                className="flex-1 rounded-full px-4 py-3 text-sm font-bold text-white disabled:opacity-50"
-                style={{ background: "var(--accent)" }}
-              >
-                {data.work ? T.novel.generatingScene : T.novel.generateNextSceneButton}
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-    );
+  // 章の移動ボタン一式（本文の下部）。「次の章に進む」はオレンジで
+  // 強調し、次章が未生成の時は「続きを生成する」に切り替わる。
+  // 上部は小さいボタンで「前の章に戻る」「次の章に進む」を置く
+  // （横書きでも縦書きでも表示する）。「目次」ボタンは横書きだけに置く
+  // （縦書きのヘッダーには戻るボタンが常にあるため不要。2026-12-12
+  // 利用者要望）。
+  const goChapter = (
+    chapterNo: number | null,
+    atLast = false,
+    keepChrome = false,
+    crossing = false,
+  ) => {
+    // ヘッダー内の章移動ボタンから来た時は、移動先でもヘッダーを開いた
+    // ままにする。ページ送りで章を跨いだ時は開閉をそのままにする
+    // （上の keepChromeRef を参照）。
+    if (keepChrome && chromeVisible) keepChromeRef.current = "show";
+    else if (crossing) keepChromeRef.current = "keep";
+    setEntryAtLast(atLast);
+    // 章を移動したら読み位置の目印は引き継がない（移動先の章の
+    // 先頭、または前の章へ戻る時はその最後のページから表示する）。
+    // スライダーの着地先の控えも捨てる（スライダーからの移動は
+    // goChapter を通らないため、ここで消えても影響しない）。
+    setEntryAnchor(null);
+    cancelSliderJump();
+    setPendingJump(null);
+    if (!crossing) {
+      // ボタンで前後の章へ移動する時は、ロード中のアニメーションを
+      // 表示してから移動後のページを表示する（2026-12-12 利用者要望）。
+      // ページ送りで跨ぐ時はスライド自体が移動の表示になるため、
+      // ロード画面は挟まない（先読み組版が済んでいればそのまま読め、
+      // 済んでいなければ境界と移動先でローディング表示が出る）。
+      setChapterLoading(true);
+      if (chapterLoadingTimerRef.current) clearTimeout(chapterLoadingTimerRef.current);
+      chapterLoadingTimerRef.current = setTimeout(() => {
+        chapterLoadingTimerRef.current = null;
+        setChapterLoading(false);
+      }, 550);
+    }
+    go({ kind: "novel-read", novelId, chapterNo, from, atLast });
   };
+  // 章移動中のロード表示（スピナー＋文言）。本文の上に被せて出し、
+  // 移動後のページの準備ができたら外す。
+  const chapterLoadingOverlay = chapterLoading ? (
+    <ReaderLoading
+      className="fixed inset-0 z-40 flex flex-col items-center justify-center gap-3"
+      style={{ background: "var(--bg)" }}
+    />
+  ) : null;
+  const chapterNavBottom = (
+    <div className="mt-8 flex flex-col gap-2">
+      {actionError && (
+        <p className="text-sm font-bold" role="alert" style={{ color: "var(--danger)" }}>{actionError}</p>
+      )}
+      {(prev || nextReadable || showGenerate) && (
+        <div className="flex gap-2">
+          {prev && (
+            <button
+              type="button"
+              onClick={() => goChapter(prev.chapterNo)}
+              className="flex-1 rounded-full px-4 py-3 text-sm font-bold"
+              style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+            >
+              {T.novel.prevChapterButton}
+            </button>
+          )}
+          {nextReadable && next && (
+            <button
+              type="button"
+              onClick={() => goChapter(next.chapterNo)}
+              className="flex-1 rounded-full px-4 py-3 text-sm font-bold text-white"
+              style={{ background: "var(--accent)" }}
+            >
+              {T.novel.nextChapterButton}
+            </button>
+          )}
+          {showGenerate && (
+            <button
+              type="button"
+              onClick={() => generateM.mutate()}
+              disabled={!!data.work || generateM.isPending}
+              className="flex-1 rounded-full px-4 py-3 text-sm font-bold text-white disabled:opacity-50"
+              style={{ background: "var(--accent)" }}
+            >
+              {data.work ? T.novel.generatingScene : T.novel.generateNextSceneButton}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+  const smallNavButton =
+    "rounded-full px-3.5 py-1.5 text-xs font-bold disabled:opacity-50";
+  const chapterNavTop = (
+    <div className="mt-3 flex flex-col gap-2">
+      {actionError && (
+        <p className="text-sm font-bold" role="alert" style={{ color: "var(--danger)" }}>{actionError}</p>
+      )}
+      <div
+        className={`flex flex-wrap items-center gap-2 ${immersiveVertical ? "justify-end" : "justify-between"}`}
+      >
+        {/* 縦書きのヘッダーには「目次」ボタンを置かない（横に戻るボタンが
+            常にあるため。2026-12-12 利用者要望）。横書きでは従来通り。
+            一覧下部のセルから開いた時は戻るボタンが一覧ページへ戻るため、
+            「目次」ボタンは戻る経路とは分けて目次へ直接進める。 */}
+        {!immersiveVertical && (
+          <button
+            type="button"
+            onClick={() =>
+              go({ kind: "novel-toc", novelId, from: from === "novel" ? "novel" : "list" })
+            }
+            className={smallNavButton}
+            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+          >
+            {T.novel.readerTocButton}
+          </button>
+        )}
+        <div className="flex items-center gap-2">
+          {/* 「次の章に進む」の横に「前の章に戻る」も置く（横書きでも
+              縦書きでも表示する。2026-12-12 利用者要望）。 */}
+          {prev && (
+            <button
+              type="button"
+              onClick={() => goChapter(prev.chapterNo, false, true)}
+              tabIndex={immersiveVertical && !chromeVisible ? -1 : 0}
+              className={smallNavButton}
+              style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+            >
+              {T.novel.prevChapterButton}
+            </button>
+          )}
+          {nextReadable && next ? (
+            <button
+              type="button"
+              onClick={() => goChapter(next.chapterNo, false, true)}
+              tabIndex={immersiveVertical && !chromeVisible ? -1 : 0}
+              className={smallNavButton}
+              style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+            >
+              {T.novel.nextChapterButton}
+            </button>
+          ) : showGenerate ? (
+            <button
+              type="button"
+              onClick={() => generateM.mutate()}
+              tabIndex={immersiveVertical && !chromeVisible ? -1 : 0}
+              disabled={!!data.work || generateM.isPending}
+              className={`${smallNavButton} text-white`}
+              style={{ background: "var(--accent)" }}
+            >
+              {data.work ? T.novel.generatingScene : T.novel.generateNextSceneButton}
+            </button>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+
+  // 戻るボタン＋章タイトル＋設定ボタン。横書きでは固定ヘッダーとして、
+  // 縦書きでは中央タップで上から被せるメニューの中身として使う。
+  const chromeTabIndex = immersiveVertical && !chromeVisible ? -1 : 0;
+  const headerRow = (
+    <div className="flex items-center gap-3">
+      <button type="button" onClick={back} tabIndex={chromeTabIndex} aria-label={backAriaLabel} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-xl" style={{ background: "var(--surface)", color: "var(--text)" }}>
+        ←
+      </button>
+      <h2 className="min-w-0 flex-1 truncate font-display text-lg font-black" style={{ color: "var(--text)" }}>
+        {heading}
+      </h2>
+      <button
+        type="button"
+        onClick={() => setSettingsOpen(true)}
+        tabIndex={chromeTabIndex}
+        aria-label={T.novel.readerSettingsButton}
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full"
+        style={{ background: "var(--surface)", color: "var(--text)" }}
+      >
+        <GearIcon />
+      </button>
+    </div>
+  );
+
+  // フォント・文字サイズ・行間は向きごとに別々に保持するため、設定
+  // シートの項目名にどちらの向き用の値かを示す。
+  const typographyForLabel = T.novel.readerTypographyFor(
+    orientation === "vertical" ? T.novel.readerOrientationVertical : T.novel.readerOrientationHorizontal,
+  );
+  const settingsSheet = settingsOpen ? (
+    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.novel.readerSettingsTitle}>
+      <div className="flex max-h-full w-full max-w-md flex-col rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+        <SheetHeader title={T.novel.readerSettingsTitle} closeAria={T.common.close} onClose={() => setSettingsOpen(false)} />
+        <ReaderSettingSelect
+          id="novel-reader-display-mode"
+          label={T.novel.readerDisplayOption}
+          ariaLabel={T.novel.readerDisplayOption}
+          error={displayError}
+          value={displayMode}
+          disabled={setDisplayM.isPending}
+          onChange={(v) => changeDisplayMode(v as ReaderDisplayMode)}
+        >
+          <option value="normal">{T.novel.readerDisplayNormal}</option>
+          <option value="detail">{T.novel.readerDisplayDetail}</option>
+          <option value="json">{T.novel.readerDisplayJson}</option>
+        </ReaderSettingSelect>
+        <ReaderSettingSelect
+          id="novel-reader-orientation"
+          label={T.novel.readerOrientationOption}
+          ariaLabel={T.novel.readerOrientationOption}
+          error={orientationError}
+          value={orientation}
+          // JSON表示は強制的に横書きにし、向きは変えられないようにする
+          // （保存済みの向きはそのまま残り、通常／詳細に戻すと戻る）。
+          disabled={setOrientationM.isPending || displayMode === "json"}
+          onChange={(v) => changeOrientation(v as ReaderOrientation)}
+        >
+          <option value="horizontal">{T.novel.readerOrientationHorizontal}</option>
+          <option value="vertical">{T.novel.readerOrientationVertical}</option>
+        </ReaderSettingSelect>
+        <ReaderSettingSelect
+          id="novel-reader-font"
+          label={`${T.novel.readerFontOption}${typographyForLabel}`}
+          ariaLabel={T.novel.readerFontOption}
+          error={typographyErrors.font ?? ""}
+          value={readerFont}
+          disabled={setFontM.isPending}
+          onChange={(v) => changeFont(v as ReaderFont)}
+        >
+          <option value="default">{T.novel.readerFontStandard}</option>
+          <option value="gothic">{T.novel.readerFontGothic}</option>
+          <option value="mincho">{T.novel.readerFontMincho}</option>
+          <option value="maru">{T.novel.readerFontMaru}</option>
+        </ReaderSettingSelect>
+        <ReaderSettingSlider
+          id="novel-reader-font-size"
+          label={`${T.novel.readerFontSizeOption}${typographyForLabel}`}
+          ariaLabel={T.novel.readerFontSizeOption}
+          error={typographyErrors.font_size ?? ""}
+          min={12}
+          max={24}
+          step={1}
+          value={readerFontSize}
+          valueLabel={T.novel.readerFontSizeValue(readerFontSize)}
+          onChange={changeFontSize}
+        />
+        <ReaderSettingSlider
+          id="novel-reader-line-height"
+          label={`${T.novel.readerLineHeightOption}${typographyForLabel}`}
+          ariaLabel={T.novel.readerLineHeightOption}
+          error={typographyErrors.line_height ?? ""}
+          min={1.4}
+          max={2.6}
+          step={0.1}
+          value={readerLineHeight}
+          valueLabel={T.novel.readerLineHeightValue(readerLineHeight)}
+          onChange={changeLineHeight}
+        />
+      </div>
+    </div>
+  ) : null;
+
+  // 縦書きの時は、前後の章のボタンも戻る・タイトル・設定も既定では
+  // 出さず、本文だけを画面いっぱい（横幅・高さとも）に表示する
+  // （2026-12-12 利用者要望）。中央タップでメニューが上から被さり、
+  // もう一度タップすると本文だけに戻る。高さはチャット画面と同じ
+  // 100dvh 基準にする（2026-12-12 修正: 以前は 100svh だったが、
+  // iOS では svh がブラウザのツールバー分を差し引いた高さになり、
+  // アプリ内表示ではその分だけ本文ページの下部が空いて見えていた。
+  // dvh で実際に見えている高さまで使う。ツールバーの出入りで高さが
+  // 変わった時は枠の実寸追従と読み位置の目印でページ分けを補正する）。
+  if (immersiveVertical) {
+    // 全章通しのページ数（2026-12-12 利用者要望）: ページ数表記と
+    // スライダーは章内ではなく全章まとめてのページ数で出し、
+    // スライダーで別の章まで一気に移動できるようにする。各章の
+    // ページ数は裏で少しずつ数え（VerticalPageCounter）、数え終わる
+    // までは文字数から見積もったページ数で表示して、確定した章から
+    // 差し替える。見積もりは、数え終わった章の「実際のページ数 ÷
+    // 見積もり」の比で補正し、段落の境目の無駄などをならす。
+    // 読める本文が無い章はページ数に含めず、スライダーの着地先にも
+    // ならない。
+    const readerFrameH = readerWrapH - readerSafeBottomH;
+    const readerPitch = Math.max(1, Math.round(readerFontSize * readerLineHeight));
+    const readerColsPerPage =
+      readerFrameW > 0 ? Math.max(1, Math.floor((readerFrameW - 24) / readerPitch)) : 0;
+    const charsPerCol =
+      readerFrameH > 0
+        ? Math.max(
+            1,
+            Math.floor(
+              (readerFrameH - VERTICAL_PAD_TOP - VERTICAL_PAD_BOTTOM) / readerFontSize,
+            ),
+          )
+        : 0;
+    const charsPerPage = charsPerCol * readerColsPerPage;
+    const pageCountKey = [
+      novelId,
+      displayMode,
+      readerFont,
+      readerFontSize,
+      readerLineHeight,
+      readerFrameW,
+      readerFrameH,
+      readerFontEpoch,
+    ].join("|");
+    const unitMetas = units.map((u) => {
+      const done = u.scenes.filter((sc) => sc.status === "done");
+      const charCount =
+        done.reduce((sum, sc) => sum + sc.body.length, 0) +
+        (displayMode === "detail"
+          ? done.reduce((sum, sc) => sum + T.novel.readerSceneHeading(sc.scene_no).length, 0)
+          : 0) +
+        (u.chapterNo != null && done.length > 0
+          ? T.novel.readerChapterHeading(u.chapterNo).length
+          : 0);
+      return {
+        unit: u,
+        unitKey: String(u.chapterNo ?? "whole"),
+        readable: done.length > 0,
+        charCount,
+        version: done.map((sc) => `${sc.id}:${sc.body.length}`).join(","),
+        rawEstimate:
+          charsPerPage > 0 ? Math.max(1, Math.ceil(charCount / charsPerPage)) : 1,
+      };
+    });
+    const currentMeta = unitMetas[idx];
+    const localPageInfo =
+      readerPageInfo && currentMeta && readerPageInfo.unitKey === currentMeta.unitKey
+        ? readerPageInfo
+        : null;
+    // 数え終わった章（現在の章は表示中の実測を優先）で見積もりの
+    // 補正比を求める。
+    let countedActualSum = 0;
+    let countedEstimateSum = 0;
+    for (const meta of unitMetas) {
+      if (!meta.readable) continue;
+      const counted = countedPages[meta.unitKey];
+      const actual =
+        meta === currentMeta && localPageInfo
+          ? localPageInfo.totalPages
+          : counted && counted.key === `${pageCountKey}|${meta.version}`
+            ? counted.pages
+            : null;
+      if (actual != null) {
+        countedActualSum += actual;
+        countedEstimateSum += meta.rawEstimate;
+      }
+    }
+    const estimateRatio =
+      countedEstimateSum > 0
+        ? Math.min(1.8, Math.max(0.6, countedActualSum / countedEstimateSum))
+        : 1;
+    const unitPages = unitMetas.map((meta) => {
+      if (!meta.readable) return 0;
+      if (meta === currentMeta && localPageInfo) return localPageInfo.totalPages;
+      const counted = countedPages[meta.unitKey];
+      if (counted && counted.key === `${pageCountKey}|${meta.version}`) return counted.pages;
+      return Math.max(1, Math.round(meta.rawEstimate * estimateRatio));
+    });
+    const globalTotalPages = Math.max(
+      1,
+      unitPages.reduce((sum, pages) => sum + pages, 0),
+    );
+    const offsetBeforeCurrent = unitPages
+      .slice(0, idx)
+      .reduce((sum, pages) => sum + pages, 0);
+    const globalPage = Math.min(
+      globalTotalPages - 1,
+      Math.max(
+        0,
+        pendingJump
+          ? pendingJump.globalPage
+          : offsetBeforeCurrent +
+              (localPageInfo
+                ? localPageInfo.page
+                : entryAtLast
+                  ? Math.max(0, (unitPages[idx] ?? 1) - 1)
+                  : 0),
+      ),
+    );
+    // ページ移動スライダーは全章で2ページ以上ある時に出し、その時は
+    // フッターの高さ分も本文の縮小で差し引く（全章で1ページだけの
+    // 作品ではスライダーが無いため、ヘッダー分だけ縮小する）。
+    const showPageSlider = globalTotalPages > 1 && readerFrameW > 0 && readerFrameH > 0;
+    const footerOverlayH = showPageSlider ? sliderOverlayH : 0;
+    // スライダー表示時の縮小率は、枠全体ではなく「文字の下端」で
+    // 合わせる（2026-12-12 利用者報告への修正）。文字の下端は枠の
+    // 下端より、セーフエリア分の下余白と本文の下余白
+    // （VERTICAL_PAD_BOTTOM、ページ数表記用でスライダー表示中は
+    // 表記自体が消える）だけ上にある。以前は枠全体の高さから
+    // ヘッダーとフッター（セーフエリア込み）の高さを引いて縮小率を
+    // 求めていたため、この2つの余白が二重に効き、文字の下端と
+    // スライダーの間に50px前後の空白が残っていた（吹き出しに
+    // 被らない形に見えていた）。文字の下端がフッターの上端
+    // （スライダー枠の上余白4px分だけ上）にちょうど届く縮小率に
+    // すると、スライダー自体には被らず本文を最大まで広げられる。
+    // 押している間の吹き出しはフッター上端より上へ出るため文字と
+    // 重なるが、それは許容する（同日利用者要望）。
+    const textBottomH = readerWrapH - readerSafeBottomH - VERTICAL_PAD_BOTTOM;
+    const readerScale =
+      readerWrapH > 0
+        ? Math.min(
+            1,
+            showPageSlider && textBottomH > 0
+              ? (readerWrapH - footerOverlayH - chromeOverlayH) / textBottomH
+              : (readerWrapH - chromeOverlayH - footerOverlayH) / readerWrapH,
+          )
+        : 1;
+    // スライダーのつまみの左端からの割合（右端＝最初のページのため
+    // ページが進むほど小さくなる）。押している間の吹き出しの位置に使う。
+    const sliderThumbFromLeft =
+      globalTotalPages > 1 ? 1 - globalPage / (globalTotalPages - 1) : 1;
+    // 全章のページ数計測の対象（読める章だけ。現在の章に近い章から
+    // 数え、スライダーで近くの章へ跳ぶ時の見積もりを早く確定させる）。
+    const countUnits: VerticalCountUnit[] = unitMetas
+      .map((meta, i) => ({ meta, distance: Math.abs(i - idx) }))
+      .filter(({ meta }) => meta.readable)
+      .sort((a, b) => a.distance - b.distance)
+      .map(({ meta }) => ({
+        unitKey: meta.unitKey,
+        version: meta.version,
+        unit: meta.unit,
+      }));
+    const countedKeys = new Set(
+      Object.values(countedPages).map((counted) => counted.key),
+    );
+    // スライダーで指定された全章通しのページ（0始まり）を、着地先の
+    // 章とその章内のページへ直す。同じ章ならその場で跳び、別の章なら
+    // 着地先を控えて、引いている間でもその章へ切り替える（切り替えは
+    // 短い間隔で間引く。上の scheduleSliderJump を参照）。
+    const jumpToGlobalPage = (target: number) => {
+      const clamped = Math.min(globalTotalPages - 1, Math.max(0, target));
+      let offset = 0;
+      for (let i = 0; i < unitMetas.length; i++) {
+        const meta = unitMetas[i]!;
+        const pages = unitPages[i] ?? 0;
+        if (!meta.readable || pages <= 0) continue;
+        if (clamped < offset + pages) {
+          const localPage = clamped - offset;
+          if (i === idx) {
+            cancelSliderJump();
+            setPendingJump(null);
+            jumpToPageRef.current?.(localPage);
+          } else {
+            setPendingJump({
+              chapterNo: meta.unit.chapterNo,
+              unitKey: meta.unitKey,
+              localPage,
+              globalPage: clamped,
+            });
+            scheduleSliderJump(meta.unit.chapterNo);
+          }
+          return;
+        }
+        offset += pages;
+      }
+    };
+    return (
+      <main
+        className="fixed right-0 left-0 z-20"
+        style={{
+          top: "var(--header-height, 0px)",
+          height: "calc(100dvh - var(--header-height, 0px))",
+          background: "var(--bg)",
+        }}
+      >
+        <div
+          ref={readerWrapRef}
+          className="h-full px-2 motion-safe:transition-transform motion-safe:duration-[250ms] motion-safe:ease-out sm:px-3"
+          style={{
+            // 下余白は端末のセーフエリア（ホームインジケータ分）だけにし、
+            // ホスト側フッター分（--hatch-space-bottom-padding に含まれる
+            // --bottom-padding）は無視する（2026-12-12 利用者要望）。
+            // サブチャットから開いた時に下へ出る Muse のフッター分まで
+            // 空けると、その分だけ本文下に余白が表示されていたため。
+            // これでフッターの有無によらず本文の表示領域は変わらず、
+            // フッターが無い時と全く同じ組版になる。設定シート等の
+            // 操作要素は従来通りフッター分を避ける（sheet-overlay）。
+            paddingBottom: "var(--twsa-safe-area-inset-bottom, 0px)",
+            // メニュー表示中は本文をメニューの高さ分だけ下げて縮小し、
+            // 全文がメニューの下・フッターのスライダーの上に収まる
+            // ようにする。transform のためページ分けは変わらない。
+            transform:
+              chromeVisible &&
+              readerWrapH > chromeOverlayH + footerOverlayH &&
+              chromeOverlayH > 0 &&
+              readerScale > 0
+                ? `translateY(${chromeOverlayH}px) scale(${readerScale})`
+                : "translateY(0px) scale(1)",
+            transformOrigin: "50% 0",
+          }}
+        >
+          <VerticalReader
+            key={`${novelId}:${chapterNo ?? "whole"}:${displayMode}`}
+            items={verticalItems}
+            prevItems={prevVerticalItems}
+            nextItems={nextVerticalItems}
+            fontSize={readerFontSize}
+            fontFamily={READER_FONT_FAMILY[readerFont]}
+            lineHeight={readerLineHeight}
+            startAtLast={entryAtLast}
+            initialAnchor={entryAnchor?.anchor ?? resumeAnchor}
+            initialPage={
+              pendingJump && pendingJump.chapterNo === chapterNo
+                ? pendingJump.localPage
+                : undefined
+            }
+            pageIndicator={{ page: globalPage + 1, total: globalTotalPages }}
+            hidePageIndicator={chromeVisible && showPageSlider}
+            onAnchorChange={handleVerticalAnchor}
+            chromeVisible={chromeVisible}
+            onToggleChrome={() => setChromeVisible((v) => !v)}
+            onPageInfoChange={(info) => {
+              const unitKey = currentMeta?.unitKey ?? String(chapterNo ?? "whole");
+              setReaderPageInfo((prev) =>
+                prev &&
+                prev.unitKey === unitKey &&
+                prev.page === info.page &&
+                prev.totalPages === info.totalPages
+                  ? prev
+                  : { unitKey, ...info },
+              );
+              // 表示中の章のページ数は実測で確定しているため、全章の
+              // 計測結果としても記録する（裏の計測で数え直さない）。
+              if (currentMeta?.readable) {
+                const key = `${pageCountKey}|${currentMeta.version}`;
+                setCountedPages((prev) =>
+                  prev[unitKey]?.key === key && prev[unitKey]?.pages === info.totalPages
+                    ? prev
+                    : { ...prev, [unitKey]: { key, pages: info.totalPages } },
+                );
+              }
+              // スライダーで跳んだ章の表示位置が確定したら、着地先の
+              // 控えは使い終わりにする（以後は実測のページ数を出す）。
+              if (pendingJump && pendingJump.unitKey === unitKey) {
+                setPendingJump(null);
+              }
+              // 表示位置が決まったら「最後のページから開く」印は
+              // 使い終わりにする（上の entryAtLast のコメント参照。
+              // 縦書き自体は作り直されないため表示位置は変わらない）。
+              if (entryAtLast) setEntryAtLast(false);
+            }}
+            jumpToPageRef={jumpToPageRef}
+            emptyText={doneScenes.length === 0 ? T.novel.bodyEmpty : undefined}
+            onNextChapter={
+              nextReadable && next
+                ? () => goChapter(next.chapterNo, false, false, true)
+                : undefined
+            }
+            onPrevChapter={
+              prev && prevVerticalItems
+                ? () => goChapter(prev.chapterNo, true, false, true)
+                : undefined
+            }
+          />
+        </div>
+        {/* 全章のページ数を裏で少しずつ数える（表示はしない）。
+            スライダー操作中は止め、総ページ数が途中で変わらないようにする。 */}
+        <VerticalPageCounter
+          units={countUnits}
+          countedKeys={countedKeys}
+          countKey={pageCountKey}
+          displayMode={displayMode}
+          fontSize={readerFontSize}
+          fontFamily={READER_FONT_FAMILY[readerFont]}
+          lineHeight={readerLineHeight}
+          frameH={readerFrameH}
+          colsPerPage={readerColsPerPage}
+          fontEpoch={readerFontEpoch}
+          paused={sliderPressed}
+          onCounted={(unitKey, key, pages) =>
+            setCountedPages((prev) =>
+              prev[unitKey]?.key === key && prev[unitKey]?.pages === pages
+                ? prev
+                : { ...prev, [unitKey]: { key, pages } },
+            )
+          }
+        />
+        {/* 中央タップで出し入れするメニュー（上から被せる） */}
+        <div
+          ref={chromeOverlayRef}
+          aria-hidden={!chromeVisible}
+          className="absolute inset-x-0 top-0 z-30 px-3 pt-3 pb-3 motion-safe:transition-[transform,opacity] motion-safe:duration-[250ms] motion-safe:ease-out"
+          style={{
+            background: "var(--bg)",
+            borderBottom: "1px solid var(--border)",
+            boxShadow: "0 8px 24px rgba(0, 0, 0, 0.18)",
+            transform: chromeVisible ? "translateY(0)" : "translateY(-110%)",
+            opacity: chromeVisible ? 1 : 0,
+            pointerEvents: chromeVisible ? "auto" : "none",
+          }}
+        >
+          {headerRow}
+          {chapterNavTop}
+        </div>
+        {/* ページ移動スライダー（2026-12-12 利用者要望）: 中央タップで
+            メニューを出した時に下部へフェードで表示し、スライドすると
+            全章通しのページ数で一気に移動でき、別の章まで跳べる
+            （同日要望。別の章が着地先の時は引いている間でも切り替える）。本文に被らないよう本文の縮小
+            範囲の外（フッター）に置き、この高さ分も本文の縮小で
+            差し引く（同日要望）。本文との距離が離れすぎていたため
+            余白を詰めた（同日要望）: 上余白4px、枠の上下余白6px、
+            下余白は8px＋セーフエリア（ホームインジケータ分）。
+            押している間はつまみの上に今のページ数の吹き出しを出し、
+            離すと消す（同日要望。吹き出しは絶対配置でフッターの
+            高さ＝本文の縮小量には影響せず、文字に重なってもよい。
+            本文はスライダー自体に被らない範囲まで広げる）。
+            向きは縦書きの読み進め方向に合わせ、右端が最初のページで
+            左へ進むほど後のページになる。値とページ番号を反転させて
+            実現するため、矢印キーも左=次・右=前になり、本文の矢印
+            キー操作と一致する。色の染まりも右から左へ進む向きに
+            するため、標準の描画ではなく .page-slider（theme.css）で
+            トラックを描き、染まる割合を --page-slider-fill で渡す。 */}
+        <div
+          ref={sliderOverlayRef}
+          aria-hidden={!chromeVisible || !showPageSlider}
+          className="absolute inset-x-0 bottom-0 z-30 px-3 pt-1 motion-safe:transition-[opacity,transform] motion-safe:duration-[250ms] motion-safe:ease-out"
+          style={{
+            paddingBottom:
+              "calc(0.5rem + var(--twsa-safe-area-inset-bottom, 0px))",
+            opacity: chromeVisible && showPageSlider ? 1 : 0,
+            transform:
+              chromeVisible && showPageSlider ? "translateY(0)" : "translateY(8px)",
+            pointerEvents: chromeVisible && showPageSlider ? "auto" : "none",
+          }}
+          onPointerDown={(e) => {
+            sliderFooterTapRef.current = e.target === e.currentTarget;
+          }}
+          onClick={() => {
+            if (!sliderFooterTapRef.current) return;
+            sliderFooterTapRef.current = false;
+            setChromeVisible(false);
+          }}
+        >
+          {showPageSlider && (
+            <div
+              className="mx-auto flex max-w-xl items-center gap-3 rounded-full px-4 py-1.5"
+              style={{
+                background: "var(--surface)",
+                border: "1px solid var(--border)",
+                boxShadow: "0 8px 24px rgba(0, 0, 0, 0.18)",
+                pointerEvents: chromeVisible ? "auto" : "none",
+              }}
+            >
+              <div className="relative min-w-0 flex-1">
+                {sliderPressed && chromeVisible && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute bottom-full z-10 mb-2.5 -translate-x-1/2 rounded-full px-3.5 py-1.5 text-base font-bold whitespace-nowrap tabular-nums"
+                    style={{
+                      // つまみの真上に置く（つまみは両端で半径10px分
+                      // 内側に入る）。端では画面からはみ出さないよう
+                      // 左右に下限・上限を付ける。
+                      left: `clamp(2.5rem, calc(${sliderThumbFromLeft * 100}% + ${10 - sliderThumbFromLeft * 20}px), calc(100% - 2.5rem))`,
+                      background: "var(--accent)",
+                      color: "var(--on-accent)",
+                      boxShadow: "0 6px 18px rgba(0, 0, 0, 0.25)",
+                    }}
+                  >
+                    {T.novel.readerPageBubble(globalPage + 1, globalTotalPages)}
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-full left-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rotate-45"
+                      style={{ background: "var(--accent)" }}
+                    />
+                  </div>
+                )}
+                <input
+                  type="range"
+                  aria-label={T.novel.readerPageSliderAria}
+                  aria-valuetext={T.novel.readerPageIndicator(
+                    globalPage + 1,
+                    globalTotalPages,
+                  )}
+                  min={1}
+                  max={globalTotalPages}
+                  step={1}
+                  value={globalTotalPages - globalPage}
+                  tabIndex={chromeVisible ? 0 : -1}
+                  onChange={(e) =>
+                    jumpToGlobalPage(globalTotalPages - Number(e.target.value))
+                  }
+                  onPointerDown={() => setSliderPressed(true)}
+                  onPointerUp={() => setSliderPressed(false)}
+                  onPointerCancel={() => setSliderPressed(false)}
+                  onBlur={() => setSliderPressed(false)}
+                  onKeyDown={(e) => {
+                    if (
+                      ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(e.key)
+                    ) {
+                      setSliderPressed(true);
+                    }
+                  }}
+                  onKeyUp={() => setSliderPressed(false)}
+                  className="page-slider block w-full min-w-0"
+                  style={
+                    {
+                      touchAction: "auto",
+                      "--page-slider-fill": `${(globalPage / (globalTotalPages - 1)) * 100}%`,
+                    } as CSSProperties
+                  }
+                />
+              </div>
+              <span
+                className="shrink-0 text-xs font-bold tabular-nums"
+                style={{ color: "var(--dim)" }}
+              >
+                {T.novel.readerPageIndicator(globalPage + 1, globalTotalPages)}
+              </span>
+            </div>
+          )}
+        </div>
+        {settingsSheet}
+        {chapterLoadingOverlay}
+      </main>
+    );
+  }
 
   return (
     <main className="mx-auto w-full max-w-2xl px-4 pb-10">
       {/* 戻るボタン＋章タイトルは固定ヘッダー（2026-12-08、利用者要望）。
           右上に設定ボタン（2026-12-11、利用者要望）。 */}
-      <div className="sticky top-0 z-30 -mx-4 flex items-center gap-3 px-4 pt-4 pb-2" style={{ background: "var(--bg)" }}>
-        <button type="button" onClick={back} aria-label={T.novel.tocBackToToc} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-xl" style={{ background: "var(--surface)", color: "var(--text)" }}>
-          ←
-        </button>
-        <h2 className="min-w-0 flex-1 truncate font-display text-lg font-black" style={{ color: "var(--text)" }}>
-          {heading}
-        </h2>
-        <button
-          type="button"
-          onClick={() => setSettingsOpen(true)}
-          aria-label={T.novel.readerSettingsButton}
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full"
-          style={{ background: "var(--surface)", color: "var(--text)" }}
-        >
-          <GearIcon />
-        </button>
+      <div ref={headerRef} className="sticky top-0 z-30 -mx-4 px-4 pt-4 pb-2" style={{ background: "var(--bg)" }}>
+        {headerRow}
       </div>
 
-      {chapterNav("mt-4", "top")}
+      {chapterNavTop}
 
       {displayMode === "json" ? (
         <article className="mt-5 rounded-3xl px-4 py-4" style={{ background: "var(--surface)", border: "1px solid var(--border)" }}>
@@ -3344,53 +6498,44 @@ export function NovelReaderView({
         </article>
       ) : doneScenes.length === 0 ? (
         <p className="mt-6 text-sm" style={{ color: "var(--dim)" }}>{T.novel.bodyEmpty}</p>
-      ) : displayMode === "detail" ? (
-        <article className="mt-5 rounded-3xl px-4 py-4" style={{ background: "var(--surface)", border: "1px solid var(--border)" }}>
-          {doneScenes.map((s, i) => (
-            <section key={s.id} className={i > 0 ? "mt-8" : undefined}>
-              <h3 className="font-display text-sm font-black" style={{ color: "var(--dim)" }}>
-                {T.novel.readerSceneHeading(s.scene_no)}
-              </h3>
-              <p className="mt-2 text-base leading-loose whitespace-pre-wrap" style={{ color: "var(--text)" }}>{s.body}</p>
-            </section>
-          ))}
-        </article>
       ) : (
-        <article className="mt-5 rounded-3xl px-4 py-4" style={{ background: "var(--surface)", border: "1px solid var(--border)" }}>
-          <p className="text-base leading-loose whitespace-pre-wrap" style={{ color: "var(--text)" }}>{body}</p>
+        <article ref={articleRef} className="mt-5 rounded-3xl px-4 py-4" style={{ background: "var(--surface)", border: "1px solid var(--border)" }}>
+          {horizontalItems.map(({ item, i }, renderedIdx) =>
+            item.heading ? (
+              <h3
+                key={i}
+                data-reader-item={i}
+                className="font-display text-sm font-black"
+                style={{ color: "var(--dim)", marginTop: renderedIdx === 0 ? 0 : "2rem" }}
+              >
+                {item.text}
+              </h3>
+            ) : (
+              <p
+                key={i}
+                data-reader-item={i}
+                className="whitespace-pre-wrap"
+                style={{
+                  ...bodyTextStyle,
+                  marginTop:
+                    renderedIdx === 0
+                      ? 0
+                      : horizontalItems[renderedIdx - 1]?.item.heading
+                        ? "0.5rem"
+                        : `${item.blankBefore * readerLineHeight}em`,
+                }}
+              >
+                {item.text}
+              </p>
+            ),
+          )}
         </article>
       )}
 
-      {chapterNav("mt-8", "bottom")}
+      {chapterNavBottom}
 
-      {settingsOpen && (
-        <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.novel.readerSettingsTitle}>
-          <div className="flex max-h-full w-full max-w-md flex-col rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-            <SheetHeader title={T.novel.readerSettingsTitle} closeAria={T.common.close} onClose={() => setSettingsOpen(false)} />
-            <div className="mt-4 flex items-center justify-between gap-3">
-              <label htmlFor="novel-reader-display-mode" className="font-display text-sm font-black" style={{ color: "var(--text)" }}>
-                {T.novel.readerDisplayOption}
-              </label>
-              <select
-                id="novel-reader-display-mode"
-                aria-label={T.novel.readerDisplayOption}
-                value={displayMode}
-                disabled={setDisplayM.isPending}
-                onChange={(e) => changeDisplayMode(e.target.value as ReaderDisplayMode)}
-                className="rounded-full px-3 py-2 text-sm font-bold disabled:opacity-50"
-                style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
-              >
-                <option value="normal">{T.novel.readerDisplayNormal}</option>
-                <option value="detail">{T.novel.readerDisplayDetail}</option>
-                <option value="json">{T.novel.readerDisplayJson}</option>
-              </select>
-            </div>
-            {displayError && (
-              <p className="mt-3 text-sm font-bold" role="alert" style={{ color: "var(--danger)" }}>{displayError}</p>
-            )}
-          </div>
-        </div>
-      )}
+      {settingsSheet}
+      {chapterLoadingOverlay}
     </main>
   );
 }

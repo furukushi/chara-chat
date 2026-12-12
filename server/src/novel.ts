@@ -1,7 +1,7 @@
 import { and, asc, eq, inArray } from "drizzle-orm";
 import * as schema from "./schema";
 import { addAppLog } from "./app-log";
-import { findCharacter, JST_OFFSET_MS, jstParts, pad2 } from "./core";
+import { findCharacter, JST_OFFSET_MS, jstParts, pad2, strVal, parseJsonArray, parseJsonRecord } from "./core";
 import type { Db } from "./core";
 import { notifyNovelCompleted, notifyNovelPlanReady } from "./notify";
 import { readReplyAiSettings, replyAiLabel } from "./reply-ai";
@@ -154,9 +154,7 @@ memo_proposals: MemoProposal[];
 // だけがインプットになる）。出典が無い項目では空文字列。
 export type MemoItem = { id: string; heading: string; body: string; source: string; origin: "plan" | "research" | "user"};
 
-function str(v: unknown): string {
-return typeof v === "string"? v: "";
-}
+const str = strVal;
 function num(v: unknown, fallback: number): number {
 return typeof v === "number" && Number.isFinite(v)? v: fallback;
 }
@@ -298,20 +296,10 @@ memo_proposals: [],
 }
 
 export function parseJsonArraySafe<T>(text: string): T[] {
-try {
-const v = JSON.parse(text) as unknown;
-return Array.isArray(v)? (v as T[]): [];
-} catch {
-return [];
-}
+return parseJsonArray(text, (_x): _x is T => true);
 }
 export function parseJsonObjectSafe(text: string): Record<string, unknown> {
-try {
-const v = JSON.parse(text) as unknown;
-return v && typeof v === "object" &&!Array.isArray(v)? (v as Record<string, unknown>): {};
-} catch {
-return {};
-}
+return parseJsonRecord(text) ?? {};
 }
 
 export type PlanDiffEntry = { item: string; change: "追加" | "変更" | "削除"; before: string; after: string};
@@ -457,7 +445,7 @@ return true;
 })
 .join("\n");
 // 出典を示す括弧書きを切り離す。括弧の中に別の括弧が入っている場合
-// （例: 「（出典：…Wikipedia『天皇賞（春）』ほか…）」）でも途中で切れない
+// （例: 「（出典：…Wikipedia『項目名（補足）』ほか…）」）でも途中で切れない
 // よう、入れ子の深さを数えて対応する閉じ括弧までを1つの括弧書きとする。
 const isSourceParenthetical = (inner: string): boolean => {
 const t = inner.trim();
