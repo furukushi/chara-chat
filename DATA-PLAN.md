@@ -1640,3 +1640,9 @@
 - **残したもの**: avatar-profile 形式そのもの（貼り付け・ファイル・一から作成・書き出しで共用）、画像取得の失敗記録と検証つき分割転送のアクション（単発取り込みでも画像が付かない場合の付け直し経路のため）、characters.source_updated_at 等の既存列。スキーマ・マイグレーションの変更は無く、旧 meta（import_* / catpush_*）は読まれなくなるだけで残る。
 - **確認**: 型検査（client / server）通過、ビルド成功、監査通過。サンドボックスで importCharacter の単発取り込み（追加→削除）が従来通り動くことと、削除した連携アクションがアクション一覧に無いことを確認。監査プローブ（スマホ幅）でキャラ追加シートを開き、「一から作成する」「書き出しJSON」「ファイルから選ぶ（.json）」「閉じる／取り込む」だけが表示され、一括取り込み・カテゴリ反映のボタンが無いことを確認した。
 - **変更範囲**: client/src/import-sheet.tsx、client/src/home.tsx、client/src/shared.ts、client/src/display-texts.ts、server/src/actions-import.ts、server/src/import-profile.ts、server/src/mediator.ts、server/src/privileged.ts、server/src/action-shared.ts、server/src/actions-mediator.ts、server/src/profile.ts、server/src/actions-review.ts、server/src/import-status.ts（削除）、server/src/category-push.ts（削除）、server/src/env-defaults.ts（削除）、DATA-PLAN.md。
+
+## キャラクターを追加シートの閉じる操作（2026-12-12、利用者要望）
+- **要望**: キャラクターを追加のウィンドウの下部等の「閉じる」ボタンを削除し、右上の閉じるボタン（×）か、ウィンドウの外をクリックしても閉じられるようにする（両方でもよい）。
+- **実装（client/src/import-sheet.tsx）**: 下部の「閉じる」ボタンを削除し、「取り込む」ボタンを横いっぱいにした。右上の×（SheetHeader）は従来通り残し、シート外（オーバーレイ自体）をクリックした時も閉じるようにした（シート内のクリックでは閉じない）。
+- **確認**: ビルド成功、監査通過。監査プローブ（スマホ幅）でキャラ追加シートを開き、下部に「閉じる」が無く「取り込む」だけが横いっぱいに表示されること、右上の×で閉じられることを確認した。シート外クリックはプローブが座標指定クリックに対応していないため画面では未確認（オーバーレイ自身がクリック対象の時だけ閉じる実装をソースで確認）。サーバ・スキーマ・マイグレーションの変更なし。
+- **変更範囲**: client/src/import-sheet.tsx、DATA-PLAN.md。

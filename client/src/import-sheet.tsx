@@ -90,7 +90,17 @@ export function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onC
     }
   };
   return (
-    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.importSheet.title}>
+    // 閉じる操作は右上の×と、シート外（オーバーレイ）のクリックのみ。
+    // 下部の「閉じる」ボタンは置かない（2026-12-12 利用者要望）。
+    <div
+      className="sheet-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label={T.importSheet.title}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.importSheet.title} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
@@ -140,23 +150,18 @@ export function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onC
         >
           {fileBusy ? T.importSheet.fileImporting : T.importSheet.fileButton}
         </button>
-        <div className="mt-4 flex gap-3">
-          <button type="button" onClick={onClose} className="flex-1 rounded-full px-4 py-2.5 font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
-            {T.common.close}
-          </button>
-          <button
-            type="button"
-            disabled={importChar.isPending || fileBusy}
-            onClick={() => {
-              if (!json.trim()) { setError(T.importSheet.jsonRequired); return; }
-              importChar.mutate(json);
-            }}
-            className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
-          >
-            {T.importSheet.importButton}
-          </button>
-        </div>
+        <button
+          type="button"
+          disabled={importChar.isPending || fileBusy}
+          onClick={() => {
+            if (!json.trim()) { setError(T.importSheet.jsonRequired); return; }
+            importChar.mutate(json);
+          }}
+          className="mt-4 w-full rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
+          style={{ background: "var(--accent)" }}
+        >
+          {T.importSheet.importButton}
+        </button>
       </div>
     </div>
   );
