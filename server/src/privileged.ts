@@ -1,7 +1,7 @@
 // Privileged (host-side) handlers for キャラクターチャット.
 //
-// resolveHostAddresses: 取り込み時の画像取得（server/src/actions.ts の
-// fetchImageBytes）が、取得先ホスト名の名前解決を内部アドレス遮断の判定に
+// resolveHostAddresses: 取り込み時の画像取得（server/src/images-fetch.ts の
+// fetchImageBytesDetailed）が、取得先ホスト名の名前解決を内部アドレス遮断の判定に
 // 使うための口。アクションのワーカーからは Node/Bun のホストモジュール
 // （node:dns）を import できないため、名前解決だけをここへ置く。判定そのもの
 // （解決先アドレスがプライベート／ループバック／リンクローカル／予約済みか）

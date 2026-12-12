@@ -1,9 +1,9 @@
 import { defineAction, z } from "@hatch/space-sdk";
-import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, or, sql } from "drizzle-orm";
 import * as schema from "./schema";
-import { okResponse } from "./action-shared";
+import { deviceKeyArg, okResponse } from "./action-shared";
 import { addAppLog } from "./app-log";
-import { findCharacter, getDb, getMeta, objRec, setMeta, strVal } from "./core";
+import { deviceMetaKey, findCharacter, getDb, getMeta, getMetaMany, objRec, setMeta, strVal } from "./core";
 import type { Db } from "./core";
 import {
 NOVEL_THEMES,
@@ -51,10 +51,236 @@ import { validImageMime } from "./images-fetch";
 
 const novelIdArg = z.number().int().positive();
 
-// 本文ページの表示オプション（通常／詳細／JSON）の保存先（meta）。
-// 作品ごとではなく全体で1つの選択として保持し、次に本文ページを開いた時も
-// 同じ表示になる（localStorage は埋め込み表示で保持されないため使わない）。
+// 本文ページの読み方設定（表示オプション・文字の向き・フォント・
+// 文字サイズ・行間）の保存先（meta）。デバイスごとに別々の値を保持する
+// （2026-12-12 利用者要望: PCとスマホで別々に）。localStorage は埋め込み
+// 表示で保持されないため、端末側で作ったデバイス識別子のハッシュ
+// （device_key。端末の種類・画面寸法などから作り、個人を特定する値は
+// 含まない）をキーに含めてサーバ側へ保存する。デバイス別の値がまだ無い
+// 端末は、従来の全体共通の値を引き継いで表示し、その端末で変更した時
+// からデバイス別の値として保存される（他の端末には影響しない）。
+// フォント・文字サイズ・行間は更に文字の向き（横書き／縦書き）ごとに
+// 別々の値を保持する（2026-12-12 利用者要望: デバイス×向きの組み合わせ
+// ごと）。向き別の値がまだ無い組み合わせは、向き分け前の値（デバイス別
+// →全体共通の順）を両向きの初期値として引き継ぎ、その向きで変更した
+// 時から向き別の値として保存される（もう一方の向きには影響しない）。
+// 未設定は通常・横書き・標準（元々のフォント）・16px・行間2.0。
+// フォントの保存キーは既定をゴシックから標準へ戻す際に切り替えた
+// （従来キーの選択は引き継がず、全員いったん標準から始まる）。
 const READER_DISPLAY_META_KEY = "pref_novel_reader_display";
+const READER_ORIENTATION_META_KEY = "pref_novel_reader_orientation";
+const READER_FONT_META_KEY = "pref_novel_reader_font_v2";
+const READER_FONT_SIZE_META_KEY = "pref_novel_reader_font_size";
+const READER_LINE_HEIGHT_META_KEY = "pref_novel_reader_line_height";
+const READER_TYPOGRAPHY_META_KEYS = [
+  READER_FONT_META_KEY,
+  READER_FONT_SIZE_META_KEY,
+  READER_LINE_HEIGHT_META_KEY,
+] as const;
+
+// 読み方設定の値集合の正はこの3定数。検証（zod enum）も保存値の
+// フォールバック判定もここを参照する。
+const READER_DISPLAY_MODES = ["normal", "detail", "json"] as const;
+const READER_ORIENTATIONS = ["horizontal", "vertical"] as const;
+const READER_FONTS = ["default", "gothic", "mincho", "maru"] as const;
+type ReaderDisplayMode = (typeof READER_DISPLAY_MODES)[number];
+type ReaderOrientation = (typeof READER_ORIENTATIONS)[number];
+type ReaderFont = (typeof READER_FONTS)[number];
+type ReaderTypography = { font: ReaderFont; font_size: number; line_height: number };
+const readerOrientationArg = z.enum(READER_ORIENTATIONS).optional();
+const readerTypographyOutSchema = z.object({
+  font: z.enum(READER_FONTS),
+  font_size: z.number().int().min(12).max(24),
+  line_height: z.number().min(1.4).max(2.6),
+});
+
+/** フォント・文字サイズ・行間の保存キー（向き別）。 */
+function readerTypographyMetaKey(
+  base: string,
+  orientation: ReaderOrientation,
+  deviceKey: string | undefined,
+): string {
+  return deviceMetaKey(`${base}_${orientation}`, deviceKey);
+}
+
+/** デバイス別→全体共通の順の読み取りキー（デバイス未指定は全体共通だけ）。 */
+function readerMetaKeys(base: string, deviceKey: string | undefined): string[] {
+  return deviceKey ? [deviceMetaKey(base, deviceKey), base] : [base];
+}
+
+/**
+ * 向き別の値の読み取りキー（優先順）。向き別の値が無ければ向き分け前の
+ * 値（デバイス別→全体共通）を引き継ぎ、それも無ければ全体共通の向き別値・
+ * 従来値の順に読む。
+ */
+function readerTypographyMetaKeys(
+  base: string,
+  orientation: ReaderOrientation,
+  deviceKey: string | undefined,
+): string[] {
+  return [
+    ...(deviceKey
+      ? [readerTypographyMetaKey(base, orientation, deviceKey), deviceMetaKey(base, deviceKey)]
+      : []),
+    readerTypographyMetaKey(base, orientation, undefined),
+    base,
+  ];
+}
+
+/** 優先順のキー列から、最初に見つかった保存値を返す（空文字は未保存扱い）。 */
+function pickReaderMeta(values: Map<string, string>, keys: string[]): string {
+  for (const key of keys) {
+    const value = values.get(key);
+    if (value) return value;
+  }
+  return "";
+}
+
+/** 指定した向きのフォント・文字サイズ・行間（未設定は標準・16px・2.0）。 */
+function readerTypographyFromMeta(
+  values: Map<string, string>,
+  orientation: ReaderOrientation,
+  deviceKey: string | undefined,
+): ReaderTypography {
+  const saved = (base: string) =>
+    pickReaderMeta(values, readerTypographyMetaKeys(base, orientation, deviceKey));
+  const savedFont = saved(READER_FONT_META_KEY);
+  const savedSize = Number(saved(READER_FONT_SIZE_META_KEY));
+  const savedLineHeight = Number(saved(READER_LINE_HEIGHT_META_KEY));
+  return {
+    font: (READER_FONTS as readonly string[]).includes(savedFont)
+      ? (savedFont as ReaderFont)
+      : "default",
+    font_size:
+      Number.isInteger(savedSize) && savedSize >= 12 && savedSize <= 24 ? savedSize : 16,
+    line_height:
+      Number.isFinite(savedLineHeight) && savedLineHeight >= 1.4 && savedLineHeight <= 2.6
+        ? Math.round(savedLineHeight * 10) / 10
+        : 2,
+  };
+}
+
+/**
+ * 本文ページの読み方設定一式（表示オプション・文字の向き・両向き分の
+ * フォント・文字サイズ・行間）を、meta の1回の取得でまとめて読む。
+ * 以前は項目ごとに最大4キーまで順に問い合わせていたため、getNovel の
+ * たびに十数回の取得が直列に走っていた。
+ */
+async function getReaderSettings(
+  db: Db,
+  deviceKey: string | undefined,
+): Promise<{
+  displayMode: ReaderDisplayMode;
+  orientation: ReaderOrientation;
+  typography: Record<ReaderOrientation, ReaderTypography>;
+}> {
+  const keys = [
+    ...new Set([
+      ...readerMetaKeys(READER_DISPLAY_META_KEY, deviceKey),
+      ...readerMetaKeys(READER_ORIENTATION_META_KEY, deviceKey),
+      ...READER_ORIENTATIONS.flatMap((orientation) =>
+        READER_TYPOGRAPHY_META_KEYS.flatMap((base) =>
+          readerTypographyMetaKeys(base, orientation, deviceKey),
+        ),
+      ),
+    ]),
+  ];
+  const values = await getMetaMany(db, keys);
+  const savedDisplay = pickReaderMeta(values, readerMetaKeys(READER_DISPLAY_META_KEY, deviceKey));
+  const savedOrientation = pickReaderMeta(
+    values,
+    readerMetaKeys(READER_ORIENTATION_META_KEY, deviceKey),
+  );
+  return {
+    displayMode: savedDisplay === "detail" || savedDisplay === "json" ? savedDisplay : "normal",
+    orientation: savedOrientation === "vertical" ? "vertical" : "horizontal",
+    typography: {
+      horizontal: readerTypographyFromMeta(values, "horizontal", deviceKey),
+      vertical: readerTypographyFromMeta(values, "vertical", deviceKey),
+    },
+  };
+}
+
+/** フォント・文字サイズ・行間を保存する。orientation を指定したらその
+ *  向きの値だけを、省略したら両向き（と従来キー）を同じ値にする。 */
+async function setReaderTypographyMeta(
+  db: Db,
+  base: string,
+  orientation: ReaderOrientation | undefined,
+  deviceKey: string | undefined,
+  value: string,
+): Promise<void> {
+  if (orientation) {
+    await setMeta(db, readerTypographyMetaKey(base, orientation, deviceKey), value);
+    return;
+  }
+  await setMeta(db, readerTypographyMetaKey(base, "horizontal", deviceKey), value);
+  await setMeta(db, readerTypographyMetaKey(base, "vertical", deviceKey), value);
+  await setMeta(db, deviceMetaKey(base, deviceKey), value);
+}
+
+// 縦書きで最後に見ていたページの位置（novels.last_read_anchor の JSON。
+// 2026-12-12 利用者要望）。ページ数は画面寸法・文字サイズ等で変わる
+// ため、ページ先頭の文が本文のどこだったかを記録し、目次ページの
+// 「続きから読む」では snippet（ページ先頭付近の本文の抜粋）を本文中
+// から探してその位置のページへ戻る。item_index / char_offset /
+// global_offset は、snippet が見つからない時（本文が書き換わった時等）
+// の大体の復帰先として併せて持つ。横書きのスクロール位置は記録しない。
+// page / total_pages は、そのページを見ていた時の章内のページ数で、
+// 一覧下部の「最後に読んだ小説」の進捗％（作品全体に対する割合）を
+// 割り出すために持つ（同日要望）。progress_known は、そのページ位置が
+// 最後に読んだ位置として使えるかどうか。横書きやJSON表示で読んだ後は
+// 位置が分からないため false にし、％表示を出さない（復帰用の
+// snippet 等は残す）。この欄が無い旧記録は、端末の向き設定が縦書きの
+// 時だけ global_offset から大体の進捗を割り出す。
+type NovelReadAnchor = {
+  chapter_no: number | null;
+  item_index: number;
+  char_offset: number;
+  global_offset: number;
+  snippet: string;
+  page?: number;
+  total_pages?: number;
+  progress_known?: boolean;
+};
+
+/** novels.last_read_anchor の JSON を読み、形が合わなければ null。 */
+function parseNovelReadAnchor(raw: string): NovelReadAnchor | null {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw) as Record<string, unknown>;
+    if (
+      (v.chapter_no !== null && typeof v.chapter_no !== "number") ||
+      typeof v.item_index !== "number" ||
+      typeof v.char_offset !== "number" ||
+      typeof v.global_offset !== "number" ||
+      typeof v.snippet !== "string"
+    ) {
+      return null;
+    }
+    const page =
+      typeof v.page === "number" && Number.isInteger(v.page) && v.page > 0 ? v.page : undefined;
+    const totalPages =
+      typeof v.total_pages === "number" &&
+      Number.isInteger(v.total_pages) &&
+      v.total_pages > 0 &&
+      page != null &&
+      page <= v.total_pages
+        ? v.total_pages
+        : undefined;
+    return {
+      chapter_no: v.chapter_no as number | null,
+      item_index: v.item_index,
+      char_offset: v.char_offset,
+      global_offset: v.global_offset,
+      snippet: v.snippet,
+      ...(page != null && totalPages != null ? { page, total_pages: totalPages } : {}),
+      ...(typeof v.progress_known === "boolean" ? { progress_known: v.progress_known } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
 
 // 小説JSONの形式識別子。exportNovelJson が書き出し、importNovelJson が
 // この接頭辞で小説の書き出しJSONかどうかを判定する。
@@ -379,7 +605,255 @@ if (!/^\d{1,2}:\d{2}$/.test(args.weekly_time)) throw new Error("曜日・時刻�
 }
 }
 
+// 一覧ページ下部の「最後に読んだ小説」セル（2026-12-12 利用者要望）。
+// ×で閉じた時は、その時点の読み位置（作品ID＋最後に本文を開いた時刻＋
+// 章番号）を meta へ記録し、同じ読み位置の間は出さない。再度その小説
+// （または別の小説）の本文を開くと last_read_at が進んで記録と一致し
+// なくなるため、再び表示される。last_read_at の記録が始まる前に読んだ
+// 作品（章番号だけ残っている）も対象にし、その場合は時刻 0 として扱う。
+const LAST_READ_NOVEL_DISMISSED_META_KEY = "pref_novel_last_read_dismissed";
+
+type LastReadNovelCandidate = {
+  id: number;
+  title: string;
+  coverBlobKey: string | null;
+  coverThumbBlobKey: string | null;
+  chapterNo: number | null;
+  chapterTitle: string | null;
+  lastReadAt: Date | null;
+  anchor: NovelReadAnchor | null;
+  dismissKey: string;
+};
+
+function lastReadDismissKey(id: number, lastReadAt: Date | null, chapterNo: number | null): string {
+  return `${id}:${lastReadAt?.getTime() ?? 0}:${chapterNo ?? "whole"}`;
+}
+
+/** 最後に読んだ、本文へ戻れる作品を1件返す（無ければ null）。
+ *  最後に読んだ章が作り直し中などで読めない作品は飛ばし、次に新しい
+ *  読める作品を返す。 */
+async function lastReadNovelCandidate(db: Db): Promise<LastReadNovelCandidate | null> {
+  const rows = await db
+    .select({
+      id: schema.novels.id,
+      title: schema.novels.title,
+      coverBlobKey: schema.novels.coverBlobKey,
+      coverThumbBlobKey: schema.novels.coverThumbBlobKey,
+      lastReadChapterNo: schema.novels.lastReadChapterNo,
+      lastReadAt: schema.novels.lastReadAt,
+      lastReadAnchor: schema.novels.lastReadAnchor,
+    })
+    .from(schema.novels)
+    .where(or(isNotNull(schema.novels.lastReadAt), isNotNull(schema.novels.lastReadChapterNo)))
+    .orderBy(desc(schema.novels.lastReadAt), desc(schema.novels.lastViewedAt), desc(schema.novels.id))
+    .limit(20);
+  for (const row of rows) {
+    const anchor = parseNovelReadAnchor(row.lastReadAnchor);
+    const chapterNo = row.lastReadChapterNo ?? anchor?.chapter_no ?? null;
+    let chapterTitle: string | null = null;
+    if (chapterNo != null) {
+      const chapters = await db
+        .select({ id: schema.novelChapters.id, title: schema.novelChapters.title })
+        .from(schema.novelChapters)
+        .where(
+          and(
+            eq(schema.novelChapters.novelId, row.id),
+            eq(schema.novelChapters.chapterNo, chapterNo),
+          ),
+        )
+        .limit(1);
+      const chapter = chapters[0];
+      if (!chapter) continue;
+      chapterTitle = chapter.title;
+      const done = await db
+        .select({ id: schema.novelScenes.id })
+        .from(schema.novelScenes)
+        .where(
+          and(
+            eq(schema.novelScenes.novelId, row.id),
+            eq(schema.novelScenes.chapterId, chapter.id),
+            eq(schema.novelScenes.status, "done"),
+          ),
+        )
+        .limit(1);
+      if (!done.length) continue;
+    } else {
+      const done = await db
+        .select({ id: schema.novelScenes.id })
+        .from(schema.novelScenes)
+        .where(and(eq(schema.novelScenes.novelId, row.id), eq(schema.novelScenes.status, "done")))
+        .limit(1);
+      if (!done.length) continue;
+    }
+    return {
+      id: row.id,
+      title: row.title,
+      coverBlobKey: row.coverBlobKey,
+      coverThumbBlobKey: row.coverThumbBlobKey,
+      chapterNo,
+      chapterTitle,
+      lastReadAt: row.lastReadAt,
+      anchor,
+      dismissKey: lastReadDismissKey(row.id, row.lastReadAt, chapterNo),
+    };
+  }
+  return null;
+}
+
+/** 最後に読んだ位置から、作品全体に対する進捗％を割り出す
+ *  （2026-12-12 利用者要望）。縦書きで見ていたページ（章内の
+ *  page / total_pages）を、その章の本文量に換算し、前の章までの
+ *  本文量と合わせて、生成済み本文全体に対する割合にする。
+ *  横書き・JSON表示で読んだ後（progress_known=false）や、位置の
+ *  記録が無い・章が合わない時は割り出せないため null（％を出さない）。
+ *  page を持たない旧記録は、端末の向き設定が縦書き（JSON表示でない）
+ *  時だけ、ページ先頭の文字位置（global_offset）から大体を割り出す。
+ *  分母は生成済みシーンの本文だけなので、未生成の章がある作品では
+ *  生成が進むと％が下がることがある。 */
+async function lastReadProgressPercent(
+  db: Db,
+  candidate: LastReadNovelCandidate,
+  deviceKey: string | undefined,
+): Promise<number | null> {
+  const anchor = candidate.anchor;
+  if (!anchor || anchor.chapter_no !== candidate.chapterNo) return null;
+  const pageRatio =
+    anchor.progress_known && anchor.page != null && anchor.total_pages != null
+      ? anchor.page / anchor.total_pages
+      : null;
+  if (pageRatio == null) {
+    // progress_known=false は横書き等で位置が分からなくなった記録。
+    // 欄自体が無い旧記録だけ、向き設定を見て大体を割り出す。
+    if (anchor.progress_known !== undefined) return null;
+    const settings = await getReaderSettings(db, deviceKey);
+    if (settings.orientation !== "vertical" || settings.displayMode === "json") return null;
+  }
+  const chapters = await db
+    .select({ id: schema.novelChapters.id, chapterNo: schema.novelChapters.chapterNo })
+    .from(schema.novelChapters)
+    .where(eq(schema.novelChapters.novelId, candidate.id))
+    .orderBy(asc(schema.novelChapters.chapterNo));
+  const sceneLengths = await db
+    .select({
+      chapterId: schema.novelScenes.chapterId,
+      chars: sql<number>`coalesce(sum(length(${schema.novelScenes.body})), 0)`,
+    })
+    .from(schema.novelScenes)
+    .where(
+      and(eq(schema.novelScenes.novelId, candidate.id), eq(schema.novelScenes.status, "done")),
+    )
+    .groupBy(schema.novelScenes.chapterId);
+  let beforeChars = 0;
+  let currentChars = 0;
+  let totalChars = 0;
+  if (candidate.chapterNo == null) {
+    // 章が無い作品は全体で1単位。章があるのに章番号が無い記録は
+    // 位置を特定できないため出さない。
+    if (chapters.length > 0) return null;
+    totalChars = sceneLengths.reduce((sum, row) => sum + Number(row.chars || 0), 0);
+    currentChars = totalChars;
+  } else {
+    const charsByChapterId = new Map(
+      sceneLengths
+        .filter((row) => row.chapterId != null)
+        .map((row) => [row.chapterId as number, Number(row.chars || 0)]),
+    );
+    let foundCurrent = false;
+    for (const chapter of chapters) {
+      const chars = charsByChapterId.get(chapter.id) ?? 0;
+      totalChars += chars;
+      if (chapter.chapterNo < candidate.chapterNo) beforeChars += chars;
+      if (chapter.chapterNo === candidate.chapterNo) {
+        currentChars = chars;
+        foundCurrent = true;
+      }
+    }
+    if (!foundCurrent) return null;
+  }
+  if (totalChars <= 0 || currentChars <= 0) return null;
+  const chapterRatio =
+    pageRatio ?? Math.min(1, Math.max(0, anchor.global_offset / currentChars));
+  const readChars = beforeChars + chapterRatio * currentChars;
+  let percent = Math.round((readChars / totalChars) * 100);
+  // 読み始めた作品で0%にならないよう下限を1にし、最後まで読んで
+  // いない間は100%にしない。
+  if (readChars > 0) percent = Math.max(1, percent);
+  if (readChars < totalChars) percent = Math.min(99, percent);
+  return Math.min(100, Math.max(0, percent));
+}
+
 export const novelActions = {
+getLastReadNovel: defineAction({
+  description:
+    "最後に本文を読んだ小説を1件返します（一覧ページ下部の続き表示用）。作品ID・タイトル・表紙URL（縮小版があれば縮小版）・最後に読んだ章の番号とタイトル（章が無い作品はどちらも null）・最後に本文を開いた時刻・進捗％（progress_percent。縦書きで最後に見ていたページから作品全体に対する割合を割り出した整数で、横書き等で位置が分からない時は null）が入ります。device_key は、ページ数を記録する前の旧い読み位置で進捗を割り出せるか（その端末の向き設定が縦書きかどうか）の判定に使います。一度も読んでいない場合と、dismissLastReadNovel で閉じた後まだ小説の本文を開き直していない場合は novel が null です。",
+  request: z.object({ device_key: deviceKeyArg }),
+  response: z.object({
+    novel: z
+      .object({
+        id: z.number(),
+        title: z.string(),
+        cover_url: z.string().nullable(),
+        cover_has_thumb: z.boolean(),
+        last_read_chapter_no: z.number().nullable(),
+        last_read_chapter_title: z.string().nullable(),
+        last_read_at: z.string().nullable(),
+        progress_percent: z.number().int().min(0).max(100).nullable(),
+      })
+      .nullable(),
+  }),
+  async handler(ctx, args) {
+    const db = getDb(ctx);
+    const candidate = await lastReadNovelCandidate(db);
+    if (!candidate) return { novel: null };
+    const dismissed = await getMeta(db, LAST_READ_NOVEL_DISMISSED_META_KEY);
+    if (dismissed === candidate.dismissKey) return { novel: null };
+    const coverKey = candidate.coverThumbBlobKey ?? candidate.coverBlobKey;
+    return {
+      novel: {
+        id: candidate.id,
+        title: candidate.title,
+        cover_url: coverKey ? await ctx.blobs.getUrl(coverKey).catch(() => null) : null,
+        cover_has_thumb: candidate.coverThumbBlobKey != null,
+        last_read_chapter_no: candidate.chapterNo,
+        last_read_chapter_title: candidate.chapterTitle,
+        last_read_at: candidate.lastReadAt ? candidate.lastReadAt.toISOString() : null,
+        progress_percent: await lastReadProgressPercent(db, candidate, args.device_key),
+      },
+    };
+  },
+}),
+
+dismissLastReadNovel: defineAction({
+  description:
+    "一覧ページ下部の「最後に読んだ小説」表示を閉じます。閉じた時点の読み位置を記録し、再度小説の本文を開くまで getLastReadNovel はその表示を返しません。",
+  request: z.object({ novel_id: novelIdArg }),
+  response: okResponse,
+  async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+    const db = getDb(ctx);
+    const rows = await db
+      .select({
+        id: schema.novels.id,
+        lastReadChapterNo: schema.novels.lastReadChapterNo,
+        lastReadAt: schema.novels.lastReadAt,
+        lastReadAnchor: schema.novels.lastReadAnchor,
+      })
+      .from(schema.novels)
+      .where(eq(schema.novels.id, args.novel_id))
+      .limit(1);
+    const row = rows[0];
+    if (row) {
+      const chapterNo =
+        row.lastReadChapterNo ?? parseNovelReadAnchor(row.lastReadAnchor)?.chapter_no ?? null;
+      await setMeta(
+        db,
+        LAST_READ_NOVEL_DISMISSED_META_KEY,
+        lastReadDismissKey(row.id, row.lastReadAt, chapterNo),
+      );
+    }
+    return { ok: true };
+  },
+}),
+
 listNovels: defineAction({
 description:
 "小説の作品一覧を、一覧表示に必要な項目だけ返します（本文・構想・メモ・紹介文などは含みません。作品の詳細は getNovel で取ります）。各作品に状態・進捗（生成済みシーン数／全シーン数）・次回生成予定・お気に入り・要対応や再試行待ちの印が付きます。構想が出来上がって利用者の確認待ちの作品（status=reviewing で未完了の仕事が無く要対応でもない）には awaiting_confirmation が付きます。cover_url は一覧表示用の表紙URLで、縮小版があれば縮小版（cover_has_thumb=true）、無ければ原寸を指します。並び替えは作成順（created）／閲覧順（viewed）／名前順（name、タイトルの五十音順）で、sort_dir=desc の時は選んだ並び替えを逆順にします。お気に入りは向きによらず常に前に並びます。",
@@ -1203,8 +1677,8 @@ getNovelPolishBeforeBody: defineAction({
 
 getNovel: defineAction({
 description:
-"小説の作品詳細を返します。作品情報（完成時の紹介文 blurb を含む）・現在の構想（版・登場キャラ一覧・シーン割り）・構想の版一覧・レビュー履歴・作品メモ（最新版と履歴）・章とシーン（本文と要約）・推敲履歴・生成条件スナップショット・失敗の記録・削除されたキャラの一覧を含みます。あわせて、完成作品へのレビュー履歴（work_reviews）と、作品レビューで選べる登場登録キャラ（reviewable_characters。この小説限りの未登録キャラは含みません）も返します。開いた作品は閲覧順の並び替えに使うため、最終閲覧時刻を更新します。本文ページの表示オプション（reader_display_mode: normal / detail / json）も返します。",
-request: z.object({ novel_id: novelIdArg}),
+"小説の作品詳細を返します。作品情報（完成時の紹介文 blurb を含む）・現在の構想（版・登場キャラ一覧・シーン割り）・構想の版一覧・レビュー履歴・作品メモ（最新版と履歴）・章とシーン（本文と要約）・推敲履歴・生成条件スナップショット・失敗の記録・削除されたキャラの一覧を含みます。あわせて、完成作品へのレビュー履歴（work_reviews）と、作品レビューで選べる登場登録キャラ（reviewable_characters。この小説限りの未登録キャラは含みません）も返します。開いた作品は閲覧順の並び替えに使うため、最終閲覧時刻を更新します。本文ページの表示オプション（reader_display_mode: normal / detail / json）と文字の向き（reader_orientation: horizontal / vertical）とフォント・文字サイズ（px）・行間（文字サイズに対する倍率）も返します。フォント・文字サイズ・行間は文字の向き（横書き／縦書き）ごとに別々に保持され、reader_typography.horizontal / reader_typography.vertical に両向き分が入ります（reader_font / reader_font_size / reader_line_height は現在の向きの値です）。これらはデバイスごとに保持されるため、device_key（端末側で作るデバイス識別子のハッシュ）を渡すとそのデバイスの値を返し、デバイス別の値が無い端末では従来の全体共通の値を返します。向き別の値が無い組み合わせでは、向き分け前の値を両向きの初期値として返します。あわせて、最後に読んだ章（novel.last_read_chapter_no）・最後に本文ページを開いた時刻（novel.last_read_at。未読は null）・縦書きで最後に見ていたページの位置（novel.last_read_anchor。ページ先頭の文の記録で、目次の「続きから読む」の復帰先に使う。未記録は null）も返します。",
+request: z.object({ novel_id: novelIdArg, device_key: deviceKeyArg}),
 response: z.object({
 novel: z.object({
 id: z.number(),
@@ -1243,6 +1717,21 @@ cover_url: z.string().nullable(),
 cover_thumb_url: z.string().nullable(),
 body_chars: z.number(),
 last_read_chapter_no: z.number().nullable(),
+// 最後に本文ページを開いた時刻（未読は null）と、縦書きで最後に見て
+// いたページの位置（ページ先頭の文の記録。未記録は null）。
+last_read_at: z.string().nullable(),
+last_read_anchor: z
+.object({
+chapter_no: z.number().nullable(),
+item_index: z.number(),
+char_offset: z.number(),
+global_offset: z.number(),
+snippet: z.string(),
+page: z.number().int().positive().optional(),
+total_pages: z.number().int().positive().optional(),
+progress_known: z.boolean().optional(),
+})
+.nullable(),
 created_at: z.string(),
 finished_at: z.string().nullable(),
 }),
@@ -1354,7 +1843,18 @@ scene_nos: z.array(z.number()),
 .nullable(),
 snapshot: z.object({ engine_label: z.string(), character_names: z.array(z.string())}).nullable(),
 // 本文ページの表示オプション（保存済みの選択。未設定は normal）。
-reader_display_mode: z.enum(["normal", "detail", "json"]),
+reader_display_mode: z.enum(READER_DISPLAY_MODES),
+// 本文ページの文字の向き（保存済みの選択。未設定は horizontal）。
+reader_orientation: z.enum(READER_ORIENTATIONS),
+// 本文ページのフォント・文字サイズ・行間（保存済みの選択。未設定は default / 16 / 2.0）。
+reader_font: z.enum(READER_FONTS),
+reader_font_size: z.number().int().min(12).max(24),
+reader_line_height: z.number().min(1.4).max(2.6),
+// フォント・文字サイズ・行間の横書き用／縦書き用（デバイス×向きごと）。
+reader_typography: z.object({
+horizontal: readerTypographyOutSchema,
+vertical: readerTypographyOutSchema,
+}),
 }),
 async handler(ctx, args) {
 const db = getDb(ctx);
@@ -1405,9 +1905,14 @@ const work = await unfinishedWork(db, novel.id);
 const snapRows = await db.select().from(schema.novelSnapshots).where(eq(schema.novelSnapshots.novelId, novel.id));
 const snap = snapRows[0];
 const preset = STYLE_PRESETS[novel.stylePreset as keyof typeof STYLE_PRESETS]?? STYLE_PRESETS.objective;
-const savedReaderDisplay = await getMeta(db, READER_DISPLAY_META_KEY);
-const readerDisplayMode: "normal" | "detail" | "json" =
-savedReaderDisplay === "detail" || savedReaderDisplay === "json" ? savedReaderDisplay : "normal";
+const readerSettings = await getReaderSettings(db, args.device_key);
+const readerDisplayMode = readerSettings.displayMode;
+const readerOrientation = readerSettings.orientation;
+const readerTypography = readerSettings.typography;
+const currentTypography = readerTypography[readerOrientation];
+const readerFont = currentTypography.font;
+const readerFontSize = currentTypography.font_size;
+const readerLineHeight = currentTypography.line_height;
 return {
 novel: {
 id: novel.id,
@@ -1450,6 +1955,8 @@ cover_thumb_url: novel.coverThumbBlobKey? await ctx.blobs.getUrl(novel.coverThum
 // 「中編（n文字）」の形で表示するために返す。
 body_chars: sceneRows.filter((s) => s.status === "done").reduce((a, s) => a + (s.body ?? "").length, 0),
 last_read_chapter_no: novel.lastReadChapterNo,
+last_read_at: novel.lastReadAt ? novel.lastReadAt.toISOString() : null,
+last_read_anchor: parseNovelReadAnchor(novel.lastReadAnchor),
 created_at: novel.createdAt.toISOString(),
 finished_at: novel.finishedAt? novel.finishedAt.toISOString(): null,
 },
@@ -1600,6 +2107,11 @@ character_names: parseJsonArraySafe<{ name: string}>(snap.settingsJson).map((s) 
 }
 : null,
 reader_display_mode: readerDisplayMode,
+reader_orientation: readerOrientation,
+reader_font: readerFont,
+reader_font_size: readerFontSize,
+reader_line_height: readerLineHeight,
+reader_typography: readerTypography,
 };
 },
 }),
@@ -1674,26 +2186,113 @@ return { ok: true};
 }),
 
 markNovelChapterRead: defineAction({
-description: "小説の本文ページで開いた章を「最後に読んだ章」として記録します。作品ページの本文欄に最後に開いた章の名前を表示するために使います。章の無い作品では chapter_no に null を渡します。",
-request: z.object({ novel_id: novelIdArg, chapter_no: z.number().int().positive().nullable()}),
+description: "小説の本文ページで開いた章を「最後に読んだ章」として記録し、開いた時刻も記録します。作品ページの本文欄に最後に開いた章の名前を表示するためと、目次ページの「続きから読む」ボタンを一度でも読んだ作品に出すために使います。章の無い作品では chapter_no に null を渡します。position_known=false（横書きやJSON表示で開いた時）は、読み位置が分からないため一覧下部の進捗％を出さないよう記録します（縦書きの復帰位置自体は残します）。",
+request: z.object({ novel_id: novelIdArg, chapter_no: z.number().int().positive().nullable(), position_known: z.boolean().optional()}),
 response: okResponse,
 async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
 const db = getDb(ctx);
 const novel = await getNovelOrThrow(db, args.novel_id);
-if (novel.lastReadChapterNo !== args.chapter_no) {
-await updateNovel(db, args.novel_id, { lastReadChapterNo: args.chapter_no});
+let lastReadAnchor = novel.lastReadAnchor;
+if (args.position_known === false) {
+const anchor = parseNovelReadAnchor(novel.lastReadAnchor);
+if (anchor) lastReadAnchor = JSON.stringify({ ...anchor, progress_known: false });
 }
+await updateNovel(db, args.novel_id, {
+lastReadChapterNo: args.chapter_no,
+lastReadAt: new Date(),
+lastReadAnchor,
+});
+return { ok: true};
+},
+}),
+
+saveNovelReadPosition: defineAction({
+description: "小説の縦書き本文で見ているページの位置を記録します。ページ数は画面寸法・文字サイズ等で変わるため、ページ先頭の文が本文のどこだったか（snippet=ページ先頭付近の本文の抜粋、item_index / char_offset / global_offset=本文中の大体の位置）を保存し、目次ページの「続きから読む」からその文のあるページへ戻れるようにします。あわせて章内のページ数（page / total_pages）も保存し、一覧下部の「最後に読んだ小説」の進捗％を割り出す材料にします。ページを移動するたびに呼ばれます。最後に読んだ章と開いた時刻もあわせて更新します。横書きのスクロール位置は記録しません。",
+request: z.object({
+novel_id: novelIdArg,
+chapter_no: z.number().int().positive().nullable(),
+item_index: z.number().int().min(0).max(100000),
+char_offset: z.number().int().min(0).max(1000000),
+global_offset: z.number().int().min(0).max(10000000),
+snippet: z.string().max(200),
+page: z.number().int().positive().max(100000).optional(),
+total_pages: z.number().int().positive().max(100000).optional(),
+}),
+response: okResponse,
+async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+const db = getDb(ctx);
+await getNovelOrThrow(db, args.novel_id);
+const hasPage =
+args.page != null && args.total_pages != null && args.page <= args.total_pages;
+const anchor: NovelReadAnchor = {
+chapter_no: args.chapter_no,
+item_index: args.item_index,
+char_offset: args.char_offset,
+global_offset: args.global_offset,
+snippet: args.snippet,
+...(hasPage ? { page: args.page, total_pages: args.total_pages } : {}),
+progress_known: hasPage,
+};
+await updateNovel(db, args.novel_id, {
+lastReadChapterNo: args.chapter_no,
+lastReadAt: new Date(),
+lastReadAnchor: JSON.stringify(anchor),
+});
 return { ok: true};
 },
 }),
 
 setNovelReaderDisplayMode: defineAction({
-description: "小説の本文ページの表示オプション（normal=通常／detail=シーン見出しつき／json=元データのJSON表示）の選択をサーバ側に保存し、次に本文ページを開いた時も同じ表示にします。",
-request: z.object({ mode: z.enum(["normal", "detail", "json"])}),
+description: "小説の本文ページの表示オプション（normal=通常／detail=シーン見出しつき／json=元データのJSON表示）の選択を、device_key で指定されたデバイス用としてサーバ側に保存し、そのデバイスで次に本文ページを開いた時も同じ表示にします（他のデバイスには影響しません）。",
+request: z.object({ mode: z.enum(READER_DISPLAY_MODES), device_key: deviceKeyArg}),
 response: okResponse,
 async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
 const db = getDb(ctx);
-await setMeta(db, READER_DISPLAY_META_KEY, args.mode);
+await setMeta(db, deviceMetaKey(READER_DISPLAY_META_KEY, args.device_key), args.mode);
+return { ok: true};
+},
+}),
+
+setNovelReaderOrientation: defineAction({
+description: "小説の本文ページの文字の向き（horizontal=横書き／vertical=縦書き）の選択を、device_key で指定されたデバイス用としてサーバ側に保存し、そのデバイスで次に本文ページを開いた時も同じ向きにします（他のデバイスには影響しません）。",
+request: z.object({ orientation: z.enum(READER_ORIENTATIONS), device_key: deviceKeyArg}),
+response: okResponse,
+async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+const db = getDb(ctx);
+await setMeta(db, deviceMetaKey(READER_ORIENTATION_META_KEY, args.device_key), args.orientation);
+return { ok: true};
+},
+}),
+
+setNovelReaderFont: defineAction({
+description: "小説の本文ページのフォント（default=標準（元々のフォント）／gothic=ゴシック／mincho=明朝体／maru=丸ゴシック）の選択を、device_key で指定されたデバイス・orientation で指定された文字の向き（horizontal=横書き／vertical=縦書き）用としてサーバ側に保存し、そのデバイスで次に本文ページを開いた時も同じ向きでは同じフォントにします（他のデバイス・もう一方の向きには影響しません。orientation を省略すると両向きに同じ値を保存します）。小説の本文ページだけに効く設定です。",
+request: z.object({ font: z.enum(READER_FONTS), orientation: readerOrientationArg, device_key: deviceKeyArg}),
+response: okResponse,
+async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+const db = getDb(ctx);
+await setReaderTypographyMeta(db, READER_FONT_META_KEY, args.orientation, args.device_key, args.font);
+return { ok: true};
+},
+}),
+
+setNovelReaderFontSize: defineAction({
+description: "小説の本文ページの文字サイズ（12〜24px）の選択を、device_key で指定されたデバイス・orientation で指定された文字の向き（horizontal=横書き／vertical=縦書き）用としてサーバ側に保存し、そのデバイスで次に本文ページを開いた時も同じ向きでは同じ大きさにします（他のデバイス・もう一方の向きには影響しません。orientation を省略すると両向きに同じ値を保存します）。小説の本文ページだけに効く設定です。",
+request: z.object({ size: z.number().int().min(12).max(24), orientation: readerOrientationArg, device_key: deviceKeyArg}),
+response: okResponse,
+async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+const db = getDb(ctx);
+await setReaderTypographyMeta(db, READER_FONT_SIZE_META_KEY, args.orientation, args.device_key, String(args.size));
+return { ok: true};
+},
+}),
+
+setNovelReaderLineHeight: defineAction({
+description: "小説の本文ページの行間（1.4〜2.6、文字サイズに対する倍率）の選択を、device_key で指定されたデバイス・orientation で指定された文字の向き（horizontal=横書き／vertical=縦書き）用としてサーバ側に保存し、そのデバイスで次に本文ページを開いた時も同じ向きでは同じ行間にします（他のデバイス・もう一方の向きには影響しません。orientation を省略すると両向きに同じ値を保存します）。小説の本文ページだけに効く設定です。",
+request: z.object({ line_height: z.number().min(1.4).max(2.6), orientation: readerOrientationArg, device_key: deviceKeyArg}),
+response: okResponse,
+async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+const db = getDb(ctx);
+await setReaderTypographyMeta(db, READER_LINE_HEIGHT_META_KEY, args.orientation, args.device_key, String(Math.round(args.line_height * 10) / 10));
 return { ok: true};
 },
 }),
@@ -2216,7 +2815,7 @@ await enqueueNovelWork(db, novel.id, "cover", { request_text: args.request_text}
 // 投入しただけでは仲介への合図が1分間隔の定期 sweep 任せになり、その
 // 通常キックは処理中の仲介タスクへの重複排除で吸収されると、見張りの
 // 強制キック（3分経過後）まで pending のまま残ることがある（2026-12-06
-// 作品8の表紙 id=232: 作成から開始まで約5分半）。他の生成開始と同じく
+// ある作品の表紙生成では作成から開始まで約5分半かかった）。他の生成開始と同じく
 // 共通経路（runSignalAll）で即時に合図し、拾われる機会を増やす。
 await runSignalAll(ctx, db);
 ctx.invalidateQueries();
@@ -2344,7 +2943,7 @@ return { ok: true};
 
 migrateNovelMemoSources: defineAction({
 description:
-"既存データの移行: 作品メモの各項目について、本文に併記されている出典の記述（「（出典：…）」「（…調査）」や情報源の名称だけの括弧書きなど）を本文から取り除き、出典欄（source）へ移した新しい版を作ります。出典欄は AI へのインプットに含めません。移すものが無ければ何もしません（冪等）。小説 id=1「勝者だけが見られる景色」の調査済み4項目の移行に使いますが、他の作品にも同じ規則で適用できます。",
+"既存データの移行: 作品メモの各項目について、本文に併記されている出典の記述（「（出典：…）」「（…調査）」や情報源の名称だけの括弧書きなど）を本文から取り除き、出典欄（source）へ移した新しい版を作ります。出典欄は AI へのインプットに含めません。移すものが無ければ何もしません（冪等）。どの作品にも同じ規則で適用できます。",
 request: z.object({ novel_id: novelIdArg }),
 response: z.object({ migrated: z.boolean(), version: z.number(), items_changed: z.number() }),
 async handler(ctx, args) {

@@ -293,13 +293,6 @@ export const mediatorActions = {
       events.push(`このアプリには今、キャラクターが${allChars.length}人いる`);
       const activeGroups = await db.select().from(schema.groups).where(eq(schema.groups.status, "active"));
       if (activeGroups.length) events.push(`グループチャットは${activeGroups.length}件ある`);
-      const imp = await getMetaMany(db, ["import_state", "import_finished_at", "import_note"]);
-      const impState = imp.get("import_state") ?? "";
-      const impFinished = Number(imp.get("import_finished_at") || "0");
-      const impNote = imp.get("import_note") ?? "";
-      if (impState === "done" && impFinished > 0 && now - impFinished < 14 * 24 * 3600 * 1000 && impNote) {
-        events.push(`最近、アバター管理からの一括取り込みが行われた（${impNote.slice(0, 120)}）`);
-      }
       // スケジュール経由の上書き（2026-11-29）: kickTopic が記録した
       // スケジュールIDがある時は、そのスケジュールの頻度・リクエストを
       // 対象側の設定より優先する。
@@ -799,10 +792,10 @@ ${NARRATION_MARKER}3時間後
                       ]
                     : []),
                   // 利用者本人の台詞を書かない条（2026-11-30）: 自参加の生成が
-                  // 崩れると、生成側が「（キャラ名）のトレーナー：…」のような
+                  // 崩れると、生成側が「（キャラ名）の参加名：…」のような
                   // 話者行で利用者の台詞を書き、その行がゲスト発言や
                   // ナレーションとして表示され、履歴に残って次の生成まで
-                  // 崩れる事故があった（グループ32）。分割側でも打ち切るが、
+                  // 崩れる事故があった（実例あり）。分割側でも打ち切るが、
                   // プロンプト側でも明示する。
                   `- あなたが書くのはキャラクターの台詞だけです。「${selfLabel}」本人の発言を代わりに書かないでください（「${selfLabel}：…」の行や、「（キャラクター名）の${selfLabel}」のような名前で利用者の発言を書くことも含みます）。「${selfLabel}」の次の返事は、最後の${CHOICE_MARKER}行の候補として示すだけにしてください。`,
                 ]
@@ -816,7 +809,7 @@ ${CHOICE_MARKER}お、落ち着いて
 ${CHOICE_MARKER}よし、行ってみよう！
 ${CHOICE_MARKER}いや、今日は休もう
 選択肢はキャラクターの台詞ではないので、台詞の行には混ぜず、必ず全ての台詞の後ろに置いてください。この形式の行は「セリフ本文以外の行は出さない」の例外です。`;
-          // 崩れた時の終了の条（2026-11-30、利用者指定）: トレーナー想定の
+          // 崩れた時の終了の条（2026-11-30、利用者指定）: 自参加の
           // 会話が崩れた回では、無理に続けず短くても会話をそのまま終了
           // させる。分割側の打ち切り（利用者本人の台詞行・壊れた候補行の
           // 破棄）と対になるプロンプト側の指示。
@@ -853,8 +846,8 @@ A：ふう、落ち着いて、落ち着いて…
             // 利用者本人の台詞行には当たらない。1対1版の「返答のルール」へも
             // 同日、同一文面で追加した。
             // 裸行の明記（2026-12-04、12/4の日次分析の改善案1）: この条文が
-            // ありながら、話者名も鉤括弧も無い裸行（全体ログ716）と、話者の
-            // 無い「」だけの行（全体ログ747）で本人台詞が再発したため、裸行も
+            // ありながら、話者名も鉤括弧も無い裸行（実例のログ）と、話者の
+            // 無い「」だけの行（実例のログ）で本人台詞が再発したため、裸行も
             // 対象であることを同じ条文の後半へ明記した（『』だけの行は前半で
             // 既に含むため、追加分は裸行の明記に絞った）。今回はグループ版
             // のみの指定で、1対1版は変更していない。分割側の打ち切り検出も
@@ -873,8 +866,6 @@ A：ふう、落ち着いて、落ち着いて…
             "- この場で起きる出来事、場所の様子、小道具、モブやゲストの登場は、話を進めるために自由に作ってよい。",
             "- キャラクターの経歴・能力・人間関係は、設定と原作に基づくこと。分からないことはキャラクターのまま自然にごまかすこと。",
             "- 回想に使ってよいのは、設定や原作にある出来事、利用者が語った出来事、そして原作の出来事や他のキャラクターとの関係を変えない小さな個人的な思い出だけです。経歴・能力・人間関係の新しい事実を回想で作らないこと。",
-            // トレーナーの呼び分け条文（2026-11-30追加）は2026-12-08に
-            // 削除した。特定の条件下でしか働かないため。
             `- ${RULE_ACCEPT_USER_MEMORY}。`,
             `- ${RULE_NO_FABRICATION}。${RULE_NO_DISCLOSURE}。`,
             ...(selfJoinActive ? [choiceRule, selfEndRule] : []),
@@ -1192,7 +1183,7 @@ A：ふう、落ち着いて、落ち着いて…
       // 混同しない）。照合集合は当初「その回に実際に送った候補（抽選の
       // 最大6人）」だけだったが、母集団（参加者と同カテゴリの非参加
       // キャラ全員）に入りながら抽選で送られなかった登録キャラが登場した
-      // 場合にアイコンが付かなかった（カオスバトルのあるキャラ）ため、
+      // 場合にアイコンが付かなかったため、
       // 「送った候補 ∪ 母集団」へ広げた（guestIconMatchCandidates）。
       // 母集団の外のゲストやモブは従来通り頭文字アバターで表示される。
       const extraSpeakers = g.allowGuests === 1 || g.allowMobs === 1;
@@ -1436,7 +1427,10 @@ A：ふう、落ち着いて、落ち着いて…
         const fixState = parseJsonFixState(rev.jsonFixJson);
         if (fixState) {
           const fixPrompt = buildJsonFixPrompt({ spec: reviewJsonSpec(c), output: fixState.output, error: fixState.error });
-          const fixLogBody = `指摘: ${rev.feedback}\n結果: 前回の見直し結果がJSON形式違反だったため、形式だけを直す修正指示を自動で実行します。\n--- システムプロンプト ---\n${fixPrompt.system}\n\n--- ユーザープロンプト ---\n${fixPrompt.user}`;
+          // 小説側の修正指示ログと同じ節立て（印の節＋システム／ユーザー
+          // プロンプト）で記録し、全体ログでリクエストとして分けられる
+          // 形にする（2026-12-11）。
+          const fixLogBody = `指摘: ${rev.feedback}\n結果: 前回の見直し結果がJSON形式違反だったため、形式だけを直す修正指示を自動で実行します。\n--- JSON形式の修正指示 ---\n--- システムプロンプト ---\n${fixPrompt.system}\n\n--- ユーザープロンプト ---\n${fixPrompt.user}`;
           const existingLogs = await db
             .select({ body: schema.appLogs.body })
             .from(schema.appLogs)

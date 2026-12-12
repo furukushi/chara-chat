@@ -218,7 +218,7 @@ return isBlockedIpAddress(stripIpv6Brackets(host));
  * ホストが IP リテラルならその範囲を検査する。ホスト名なら名前解決を行い
  * （解決自体はホスト側の privileged 経由）、解決先に内部向けアドレスが
  * 1件でも含まれれば遮断する。名前解決に失敗・超過した宛先も取得しない
- * （fail closed）。リダイレクト先も fetchImageBytes がホップごとに同じ
+ * （fail closed）。リダイレクト先も fetchImageBytesDetailed がホップごとに同じ
  * 判定を通す。
  */
 async function isBlockedImageTarget(ctx: Ctx, hostname: string): Promise<boolean> {
@@ -345,13 +345,3 @@ export async function fetchImageBytesDetailed(ctx: Ctx, url: string): Promise<Im
   }
 }
 
-/**
- * 画像URLからサーバ側で直接画像を取得する。取得できない・壊れている
- * 場合は null（画像なしで取り込み自体は続行し、次回の再取り込みで
- * 回復できるようにする）。理由が必要な呼び出しは
- * fetchImageBytesDetailed を使う。
- */
-export async function fetchImageBytes(ctx: Ctx, url: string): Promise<{ bytes: Uint8Array; mime: string } | null> {
-  const r = await fetchImageBytesDetailed(ctx, url);
-  return r.ok ? { bytes: r.bytes, mime: r.mime } : null;
-}

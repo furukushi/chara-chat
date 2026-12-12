@@ -11,7 +11,7 @@ import { sweepReviewTimeouts } from "./reviews";
 import { evaluateSchedules } from "./scheduling";
 import { chatUnreplied, groupUnreplied } from "./state-builders";
 import { sweepStaleTopics, scanAutoTopics, releaseAuthHeldTopics, releaseRateHeldTopics } from "./topics";
-import { handleWorkFailure, kickWriting, unfinishedWork, releaseDueRateHeldNovelWork } from "./novel";
+import { handleWorkFailure, kickWriting, unfinishedWork, releaseDueRateHeldNovelWork, appendNovelWorkLog } from "./novel";
 import { NOVEL_TIMEOUT_MS, PENDING_STALE_MS, PENDING_MAX_KICKS } from "./core";
 
 
@@ -141,6 +141,9 @@ async function sweepNovels(ctx: Ctx, db: Db): Promise<boolean> {
       .update(schema.novelWorkItems)
       .set({ status: "failed", failReason: "timeout", failDetail: "生成開始から15分を超えても完了しなかったため、タイムアウトとして失敗に確定しました。", finishedAt: new Date() })
       .where(and(eq(schema.novelWorkItems.id, w.id), eq(schema.novelWorkItems.status, "processing")));
+    // 失敗の理由も生成ログへ追記する（チャットの見張り失敗と同じ形。
+    // これが無いとログはリクエストだけで終わり、結果が分からない）。
+    await appendNovelWorkLog(db, w, "失敗", "理由: timeout\n生成開始から15分を超えても完了しませんでした。");
     const nrows = await db.select().from(schema.novels).where(eq(schema.novels.id, w.novelId));
     if (nrows[0]) await handleWorkFailure(db, nrows[0], w, "timeout", "生成開始から15分を超えても完了しませんでした。");
   }
@@ -171,6 +174,7 @@ async function sweepNovels(ctx: Ctx, db: Db): Promise<boolean> {
         .update(schema.novelWorkItems)
         .set({ status: "failed", failReason: "pending_timeout", failDetail: "生成が開始されないまま時間が過ぎたため、失敗として確定しました。", finishedAt: new Date() })
         .where(and(eq(schema.novelWorkItems.id, w.id), eq(schema.novelWorkItems.status, "pending")));
+      await appendNovelWorkLog(db, w, "失敗", "理由: pending_timeout\n生成が開始されませんでした。");
       const nrows = await db.select().from(schema.novels).where(eq(schema.novels.id, w.novelId));
       if (nrows[0]) await handleWorkFailure(db, nrows[0], w, "pending_timeout", "生成が開始されませんでした。");
     }

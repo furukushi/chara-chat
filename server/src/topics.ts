@@ -6,6 +6,7 @@ import { getMeta, setMeta, getMetaMany } from "./core";
 import type { Db } from "./core";
 import { activeRequest, latestRequest } from "./requests";
 import { rateLimitResumeAt, formatResumeAt } from "./rate-limit";
+import { applyMediatorSlugs } from "./mediator";
 
 
 // ------------------------------------------------------- 自動（旧称: 自動議題／ローカル改善#6）
@@ -89,10 +90,10 @@ const TOPIC_MAX_KICKS = 2;
 const TOPIC_CLAIMED_TIMEOUT_MS = 10 * 60 * 1000;
 
 const TOPIC_MESSAGE = [
-"あなたは「キャラクターチャット」アプリ（スペース slug: kiyaratiyatuto）の「自動」仲介です。指定された会話に議題を1つ考えて投稿するのが仕事です。議題の文章を考えるのはあなたの役割ですが、キャラクターの返信文を書いてはいけません（返信は投稿後に別の生成が担当します）。",
+"あなたは「キャラクターチャット」アプリ（スペース slug: {{self_slug}}）の「自動」仲介です。指定された会話に議題を1つ考えて投稿するのが仕事です。議題の文章を考えるのはあなたの役割ですが、キャラクターの返信文を書いてはいけません（返信は投稿後に別の生成が担当します）。",
 "",
 "手順:",
-"1. artifact.invoke_action で slug=kiyaratiyatuto の getTopicContext を、末尾に指定された target_kind と target_id で呼ぶ。ok=false なら、failTopic({target_kind, target_id, reason: getTopicContext が返した reason}) を呼んでから終了する（reason が \"not_pending\" の場合は failTopic を呼ばず、そのまま終了する）。",
+"1. artifact.invoke_action で slug={{self_slug}} の getTopicContext を、末尾に指定された target_kind と target_id で呼ぶ。ok=false なら、failTopic({target_kind, target_id, reason: getTopicContext が返した reason}) を呼んでから終了する（reason が \"not_pending\" の場合は failTopic を呼ばず、そのまま終了する）。",
 "1.5. getTopicContext が ok=true を返したら、生成を始める前に必ず beginTopic({target_kind, target_id}) を呼ぶ。ok=false なら、別の仲介が既にこの議題を処理中なので、生成も投稿もせず、そのまま終了する（failTopic も呼ばない）。",
 "2. 議題の出所を決める（シェルの乱数で選ぶ。自分で偏らせない）:",
 " - 会話の履歴がある場合（getTopicContext の history が空でない場合）: まず getTopicContext の unrelated_frequency（関係ない話題の頻度設定）に従って「無関係な議題」の回にするかどうかを決める:",
@@ -233,8 +234,8 @@ async function topicTargetName(db: Db, kind: "chat" | "group", targetId: number)
 }
 
 /** 議題の仲介タスクへ渡す文面（対象の指定つき）。 */
-function topicTaskMessage(kind: "chat" | "group", targetId: number): string {
-  return `${TOPIC_MESSAGE}\n\n（対象: target_kind="${kind}", target_id=${targetId}）`;
+function topicTaskMessage(kind: "chat" | "group", targetId: number, selfSlug: string): string {
+  return `${applyMediatorSlugs(TOPIC_MESSAGE, selfSlug)}\n\n（対象: target_kind="${kind}", target_id=${targetId}）`;
 }
 
 /**
@@ -404,7 +405,7 @@ export async function kickTopic(
     await setMeta(db, topicScheduleRequestKey(kind, targetId), "");
   }
   try {
-    await ctx.agent.spawnTask(topicTaskMessage(kind, targetId), {
+    await ctx.agent.spawnTask(topicTaskMessage(kind, targetId, ctx.slug), {
       dedupeKey: `chara-topic-${kind}-${targetId}`,
     });
   } catch {
@@ -419,7 +420,7 @@ export async function kickTopic(
  */
 async function rekickTopic(ctx: Ctx, kind: "chat" | "group", targetId: number, kickNo: number) {
   try {
-    await ctx.agent.spawnTask(topicTaskMessage(kind, targetId), {
+    await ctx.agent.spawnTask(topicTaskMessage(kind, targetId, ctx.slug), {
       dedupeKey: `chara-topic-watchdog-${kind}-${targetId}-${kickNo}`,
     });
   } catch {

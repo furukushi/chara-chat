@@ -14,8 +14,6 @@
 // 複数の名前空間にまたがって使う同一文言は、表記のずれを防ぐため定数へ
 // 寄せて参照する。
 const GENERATION_FAILED = "生成に失敗しました";
-const IMPORT_DONE = "取り込みが完了しました。";
-const IMPORT_FAILED = "取り込みに失敗しました。";
 const GROUP_DELETE_DESC = "このグループを削除します。元には戻せません";
 const SCHEDULE_CREATE = "スケジュールを作成";
 // レビューまわりで名前空間をまたいで使う同一文言（通常レビュー・設定全体
@@ -27,7 +25,7 @@ const REVIEW_REQUIRED = "指摘を入力してください。";
 const REVIEW_SUBMIT = "レビューを送る";
 const REVIEW_SENDING = "送信中…";
 const REVIEW_GOOD_REGISTERED =
-  "グッドとして記録しました。設定の見直しは行いません。記録はレビュー履歴で確認できます。";
+  "グッドとして記録しました。設定の見直しは行いません。";
 const REVIEW_NO_CHANGE_NOTE = "見直しの結果、設定の変更はありませんでした。";
 const REVIEW_FAILED_NOTE_SUFFIX = "（設定は変更されていません）";
 const REVIEW_INTENT_HEADING = "改訂の意図";
@@ -46,6 +44,7 @@ export const TEXTS = {
     saving: "保存中…",
     loading: "読み込み中…",
     loadFailed: "読み込みに失敗しました。",
+    renderFailed: "表示に失敗しました。",
     reload: "再読み込み",
     delete: "削除",
     deleteConfirm: "削除する",
@@ -63,7 +62,7 @@ export const TEXTS = {
     selectedCount: (n: number) => `選択中 ${n}人`,
     categoryEmpty: "このカテゴリのキャラクターはいません。",
     noCategoriesYet:
-      "まだカテゴリが登録されていません。「その他」メニューの「カテゴリ管理」から先にカテゴリを追加してください。",
+      "まだカテゴリが登録されていません。「その他」メニューの「カテゴリ管理」からカテゴリを追加してください。",
     categoryAria: (name: string) => `カテゴリ「${name}」`,
     categoryFilterGroupAria: "カテゴリの選択（複数選択可）",
     // キャラ選択を使う作成・編集画面のステップ分けと上部固定バー（2026-12-06）。
@@ -76,8 +75,6 @@ export const TEXTS = {
     stepOutput: "出力の設定",
     // 開閉できる枠（CollapsibleFrame）の見出しボタンの読み上げ名。
     sectionToggleAria: (title: string, open: boolean) => `「${title}」を${open ? "閉じる" : "開く"}`,
-    selectedSummary: (names: string[], count: number) =>
-      count === 0 ? "まだ選ばれていません" : names.length ? names.join("、") : `${count}人を選択中`,
   },
 
   // ------------------------------------------------------------ 失敗通知（setFailureNoticeText）
@@ -91,7 +88,7 @@ export const TEXTS = {
     timeout: "タイムアウト（10分以内に生成が終わりませんでした）",
     pendingTimeout: "返信の生成が始まらないまま時間切れになりました。時間をおいて再度お試しください",
     rateLimited: "Claudeの利用上限に達しました。時間をおいて再度お試しください",
-    authError: "生成に使うClaudeのログインセッションが切れています。再ログインすると直ります",
+    authError: "生成に使うClaudeのログインセッションが切れています。再ログインしてください。",
     generationError: GENERATION_FAILED,
     fallback: GENERATION_FAILED,
     withDetail: (reason: string) => `生成に失敗しました（${reason}）`,
@@ -157,7 +154,7 @@ export const TEXTS = {
   imageEdit: {
     title: (name: string) => `${name}の画像を変更`,
     description:
-      "画像ファイルを選ぶか、画像URLを指定して取得し、正方形にトリミングして保存すると、一覧・チャット・グループの表示にすぐ反映されます。",
+      "画像ファイルを選ぶか、画像URLを指定して取得して保存します。",
     fileInputAria: "画像ファイルを選ぶ",
     chooseFile: "画像ファイルを選ぶ",
     chooseAnother: "別の画像を選ぶ",
@@ -172,7 +169,7 @@ export const TEXTS = {
     cropAreaAria: "トリミング範囲。ドラッグで位置を調整できます",
     croppingAlt: "トリミング中の画像",
     zoom: "拡大・縮小",
-    previewNote: "プレビューは上の枠の通りです。ドラッグで位置を調整できます。",
+    previewNote: "ドラッグで位置を調整できます。",
     currentAlt: (name: string) => `${name}の現在の画像`,
     currentNote: "現在の画像です。新しい画像を選ぶと差し替わります。",
     saveCropped: "トリミングして保存",
@@ -209,9 +206,9 @@ export const TEXTS = {
       "発言への指摘はチャット画面のレビューモードから行えます。",
     reviewHeading: "設定全体へのレビュー",
     reviewDesc:
-      "特定の発言ではなく、このキャラクターの設定全体に対する指摘を送れます。送信すると、AIが設定全体を見直して自動で適用します。結果と差分はレビュー履歴に残り、履歴から取り消せます。",
+      "このキャラクターの設定全体に対する指摘を送れます。送信すると、AIが設定全体を見直して自動で適用します。結果と差分はレビュー履歴に残り、履歴から取り消せます。",
     reviewLabel: "設定全体への指摘",
-    reviewPlaceholder: "例: 一人称は「オレ様」のはずが、設定の話し方では「ボク」になっている",
+    reviewPlaceholder: "例: 一人称は「オレ」のはずが「ボク」になっている",
     reviewRequired: REVIEW_REQUIRED,
     reviewSubmit: REVIEW_SUBMIT,
     reviewSending: REVIEW_SENDING,
@@ -227,7 +224,7 @@ export const TEXTS = {
     notEditable:
       "このキャラクターは設定データ（avatar-profile形式）を保持していないため、ここからは編集できません。",
     intro:
-      "保存すると、このアプリ内の設定が書き換わり、次の返信から反映されます（アバター管理ツール側の設定と表示名は変わりません）。",
+      "保存すると、このアプリ内の設定が書き換わり、次の返信から反映されます。",
     sectionOverview: "概要",
     overviewNote:
       "生成に使われる設定本文と関係・呼び方は、上の項目を保存すると自動で組み直されます。",
@@ -328,41 +325,13 @@ export const TEXTS = {
     setFailed: "設定に失敗しました",
   },
 
-  // ------------------------------------------------------------ 一括取り込みのステータス（ローカル改善4の復元）
-  importStatus: {
-    running: "取り込み中…",
-    runningBanner: (elapsed: string) =>
-      elapsed ? `アバター管理から一括取り込み中です…（${elapsed}経過）` : "アバター管理から一括取り込み中です…",
-    runningNote: "取り込み中です。完了するまでしばらくお待ちください。このシートを閉じても取り込みは続きます。",
-    doneBanner: (note: string) => (note ? `${IMPORT_DONE}${note}` : IMPORT_DONE),
-    failedBanner: (note: string) => (note ? `${IMPORT_FAILED}${note}` : IMPORT_FAILED),
-    doneNote: (note: string) => (note ? note : IMPORT_DONE),
-    failedNote: (note: string) => (note ? note : IMPORT_FAILED),
-    dismissAria: "取り込み結果の表示を閉じる",
-    imageFailedNotice: (count: number) => `画像を取得できなかったキャラが${count}件あります`,
-  },
-
-  // ------------------------------------------------------------ カテゴリのアバター管理への反映
-  categoryPush: {
-    button: "カテゴリをアバター管理へ反映",
-    desc: "このアプリで登録したカテゴリ割り当てを、アバター管理の同名プロファイルへ適用します（カテゴリ以外は変更しません）。",
-    running: "反映中…",
-    runningBanner: (elapsed: string) =>
-      elapsed ? `カテゴリをアバター管理へ反映中です…（${elapsed}経過）` : "カテゴリをアバター管理へ反映中です…",
-    runningNote: "反映中です。完了するまでしばらくお待ちください。このシートを閉じても反映は続きます。",
-    doneBanner: (note: string) => (note ? `カテゴリの反映が完了しました。${note}` : "カテゴリの反映が完了しました。"),
-    failedBanner: (note: string) => (note ? `カテゴリの反映に失敗しました。${note}` : "カテゴリの反映に失敗しました。"),
-    started: "反映を開始しました。完了まで少し時間がかかります。",
-  },
-
   // ------------------------------------------------------------ お気に入り
   favorite: {
     add: "お気に入りに登録",
     remove: "お気に入りを解除",
-    addDesc: "一覧の右上に★が付き、並び替えで優先して表示されます",
+    addDesc: "お気に入り登録をすると、一覧で優先して表示されます",
     removeDesc: "お気に入り登録を解除します",
     saveFailed: "お気に入りの切り替えに失敗しました",
-    markAria: "お気に入り",
   },
 
   // ------------------------------------------------------------ レビュー
@@ -408,7 +377,7 @@ export const TEXTS = {
     goodButton: "グッド",
     badButton: "バッド",
     goodButtonAria: "良かった（グッド）として送る",
-    badButtonAria: "設定と違う点がある（バッド）として送る",
+    badButtonAria: "悪い点がある（バッド）として送る",
     // グッドの理由はプルダウンで選ばせる（2026-12-04）: 選ぶまで送信できない。
     // 「自分で入力」を選んだ時だけ自由記入欄を出す。
     goodReasonLabel: "良かった理由",
@@ -423,14 +392,14 @@ export const TEXTS = {
     goodRegisteredNotice: REVIEW_GOOD_REGISTERED,
     openHistoryForChar: "このキャラのレビュー履歴",
     panelNote:
-      "送信すると、AIがキャラ設定を見直して自動で適用します。結果と差分、改訂の意図はレビュー履歴に残ります。",
+      "送信するとAIがキャラ設定を見直して自動で適用します。結果と差分、改訂の意図はレビュー履歴に残ります。",
     selectMessageAria: (excerpt: string) => `この発言をレビュー対象に選ぶ: ${excerpt}`,
     registeredNotice: REVIEW_REGISTERED,
     submitFailed: REVIEW_FAILED,
     reviewModeSaveFailed: "レビューモードの切り替えを保存できませんでした。表示を元の状態に戻しました。",
     chatBanner: "レビューモード中です。キャラの発言をタップして選ぶと、設定と違う点を指摘できます。",
     groupBanner:
-      "レビューモード中です。キャラの発言をタップして選ぶと、そのキャラの設定への指摘ができます。",
+      "レビューモード中です。キャラの発言をタップして選ぶと設定への指摘ができます。",
     historyButton: "レビュー履歴",
   },
 
@@ -439,9 +408,9 @@ export const TEXTS = {
     title: (name: string) => `${name}のレビュー履歴`,
     closeAria: "レビュー履歴を閉じる",
     description:
-      "指摘を受けてAIが見直した結果です。各見直しには、改訂の意図もあわせて残ります。差分があった見直しは自動で設定に適用されています。",
+      "指摘を受けてAIが見直した結果です。差分があった見直しは自動で設定に適用されます。",
     empty:
-      "まだレビューはありません。レビューモードでキャラの発言を選んで指摘を送るか、「設定を編集する」画面から設定全体へのレビューを送ると、ここに記録されます。",
+      "まだレビューはありません。レビューモードで指摘をするとここに記録されます。",
     revertFailed: "取り消しに失敗しました",
     articleAria: (date: string) => `レビュー ${date}`,
     revertedBadge: "取り消し済み",
@@ -489,7 +458,7 @@ export const TEXTS = {
     rereviewOpen: "再レビューする",
     rereviewHeading: "再レビュー",
     rereviewDesc:
-      "前回の結果が意図通りでなかった時に、前回のレスポンス・改訂の意図・変更内容と対象の発言だけを材料に、もう一度見直しを求めます。その他のチャット履歴は渡しません。",
+      "前回の結果が意図通りでなかった時に、前回のレスポンス・改訂の意図・変更内容と対象の発言だけを材料にもう一度見直しを求めます。",
     rereviewFeedbackLabel: "どう直してほしいか",
     rereviewPlaceholder: "例: 一人称は直ったが、語尾まで変わってしまった。語尾は元のままにしてほしい",
     rereviewRequired: "どう直してほしいかを書いてください",
@@ -507,7 +476,7 @@ export const TEXTS = {
     messageTitle: "この発言のレビュー履歴",
     messageCloseAria: "この発言のレビュー履歴を閉じる",
     messageDescription:
-      "この発言に対して行ったレビューと、その結果です。再レビューや変更前に戻す操作もここから行えます。",
+      "この発言に対して行ったレビューとその結果です。再レビューや変更前に戻す操作もここから行えます。",
     messageEmpty: "この発言に対するレビューはまだありません。",
     messageButtonAria: "この発言のレビュー履歴を見る",
   },
@@ -544,7 +513,7 @@ export const TEXTS = {
     sheetTitle: "再生成",
     sheetAria: "再生成の設定",
     sheetDesc:
-      "今のキャラクター設定を使い、元の生成の時と同じ文脈でもう一度生成します。結果はすぐに反映されず、再生成履歴に保存されます。",
+      "今のキャラクター設定を使い、元の生成の時と同じ条件でもう一度生成します。結果は再生成履歴に保存されます。",
     countLabel: "再生成の回数",
     countAria: "再生成の回数",
     countSuffix: (n: number) => `${n}回`,
@@ -615,7 +584,7 @@ export const TEXTS = {
     otherMenuAria: "その他のメニュー",
     otherMenuTitle: "その他",
     exportCharacters: "キャラ情報を出力",
-    exportCharactersDesc: "キャラクターを選んで、設定JSON（画像つきも可）をファイルに書き出します",
+    exportCharactersDesc: "キャラクターを選んで、設定JSONをファイルに書き出します",
     categoryManageDesc: "カテゴリの追加・名前変更・削除と、親子関係の設定をします",
     sortLabel: "並び替え",
     searchLabel: "キャラ名で検索",
@@ -633,11 +602,7 @@ export const TEXTS = {
     favoriteMarkAria: "お気に入り",
     settingsAria: (name: string) => `${name}の設定`,
     noCharacters:
-      "まだキャラクターがいません。アバター総合管理のプロファイルを取り込むか、書き出しJSONを貼って追加できます。",
-    bulkImport: "アバター管理から一括取り込み",
-    importStarted:
-      "取り込みを開始しました。反映まで少し時間がかかります。この画面は自動で更新されます。",
-    importStartedShort: "取り込みを開始しました。反映まで少し時間がかかります。",
+      "まだキャラクターがいません。書き出しJSONを貼るか、一から作成して追加できます。",
     addByJson: "書き出しJSONで追加",
     categoryFilterEmpty:
       "このカテゴリのキャラクターはいません。キャラの設定メニュー「カテゴリを設定」から分類できます。",
@@ -675,15 +640,15 @@ export const TEXTS = {
     pageIndicator: (page: number, count: number, total: number) =>
       `${page} / ${count} ページ（全${total}件）`,
     footerNote:
-      "発言を送るとAIが自動で返信を書きます（数分かかることがあります）。生成に渡される履歴は直近20発言までで、それより前の会話は参照されません。会話ログはこのアプリ内に保存されます。アプリを削除するとログは消えます。",
+      "発言を送るとAIが自動で返信を書きます（数分かかることがあります）。生成に渡される履歴は直近20発言までで、それより前の会話は参照されません。",
     globalSettingsAria: "全体設定",
     globalSettingsHeading: "全体設定",
     notifyReply: "返信が届いたらMuseに通知する",
     notifyReplyDesc:
-      "ONにすると、キャラからの返信が届いた時に、Muse側へメッセージが送られます。なお、Claudeのログイン切れ（トークン切れ）で生成に失敗した場合は、この設定がOFFでも通知されます。",
+      "ONにすると、キャラからの返信が届いた時に、Muse側へメッセージが送られます。なお、Claudeのトークン切れで生成に失敗した場合はOFFでも通知されます。",
     replyEngine: "返信を考えるAI",
     replyEngineDesc:
-      "すべてのチャット・グループの返信生成と、レビューの見直しに使うAIです。「自動」の議題作成には影響しません。使ったAIは履歴の生成記録の見出しに残ります。",
+      "すべてのチャットの返信生成と、レビューの見直しに使うAIです。自動の議題作成には影響しません。",
     engineClaude: "Claude",
     engineMuse: "Muse",
     claudeModel: "Claudeのモデル",
@@ -692,10 +657,17 @@ export const TEXTS = {
     claudeModelOpus: "Opus",
     claudeModelHaiku: "Haiku",
     engineClaudeCaution:
-      "Claudeの注意点: 生成にはClaudeの契約とログインが必要です。ログインが切れると返信が作れなくなります。生成はあなたの普段の会話とは完全に切り離されたヘッドレス実行で行われるため、普段の会話の記憶や人格がキャラの返信に混ざることはありません。キャラ設定と会話履歴だけを材料に返信を作ります。",
+      "Claudeの注意点: 生成にはClaudeの契約とログインが必要です。ログインが切れると返信が作れなくなります。生成は履歴とは完全に切り離されたヘッドレス実行で行われるため、普段の会話の記憶や人格がキャラの返信に混ざることはありません。キャラ設定と会話履歴だけを材料に返信を作ります。",
     engineMuseCaution:
-      "Museの注意点: 生成は実行側のMuseがそのまま自分で考えて行います。実行側は生成専用ではなく仲介の作業と兼務でエージェント側で要約されて渡ることもあるため、専用の生成プロセスで作るClaudeよりキャラの再現精度が落ちることがあります。また、実行側のモデルはこのアプリからは選べません。",
+      "Museの注意点: 生成は実行側のMuseがそのまま自分で考えて行います。実行側は生成専用ではなくエージェント側で要約されて渡ることもあるため、専用の生成プロセスで作るClaudeよりキャラの再現精度が落ちることがあります。また、実行側のモデルは選べません。",
     globalSettingsSaveFailed: "設定の保存に失敗しました。もう一度お試しください。",
+    themeColor: "テーマカラー",
+    themeColorDesc: "システム全体の色を変更します。",
+    themeColorDefault: "デフォルト",
+    themeColorLight: "ライト1",
+    themeColorLight2: "ライト2",
+    themeColorDark: "ダーク1",
+    themeColorDark2: "ダーク2",
     logsLink: "履歴（全体ログ）",
     deleteCharacterTitle: (name: string) => `${name}を削除しますか？`,
     deleteCharacterBody:
@@ -728,7 +700,7 @@ export const TEXTS = {
     disabled: "無効",
     toggleFailed: "切り替えに失敗しました",
     deleteTitle: (name: string) => `スケジュール「${name}」を削除しますか？`,
-    deleteBody: "このスケジュールでの自動生成は止まります。作成済みのグループや会話履歴は残ります。",
+    deleteBody: "このスケジュールでの自動生成は止まります。作成済みのグループや履歴は残ります。",
   },
 
   // ------------------------------------------------------------ スケジュール作成・編集シート
@@ -773,7 +745,7 @@ export const TEXTS = {
     maxMembersAria: "人数の最大",
     autoTopicStartLabel: "冒頭に議題を自動投稿",
     autoTopicStartNote:
-      "オンにすると、発火したとき通常の冒頭生成の代わりに、会話の冒頭で「自動」ボタンが押されたときと同じ処理を行います。議題を生成して投稿します。",
+      "オンにすると、発火したとき通常の冒頭生成の代わりに、会話の冒頭で自動ボタンが押されたときと同じ処理を行います。議題を生成して投稿します。",
     automationSettingsButton: "自動化の設定",
     guestMobNarrationTitle: "ゲスト・モブ・ナレーション",
     guestMobNarrationNote: "作成されるグループに引き継がれます。",
@@ -853,7 +825,7 @@ export const TEXTS = {
     createTitle: "小説を新規作成",
     createHeading: "新規作成",
     mainCharacters: "メインの登場人物",
-    mainCharactersDesc: "登録キャラクターから選びます（最大16人）。ゲスト・モブの設定はありません。物語に必要な人物は、構想の時にAIが追加します。",
+    mainCharactersDesc: "登録キャラクターから選びます（最大16人）。他に物語に必要な人物は、構想の時にAIが追加します。",
     mainCharactersEmpty: "キャラクターがまだ登録されていません。",
     selectedCount: (n: number) => `${n}人選択中（最大16人）`,
     searchCharacters: "キャラ名で検索",
@@ -884,10 +856,10 @@ export const TEXTS = {
     seedPlaceholder: "舞台、描きたい出来事など。未入力の場合はメインキャラとテーマからAIが提案します",
     style: "文体",
     stylePresets: {
-      objective: { label: "客観的・説明的", desc: "感情表現を抑え、事実と状況を正確に伝える文章。出来事の経緯や設定の説明が明快で、誰の目線にも寄りすぎない" },
-      emotional: { label: "感情的・叙情的", desc: "情景描写と感情の機微を豊かに描く文章。比喩や感覚的な表現が多く、余韻のある読み味になる" },
-      subjective: { label: "主観的・一人称的", desc: "視点キャラの内面と感覚に密着した文章。そのキャラがどう感じ、どう受け取ったかを中心に進む" },
-      minimal: { label: "ミニマル・簡素", desc: "短い文で描写を削ぎ落とした文章。説明を最小限にし、行間と余白で見せる" },
+      objective: { label: "客観的", desc: "感情表現を抑え、事実と状況を正確に伝える文章。出来事の経緯や設定の説明が明快で、誰の目線にも寄りすぎない" },
+      emotional: { label: "感情的", desc: "情景描写と感情の機微を豊かに描く文章。比喩や感覚的な表現が多く、余韻のある読み味になる" },
+      subjective: { label: "主観的", desc: "視点キャラの内面と感覚に密着した文章。そのキャラがどう感じ、どう受け取ったかを中心に進む" },
+      minimal: { label: "ミニマル", desc: "短い文で描写を削ぎ落とした文章。説明を最小限にし、行間と余白で見せる" },
     } as Record<string, { label: string; desc: string }>,
     viewpoint: "視点",
     viewpointCharacter: "視点キャラ",
@@ -903,7 +875,7 @@ export const TEXTS = {
     weekdays: ["日", "月", "火", "水", "木", "金", "土"],
     intervalNotNeeded: "シーン級は一括生成のため、生成間隔は指定しません",
     skipReview: "構想レビューをスキップ",
-    skipReviewDesc: "構想とリサーチが揃った時点で、確認を待たず自動で確定して執筆へ進みます。構想は保存され、後から確認できます。スキップする場合は生成間隔の指定が必須です（シーン級は除く）。この設定は後から変更できません。",
+    skipReviewDesc: "構想が揃った時点で、確認を待たず自動で確定して執筆へ進みます。",
     aiSetting: "生成に使うAI",
     aiFollowGlobal: "全体設定に従う",
     aiClaude: "Claude",
@@ -985,7 +957,7 @@ export const TEXTS = {
     diffHeading: "前版との差分",
     diffEmpty: "前版との差分はありません。",
     reviewHeading: "構想レビュー",
-    reviewDesc: "指摘を送ると、AIが構想全体を練り直します。修正の意図と変更差分は下の履歴に残ります。",
+    reviewDesc: "指摘を送ると、AIが構想全体を練り直します。修正の意図と変更差分は履歴に残ります。",
     reviewPlaceholder: "例: 結末を変える、シーンを増やす、特定キャラの出番を増やす",
     reviewSubmit: "指摘を送る",
     reviewLocked: "生成中は指摘できません",
@@ -1022,12 +994,11 @@ export const TEXTS = {
     memoViewLabel: "表示するメモ",
     memoViewAfter: "確定後",
     memoViewBefore: "確定前",
-    frozenMemoHeading: "確定時のメモ",
     frozenMemoDesc: "構想を確定した時点の作品メモです。読み取り専用で、生成には使われません。",
     frozenMemoEmpty: "確定時のメモはありません。",
     materialHeading: "執筆用資料",
     styleSample: "文体見本（任意）",
-    styleSampleDesc: "真似てほしい文章を貼ると、シーン生成の時だけ手本として渡します。参考にするのは文の長さの波と地の文の癖（文体）だけで、内容や固有名詞は真似ません。本文の文体が見本に寄って変化します。使われるのは先頭1,200字までなので、目安は1,200字以内です。",
+    styleSampleDesc: "真似てほしい文章を貼ると、シーン生成の時の手本として渡します。参考にするのは文の長さと文体だけで内容や固有名詞は真似ません。本文の文体が見本によって変化します。文字の目安は1,200字以内です。",
     styleSamplePlaceholder: "手本にしたい文章（原作の試し読みなど）",
     styleSampleHeading: "文体見本",
     styleSampleEmpty: "文体見本は未設定です。「作品の設定」から設定できます。",
@@ -1035,22 +1006,19 @@ export const TEXTS = {
     blurbGenerateButton: "紹介文を生成する",
     blurbEmpty: "紹介文はまだ生成されていません。",
     // 表紙画像（Kindle風の一覧グリッドと作品ページの表紙設定）
-    coverHeading: "表紙",
     coverAlt: (title: string) => `${title}の表紙`,
     // 作品ページの表紙をタップして原寸を大きく表示する拡大表示用。
     coverExpandAria: (title: string) => `${title}の表紙を大きく表示`,
     coverExpandLoadFailed: "表紙画像を読み込めませんでした。",
-    coverNoneLabel: "表紙なし",
     coverSetButton: "表紙を設定",
     coverSheetTitle: "表紙の設定",
-    coverSheetDesc: "表紙は縦長（2:3）の画像です。自分の画像を選んで設定するか、生成をリクエストできます。",
     coverUploadButton: "画像を選んで設定",
     coverUploading: "設定中…",
     coverUploadNote: "選んだ画像は、切り取る範囲を指定してから縦長（2:3）で設定します。",
     coverCropConfirm: "この範囲で設定",
     coverRemoveButton: "表紙を外す",
     coverGenerateHeading: "表紙の生成をリクエスト",
-    coverGenerateDesc: "作品の概要（あらすじ・テーマ・登場キャラなど）も一緒に送るので、要望を書かなくても作品のイメージに合う表紙が生成されます。タイトルは後から変わる可能性があるため、画像にタイトルなどの文字は入りません。",
+    coverGenerateDesc: "作品の概要とリクエストを一緒に送り、表紙が生成されます。",
     coverRequestLabel: "どういう画像にしたいか（任意）",
     coverRequestPlaceholder: "例: 雨の駅で傘を差す少女、青を基調に静かな雰囲気で",
     coverGenerateButton: "生成をリクエスト",
@@ -1063,7 +1031,6 @@ export const TEXTS = {
     bodyHeading: "本文",
     bodyEmpty: "本文はまだ生成されていません。",
     readBodyButton: "本文を読む",
-    readBodyDesc: (done: number, total: number) => `生成済み ${done} / ${total} シーン。本文は専用ページで読めます。`,
     // 作品ページの本文欄に出す、最後に本文ページで開いた章の表示。
     lastReadChapter: (title: string) => `最後に読んだ章："${title}"`,
     // 目次ページの戻るボタンの aria-label（作品ページから入った時）。
@@ -1077,6 +1044,16 @@ export const TEXTS = {
     tocNotGenerated: "未生成",
     tocChapterProgress: (done: number, total: number) => `${done} / ${total} シーン生成済み`,
     tocOpenChapterAria: (label: string) => `${label}を読む`,
+    // 目次ページ上部の「続きから読む」ボタン（一度でも章を読んだ時だけ表示）
+    tocContinueReading: "続きから読む",
+    tocContinueReadingAria: (label: string) => `続きから読む（${label}）`,
+    // 一覧ページ下部の「最後に読んだ小説」セル
+    lastReadNovelOpenAria: (title: string, chapter: string) => `「${title}」の続きを読む（${chapter}）`,
+    lastReadNovelDismissAria: "最後に読んだ小説の表示を閉じる",
+    // 章タイトルの横に出す進捗％（割り出せない時は出さない）
+    lastReadNovelProgress: (percent: number) => `· ${percent}%`,
+    lastReadNovelChapterWithProgress: (chapter: string, percent: number) =>
+      `${chapter} · ${percent}%`,
     tocSummaryToggleAria: (expanded: boolean) => (expanded ? "要約を閉じる" : "要約を全文表示する"),
     prevChapterButton: "前の章に戻る",
     nextChapterButton: "次の章に進む",
@@ -1090,19 +1067,41 @@ export const TEXTS = {
     readerDisplayDetail: "詳細",
     readerDisplayJson: "JSON",
     readerSceneHeading: (no: number) => `シーン${no}`,
+    // 縦書きの章の始まりに出す見出し（横書きでは出さない）
+    readerChapterHeading: (no: number) => `第${no}章`,
     readerDisplaySaveFailed: "表示オプションを保存できませんでした。",
+    // 本文ページ上部の小さいボタンと、文字の向き（縦書きページ送り）
+    readerTocButton: "目次",
+    readerOrientationOption: "文字の向き",
+    readerOrientationHorizontal: "横書き",
+    readerOrientationVertical: "縦書き",
+    readerOrientationSaveFailed: "文字の向きを保存できませんでした。",
+    readerNextPageAria: "次のページへ",
+    readerPrevPageAria: "前のページへ",
+    readerPageIndicator: (page: number, total: number) => `${page} / ${total}`,
+    // スライダーを押している間だけ上に出る吹き出しのページ表示
+    readerPageBubble: (page: number, total: number) => `${page} / ${total} ページ`,
+    readerPageSliderAria: "ページ移動",
+    readerFontOption: "フォント",
+    readerTypographyFor: (orientationLabel: string) => `（${orientationLabel}用）`,
+    readerFontStandard: "標準",
+    readerFontGothic: "ゴシック",
+    readerFontMincho: "明朝体",
+    readerFontMaru: "丸ゴシック",
+    readerFontSaveFailed: "フォントを保存できませんでした。",
+    readerFontSizeOption: "文字サイズ",
+    readerFontSizeValue: (size: number) => `${size}px`,
+    readerFontSizeSaveFailed: "文字サイズを保存できませんでした。",
+    readerLineHeightOption: "行間",
+    readerLineHeightValue: (value: number) => value.toFixed(1),
+    readerLineHeightSaveFailed: "行間を保存できませんでした。",
+    readerChromeToggleAria: (visible: boolean) => (visible ? "メニューを隠す" : "メニューを表示する"),
     // 生成設定（生成間隔とAIだけを後から変更するシート）
     genSettingsButton: "生成設定",
     genSettingsTitle: "生成設定",
     genSettingsDesc: "生成間隔と生成に使うAIを変更できます。変更は次の生成から反映されます。",
     completedSettingsNote: "完成した作品では、生成間隔・文体・生成に使うAIは変更できません。文体見本は変更できます。",
-    readerTitleFallback: "本文",
     sectionToggleAria: (title: string, open: boolean) => `「${title}」を${open ? "閉じる" : "開く"}`,
-    expandLabel: "開く",
-    collapseLabel: "閉じる",
-    scenePending: "未生成",
-    sceneSummary: "要約",
-    chapterSummary: "章の要約",
     polishHeading: "推敲",
     polishStageLabels: { overall: "全体チェック", style: "文体チェック", fix: "修正" } as Record<string, string>,
     polishStageNow: (s: string) => `現在の段: ${s}`,
@@ -1136,11 +1135,11 @@ export const TEXTS = {
     workReviewGoodButton: "グッド",
     workReviewBadButton: "バッド",
     workReviewGoodButtonAria: "良かった（グッド）として送る",
-    workReviewBadButtonAria: "気になる点がある（バッド）として送る",
+    workReviewBadButtonAria: "悪い点がある（バッド）として送る",
     workReviewCharacterLabel: "対象の登場キャラ（任意）",
     workReviewCharacterNone: "選ばない（作品へのレビューとして残す）",
     workReviewCharacterNote: "選ぶと、そのキャラの設定に対する指摘として見直しが行われます。選ばない場合は記録だけが残ります。",
-    workReviewNovelOnlyNote: "この小説限りのキャラ（登録されていないAI追加キャラ）は選べません。",
+    workReviewNovelOnlyNote: "この小説限りのキャラは選べません。",
     workReviewSceneLabel: "対象のシーン（任意）",
     workReviewSceneNone: "選ばない",
     workReviewSceneNote: "どのシーンへの指摘か選べます。キャラを選んだ場合、選んだシーンの情報も設定見直しの材料に含めます。",
@@ -1156,7 +1155,7 @@ export const TEXTS = {
     workReviewSubmit: "レビューを送る",
     workReviewSubmitting: "送信中…",
     workReviewRegistered: "レビューを記録しました。",
-    workReviewRegisteredChar: "レビューを記録し、キャラ設定の見直しを開始しました。結果は下の履歴と、そのキャラのレビュー履歴で確認できます。",
+    workReviewRegisteredChar: "レビューを記録しキャラ設定の見直しを開始しました。結果は履歴で確認できます。",
     workReviewHistoryHeading: "作品レビューの履歴",
     workReviewEmpty: "まだ作品レビューはありません。",
     workReviewRecordOnlyNote: "記録のみ（改善は行いません）",
@@ -1173,17 +1172,17 @@ export const TEXTS = {
     returnToPlanBody: "生成済みの本文・章要約・推敲履歴は破棄記録へ保存してから削除します。作品メモは保持します。再確定の時に生成条件スナップショットを取り直します。実行中の生成がある間は戻せません。",
     duplicateForRewriteButton: "執筆前に戻して複製",
     duplicateForRewriteTitle: "執筆前に戻して複製しますか",
-    duplicateForRewriteBody: "この作品のコピーを作り、一覧に加えます。コピー側は本文・推敲記録・紹介文・執筆用資料・生成条件スナップショットを持たない、構想のレビュー中の状態になります。作品設定・構想・作品メモは引き継ぎます。元の作品はそのまま残ります。コピー側で構想を確定すると、その時点の最新のキャラ設定でスナップショットを取り直して再生成できます。",
+    duplicateForRewriteBody: "この作品のコピーを作り一覧に加えます。コピー側は構想のレビュー中の状態に戻り、作品設定・構想・作品メモは引き継ぎます。元の作品はそのまま残ります。",
     exportHeading: "ファイル出力",
     exportTxt: "txtで出力",
     exportMd: "mdで出力",
     exportJson: "JSONで出力",
     exportJsonIncludeCover: "JSONに表紙画像を埋め込む",
-    exportJsonDesc: "作品設定・構想・作品メモ・紹介文・本文全文を含むJSONです。表紙画像が入るのはJSONだけです。小説一覧から取り込むと、完成済みの作品として再現できます。",
+    exportJsonDesc: "作品設定・構想・作品メモ・紹介文・本文全文を含むJSONです。小説一覧から取り込めます。",
     // 小説JSONの取り込み（一覧から）
     importButton: "JSONを取り込む",
     importTitle: "小説JSONを取り込む",
-    importDesc: "完成した作品を「JSONで出力」したファイルを取り込むと、完成済みの作品として再現されます。本文・目次・紹介文・作品メモまで読める状態になります。JSONに表紙画像が含まれていれば、表紙もそのまま再現されます。登場キャラは登録キャラとIDまたは名前で対応付けます。",
+    importDesc: "完成した作品を「JSONで出力」したファイルを取り込むと完成済みの作品として再現されます。JSONに表紙画像が含まれていれば再現されます。登場キャラは登録キャラとIDまたは名前で対応付けます。",
     importFileButton: ".jsonファイルを選ぶ",
     importJsonLabel: "書き出しJSON",
     importJsonPlaceholder: '{"format": "chara-chat-novel/1.0", ...}',
@@ -1192,15 +1191,10 @@ export const TEXTS = {
     importRequired: "JSONを貼るか、ファイルを選んでください。",
     importFileReadFailed: "ファイルの読み取りに失敗しました",
     importFailed: "取り込みに失敗しました",
-    importDone: (title: string) => `「${title}」を取り込みました`,
-    importUnmatched: (names: string) => `登録キャラと対応付けられなかった登場人物: ${names}`,
-    importUnmatchedNote: "対応付けられなかった人物は、この小説限りの登場人物として残ります（登録キャラとは紐付きません）。",
-    importOpenButton: "作品を開く",
     deleteButton: "この作品を削除する",
     deleteTitle: "作品を完全に削除しますか",
-    deleteBody: "本文・構想・レビュー履歴・作品メモ・推敲履歴・生成条件スナップショットをすべて削除します。元に戻せません。",
+    deleteBody: "すべての情報を削除します。元に戻せません。",
     saveSettings: "保存する",
-    settingsSaved: "保存しました",
     actionFailed: "操作に失敗しました",
   },
 
@@ -1220,12 +1214,14 @@ export const TEXTS = {
     bodyEmpty: "（本文なし）",
     requestHeading: "リクエスト（AIへ送った内容）",
     responseHeading: "レスポンス（AIから貰った返信）",
+    requestHeadingJsonFix: "リクエスト（JSON形式の修正指示）",
+    responseHeadingJsonFix: "レスポンス（JSON形式の修正指示の返信）",
     filterGroupAria: "ログの種別で絞り込む",
     filterAll: "すべて",
     filterAria: (label: string) => `「${label}」のログだけ表示`,
     title: "履歴（全体ログ）",
     description:
-      "あなたの送信、生成と再生成に使ったプロンプトと生レスポンス、レビュー、キャラクター設定の変更、自動生成、取り込みの記録です。新しい順に最大500件まで残ります（古い物から消えます）。見出しをタップすると本文を開きます。上のボタンで種別ごとに絞り込めます。",
+      "あなたの送信、生成・再生成・小説の各工程に使ったプロンプトと生レスポンス、レビュー、キャラクター設定の変更、自動生成、取り込みの記録です。新しい順に最大500件まで残ります（古い物から消えます）。上のボタンで種別ごとに絞り込めます。",
     empty:
       "まだログがありません。チャットで送信したり、設定を変更したりすると、ここに記録されます。",
     emptyForKind: (label: string) => `「${label}」のログはまだありません。`,
@@ -1247,7 +1243,7 @@ export const TEXTS = {
   queue: {
     title: "生成待ちキュー",
     description:
-      "いま生成を待っている・生成の途中のものの一覧です。古い順に並びます。終わったものは自動で消えます。「ログイン待ち」はClaudeのログイン切れで止まっているもので、再ログイン後に自動で再開します。「制限待ち」はClaudeの使用量上限で止まっているもので、表示の時刻に自動で再開します。各項目はキャンセルできます（返信生成をキャンセルすると、対象の発言は下書きに戻ります）。",
+      "いま生成を待っている・生成の途中のものの一覧です。古い順に並びます。終わったものは自動で消えます。「ログイン待ち」はClaudeのログイン切れで止まっているもので、再ログイン後に自動で再開します。「制限待ち」はClaudeの使用量上限で止まっているもので、表示の時刻に自動で再開します。各項目はキャンセルできます。",
     empty: "いま生成待ちのものはありません。",
     kindLabels: {
       reply: "返信生成",
@@ -1255,11 +1251,6 @@ export const TEXTS = {
       regen: "再生成",
       topic: "議題作成",
       novel: "小説生成",
-    } as Record<string, string>,
-    reviewKindLabels: {
-      manual: "手動レビュー",
-      auto: "自動レビュー",
-      rereview: "再レビュー",
     } as Record<string, string>,
     statusLabels: {
       pending: "待機中",
@@ -1307,7 +1298,6 @@ export const TEXTS = {
       `ファイルから取り込みました（追加 ${added}件・更新 ${updated}件）。`,
     multiPartial: (added: number, updated: number, failedNames: string[]) =>
       `追加 ${added}件・更新 ${updated}件を取り込みましたが、${failedNames.length}件は取り込めませんでした（${failedNames.join("、")}）。`,
-    bulkImportWithImages: "アバター管理から一括取り込み（画像つき）",
     createNewButton: "一から作成する",
   },
 
@@ -1325,12 +1315,12 @@ export const TEXTS = {
   characterExport: {
     title: "キャラ情報を出力",
     description:
-      "選んだキャラクターの設定JSONを書き出します。1人だけの場合は character.json ファイルとして、その他の場合は「キャラ名」フォルダに character.json を入れた zip として出力します。",
+      "選んだキャラクターの設定JSONを書き出します。「画像も書き出す」がオンの場合は画像も入れたzipファイルとして出力します。",
     selectAll: "全て選択",
     clearAll: "選択を解除",
     includeImages: "画像も書き出す",
     includeImagesDesc:
-      "オンにすると、各キャラクターのフォルダに character.json とキャラ画像ファイルが入ります。",
+      "オンにすると、各キャラクターのフォルダにJSONとキャラ画像ファイルが入ります。",
     noImageNote: "（画像なし）",
     selectRequired: "キャラクターを1人以上選んでください。",
     failed: "出力に失敗しました",
@@ -1390,7 +1380,7 @@ export const TEXTS = {
     sheetIntro: (hint: string) =>
       `「自動」は、話題を自動で出してくれる機能です。${hint}出所は、時事ネタ（人気記事から）・キャラのプロフィールや興味・季節や今日は何の日・もしも、二択・キャラ同士の対比などです。`,
     sheetAutoPostDesc:
-      "自動投稿をオンにすると、会話が一区切りして、あなたの入力待ちのまま30分動きがなかった時に、議題が1つ自動で投稿されてキャラクターが反応します。あなたの発言がないままの自動投稿は連続3回までで止まり、あなたが発言すると数え直します。生成中・返信待ちの間は投稿されません。",
+      "自動投稿をオンにすると、あなたの入力待ちのまま30分動きがなかった時に議題が自動で投稿されてキャラクターが反応します。あなたの発言がないままの自動投稿は連続3回までで止まります。生成中・返信待ちの間は投稿されません。",
     autoPostToggleAria: "自動の自動投稿をオンにする",
     autoPostLabel: "自動投稿",
     autoPostDesc: "入力待ちが30分続いたら、議題を自動で投稿します（既定はオフ）。",
@@ -1450,7 +1440,7 @@ export const TEXTS = {
     title: (name: string) => `${name}の設定`,
     autoTopic: AUTO_TOPIC_SETTINGS,
     autoTopicDesc:
-      "トークの前ならランダム、トーク中なら会話にちなんだ議題を自動で出します。入力待ちが30分続いた時の自動投稿もここで設定します（このキャラとの会話だけの設定です）",
+      "トークの前ならランダム、トーク中なら会話にちなんだ議題を自動で出します。入力待ちが30分続いた時の自動投稿もここで設定します",
     exportDesc: "このチャットとの全履歴をプレーンテキストで表示し、全文コピーできます",
     clearHistory: "チャット履歴を削除",
     clearHistoryDesc: "このキャラクターとの会話ログを全て消します（元には戻せません）",

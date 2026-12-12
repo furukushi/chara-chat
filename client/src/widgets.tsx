@@ -7,13 +7,20 @@ import type { RequestInfo, CharacterItem } from "./shared";
 
 // 一度表示できた画像URLの記録（セッション内）。一覧の定期再取得や画面遷移で
 // Avatar が作り直されても、読み込み中プレースホルダを出し直してちらつかせない。
+// 再取得でURLのクエリ（署名等）だけが変わる場合もあるため、記録は
+// クエリを除いた部分で照合する（同じ画像なのに毎回消えて見えるのを防ぐ）。
 const loadedAvatarUrls = new Set<string>();
+function avatarUrlKey(url: string): string {
+  return url.split("?")[0] ?? url;
+}
 
 /**
  * キャラの丸アイコン。画像は原寸のまま配信されるため、読み込みに時間が
  * かかることがある（2026-12-11、個人タブの高速化）。表示を画像の読み込みで
  * ブロックせず、読み込み中は頭文字のプレースホルダを出し、完了後に画像へ
- * フェードインで差し替える。画面外の画像は遅延読み込みにし、一覧の先頭など
+ * 差し替える（フェードは付けない。画像ごとの不透明度遷移は開くたびに
+ * 多数の合成レイヤーを作り、表示消失の引き金になり得るため
+ * 2026-12-12 に撤去）。画面外の画像は遅延読み込みにし、一覧の先頭など
  * すぐ見える位置では eager を渡して優先的に読む。
  * 読み込みに失敗したら従来通り頭文字アバターに落ちる。
  *
@@ -66,7 +73,7 @@ export function Avatar({
       </span>
     );
   }
-  const loaded = loadedUrl === imageUrl || loadedAvatarUrls.has(imageUrl);
+  const loaded = loadedUrl === imageUrl || loadedAvatarUrls.has(avatarUrlKey(imageUrl));
   return (
     <span
       className="relative block shrink-0 overflow-hidden rounded-full"
@@ -80,12 +87,24 @@ export function Avatar({
         height={size}
         loading={eager ? "eager" : "lazy"}
         decoding="async"
+        ref={(img) => {
+          // キャッシュ済みで読み込み完了イベントを取りこぼす場合に備え、
+          // 既に表示できる状態ならその場で表示済みにする。表示済み記録に
+          // 既にある画像では状態を触らない（再取得のたびに全アバターが
+          // 再描画されるのを防ぐ。2026-12-12 表示消失の調査）。
+          if (img?.complete && img.naturalWidth > 0 && !loadedAvatarUrls.has(avatarUrlKey(imageUrl))) {
+            loadedAvatarUrls.add(avatarUrlKey(imageUrl));
+            setLoadedUrl(imageUrl);
+          }
+        }}
         onLoad={() => {
-          loadedAvatarUrls.add(imageUrl);
-          setLoadedUrl(imageUrl);
+          if (!loadedAvatarUrls.has(avatarUrlKey(imageUrl))) {
+            loadedAvatarUrls.add(avatarUrlKey(imageUrl));
+            setLoadedUrl(imageUrl);
+          }
         }}
         onError={() => setErrorUrl(imageUrl)}
-        className="absolute inset-0 block rounded-full object-cover transition-opacity duration-200"
+        className="absolute inset-0 block rounded-full object-cover"
         style={{
           width: size,
           height: size,
@@ -112,16 +131,23 @@ export function StatusBadge({ status }: { status: string }) {
  * カテゴリチップ列（個人一覧の行／カードで共用。align で寄せ方向だけ変える）。
  * セルの高さを最初から固定するため（2026-12-11、チカつき対策）、カテゴリが
  * 無い時も高さ20pxの空き枠を残し、チップは1行に収める（先頭2件まで表示し、
- * 残りは「+N」）。折り返しでセルの高さが変わることはない。
+ * 残りは「+N」。幅が足りなければチップ名を切り詰める）。折り返しでセルの
+ * 高さが変わることはない。fit はカードで状態バッジと同じ行に並べる時用で、
+ * 行いっぱいに広がらず中身の幅に収まる（呼び出し側が空の行自体を出さない
+ * 場合は、空き枠も残らない）。
  */
-export function CategoryChips({ ids, nameById, align }: { ids: number[]; nameById: Map<number, string>; align: "end" | "center" }) {
+export function CategoryChips({ ids, nameById, align, fit }: { ids: number[]; nameById: Map<number, string>; align: "end" | "center"; fit?: boolean }) {
   const names = ids.map((cid) => nameById.get(cid)).filter((n): n is string => !!n);
   const shown = names.slice(0, 2);
   const rest = names.length - shown.length;
   return (
     <span
       className={`flex h-5 shrink-0 flex-nowrap items-center gap-1 overflow-hidden ${
-        align === "end" ? "max-w-[40%] shrink-0 justify-end" : "w-full justify-center"
+        align === "end"
+          ? "max-w-[40%] shrink-0 justify-end"
+          : fit
+            ? "min-w-0 max-w-full justify-center"
+            : "w-full justify-center"
       }`}
       aria-hidden={names.length === 0 || undefined}
     >

@@ -266,7 +266,7 @@ export async function replaceCharacterCategories(db: Db, characterId: number, ca
 // ------------------------------------------------------- カテゴリの共通JSON形式（名前パス）
 //
 // アバター管理ツールと共通のJSON形式: キャラのJSONに categories を追加し、
-// 値は「名前パスの配列の配列」とする（例: [["ゲーム","任天堂","シリーズ名"],
+// 値は「名前パスの配列の配列」とする（例: [["ゲーム","シリーズ名","キャラ名"],
 // ["アニメ","作品名"]]）。入れるのは直接付けた一番深いカテゴリだけ
 // で、カテゴリツリーの情報は別には渡さない。カテゴリIDはアプリ・利用者
 // ごとに異なるため交換の単位にせず、名前パスで識別する。形式識別子
@@ -766,7 +766,7 @@ async function guestCandidateRows(db: Db, memberIds: Set<number>): Promise<Chara
  * 名前照合（guestIconMatchCandidates）も同じ母集団を対象にするため、
  * 抽選で送られなかった同カテゴリの登録キャラがゲストとして登場した場合
  * でも、その発言へアイコンを付けられる（2026-12-03 拡張: 抽選外れの
- * あるキャラにアイコンが付かなかった事象への対応）。 */
+ * 同カテゴリの登録キャラにアイコンが付かなかった事象への対応）。 */
 export async function guestCandidatePoolRows(db: Db, memberIds: Set<number>): Promise<CharacterRow[]> {
   const candidates = await guestCandidateRows(db, memberIds);
   if (!candidates.length || !memberIds.size) return [];

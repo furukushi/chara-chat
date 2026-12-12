@@ -1,5 +1,7 @@
 import * as schema from "./schema";
-import { objVal, strVal } from "./core";
+import { objVal, strVal, parseJsonRecord } from "./core";
+
+export { parseJsonRecord };
 import type { CharacterRow, Db } from "./core";
 
 
@@ -17,7 +19,7 @@ return `「${title}」\n${s}`;
 /** avatar-profile v1.0 JSON → 設定本文＋関係・呼び方（配信ツールの変換仕様と同一）。 */
 export function profileToParts(profile: Record<string, unknown>): ProfileParts {
 if (!profile || profile["format"]!== "avatar-profile") {
-throw new Error("avatar-profile 形式ではないJSONです（アバター総合管理アプリの書き出しを使ってください）");
+throw new Error("avatar-profile 形式ではないJSONです");
 }
 const parts: (string | null)[] = [];
 parts.push(section("名前", profile["name"]));
@@ -145,16 +147,6 @@ const cand = `${base}${i}`;
 if (!taken.has(cand)) return cand;
 }
 return `${base}-${Date.now()}`;
-}
-
-/** JSON文字列をレコードとして解釈する（解釈できない・レコードでなければ null）。 */
-export function parseJsonRecord(text: string): Record<string, unknown> | null {
-  try {
-    const v = JSON.parse(text) as unknown;
-    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
 }
 
 /** avatar-profile JSON 文字列を解釈する（形式が avatar-profile でなければ null）。

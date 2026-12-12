@@ -318,7 +318,7 @@ export const groupMessages = sqliteTable("group_messages", {
   // キャラの画像・テーマカラーでアバターを出す（画像が無い・壊れている
   // 場合は頭文字アバターへ落ちる）。母集団の外のゲストやモブには付かず
   // null のまま。当初は「送った候補」だけが照合対象で、抽選で送られな
-  // かった同カテゴリの登録キャラ（カオスバトルのあるキャラ）にアイコンが
+  // かった同カテゴリの登録キャラにアイコンが
   // 付かなかったため、同日に母集団まで広げ、保存済み発言にも migration
   // 0042 で同じ規則を付け直した。
   guestCharacterId: integer("guest_character_id"),
@@ -839,6 +839,21 @@ export const novels = sqliteTable("novels", {
   // 「最後に読んだ章」を出すために、本文ページを開くたびに記録する。
   // 章の無い作品（シーン級など）や未読の作品は null。
   lastReadChapterNo: integer("last_read_chapter_no"),
+  // 最後に本文ページを開いた時刻（2026-12-12）。目次ページの
+  // 「続きから読む」ボタンを、一度でも章を読んだ作品にだけ出すための
+  // 判定に使う（章の無い作品は last_read_chapter_no が null のままに
+  // なるため、読んだ事自体はこの時刻で表す）。未読は null。
+  lastReadAt: integer("last_read_at", { mode: "timestamp_ms" }),
+  // 縦書きで最後に見ていたページの位置（2026-12-12）。ページ数は
+  // 画面寸法・文字サイズ等で変わるため、復帰用には「そのページの
+  // 始まりの文がどこだったか」を JSON で記録する
+  // （{ chapter_no, item_index, char_offset, global_offset, snippet,
+  // page, total_pages, progress_known }。snippet はページ先頭付近の
+  // 本文の抜粋で、復帰時は本文中から snippet を探してその位置の
+  // ページへ戻る。page / total_pages は一覧下部の進捗％用で、
+  // 横書き等で位置が分からなくなったら progress_known=false にして
+  // ％を出さない。横書きの位置自体は記録しない）。未記録は ""。
+  lastReadAnchor: text("last_read_anchor").notNull().default(""),
   createdAt: createdAtCol(),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()

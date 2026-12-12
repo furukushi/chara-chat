@@ -302,10 +302,10 @@ export const homeActions = {
   // 画面がまだ設定を知らないため）。応答には毎回、実効の表示設定と
   // カテゴリ一覧を含める（画面のコントロールを先行表示するため）。
   listHomeCharacters: defineAction({
-    description: "キャラ一覧を最終表示順（検索・カテゴリ絞り込み・並び替え適用済み）のまま、offset から limit 人分だけ返します。個人タブの逐次表示用で、単位を順に取得して連結すると全件表示と一致します。",
+    description: "キャラ一覧を最終表示順（検索・カテゴリ絞り込み・並び替え適用済み）のまま、offset から limit 人分だけ返します。個人タブの初回表示用で、表示中ページ分（最大100人）を1回で取得します。",
     request: z.object({
       offset: z.number().int().min(0).max(100000),
-      limit: z.number().int().min(1).max(50),
+      limit: z.number().int().min(1).max(100),
       sort: z.enum(["added", "gojuon", "recent"]).optional(),
       sort_dir: z.enum(["asc", "desc"]).optional(),
       search: z.string().max(200).optional(),
