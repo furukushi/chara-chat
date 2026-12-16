@@ -4,6 +4,7 @@ import { flavorTitle } from "../../server/src/flavor";
 import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
 import { errMsg } from "./shared";
+import { SheetHeader } from "./sheets";
 
 
 
@@ -131,7 +132,7 @@ export function FlavorListEditor({
 }
 
 /**
- * フレーバーの選択シート（チャット上部の「フレーバー」ボタンから開く）。
+ * フレーバーの選択シート（チャット／グループ画面の設定吹き出しから開く）。
  * 1対1・グループ共通。追加・取り外しのたびに即保存し、新しく指定された
  * フレーバーはサーバ側でフレーバー履歴へ登録される。
  */
@@ -162,7 +163,7 @@ export function FlavorSheet({
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.flavors.title}>
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-        <h2 className="font-display text-lg font-bold" style={{ color: "var(--text)" }}>{T.flavors.title}</h2>
+        <SheetHeader title={T.flavors.title} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.flavors.description}
         </p>

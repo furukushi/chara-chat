@@ -4,7 +4,7 @@ import type { Db } from "./core";
 import { IMPORT_MESSAGE, buildSlugMessage } from "./mediator";
 
 
-// ------------------------------------------------------- 一括取り込みのステータス（ローカル改善4の復元）
+// ------------------------------------------------------- 一括取り込みのステータス
 // 取り込み状態は meta に保持する（import_state / import_started_at /
 // import_finished_at / import_note）。kickImport が running を記録し、
 // 実施中は二重起動しない。仲介は最後に reportImportResult で done /

@@ -111,6 +111,22 @@ export function avatarLinkDisabledResult(): AvatarLinkKickResult {
   };
 }
 
+export const AVATAR_TOOL_REQUIRED_MESSAGE = "アバター管理ツールが必要です";
+
+/**
+ * アバター管理ツールがこの実行環境に無い時の連携キック結果。連携設定
+ * 自体は保存値のまま（avatar_link_enabled には保存値を返す）で、
+ * 仲介は開始しない。
+ */
+export function avatarToolUnavailableResult(linkEnabled: boolean): AvatarLinkKickResult {
+  return {
+    ok: true,
+    started: false,
+    avatar_link_enabled: linkEnabled,
+    message: AVATAR_TOOL_REQUIRED_MESSAGE,
+  };
+}
+
 export function avatarLinkStartedResult(): AvatarLinkKickResult {
   return { ok: true, started: true, avatar_link_enabled: true, message: "" };
 }

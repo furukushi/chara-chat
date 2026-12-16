@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
+import { EngineWarning, ModelPicker, isValidModelName } from "./engine-picker";
 import { formatDateTime } from "./review";
 import { errMsg, useTopScrollRef } from "./shared";
 import type { ChatState } from "./shared";
@@ -14,7 +15,11 @@ import { SheetHeader } from "./sheets";
 export type RegenBatch = ChatState["regen_batches"][number];
 type RegenHistoryData = ApiResponse<typeof api, "getRegenerationHistory">;
 type RegenTarget = { kind: "chat" | "group"; id: number; requestId: number };
-type RegenSlot = { engine: "claude" | "muse"; model: "sonnet" | "opus" | "haiku" | "auto" };
+type RegenSlot = {
+  engine: "claude" | "muse" | "copilot" | "codex";
+  // モデルは選択肢の値に加え自由入力の文字列も入る（2026-12-12）。
+  model: string;
+};
 
 /** レビューモード中に生成バッチの先頭へ出す「再生成」「再生成履歴」「削除」ボタン。
  * 「再生成履歴」は、そのバッチで実際に再生成した記録（連番1以上）がある時だけ出す。 */
@@ -122,18 +127,41 @@ export function RegenSheet({ target, onClose }: { target: RegenTarget; onClose: 
   const [count, setCount] = useState(1);
   const [slots, setSlots] = useState<RegenSlot[]>([]);
   const [error, setError] = useState("");
+  // 自由入力モデルの段ごとの有効性（ModelPicker から通知される）。
+  const [modelValid, setModelValid] = useState<Record<number, boolean>>({});
   // 段の初期値は全体設定「返信を考えるAI」の現在の選択。
   useEffect(() => {
     if (settings.data && slots.length === 0) {
-      setSlots([{ engine: settings.data.reply_engine, model: settings.data.claude_model }]);
+      setSlots([
+        {
+          engine: settings.data.reply_engine,
+          model:
+            settings.data.reply_engine === "copilot"
+              ? settings.data.copilot_model
+              : settings.data.reply_engine === "codex"
+                ? settings.data.codex_model
+                : settings.data.claude_model,
+        },
+      ]);
     }
   }, [settings.data, slots.length]);
+  // エンジンを切り替えた段は、そのエンジンの全体設定モデルへ合わせる
+  // （あるエンジンのモデル文字列を別のエンジンへ持ち越さない）。
+  const setSlotEngine = (i: number, engine: RegenSlot["engine"]) => {
+    const model =
+      engine === "copilot"
+        ? (settings.data?.copilot_model ?? "auto")
+        : engine === "codex"
+          ? (settings.data?.codex_model ?? "auto")
+          : (settings.data?.claude_model ?? "sonnet");
+    setSlot(i, { engine, model });
+  };
   const slotAt = (i: number): RegenSlot =>
     slots[i] ?? slots[slots.length - 1] ?? { engine: "muse", model: "sonnet" };
   const setSlot = (i: number, patch: Partial<RegenSlot>) => {
     setSlots((prev) => {
       const next: RegenSlot[] = [];
-      for (let k = 0; k < Math.max(count, i + 1); k++) next.push({ ...(prev[k] ?? prev[prev.length - 1] ?? { engine: "muse" as const, model: "sonnet" as const }) });
+      for (let k = 0; k < Math.max(count, i + 1); k++) next.push({ ...(prev[k] ?? prev[prev.length - 1] ?? { engine: "muse" as const, model: "sonnet" }) });
       next[i] = { ...next[i]!, ...patch };
       return next;
     });
@@ -185,33 +213,37 @@ export function RegenSheet({ target, onClose }: { target: RegenTarget; onClose: 
                       id={`regen-engine-${i}`}
                       aria-label={T.regen.engineAria(i)}
                       value={slot.engine}
-                      onChange={(e) => setSlot(i, { engine: e.target.value as RegenSlot["engine"] })}
+                      onChange={(e) => setSlotEngine(i, e.target.value as RegenSlot["engine"])}
                       className="mt-1 w-full rounded-xl px-3 py-2 text-base"
                       style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
                     >
                       <option value="claude">{T.regen.engineClaude}</option>
                       <option value="muse">{T.regen.engineMuse}</option>
+                      <option value="copilot">{T.regen.engineCopilot}</option>
+                      <option value="codex">{T.regen.engineCodex}</option>
                     </select>
                   </div>
-                  {slot.engine === "claude" && (
+                  {slot.engine !== "muse" && (
                     <div className="flex-1">
                       <label className="text-xs font-bold" htmlFor={`regen-model-${i}`} style={{ color: "var(--dim)" }}>{T.regen.modelLabel}</label>
-                      <select
-                        id={`regen-model-${i}`}
-                        aria-label={T.regen.modelAria(i)}
-                        value={slot.model}
-                        onChange={(e) => setSlot(i, { model: e.target.value as RegenSlot["model"] })}
-                        className="mt-1 w-full rounded-xl px-3 py-2 text-base"
-                        style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
-                      >
-                        <option value="sonnet">{T.regen.modelSonnet}</option>
-                        <option value="opus">{T.regen.modelOpus}</option>
-                        <option value="haiku">{T.regen.modelHaiku}</option>
-                        <option value="auto">{T.regen.modelAuto}</option>
-                      </select>
+                      <div className="mt-1 flex flex-col gap-2">
+                        <ModelPicker
+                          engine={slot.engine}
+                          value={slot.model}
+                          selectId={`regen-model-${i}`}
+                          ariaLabel={T.regen.modelAria(i)}
+                          onChange={(model) => setSlot(i, { model })}
+                          onValidityChange={(valid) =>
+                            setModelValid((prev) => (prev[i] === valid ? prev : { ...prev, [i]: valid }))
+                          }
+                          selectClassName="w-full rounded-xl px-3 py-2 text-base"
+                          selectStyle={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+                        />
+                      </div>
                     </div>
                   )}
                 </div>
+                <EngineWarning status={settings.data?.engine_status} engine={slot.engine} />
               </div>
             );
           })}
@@ -220,7 +252,15 @@ export function RegenSheet({ target, onClose }: { target: RegenTarget; onClose: 
         <button
           type="button"
           disabled={start.isPending}
-          onClick={() => { setError(""); start.mutate(); }}
+          onClick={() => {
+            // 自由入力モデルの段は、空・不正な文字列のまま始めない。
+            const invalid = Array.from({ length: count }, (_, i) => slotAt(i)).some(
+              (slot, i) => slot.engine !== "muse" && (modelValid[i] === false || !isValidModelName(slot.model)),
+            );
+            if (invalid) { setError(T.enginePicker.customRequired); return; }
+            setError("");
+            start.mutate();
+          }}
           className="mt-4 w-full rounded-full px-4 py-3 font-bold text-white disabled:opacity-50"
           style={{ background: "var(--accent)" }}
         >

@@ -5,12 +5,14 @@ import { okResponse } from "./action-shared";
 import { addAppLog } from "./app-log";
 import { getDb, getCharacterOrThrow, findCharacter } from "./core";
 import { parseAvatarProfile } from "./profile";
-import { sweepReviewTimeouts, reviewHistoryEntryOut, reviewHistoryEntry, applyProfileToCharacter } from "./reviews";
+import { sweepReviewTimeouts, reviewHistoryEntryOut, reviewHistoryEntry, applyProfileToCharacter, reviewKindLabelPrefix } from "./reviews";
+import { parseRevisionDiff } from "./diff";
+import { SETTINGS_GUIDE, TIDY_REVIEW_FEEDBACK } from "./settings-guide";
 import { runSignalAll } from "./signal";
 export const reviewActions = {
 
   submitReview: defineAction({
-    description: "レビューを登録します: キャラの発言（1対1またはグループ）を指定し、グッド／バッドの評価とあわせて保存します。バッドは従来通り設定と異なっている点の指摘（必須）を保存し、見直し処理の開始は signalAll と同一の共通経路（runSignalAll）を通します（設計書 v1.5）。グッドは良かった理由（feedback、必須: プルダウンのプリセット文言か「自分で入力」の自由記入）を記録するだけで設定の見直しは行わず、レビューは status=good で即完了し、見直しの対象にはなりません（2026-12-04）。",
+    description: "レビューを登録します: キャラの発言（1対1またはグループ）を指定し、グッド／バッドの評価とあわせて保存します。バッドは従来通り設定と異なっている点の指摘（必須）を保存し、見直し処理の開始は signalAll と同一の共通経路（runSignalAll）を通します（設計書 v1.5）。見直しで差分が出た場合は自動適用せず承認待ち（status=awaiting_approval）になり、利用者が承認して初めて設定へ適用されます（2026-12-16）。グッドは良かった理由（feedback、必須: プルダウンのプリセット文言か「自分で入力」の自由記入）を記録するだけで設定の見直しは行わず、レビューは status=good で即完了し、見直しの対象にはなりません（2026-12-04）。",
     request: z.object({
       target_kind: z.enum(["chat", "group"]),
       target_id: z.number().int().positive(),
@@ -92,7 +94,7 @@ export const reviewActions = {
   }),
 
   submitSettingsReview: defineAction({
-    description: "設定全体へのレビューを登録します: 特定の発言ではなく、キャラクターの設定全体に対する指摘を保存します。見直し・差分記録・自動適用・取り消しは通常のレビューと同一の流れで処理されます。",
+    description: "設定全体へのレビューを登録します: 特定の発言ではなく、キャラクターの設定全体に対する指摘を保存します。見直し・差分記録は通常のレビューと同一の流れで処理され、差分があれば承認待ちになって承認後に適用されます（取り消しも承認後）。",
     request: z.object({
       character_id: z.number().int().positive(),
       feedback: z.string().trim().min(1).max(2000),
@@ -133,8 +135,216 @@ export const reviewActions = {
     },
   }),
 
+  getSettingsGuide: defineAction({
+    description: "キャラ設定の指示書（settings-guide.ts の SETTINGS_GUIDE 正本）の本文を返します（2026-12-16）。レビュー画面の「指示書に沿って整理」欄で、整理を実行する前に指示書の内容を確認するために使います。返る文面はレビュー・整理・生成用プロンプトで使われるものそのままです。",
+    request: z.object({}),
+    response: z.object({ guide: z.string() }),
+    async handler() {
+      return { guide: SETTINGS_GUIDE };
+    },
+  }),
+
+  submitTidyReview: defineAction({
+    description: "「指示書に沿って整理」を登録します（2026-12-16）: キャラ設定の指示書（settings-guide.ts）に沿って全欄の整理（削除・移動・圧縮・重複排除・関係の一元化）を行う見直しを登録します。整理は削除や移動を伴うため結果は自動適用せず、差分と改訂の意図を承認待ち（status=awaiting_approval）としてレビュー履歴に残し、approveReview で承認して初めて適用します（却下は rejectReview）。承認待ち自体は全レビュー共通の扱いです。同じキャラで整理が実行中・承認待ちの間は登録できません。",
+    request: z.object({
+      character_id: z.number().int().positive(),
+    }),
+    response: z.object({ review_id: z.number() }),
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      await sweepReviewTimeouts(db);
+      const crows = await db.select().from(schema.characters).where(eq(schema.characters.id, args.character_id));
+      const c = crows[0];
+      if (!c) throw new Error("対象のキャラクターが見つかりません");
+      if (!c.sourceJson.trim()) {
+        throw new Error("このキャラクターは設定データ（avatar-profile形式）を保持していないため、整理できません。");
+      }
+      // 二重登録の防止: 実行中・保留中・承認待ちの整理がある間は登録しない
+      // （承認待ちの結果が古い設定を前提にしているため、重ねると適用時の
+      // 前提が崩れる）。
+      const active = await db
+        .select({ id: schema.reviews.id, status: schema.reviews.status })
+        .from(schema.reviews)
+        .where(
+          and(
+            eq(schema.reviews.characterId, c.id),
+            eq(schema.reviews.reviewKind, "tidy"),
+            inArray(schema.reviews.status, ["pending", "processing", "auth_wait", "rate_wait", "awaiting_approval"]),
+          ),
+        );
+      if (active.length) {
+        throw new Error(
+          active[0]!.status === "awaiting_approval"
+            ? "承認待ちの整理があります。メインページの確認待ちセルかレビュー履歴で確認して、承認または却下してください。"
+            : "整理が実行中です。終わってからレビュー履歴で確認してください。",
+        );
+      }
+      const ins = await db
+        .insert(schema.reviews)
+        .values({
+          characterId: c.id,
+          reviewKind: "tidy",
+          targetKind: "settings",
+          targetId: c.id,
+          messageId: null,
+          messageBody: "",
+          feedback: TIDY_REVIEW_FEEDBACK,
+          status: "pending",
+        })
+        .returning({ id: schema.reviews.id });
+      await addAppLog(
+        db,
+        "review",
+        `レビュー登録（指示書整理）: ${c.displayName}`,
+        `対象: 設定全体\n内容: ${TIDY_REVIEW_FEEDBACK}（結果は自動適用せず、承認待ちにします）`,
+        "character",
+        c.id,
+      );
+      ctx.invalidateQueries();
+      await runSignalAll(ctx, db);
+      return { review_id: ins[0]!.id };
+    },
+  }),
+
+  // レビュー結果の承認・却下（2026-12-16）: レビューによる設定変更は
+  // 経路によらず全て承認待ち（status=awaiting_approval）になり、承認
+  // して初めて設定へ適用される。手動レビュー・設定全体レビュー・
+  // 再レビュー・小説からのレビュー・指示書に沿って整理で共通。
+  approveReview: defineAction({
+    description: "承認待ちのレビュー結果を承認して設定へ適用します（2026-12-16）。レビューによる設定変更は、手動レビュー・設定全体レビュー・再レビュー・小説からのレビュー・指示書に沿って整理のいずれでも、差分があれば承認待ちになり、この承認で初めて適用されます。レビューの後に設定が変わっていた場合は、古い結果で上書きしないよう適用を拒否します（その場合は却下してレビューをやり直してください）。適用後はレビュー履歴から取り消せます。同じキャラで承認待ちの間待たされていた次のレビューがあれば、承認後に見直しが始まります。",
+    request: z.object({ review_id: z.number().int().positive() }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      const rows = await db.select().from(schema.reviews).where(eq(schema.reviews.id, args.review_id));
+      const rev = rows[0];
+      if (!rev || rev.status !== "awaiting_approval") {
+        throw new Error("承認待ちのレビューが見つかりません");
+      }
+      const revRows = await db
+        .select()
+        .from(schema.settingRevisions)
+        .where(eq(schema.settingRevisions.reviewId, rev.id));
+      const revision = revRows[0];
+      if (!revision) throw new Error("レビューの結果が見つかりません");
+      const c = await findCharacter(db, rev.characterId);
+      if (!c) throw new Error("キャラクターが見つかりません");
+      // 前提の確認: レビュー結果は見直し時点の設定（before_json）を前提に
+      // 作られている。その後に手動編集・レビュー適用・取り込みで設定が
+      // 変わっていたら、見直し後のJSONで上書きするとその変更が消える
+      // ため拒否する。
+      if (c.sourceJson !== revision.beforeJson) {
+        throw new Error("レビューの後に設定が変わっているため、このレビュー結果は適用できません。却下して、もう一度レビューを実行してください。");
+      }
+      const profile = parseAvatarProfile(revision.afterJson);
+      if (!profile) throw new Error("レビュー結果の設定JSONを読み取れませんでした");
+      // 先に条件付き更新で承認を確定させる（却下側と同じ形）。同時に
+      // 承認・却下が走った場合は0件になり、設定へ触れずに中止する。
+      const res = await db
+        .update(schema.reviews)
+        .set({ status: "done", finishedAt: new Date() })
+        .where(and(eq(schema.reviews.id, rev.id), eq(schema.reviews.status, "awaiting_approval")))
+        .returning({ id: schema.reviews.id });
+      if (!res.length) throw new Error("承認待ちのレビューが見つかりません");
+      try {
+        await applyProfileToCharacter(db, c, profile, revision.afterJson);
+      } catch (e) {
+        // 適用に失敗したら承認待ちへ戻し、再試行・却下できるようにする。
+        await db
+          .update(schema.reviews)
+          .set({ status: "awaiting_approval", finishedAt: null })
+          .where(and(eq(schema.reviews.id, rev.id), eq(schema.reviews.status, "done")));
+        throw e;
+      }
+      const diffPaths = parseRevisionDiff(revision).map((d) => d.path).join("、");
+      const kindLabel = reviewKindLabelPrefix(rev.reviewKind);
+      await addAppLog(
+        db,
+        "review",
+        `レビュー結果: ${c.displayName}（${kindLabel}承認して適用）`,
+        `指摘: ${rev.feedback}\n結果: 承認され、設定へ適用されました。変更項目: ${diffPaths}${rev.intent ? `\n改訂の意図: ${rev.intent}` : ""}`,
+        "review",
+        rev.id,
+      );
+      await addAppLog(
+        db,
+        "settings",
+        `キャラ設定を変更: ${c.displayName}`,
+        `レビュー結果を承認して適用しました。変更項目: ${diffPaths}`,
+        "review",
+        rev.id,
+      );
+      ctx.invalidateQueries();
+      // 承認待ちの間待たされていた同じキャラの次のレビューを開始させる。
+      await runSignalAll(ctx, db);
+      return { ok: true };
+    },
+  }),
+
+  rejectReview: defineAction({
+    description: "承認待ちのレビュー結果を却下します（2026-12-16）。設定は変更されず、差分と改訂の意図はレビュー履歴に却下として残ります。同じキャラで承認待ちの間待たされていた次のレビューがあれば、却下後に見直しが始まります。",
+    request: z.object({ review_id: z.number().int().positive() }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      const rows = await db.select().from(schema.reviews).where(eq(schema.reviews.id, args.review_id));
+      const rev = rows[0];
+      if (!rev || rev.status !== "awaiting_approval") {
+        throw new Error("承認待ちのレビューが見つかりません");
+      }
+      const res = await db
+        .update(schema.reviews)
+        .set({ status: "rejected", finishedAt: new Date() })
+        .where(and(eq(schema.reviews.id, rev.id), eq(schema.reviews.status, "awaiting_approval")))
+        .returning({ id: schema.reviews.id });
+      if (!res.length) throw new Error("承認待ちのレビューが見つかりません");
+      const c = await findCharacter(db, rev.characterId);
+      const kindLabel = reviewKindLabelPrefix(rev.reviewKind);
+      await addAppLog(
+        db,
+        "review",
+        `レビュー結果: ${c?.displayName ?? "（削除済みのキャラクター）"}（${kindLabel}却下）`,
+        `指摘: ${rev.feedback}\n結果: 却下されました。設定は変更されていません。${rev.intent ? `\n改訂の意図: ${rev.intent}` : ""}`,
+        "review",
+        rev.id,
+      );
+      ctx.invalidateQueries();
+      // 承認待ちの間待たされていた同じキャラの次のレビューを開始させる。
+      await runSignalAll(ctx, db);
+      return { ok: true };
+    },
+  }),
+
+  listPendingReviewApprovals: defineAction({
+    description: "承認待ちのレビュー結果（status=awaiting_approval）を古い順に全キャラ分返します（2026-12-16）。メインページのタブ下に「〇〇のレビュー結果の確認待ちです」のセルを表示し、押すと差分・改訂の意図を確認して approveReview で承認（適用）／ rejectReview で却下するための一覧です。各エントリの形はレビュー履歴（getReviewHistory）と同じで、character_name と差分（revision.diff）を含みます。",
+    request: z.object({}),
+    response: z.object({ reviews: z.array(reviewHistoryEntryOut) }),
+    async handler(ctx) {
+      const db = getDb(ctx);
+      const rows = await db
+        .select()
+        .from(schema.reviews)
+        .where(eq(schema.reviews.status, "awaiting_approval"))
+        .orderBy(asc(schema.reviews.id));
+      if (!rows.length) return { reviews: [] };
+      const charIds = [...new Set(rows.map((r) => r.characterId))];
+      const chars = await db.select().from(schema.characters).where(inArray(schema.characters.id, charIds));
+      const nameById = new Map(chars.map((c) => [c.id, c.displayName]));
+      const revRows = await db
+        .select()
+        .from(schema.settingRevisions)
+        .where(inArray(schema.settingRevisions.reviewId, rows.map((r) => r.id)));
+      const revByReview = new Map(revRows.map((r) => [r.reviewId, r]));
+      return {
+        reviews: rows.map((r) =>
+          reviewHistoryEntry(r, revByReview.get(r.id), nameById.get(r.characterId) ?? "（削除済みのキャラクター）"),
+        ),
+      };
+    },
+  }),
+
   submitReReview: defineAction({
-    description: "再レビューを登録します: 終了したレビュー（変更あり・変更なし）を親として、そのレビューの結果に対する再見直しの要望を保存します。見直しの材料は親レビューのレスポンス・改訂の意図・変更内容・対象の発言（あれば）だけで、その他のチャット履歴は渡しません。見直し・差分記録・自動適用・取り消しは通常のレビューと同一の流れで処理されます。",
+    description: "再レビューを登録します: 終了したレビュー（変更あり・変更なし）を親として、そのレビューの結果に対する再見直しの要望を保存します。見直しの材料は親レビューのレスポンス・改訂の意図・変更内容・対象の発言（あれば）だけで、その他のチャット履歴は渡しません。見直し・差分記録は通常のレビューと同一の流れで処理され、差分があれば承認待ちになって承認後に適用されます（取り消しも承認後）。",
     request: z.object({
       review_id: z.number().int().positive(),
       feedback: z.string().trim().min(1).max(2000),
@@ -185,7 +395,7 @@ export const reviewActions = {
   }),
 
   getReviewHistory: defineAction({
-    description: "キャラクターごとのレビュー履歴を新しい順に返します（種別・対象発言の抜粋・指摘・状態・改訂の意図・差分・変更前後の設定JSON全文・取り消し状態つき）。各エントリにはグッド／バッドの区別（verdict。手動の発言レビューだけが good / bad を持ち、それ以外は空）も含まれます。グッドのレビューは status=good で、設定の見直し・改訂は行われていません。intent は見直し生成が出力した改訂の意図（変更なしの場合は変更しなかった理由）で、この機能より前のレビューでは空です。target_kind が settings のものは特定の発言ではなく設定全体へのレビューで、message_body は空です。review_kind が auto のものは自動レビューで、対象は batch_text（その回に送られた利用者のメッセージの複写）です。review_kind が rereview のものは再レビューで、parent_review_id が元のレビューを指します。自動レビューと再レビューには生記録として prompt_text（見直しAIへ送ったプロンプト全文）と response_text（返ってきたレスポンス全文）も含まれます（手動レビュー・設定全体レビューでは常に空）。自動適用と履歴からの取り消しは手動レビューと同じ扱いです。",
+    description: "キャラクターごとのレビュー履歴を新しい順に返します（種別・対象発言の抜粋・指摘・状態・改訂の意図・差分・変更前後の設定JSON全文・取り消し状態つき）。各エントリにはグッド／バッドの区別（verdict。手動の発言レビューだけが good / bad を持ち、それ以外は空）も含まれます。グッドのレビューは status=good で、設定の見直し・改訂は行われていません。intent は見直し生成が出力した改訂の意図（変更なしの場合は変更しなかった理由）で、この機能より前のレビューでは空です。target_kind が settings のものは特定の発言ではなく設定全体へのレビューで、message_body は空です。review_kind が auto のものは自動レビューで、対象は batch_text（その回に送られた利用者のメッセージの複写）です。review_kind が rereview のものは再レビューで、parent_review_id が元のレビューを指します。review_kind が tidy のものは「指示書に沿って整理」です。差分があった見直しは種別によらず自動適用されず status=awaiting_approval（承認待ち）で止まります（差分と改訂の意図を確認して approveReview で承認すると適用され status=done、rejectReview で却下すると status=rejected。差分が無ければ no_change）。自動レビューと再レビューには生記録として prompt_text（見直しAIへ送ったプロンプト全文）と response_text（返ってきたレスポンス全文）も含まれます（手動レビュー・設定全体レビューでは常に空）。承認後の適用と履歴からの取り消しは全種別で同じ扱いです。",
     request: z.object({ character_id: z.number().int().positive() }),
     response: z.object({
       character: z.object({ id: z.number(), name: z.string(), display_name: z.string() }),

@@ -4,7 +4,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
-import { CharacterAdvancedSettingsSheet } from "./character-menu";
+import { CharacterReviewSheet } from "./character-menu";
+import { CollapsibleFrame } from "./widgets";
 import { FIELDS, errMsg } from "./shared";
 import type { CharacterItem } from "./shared";
 import { SheetHeader } from "./sheets";
@@ -33,10 +34,22 @@ const EMPTY_SETTINGS_FORM: SettingsFormData = {
   speech_second_person: "",
   speech_catchphrase: "",
   speech_memo: "",
+  theme_color: "",
   avatar_memory: "",
   elements: [],
+  flavor_level: 3,
   traits: [],
 };
+
+/** 特性の「出る場面」のプリセット（アバター管理と共通の値）。プリセット外の
+ * 値（自由入力・取り込み済みのカスタム場面）は、チップとして表示し続ける
+ * （外してもチップは残るため、押し直せば戻せる）。 */
+const FLAVOR_SCENE_PRESETS = ["挨拶時", "完了時", "成功時", "失敗時", "ふだん"] as const;
+
+/** 特性1件の「出る場面」の上限（サーバ側スキーマの scenes.max と同じ）。 */
+const TRAIT_SCENES_MAX = 10;
+
+const THEME_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
 export const editInputStyle = {
   background: "var(--surface-alt)",
@@ -115,22 +128,152 @@ function EditSection({ title, children }: { title: string; children: ReactNode }
   );
 }
 
-type TraitDraft = { id: string; label: string; examplesText: string; enabled: boolean };
+/** 段階スライダー（フレーバー量0〜5）。
+ * min・max・step はサーバのスキーマ由来（fieldProps）をそのまま使う。 */
+function EditSliderField({
+  label,
+  fieldProps,
+  value,
+  onChange,
+  lowLabel,
+  highLabel,
+  valueLabel,
+}: {
+  label: string;
+  fieldProps?: Record<string, unknown>;
+  value: number;
+  onChange: (v: number) => void;
+  lowLabel?: string;
+  highLabel?: string;
+  valueLabel: string;
+}) {
+  return (
+    <div>
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-sm font-bold" style={{ color: "var(--text)" }}>{label}</span>
+        <span className="text-sm font-bold" style={{ color: "var(--accent)" }}>{valueLabel}</span>
+      </div>
+      <input
+        {...fieldProps}
+        type="range"
+        aria-label={label}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="w-full"
+        style={{ accentColor: "var(--accent)" }}
+      />
+      {(lowLabel || highLabel) && (
+        <div className="flex justify-between text-xs" style={{ color: "var(--dim)" }}>
+          <span>{lowLabel}</span>
+          <span>{highLabel}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** テーマカラー欄。色見本（アバター枠の見え方）＋カラーピッカー＋
+ * 16進数入力＋未設定に戻す。未設定時は通常の色（--accent）で見せる。 */
+function ThemeColorField({
+  fieldProps,
+  value,
+  onChange,
+}: {
+  fieldProps?: Record<string, unknown>;
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  const valid = THEME_COLOR_RE.test(value.trim());
+  const shown = valid ? value.trim() : "var(--accent)";
+  return (
+    <div>
+      <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>
+        {T.settingsEdit.labelThemeColor}
+      </span>
+      <div className="mt-1 flex flex-wrap items-center gap-2">
+        <span
+          aria-hidden="true"
+          className="h-10 w-10 shrink-0 rounded-full"
+          style={{
+            background: shown,
+            boxShadow: `0 0 0 2px var(--surface), 0 0 0 4px ${shown}`,
+          }}
+        />
+        <input
+          type="color"
+          aria-label={T.settingsEdit.themeColorPickAria}
+          value={valid ? value.trim().toLowerCase() : "#d95f33"}
+          onChange={(e) => onChange(e.target.value)}
+          className="h-10 w-14 shrink-0 cursor-pointer rounded-2xl"
+          style={editInputStyle}
+        />
+        <input
+          {...fieldProps}
+          aria-label={T.settingsEdit.themeColorHexAria}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={T.settingsEdit.themeColorUnset}
+          className="w-28 shrink-0 rounded-2xl px-3 py-2.5 text-sm"
+          style={editInputStyle}
+        />
+        <button
+          type="button"
+          onClick={() => onChange("")}
+          disabled={!value}
+          className="shrink-0 rounded-full px-3 py-2 text-sm font-bold disabled:opacity-40"
+          style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+        >
+          {T.settingsEdit.themeColorClear}
+        </button>
+      </div>
+      <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>
+        {T.settingsEdit.hintThemeColor}
+      </p>
+    </div>
+  );
+}
+
+type TraitDraft = {
+  id: string;
+  label: string;
+  examplesText: string;
+  enabled: boolean;
+  /** 個別頻度。null＝全体の量に従う。 */
+  frequency: number | null;
+  /** 「全体に従わない」側の数値の控え。全体に従うへ切り替えても保持し、
+   * 戻した時にスライダーが直前の値から始まるようにする（保存はしない）。 */
+  customFrequency: number;
+  /** 選択中の場面（保存対象）。 */
+  scenes: string[];
+  /** プリセット外の場面名の一覧（取り込み済み＋自由入力で足したもの）。
+   * 選択を外してもここに残るため、チップを押し直せば戻せる。未選択の
+   * ものは保存されず、次に開いた時は表示されない。 */
+  customScenes: string[];
+  /** 場面の自由入力欄の入力中テキスト。 */
+  sceneInput: string;
+};
 type ElementDraft = { key: string; value: string };
 
 /** 設定の編集フォーム本体。初期値は取得済みのフォームデータから作る。
  * character が null の場合は新規作成モードで、同じ項目フォーマットのまま
- * createCharacter へ送る（詳細設定ボタンは出さない）。 */
+ * createCharacter へ送る（レビューボタンは出さない）。
+ * 項目の並び（2026-12-16、利用者要望）: 生成（出力）に使う項目は常時表示し、
+ * フレーバー（量・特性）は「フレーバー」、テーマカラーは「詳細設定」、
+ * 生成に使わない項目（関連リンク・参考動画URL）は「メモ」の折りたたみへ
+ * 入れる。見た目の要素は同日に生成へ含める形へ改めたため、「メモ」から
+ * 出して背景の直後の「見た目の要素」折りたたみ（生成に渡る旨のヒント
+ * 付き）に置く。振り分けの根拠は profile.ts の profileToParts が
+ * 設定本文・関係・呼び方へ入れるかどうか。 */
 function CharacterSettingsEditForm({
   character,
   initial,
   onClose,
-  onOpenAdvanced,
+  onOpenReview,
 }: {
   character: CharacterItem | null;
   initial: SettingsFormData;
   onClose: () => void;
-  onOpenAdvanced?: () => void;
+  onOpenReview?: () => void;
 }) {
   const queryClient = useQueryClient();
   const isCreate = character === null;
@@ -151,45 +294,109 @@ function CharacterSettingsEditForm({
   const [secondPerson, setSecondPerson] = useState(initial.speech_second_person);
   const [catchphrase, setCatchphrase] = useState(initial.speech_catchphrase);
   const [speechMemo, setSpeechMemo] = useState(initial.speech_memo);
+  const [themeColor, setThemeColor] = useState(initial.theme_color);
   const [avatarMemory, setAvatarMemory] = useState(initial.avatar_memory);
   const [elements, setElements] = useState<ElementDraft[]>(initial.elements);
+  const [flavorLevel, setFlavorLevel] = useState(initial.flavor_level);
   const [traits, setTraits] = useState<TraitDraft[]>(
-    initial.traits.map((t) => ({ id: t.id, label: t.label, examplesText: t.examples.join("\n"), enabled: t.enabled })),
+    initial.traits.map((t) => {
+      const scenes = [...new Set(t.scenes.map((s) => s.trim()).filter(Boolean))];
+      return {
+        id: t.id,
+        label: t.label,
+        examplesText: t.examples.join("\n"),
+        enabled: t.enabled,
+        frequency: t.frequency,
+        customFrequency: t.frequency ?? initial.flavor_level,
+        scenes,
+        // 保持JSONにあるプリセット外の場面は、選択中としてチップに戻す。
+        customScenes: scenes.filter(
+          (s) => !(FLAVOR_SCENE_PRESETS as readonly string[]).includes(s),
+        ),
+        sceneInput: "",
+      };
+    }),
   );
   const [error, setError] = useState("");
+  // 「詳細設定」の折りたたみだけ開閉をここで持つ。テーマカラーの形式
+  // エラー時に、閉じたままだと直す欄が見えないため自動で開く。
+  const [openDetail, setOpenDetail] = useState(false);
+
+  // 保存で送る値そのもの。変更検知（保存ボタンの下の注記を出すかどうか）
+  // にも使うため、送信時ではなくここで組み立てる。
+  const fields = {
+    name: name.trim(),
+    summary,
+    greeting,
+    background_text: backgroundText,
+    background_links: linksText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean),
+    link_summary: linkSummary,
+    portrayal_focus: portrayalFocus,
+    video_urls: videoUrlsText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean),
+    video_notes: videoNotes,
+    user_relationship: userRelationship,
+    call_user_as: callUserAs,
+    speech_style: speechStyle,
+    speech_first_person: firstPerson,
+    speech_second_person: secondPerson,
+    speech_catchphrase: catchphrase,
+    speech_memo: speechMemo,
+    theme_color: themeColor.trim().toLowerCase(),
+    avatar_memory: avatarMemory,
+    elements,
+    flavor_level: flavorLevel,
+    traits: traits.map((t) => ({
+      id: t.id,
+      label: t.label,
+      examples: t.examplesText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean),
+      enabled: t.enabled,
+      frequency: t.frequency,
+      scenes: t.scenes,
+    })),
+  };
+  // 開いた時点の値を、保存で送る形にそろえて控える（名前・テーマカラーの
+  // 正規化、1行1件の欄の分割、特性の場面の重複除去は送信側と同じ規則）。
+  // 控えは開いた時のものに固定し、後から initial が差し替わっても
+  // 変更検知の基準は動かさない。
+  const [initialFieldsJson] = useState(() =>
+    JSON.stringify({
+      name: initial.name.trim(),
+      summary: initial.summary,
+      greeting: initial.greeting,
+      background_text: initial.background_text,
+      background_links: initial.background_links.map((l) => l.trim()).filter(Boolean),
+      link_summary: initial.link_summary,
+      portrayal_focus: initial.portrayal_focus,
+      video_urls: initial.video_urls.map((l) => l.trim()).filter(Boolean),
+      video_notes: initial.video_notes,
+      user_relationship: initial.user_relationship,
+      call_user_as: initial.call_user_as,
+      speech_style: initial.speech_style,
+      speech_first_person: initial.speech_first_person,
+      speech_second_person: initial.speech_second_person,
+      speech_catchphrase: initial.speech_catchphrase,
+      speech_memo: initial.speech_memo,
+      theme_color: initial.theme_color.trim().toLowerCase(),
+      avatar_memory: initial.avatar_memory,
+      elements: initial.elements,
+      flavor_level: initial.flavor_level,
+      traits: initial.traits.map((t) => ({
+        id: t.id,
+        label: t.label,
+        examples: t.examples.map((l) => l.trim()).filter(Boolean),
+        enabled: t.enabled,
+        frequency: t.frequency,
+        scenes: [...new Set(t.scenes.map((s) => s.trim()).filter(Boolean))],
+      })),
+    }),
+  );
+  const isDirty = JSON.stringify(fields) !== initialFieldsJson;
 
   const save = useMutation({
-    mutationFn: async () => {
-      const fields = {
-        name: name.trim(),
-        summary,
-        greeting,
-        background_text: backgroundText,
-        background_links: linksText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean),
-        link_summary: linkSummary,
-        portrayal_focus: portrayalFocus,
-        video_urls: videoUrlsText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean),
-        video_notes: videoNotes,
-        user_relationship: userRelationship,
-        call_user_as: callUserAs,
-        speech_style: speechStyle,
-        speech_first_person: firstPerson,
-        speech_second_person: secondPerson,
-        speech_catchphrase: catchphrase,
-        speech_memo: speechMemo,
-        avatar_memory: avatarMemory,
-        elements,
-        traits: traits.map((t) => ({
-          id: t.id,
-          label: t.label,
-          examples: t.examplesText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean),
-          enabled: t.enabled,
-        })),
-      };
-      return character === null
+    mutationFn: async () =>
+      character === null
         ? await api.createCharacter(fields)
-        : await api.updateCharacterSettings({ character_id: character.id, ...fields });
-    },
+        : await api.updateCharacterSettings({ character_id: character.id, ...fields }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["home"] });
       if (character !== null) {
@@ -208,20 +415,55 @@ function CharacterSettingsEditForm({
       setError(T.settingsEdit.nameRequired);
       return;
     }
+    if (themeColor.trim() && !THEME_COLOR_RE.test(themeColor.trim())) {
+      setOpenDetail(true);
+      setError(T.settingsEdit.themeColorInvalid);
+      return;
+    }
     setError("");
     save.mutate();
   };
 
   const updateTrait = (idx: number, patch: Partial<TraitDraft>) =>
     setTraits((prev) => prev.map((t, i) => (i === idx ? { ...t, ...patch } : t)));
+  // 場面の自由入力を追加する。プリセットや既にあるカスタム場面と同じ名前
+  // なら、そのチップを選択するだけにする（重複させない）。
+  const addTraitScene = (idx: number) =>
+    setTraits((prev) =>
+      prev.map((t, i) => {
+        if (i !== idx) return t;
+        const scene = t.sceneInput.trim();
+        if (!scene || t.scenes.includes(scene) || t.scenes.length >= TRAIT_SCENES_MAX) {
+          return { ...t, sceneInput: "" };
+        }
+        const isPreset = (FLAVOR_SCENE_PRESETS as readonly string[]).includes(scene);
+        return {
+          ...t,
+          scenes: [...t.scenes, scene],
+          customScenes:
+            isPreset || t.customScenes.includes(scene)
+              ? t.customScenes
+              : [...t.customScenes, scene],
+          sceneInput: "",
+        };
+      }),
+    );
   const updateElement = (idx: number, patch: Partial<ElementDraft>) =>
     setElements((prev) => prev.map((e, i) => (i === idx ? { ...e, ...patch } : e)));
+  // 「見た目の要素」「メモ」見出しの件数（中身がある事を閉じたまま
+  // 分かるようにする）。
+  const appearanceCount = elements.filter((e) => e.key.trim()).length;
+  const memoCount =
+    linksText.split(/\r?\n/).filter((l) => l.trim()).length +
+    videoUrlsText.split(/\r?\n/).filter((l) => l.trim()).length;
 
   return (
     <div className="flex flex-col gap-5">
-      <p className="text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
-        {isCreate ? T.createCharacter.intro : T.settingsEdit.intro}
-      </p>
+      {isCreate && (
+        <p className="text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+          {T.createCharacter.intro}
+        </p>
+      )}
 
       <EditSection title={T.settingsEdit.sectionBasic}>
         <EditTextField label={T.settingsEdit.labelName} fieldProps={F.name} value={name} onChange={setName} />
@@ -232,11 +474,63 @@ function CharacterSettingsEditForm({
 
       <EditSection title={T.settingsEdit.sectionBackground}>
         <EditAreaField label={T.settingsEdit.labelBackgroundText} fieldProps={F.background_text} value={backgroundText} onChange={setBackgroundText} rows={8} />
-        <EditAreaField label={T.settingsEdit.labelLinks} value={linksText} onChange={setLinksText} rows={3} hint={T.settingsEdit.hintOnePerLine} />
         <EditAreaField label={T.settingsEdit.labelLinkSummary} fieldProps={F.link_summary} value={linkSummary} onChange={setLinkSummary} rows={4} />
         <EditAreaField label={T.settingsEdit.labelPortrayalFocus} fieldProps={F.portrayal_focus} value={portrayalFocus} onChange={setPortrayalFocus} rows={3} hint={T.settingsEdit.hintPortrayalFocus} />
-        <EditAreaField label={T.settingsEdit.labelVideoUrls} value={videoUrlsText} onChange={setVideoUrlsText} rows={3} hint={T.settingsEdit.hintOnePerLine} />
       </EditSection>
+
+      <CollapsibleFrame
+        title={T.settingsEdit.sectionAppearance}
+        summary={
+          appearanceCount > 0 ? (
+            <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>
+              {T.settingsEdit.foldCount(appearanceCount)}
+            </span>
+          ) : undefined
+        }
+      >
+        <div className="flex flex-col gap-3">
+          <p className="text-xs" style={{ color: "var(--dim)" }}>{T.settingsEdit.hintAppearance}</p>
+          <div className="flex flex-col gap-2">
+            {elements.map((el, i) => (
+              <div key={i} className="flex items-start gap-2">
+                <input
+                  aria-label={T.settingsEdit.elementKeyAria(i)}
+                  value={el.key}
+                  onChange={(e) => updateElement(i, { key: e.target.value })}
+                  placeholder={T.settingsEdit.elementKeyPlaceholder}
+                  className="w-28 shrink-0 rounded-2xl px-3 py-2.5 text-sm"
+                  style={editInputStyle}
+                />
+                <input
+                  aria-label={T.settingsEdit.elementValueAria(i)}
+                  value={el.value}
+                  onChange={(e) => updateElement(i, { value: e.target.value })}
+                  placeholder={T.settingsEdit.elementValuePlaceholder}
+                  className="min-w-0 flex-1 rounded-2xl px-3 py-2.5 text-sm"
+                  style={editInputStyle}
+                />
+                <button
+                  type="button"
+                  aria-label={T.settingsEdit.elementDeleteAria(i)}
+                  onClick={() => setElements((prev) => prev.filter((_, j) => j !== i))}
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-base"
+                  style={{ background: "var(--surface-alt)", color: "var(--danger)" }}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+            <button
+              type="button"
+              onClick={() => setElements((prev) => [...prev, { key: "", value: "" }])}
+              className="self-start rounded-full px-4 py-2 text-sm font-bold"
+              style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+            >
+              {T.settingsEdit.addElement}
+            </button>
+          </div>
+        </div>
+      </CollapsibleFrame>
 
       <EditSection title={T.settingsEdit.sectionSpeech}>
         <EditAreaField label={T.settingsEdit.labelSpeechStyle} fieldProps={F.speech_style} value={speechStyle} onChange={setSpeechStyle} rows={4} />
@@ -244,7 +538,7 @@ function CharacterSettingsEditForm({
         <EditTextField label={T.settingsEdit.labelSecondPerson} fieldProps={F.speech_second_person} value={secondPerson} onChange={setSecondPerson} />
         <EditAreaField label={T.settingsEdit.labelCatchphrase} fieldProps={F.speech_catchphrase} value={catchphrase} onChange={setCatchphrase} rows={2} />
         <EditAreaField label={T.settingsEdit.labelSpeechMemo} fieldProps={F.speech_memo} value={speechMemo} onChange={setSpeechMemo} rows={3} />
-        <EditAreaField label={T.settingsEdit.labelVideoNotes} fieldProps={F.video_notes} value={videoNotes} onChange={setVideoNotes} rows={4} hint={T.settingsEdit.hintVideoNotes} />
+        <EditAreaField label={T.settingsEdit.labelVideoNotes} fieldProps={F.video_notes} value={videoNotes} onChange={setVideoNotes} rows={4} />
       </EditSection>
 
       <EditSection title={T.settingsEdit.sectionRelation}>
@@ -252,112 +546,268 @@ function CharacterSettingsEditForm({
         <EditTextField label={T.settingsEdit.labelCallUserAs} fieldProps={F.call_user_as} value={callUserAs} onChange={setCallUserAs} />
       </EditSection>
 
-      <EditSection title={T.settingsEdit.sectionAppearance}>
-        <div className="flex flex-col gap-2">
-          {elements.map((el, i) => (
-            <div key={i} className="flex items-start gap-2">
-              <input
-                aria-label={T.settingsEdit.elementKeyAria(i)}
-                value={el.key}
-                onChange={(e) => updateElement(i, { key: e.target.value })}
-                placeholder={T.settingsEdit.elementKeyPlaceholder}
-                className="w-28 shrink-0 rounded-2xl px-3 py-2.5 text-sm"
-                style={editInputStyle}
-              />
-              <input
-                aria-label={T.settingsEdit.elementValueAria(i)}
-                value={el.value}
-                onChange={(e) => updateElement(i, { value: e.target.value })}
-                placeholder={T.settingsEdit.elementValuePlaceholder}
-                className="min-w-0 flex-1 rounded-2xl px-3 py-2.5 text-sm"
-                style={editInputStyle}
-              />
-              <button
-                type="button"
-                aria-label={T.settingsEdit.elementDeleteAria(i)}
-                onClick={() => setElements((prev) => prev.filter((_, j) => j !== i))}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-base"
-                style={{ background: "var(--surface-alt)", color: "var(--danger)" }}
-              >
-                ×
-              </button>
-            </div>
-          ))}
-          <button
-            type="button"
-            onClick={() => setElements((prev) => [...prev, { key: "", value: "" }])}
-            className="self-start rounded-full px-4 py-2 text-sm font-bold"
-            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-          >
-            {T.settingsEdit.addElement}
-          </button>
-        </div>
-      </EditSection>
-
-      <EditSection title={T.settingsEdit.sectionTraits}>
+      <CollapsibleFrame
+        title={T.settingsEdit.sectionFlavor}
+        summary={
+          traits.length > 0 ? (
+            <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>
+              {T.settingsEdit.foldCount(traits.length)}
+            </span>
+          ) : undefined
+        }
+      >
         <div className="flex flex-col gap-3">
-          {traits.map((t, i) => (
-            <div key={i} className="rounded-2xl p-3" style={{ background: "var(--surface-alt)" }}>
-              <div className="flex items-center gap-2">
-                <input
-                  aria-label={T.settingsEdit.traitNameAria(i)}
-                  value={t.label}
-                  onChange={(e) => updateTrait(i, { label: e.target.value })}
-                  placeholder={T.settingsEdit.traitNamePlaceholder}
-                  className="min-w-0 flex-1 rounded-xl px-3 py-2 text-sm font-bold"
-                  style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
-                />
-                <button
-                  type="button"
-                  aria-label={T.settingsEdit.traitDeleteAria(i)}
-                  onClick={() => setTraits((prev) => prev.filter((_, j) => j !== i))}
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-base"
-                  style={{ background: "var(--surface)", color: "var(--danger)" }}
-                >
-                  ×
-                </button>
+          <EditSliderField
+            label={T.settingsEdit.labelFlavorLevel}
+            fieldProps={F.flavor_level}
+            value={flavorLevel}
+            onChange={setFlavorLevel}
+            valueLabel={`${flavorLevel}/5 ${T.settingsEdit.flavorLevelDescriptions[flavorLevel] ?? ""}`}
+          />
+          <div className="flex flex-col gap-3">
+            {traits.map((t, i) => (
+              <div key={i} className="rounded-2xl p-3" style={{ background: "var(--surface-alt)" }}>
+                <div className="flex items-center gap-2">
+                  <input
+                    aria-label={T.settingsEdit.traitNameAria(i)}
+                    value={t.label}
+                    onChange={(e) => updateTrait(i, { label: e.target.value })}
+                    placeholder={T.settingsEdit.traitNamePlaceholder}
+                    className="min-w-0 flex-1 rounded-xl px-3 py-2 text-sm font-bold"
+                    style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+                  />
+                  <button
+                    type="button"
+                    aria-label={T.settingsEdit.traitDeleteAria(i)}
+                    onClick={() => setTraits((prev) => prev.filter((_, j) => j !== i))}
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-base"
+                    style={{ background: "var(--surface)", color: "var(--danger)" }}
+                  >
+                    ×
+                  </button>
+                </div>
+                <label className="mt-2 block text-xs font-bold" style={{ color: "var(--dim)" }}>
+                  {T.settingsEdit.traitExamplesLabel}
+                  <textarea
+                    value={t.examplesText}
+                    onChange={(e) => updateTrait(i, { examplesText: e.target.value })}
+                    rows={2}
+                    className="mt-1 w-full rounded-xl px-3 py-2 text-sm font-normal"
+                    style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+                  />
+                </label>
+                <label className="mt-2 flex items-center gap-2 text-sm" style={{ color: "var(--text)" }}>
+                  <input
+                    type="checkbox"
+                    checked={t.enabled}
+                    onChange={(e) => updateTrait(i, { enabled: e.target.checked })}
+                    className="h-5 w-5"
+                  />
+                  {T.settingsEdit.traitEnabled}
+                </label>
+                <div className="mt-3">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>
+                      {T.settingsEdit.traitFrequencyLabel}
+                    </span>
+                    <span className="text-xs font-bold" style={{ color: "var(--accent)" }}>
+                      {t.frequency === null
+                        ? `${flavorLevel}/5`
+                        : `${t.frequency}/5 ${T.settingsEdit.flavorLevelDescriptions[t.frequency] ?? ""}`}
+                    </span>
+                  </div>
+                  <div className="mt-1 flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        {
+                          follow: true,
+                          label: `${T.settingsEdit.traitFrequencyFollow}（${flavorLevel}/5）`,
+                        },
+                        { follow: false, label: T.settingsEdit.traitFrequencyCustom },
+                      ] as const
+                    ).map(({ follow, label }) => {
+                      const active = follow ? t.frequency === null : t.frequency !== null;
+                      return (
+                        <button
+                          key={follow ? "follow" : "custom"}
+                          type="button"
+                          aria-label={T.settingsEdit.traitFrequencyAria(i, label)}
+                          aria-pressed={active}
+                          onClick={() =>
+                            updateTrait(
+                              i,
+                              follow
+                                ? { frequency: null }
+                                : { frequency: t.customFrequency },
+                            )
+                          }
+                          className="rounded-full px-2.5 py-1 text-xs font-bold"
+                          style={{
+                            background: active ? "var(--accent)" : "var(--surface)",
+                            color: active ? "var(--on-accent)" : "var(--text)",
+                            border: "1px solid var(--border)",
+                          }}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {t.frequency !== null && (
+                    <input
+                      {...F.flavor_level}
+                      type="range"
+                      aria-label={T.settingsEdit.traitFrequencySliderAria(i)}
+                      value={t.frequency}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        updateTrait(i, { frequency: v, customFrequency: v });
+                      }}
+                      className="mt-1 w-full"
+                      style={{ accentColor: "var(--accent)" }}
+                    />
+                  )}
+                </div>
+                <div className="mt-3">
+                  <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>
+                    {T.settingsEdit.traitScenesLabel}
+                  </span>
+                  <div className="mt-1 flex flex-wrap gap-1.5">
+                    {[...FLAVOR_SCENE_PRESETS, ...t.customScenes].map((scene) => {
+                      const active = t.scenes.includes(scene);
+                      const atLimit = !active && t.scenes.length >= TRAIT_SCENES_MAX;
+                      return (
+                        <button
+                          key={scene}
+                          type="button"
+                          aria-label={T.settingsEdit.traitSceneAria(i, scene, active)}
+                          aria-pressed={active}
+                          disabled={atLimit}
+                          onClick={() =>
+                            updateTrait(i, {
+                              scenes: active
+                                ? t.scenes.filter((s) => s !== scene)
+                                : [...t.scenes, scene],
+                            })
+                          }
+                          className="rounded-full px-2.5 py-1 text-xs font-bold disabled:opacity-40"
+                          style={{
+                            background: active ? "var(--accent)" : "var(--surface)",
+                            color: active ? "var(--on-accent)" : "var(--text)",
+                            border: "1px solid var(--border)",
+                          }}
+                        >
+                          {scene}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="mt-2 flex items-center gap-2">
+                    <input
+                      aria-label={T.settingsEdit.traitSceneInputAria(i)}
+                      value={t.sceneInput}
+                      maxLength={100}
+                      onChange={(e) => updateTrait(i, { sceneInput: e.target.value })}
+                      onKeyDown={(e) => {
+                        // Enterで追加する。日本語入力の変換確定Enterでは追加しない。
+                        if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                          e.preventDefault();
+                          addTraitScene(i);
+                        }
+                      }}
+                      placeholder={T.settingsEdit.traitSceneInputPlaceholder}
+                      className="min-w-0 flex-1 rounded-xl px-3 py-2 text-sm"
+                      style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+                    />
+                    <button
+                      type="button"
+                      aria-label={T.settingsEdit.traitSceneAddAria(i)}
+                      disabled={!t.sceneInput.trim()}
+                      onClick={() => addTraitScene(i)}
+                      className="shrink-0 rounded-full px-3 py-2 text-sm font-bold disabled:opacity-40"
+                      style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+                    >
+                      {T.settingsEdit.traitSceneAdd}
+                    </button>
+                  </div>
+                  {t.scenes.length >= TRAIT_SCENES_MAX && (
+                    <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>
+                      {T.settingsEdit.traitScenesLimit}
+                    </p>
+                  )}
+                </div>
               </div>
-              <label className="mt-2 block text-xs font-bold" style={{ color: "var(--dim)" }}>
-                {T.settingsEdit.traitExamplesLabel}
-                <textarea
-                  value={t.examplesText}
-                  onChange={(e) => updateTrait(i, { examplesText: e.target.value })}
-                  rows={2}
-                  className="mt-1 w-full rounded-xl px-3 py-2 text-sm font-normal"
-                  style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
-                />
-              </label>
-              <label className="mt-2 flex items-center gap-2 text-sm" style={{ color: "var(--text)" }}>
-                <input
-                  type="checkbox"
-                  checked={t.enabled}
-                  onChange={(e) => updateTrait(i, { enabled: e.target.checked })}
-                  className="h-5 w-5"
-                />
-                {T.settingsEdit.traitEnabled}
-              </label>
-            </div>
-          ))}
-          <button
-            type="button"
-            onClick={() => setTraits((prev) => [...prev, { id: "", label: "", examplesText: "", enabled: true }])}
-            className="self-start rounded-full px-4 py-2 text-sm font-bold"
-            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-          >
-            {T.settingsEdit.addTrait}
-          </button>
+            ))}
+            <button
+              type="button"
+              onClick={() =>
+                setTraits((prev) => [
+                  ...prev,
+                  {
+                    id: "",
+                    label: "",
+                    examplesText: "",
+                    enabled: true,
+                    frequency: null,
+                    customFrequency: flavorLevel,
+                    scenes: [],
+                    customScenes: [],
+                    sceneInput: "",
+                  },
+                ])
+              }
+              className="self-start rounded-full px-4 py-2 text-sm font-bold"
+              style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+            >
+              {T.settingsEdit.addTrait}
+            </button>
+          </div>
         </div>
-      </EditSection>
+      </CollapsibleFrame>
+
+      <CollapsibleFrame
+        title={T.settingsEdit.sectionDetail}
+        open={openDetail}
+        onOpenChange={setOpenDetail}
+        summary={
+          THEME_COLOR_RE.test(themeColor.trim()) ? (
+            <span
+              aria-hidden="true"
+              className="h-4 w-4 shrink-0 rounded-full"
+              style={{ background: themeColor.trim(), border: "1px solid var(--border)" }}
+            />
+          ) : undefined
+        }
+      >
+        <ThemeColorField fieldProps={F.theme_color} value={themeColor} onChange={setThemeColor} />
+      </CollapsibleFrame>
+
+      <CollapsibleFrame
+        title={T.settingsEdit.sectionMemo}
+        summary={
+          memoCount > 0 ? (
+            <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>
+              {T.settingsEdit.foldCount(memoCount)}
+            </span>
+          ) : undefined
+        }
+      >
+        <div className="flex flex-col gap-3">
+          <p className="text-xs" style={{ color: "var(--dim)" }}>{T.settingsEdit.hintMemo}</p>
+          <EditAreaField label={T.settingsEdit.labelLinks} value={linksText} onChange={setLinksText} rows={3} hint={T.settingsEdit.hintOnePerLine} />
+          <EditAreaField label={T.settingsEdit.labelVideoUrls} value={videoUrlsText} onChange={setVideoUrlsText} rows={3} hint={T.settingsEdit.hintOnePerLine} />
+        </div>
+      </CollapsibleFrame>
 
       {error && <p className="text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
-      {onOpenAdvanced && (
+      {onOpenReview && (
         <button
           type="button"
-          onClick={onOpenAdvanced}
+          onClick={onOpenReview}
           className="w-full rounded-full px-4 py-2.5 font-bold"
           style={{ background: "var(--surface-alt)", color: "var(--text)" }}
         >
-          {T.settingsEdit.advancedButton}
+          {T.settingsEdit.reviewButton}
         </button>
       )}
       <div className="flex gap-3">
@@ -380,6 +830,13 @@ function CharacterSettingsEditForm({
               : T.common.save}
         </button>
       </div>
+      {/* 保存の注記は保存ボタンの下に、未保存の変更がある時だけ出す
+          （2026-12-17、利用者要望）。新規作成には出さない。 */}
+      {!isCreate && isDirty && (
+        <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+          {T.settingsEdit.saveNote}
+        </p>
+      )}
     </div>
   );
 }
@@ -389,11 +846,18 @@ function CharacterSettingsEditForm({
  * 上部に表示し、その下に編集フォームを置く。生成に使われる設定本文・関係と
  * 呼び方（出力）は場所を取るため常時表示せず、「出力を確認する」ボタンを
  * 押した時だけ広げる。レビュー関連の項目（設定全体へのレビュー）は本体
- * フォームには置かず、保存ボタンの上の「詳細設定」ボタンから詳細設定の
- * 画面（CharacterAdvancedSettingsSheet）へ移動して扱う。 */
+ * フォームには置かず、保存ボタンの上の「レビュー」ボタンからレビューの
+ * 画面（CharacterReviewSheet）へ移動して扱う。
+ * 下余白は Muse のフッター分を無視し、セーフエリア分だけにする
+ * （2026-12-16 利用者要望。theme.css の sheet-overlay-ignore-host-footer
+ * 参照。レビュー画面も同じ）。
+ * ウィンドウの外（背景）を押しても閉じる（2026-12-17、利用者要望。
+ * ×と同じく未保存の入力は破棄される）。レビュー画面を開いている間は
+ * レビュー側の背景が上に重なるため、外側を押してもこのシートは
+ * 閉じない（target がこの背景自身の時だけ閉じる）。 */
 export function CharacterSettingsEditSheet({ character, onClose }: { character: CharacterItem; onClose: () => void }) {
   const [showOutput, setShowOutput] = useState(false);
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showReview, setShowReview] = useState(false);
   const q = useQuery({
     queryKey: ["character-settings-form", character.id],
     queryFn: () => api.getCharacterSettingsForm({ character_id: character.id }),
@@ -404,7 +868,15 @@ export function CharacterSettingsEditSheet({ character, onClose }: { character: 
   });
   const o = overview.data;
   return (
-    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.settingsEdit.sheetAria(character.display_name)}>
+    <div
+      className="sheet-overlay sheet-overlay-ignore-host-footer"
+      role="dialog"
+      aria-modal="true"
+      aria-label={T.settingsEdit.sheetAria(character.display_name)}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.settingsEdit.title} closeAria={T.common.close} onClose={onClose} />
         {o && (
@@ -459,9 +931,6 @@ export function CharacterSettingsEditSheet({ character, onClose }: { character: 
                 </div>
               )}
             </div>
-            <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
-              {T.settingsEdit.overviewNote} {T.characterSettings.footerNote}
-            </p>
           </div>
         )}
         {q.isPending && <p className="mt-3 text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>}
@@ -480,25 +949,24 @@ export function CharacterSettingsEditSheet({ character, onClose }: { character: 
             </p>
             <button
               type="button"
-              onClick={() => setShowAdvanced(true)}
+              onClick={() => setShowReview(true)}
               className="mt-3 w-full rounded-full px-4 py-2.5 font-bold"
               style={{ background: "var(--surface-alt)", color: "var(--text)" }}
             >
-              {T.settingsEdit.advancedButton}
+              {T.settingsEdit.reviewButton}
             </button>
           </>
         )}
         {q.data && q.data.editable && (
           <div className="mt-3">
-            <CharacterSettingsEditForm character={character} initial={q.data} onClose={onClose} onOpenAdvanced={() => setShowAdvanced(true)} />
+            <CharacterSettingsEditForm character={character} initial={q.data} onClose={onClose} onOpenReview={() => setShowReview(true)} />
           </div>
         )}
       </div>
-      {showAdvanced && (
-        <CharacterAdvancedSettingsSheet
+      {showReview && (
+        <CharacterReviewSheet
           character={character}
-          onBack={() => setShowAdvanced(false)}
-          onClose={onClose}
+          onBack={() => setShowReview(false)}
         />
       )}
     </div>
@@ -507,10 +975,13 @@ export function CharacterSettingsEditSheet({ character, onClose }: { character: 
 
 /** キャラクターを一から作成するシート（キャラ追加の導線から開く）。
  * 「設定を編集する」と同じ項目フォーマットのフォームを使い、名前だけ
- * 必須で作成できる。作成したキャラは取り込みで追加したキャラと同じ扱い。 */
+ * 必須で作成できる。作成したキャラは取り込みで追加したキャラと同じ扱い。
+ * 下余白は設定編集シートと同じく Muse のフッター分を無視し、
+ * セーフエリア分だけにする（2026-12-16 利用者要望。theme.css の
+ * sheet-overlay-ignore-host-footer 参照）。 */
 export function CharacterCreateSheet({ onClose }: { onClose: () => void }) {
   return (
-    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.createCharacter.sheetAria}>
+    <div className="sheet-overlay sheet-overlay-ignore-host-footer" role="dialog" aria-modal="true" aria-label={T.createCharacter.sheetAria}>
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.createCharacter.title} closeAria={T.common.close} onClose={onClose} />
         <div className="mt-3">
@@ -577,7 +1048,7 @@ export function RenameSheet({
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={texts.title}>
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-        <h2 className="font-display text-lg font-bold" style={{ color: "var(--text)" }}>{texts.title}</h2>
+        <SheetHeader title={texts.title} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {texts.description}
         </p>

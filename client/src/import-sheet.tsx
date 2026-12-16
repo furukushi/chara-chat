@@ -12,6 +12,24 @@ export function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onC
   const [error, setError] = useState("");
   const [done, setDone] = useState("");
   const [fileBusy, setFileBusy] = useState(false);
+  const [promptCopied, setPromptCopied] = useState(false);
+  const [promptError, setPromptError] = useState("");
+  // 生成用プロンプト（指示書＋形式説明）のコピー: 正本はサーバ側
+  // （settings-guide.ts）にあるため、押した時に取得してコピーする。
+  const copyGenerationPrompt = useMutation({
+    mutationFn: async () => {
+      const r = await api.getProfileGenerationPrompt({});
+      await navigator.clipboard.writeText(r.prompt);
+    },
+    onSuccess: () => {
+      setPromptError("");
+      setPromptCopied(true);
+    },
+    onError: () => {
+      setPromptCopied(false);
+      setPromptError(T.importSheet.generationPromptFailed);
+    },
+  });
   const fileInputRef = useRef<HTMLInputElement>(null);
   const importChar = useMutation({
     mutationFn: async (text: string) => await api.importCharacter({ json: text, image_url: extractProfileImageUrl(text) }),
@@ -101,6 +119,11 @@ export function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onC
     refetchOnWindowFocus: false,
   });
   const avatarLinkEnabled = globalSettings.data?.avatar_link_enabled ?? false;
+  // アバター管理ツールが無い環境では連携は使えない（2026-12-17
+  // 利用者要望）。カテゴリ反映の導線は出さず、注記は
+  // 「アバター管理ツールが必要です」だけにする。
+  const avatarToolAvailable = globalSettings.data?.avatar_tool_available ?? true;
+  const avatarLinkUsable = avatarLinkEnabled && avatarToolAvailable;
   return (
     // 閉じる操作は右上の×と、シート外（オーバーレイ）のクリックのみ。
     // 下部の「閉じる」ボタンは置かない（2026-12-12 利用者要望）。
@@ -126,6 +149,20 @@ export function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onC
         >
           {T.importSheet.createNewButton}
         </button>
+        <button
+          type="button"
+          disabled={copyGenerationPrompt.isPending}
+          onClick={() => copyGenerationPrompt.mutate()}
+          className="mt-3 w-full rounded-full px-4 py-2.5 font-bold disabled:opacity-50"
+          style={{ background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }}
+        >
+          {T.importSheet.generationPromptButton}
+        </button>
+        <p className="mt-1.5 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+          {T.importSheet.generationPromptNote}
+        </p>
+        {promptCopied && <p className="mt-1 text-sm" style={{ color: "var(--gold)" }} role="status">{T.importSheet.generationPromptCopied}</p>}
+        {promptError && <p className="mt-1 text-sm" style={{ color: "var(--danger)" }}>{promptError}</p>}
         <label className="mt-5 block border-t pt-4 text-sm font-bold" style={{ color: "var(--text)", borderColor: "var(--border)" }} htmlFor="import-json">
           {T.importSheet.jsonLabel}
         </label>
@@ -174,12 +211,12 @@ export function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onC
         >
           {T.importSheet.importButton}
         </button>
-        {!avatarLinkEnabled && (
+        {!avatarLinkUsable && (
           <p className="mt-5 border-t pt-4 text-xs leading-relaxed" style={{ color: "var(--dim)", borderColor: "var(--border)" }}>
-            {T.importSheet.avatarLinkOffNote}
+            {avatarToolAvailable ? T.importSheet.avatarLinkOffNote : T.home.avatarToolRequired}
           </p>
         )}
-        {avatarLinkEnabled && (
+        {avatarLinkUsable && (
         <>
         <div className="mt-5 border-t pt-4" style={{ borderColor: "var(--border)" }}>
           <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.categoryPush.desc}</p>

@@ -1,4 +1,5 @@
 import { z } from "@hatch/space-sdk";
+import { privileged } from "@space/privileged";
 import type { Ctx } from "@hatch/space-sdk";
 import { lt } from "drizzle-orm";
 import * as schema from "./schema";
@@ -7,6 +8,7 @@ import type { Db } from "./core";
 import {
   avatarLinkDisabledResult,
   avatarLinkStartedResult,
+  avatarToolUnavailableResult,
   isAvatarLinkEnabled,
 } from "./global-prefs";
 import type { AvatarLinkKickResult } from "./global-prefs";
@@ -81,9 +83,26 @@ export const avatarLinkKickResponse = z.object({
  * 全体設定でアバター管理との連携が OFF の時は、仲介を開始せず
  * started=false の結果を返す（2026-12-16）。
  */
+/**
+ * アバター管理ツールがこの実行環境にあるか（2026-12-17、利用者要望）。
+ * 判定は privileged の checkAvatarManagerAvailability（連携先スペースの
+ * 実在確認）が担う。呼び出し側のアクションはこの契約を privileged に
+ * 宣言すること。判定自体に失敗した場合は、使える側（true）へ倒して
+ * 既存の連携を誤って止めない。
+ */
+export async function checkAvatarToolAvailable(ctx: Ctx): Promise<boolean> {
+  try {
+    const r = await ctx.executePrivileged(privileged.checkAvatarManagerAvailability, {});
+    return r.available;
+  } catch {
+    return true;
+  }
+}
+
 export async function runRequestImport(ctx: Ctx): Promise<AvatarLinkKickResult> {
   const db = getDb(ctx);
   if (!(await isAvatarLinkEnabled(db))) return avatarLinkDisabledResult();
+  if (!(await checkAvatarToolAvailable(ctx))) return avatarToolUnavailableResult(true);
   await kickImport(ctx, db);
   ctx.invalidateQueries();
   return avatarLinkStartedResult();

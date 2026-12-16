@@ -28,8 +28,18 @@ export const characterSettingsFormFields = {
   speech_second_person: z.string().max(100),
   speech_catchphrase: z.string().max(1000),
   speech_memo: z.string().max(2000),
+  // テーマカラー（2026-12-16）: #rrggbb か空文字（未設定）。設定があれば
+  // アバターの枠色等に使う（表示側は従来から theme_color を参照している）。
+  theme_color: z
+    .string()
+    .trim()
+    .max(7)
+    .regex(/^$|^#[0-9a-fA-F]{6}$/, "テーマカラーは #rrggbb 形式か空欄で入力してください"),
   avatar_memory: z.string().max(5000),
   elements: z.array(z.object({ key: z.string().max(100), value: z.string().max(1000) })).max(50),
+  // フレーバー全体の量（flavor.level、0〜5）。特性の個別頻度が未設定
+  // （frequency=null）の特性はこの量に従う。
+  flavor_level: z.number().int().min(0).max(5),
   traits: z
     .array(
       z.object({
@@ -37,6 +47,12 @@ export const characterSettingsFormFields = {
         label: z.string().max(200),
         examples: z.array(z.string().max(1000)).max(10),
         enabled: z.boolean(),
+        // 個別頻度（0〜5）。null＝全体の量（flavor_level）に従う。
+        frequency: z.number().int().min(0).max(5).nullable(),
+        // 出る場面。画面ではプリセット（挨拶時／完了時／成功時／失敗時／
+        // ふだん）のチップと自由入力で選ぶ。プリセット外の値（自由入力・
+        // 取り込み済み）も壊さないよう文字列のまま受ける。
+        scenes: z.array(z.string().trim().min(1).max(100)).max(10),
       }),
     )
     .max(50),
@@ -48,9 +64,9 @@ type CharacterSettingsFormArgs = z.infer<typeof characterSettingsFormSchema>;
 /**
  * フォーム入力をプロファイルJSONへ反映する（編集・新規作成で共用）。
  * 土台の profile に対してフォームの項目だけを書き換える。フォームに無い
- * 項目（テーマカラー、portrayal_focus_status、特性の frequency / scenes 等）
- * は土台の既存値を保持する。新規作成では土台が空の avatar-profile のため、
- * それらの項目は既定の扱い（profileToParts 側の既定値）になる。
+ * 項目（portrayal_focus_status、speech.tuning 等）は土台の既存値を
+ * 保持する。新規作成では土台が空の avatar-profile のため、それらの項目は
+ * 既定の扱い（profileToParts 側の既定値）になる。
  */
 export function applySettingsFormToProfile(
   profile: Record<string, unknown>,
@@ -84,7 +100,26 @@ export function applySettingsFormToProfile(
   st["catchphrase"] = orNull(args.speech_catchphrase);
   st["memo"] = orNull(args.speech_memo);
   speech["structured"] = st;
+  // 話し方チューニング（speech.tuning）はこのアプリでは使わないため
+  // フォームに無く、土台の既存値をそのまま保持する（表示・生成にも
+  // 出さない。profile.ts 参照）。
   profile["speech"] = speech;
+
+  // テーマカラー: 空欄は未設定（キーごと消し、表示は通常の色に戻る）。
+  // 色を変えた時は手動指定として記録し、アバター管理へ書き戻しても
+  // 自動取得で上書きされないようにする。同じ色のままなら出自は触らない。
+  const themeColor = args.theme_color.trim().toLowerCase();
+  if (!themeColor) {
+    delete profile["theme_color"];
+    delete profile["theme_color_source"];
+  } else {
+    const prevThemeColor =
+      typeof profile["theme_color"] === "string"
+        ? (profile["theme_color"] as string).trim().toLowerCase()
+        : "";
+    profile["theme_color"] = themeColor;
+    if (themeColor !== prevThemeColor) profile["theme_color_source"] = "manual";
+  }
 
   const imageBase = objRec(profile["image_base"]);
   const elements: Record<string, string> = {};
@@ -101,21 +136,28 @@ export function applySettingsFormToProfile(
     const to = objRec(t);
     if (typeof to["id"] === "string" && to["id"]) existingTraits.set(to["id"], to);
   }
+  flavor["level"] = args.flavor_level;
   flavor["traits"] = args.traits
     .filter((t) => t.label.trim())
     .map((t, i) => {
       const prev = existingTraits.get(t.id) ?? {};
-      return {
+      const next: Record<string, unknown> = {
         ...prev,
         id: t.id || `manual-${Date.now()}-${i}`,
         label: t.label.trim(),
         examples: t.examples.map((e) => e.trim()).filter(Boolean),
-        scenes: Array.isArray(prev["scenes"]) ? prev["scenes"] : [],
+        scenes: [...new Set(t.scenes.map((s) => s.trim()).filter(Boolean))],
         enabled: t.enabled,
-        frequency: typeof prev["frequency"] === "number" ? prev["frequency"] : null,
+        frequency: t.frequency,
         auto_examples: prev["auto_examples"] === true,
         source: typeof prev["source"] === "string" && prev["source"] ? prev["source"] : "manual",
       };
+      // 実効頻度は frequency ?? level の派生値。量・頻度を変えた直後に
+      // 取り込み時の古い値が残ると生成がそちらを優先してしまうため消し、
+      // profileToParts 側で現在の値から求め直させる。
+      delete next["effective_frequency"];
+      delete next["frequency_is_custom"];
+      return next;
     });
   profile["flavor"] = flavor;
   return profile;

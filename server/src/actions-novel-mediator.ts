@@ -50,6 +50,7 @@ import type { JsonFixState } from "./json-fix";
 import { kickMediator } from "./mediator";
 import { notifyAuthFailure } from "./notify";
 import { rateLimitResumeAt, formatResumeAt } from "./rate-limit";
+import { REPLY_ENGINES, engineLabel, normalizeReplyAi, clearEngineAuthError } from "./reply-ai";
 import { validImageMime } from "./images-fetch";
 
 
@@ -58,9 +59,11 @@ import { validImageMime } from "./images-fetch";
 // 小説の生成は既存の仲介（Muse エージェント）が担う。優先度はチャット返信・
 // レビュー・再生成より低く、それらの pending / processing がある間は
 // getNovelWorkItems は空を返す。1回の取得で最古の1件だけを返す。
-// engine が "claude" の item は分離Claude Codeの出力を使い、"muse" の item は
-// 仲介エージェント自身が材料に従って生成する（リサーチは muse の時だけ
-// Web検索で行い、結果をJSONで completeNovelWork へ渡す）。
+// engine が "claude" の item は分離Claude Codeの出力を、"copilot" の item は
+// 分離GitHub Copilot CLIの出力を、"codex" の item は分離Codex CLIの
+// 出力を使い、"muse" の item は仲介エージェント
+// 自身が材料に従って生成する（リサーチと表紙はエンジンによらず muse 固定で、
+// リサーチはWeb検索、表紙は画像生成ツールで行う）。
 
 const workItemShape = z.object({
   work_id: z.number(),
@@ -592,7 +595,7 @@ async function applyWorkResult(db: Db, novel: NovelRow, work: NovelWorkRow, outp
 export const novelMediatorActions = {
   getNovelWorkItems: defineAction({
     description:
-      "小説の仲介用: 未処理の小説生成の仕事を最古の1件だけ返します（チャット返信・レビュー・再生成より低優先度で、それらの待ちがある間は空を返します）。item の engine が claude の場合は分離Claude Codeの出力を、muse の場合は仲介エージェント自身が材料に従って生成した結果を、completeNovelWork へ原文のまま渡してください。kind が research の item は、仲介エージェント自身がWeb検索で調べて、指定形式のJSONを結果として渡します（分離Claude Codeでは検索できないため、research は常に engine=muse で渡されます）。kind が cover の item は、仲介エージェント自身が画像生成ツールで表紙イラスト（縦横比2:3、タイトル等の文字なし）を生成し、completeNovelCover へ画像ファイルを渡します（cover も常に engine=muse で渡されます）。json_fix=true の item は、前回の生成結果がJSON形式違反だったため自動で入った修正指示です。新規生成や再検索はせず、プロンプトの材料（違反した出力）の形式だけを直した結果を completeNovelWork へ渡してください（research の json_fix でもWeb検索は不要です）。",
+      "小説の仲介用: 未処理の小説生成の仕事を最古の1件だけ返します（チャット返信・レビュー・再生成より低優先度で、それらの待ちがある間は空を返します）。item の engine が claude の場合は分離Claude Codeの出力を、copilot の場合は分離GitHub Copilot CLIの出力（システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し、model を --model に渡す）を、codex の場合は分離Codex CLIの出力（システムプロンプトを model_instructions_file で分離して渡し、model を -m に渡す。auto の時は -m を付けない）を、muse の場合は仲介エージェント自身が材料に従って生成した結果を、completeNovelWork へ原文のまま渡してください。kind が research の item は、仲介エージェント自身がWeb検索で調べて、指定形式のJSONを結果として渡します（分離生成では検索できないため、research は常に engine=muse で渡されます）。kind が cover の item は、仲介エージェント自身が画像生成ツールで表紙イラスト（縦横比2:3、タイトル等の文字なし）を生成し、completeNovelCover へ画像ファイルを渡します（cover も常に engine=muse で渡されます）。json_fix=true の item は、前回の生成結果がJSON形式違反だったため自動で入った修正指示です。新規生成や再検索はせず、プロンプトの材料（違反した出力）の形式だけを直した結果を completeNovelWork へ渡してください（research の json_fix でもWeb検索は不要です）。",
     request: z.object({}),
     response: z.object({ items: z.array(workItemShape) }),
     async handler(ctx) {
@@ -641,7 +644,7 @@ export const novelMediatorActions = {
         const prompt = fixState
           ? { ...buildJsonFixPrompt({ spec: jsonSpecForKind(work.kind), output: fixState.output, error: fixState.error }), ...(await resolveWorkAi(db, novel, work)) }
           : await buildWorkPrompt(db, novel, work);
-        const ai = { engine: prompt.engine, model: prompt.model } as { engine: "claude" | "muse"; model: "sonnet" | "opus" | "haiku" | "auto" };
+        const ai = normalizeReplyAi(prompt.engine, prompt.model);
         await ensureNovelWorkLog(db, novel, work, ai, prompt.system, prompt.user);
         if (fixState) {
           const logBody = await novelWorkPromptText(db, work.id);
@@ -702,6 +705,13 @@ export const novelMediatorActions = {
       if (!work || work.status !== "processing") return { ok: false };
       const novel = await getPlanNovel(db, work.novelId);
       if (!novel) return { ok: false };
+      // 生成結果が返ってきた＝そのエンジンのログインは生きているため、
+      // 赤色表示用のログイン切れ記録を消す（2026-12-12。リサーチ・表紙は
+      // 仲介固定でエンジンを使わないため対象外）。
+      if (work.kind !== "research" && work.kind !== "cover" && args.output.trim()) {
+        const ai = await resolveWorkAi(db, novel, work);
+        await clearEngineAuthError(db, ai.engine);
+      }
       await db
         .update(schema.novelWorkItems)
         .set({ status: "done", finishedAt: new Date() })
@@ -799,11 +809,12 @@ export const novelMediatorActions = {
 
   failNovelWork: defineAction({
     description:
-      "小説の仲介用: 生成の失敗を書き戻します。reason が auth_error の場合は失敗として確定せず、ログイン待ちとしてキューに残し、再ログイン後に自動で再開します。reason が rate_limited（Claudeの使用量上限）の場合も失敗として確定せず、制限待ちとしてキューに残し、detail に含まれるリセット時刻（解釈できなければ1時間後）に自動で再開します（工程ごとの自動再試行の回数には数えません）。それ以外は工程ごとの失敗規則（自動再試行は上限3回など）で処理します。全工程（構想・構想レビュー・リサーチ・執筆用資料・シーン・要約・推敲・紹介文・表紙）共通です。",
+      "小説の仲介用: 生成の失敗を書き戻します。engine にはその item の engine を渡してください（通知・ログにエンジン名を出すため）。reason が auth_error の場合は失敗として確定せず、ログイン待ちとしてキューに残し、再ログイン後に自動で再開します。reason が rate_limited（生成AIの使用量上限。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）の場合も失敗として確定せず、制限待ちとしてキューに残し、detail に含まれるリセット時刻（解釈できなければ1時間後、クレジット枯渇らしい場合は24時間後）に自動で再開します（工程ごとの自動再試行の回数には数えません）。それ以外は工程ごとの失敗規則（自動再試行は上限3回など）で処理します。全工程（構想・構想レビュー・リサーチ・執筆用資料・シーン・要約・推敲・紹介文・表紙）共通です。",
     request: z.object({
       work_id: z.number().int().positive(),
       reason: z.string().trim().min(1).max(100),
       detail: z.string().max(4000).optional(),
+      engine: z.enum(REPLY_ENGINES).optional(),
     }),
     response: okResponse,
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
@@ -818,8 +829,8 @@ export const novelMediatorActions = {
           .update(schema.novelWorkItems)
           .set({ status: "auth_wait", failReason: "auth_error", failDetail: detail, finishedAt: new Date() })
           .where(eq(schema.novelWorkItems.id, work.id));
-        await appendNovelWorkLog(db, work, "ログイン待ち", detail || "Claudeのログイン切れのため保留");
-        await notifyAuthFailure(db, `小説「${novel?.title || "（タイトル未定）"}」の${WORK_KIND_LABELS[work.kind] ?? work.kind}`);
+        await appendNovelWorkLog(db, work, "ログイン待ち", detail || `${engineLabel(args.engine ?? "claude")}のログイン切れのため保留`);
+        await notifyAuthFailure(db, `小説「${novel?.title || "（タイトル未定）"}」の${WORK_KIND_LABELS[work.kind] ?? work.kind}`, args.engine);
         ctx.invalidateQueries();
         return { ok: true };
       }
@@ -835,7 +846,7 @@ export const novelMediatorActions = {
           .update(schema.novelWorkItems)
           .set({ status: "rate_wait", failReason: "rate_limited", failDetail: detail, finishedAt: new Date(now) })
           .where(eq(schema.novelWorkItems.id, work.id));
-        await appendNovelWorkLog(db, work, "制限待ち", `理由: rate_limited（Claudeの使用量上限）。${formatResumeAt(resumeAt)}（日本時間）に自動で再開します。${detail ? `\n詳細: ${detail}` : ""}`);
+        await appendNovelWorkLog(db, work, "制限待ち", `理由: rate_limited（${engineLabel(args.engine ?? "claude")}の使用量上限）。${formatResumeAt(resumeAt)}（日本時間）に自動で再開します。${detail ? `\n詳細: ${detail}` : ""}`);
         ctx.invalidateQueries();
         return { ok: true };
       }

@@ -19,6 +19,11 @@ export const NO_CHANGE_MARKER = "===変更なし===";
 /** 改訂の意図の区切り行（生成出力の形式）。プロンプト文面と completeReview の分離判定で共用する。 */
 export const INTENT_MARKER = "===改訂の意図===";
 
+/** 全体ログ見出しのレビュー種別接頭辞（指示書整理だけ区別する）。 */
+export function reviewKindLabelPrefix(reviewKind: string): string {
+  return reviewKind === "tidy" ? "指示書整理・" : "";
+}
+
 /** 開始から10分を超えた processing のレビューを failed(timeout) に確定する。 */
 export async function sweepReviewTimeouts(db: Db) {
   const cutoff = Date.now() - TEN_MIN_MS;
@@ -56,7 +61,15 @@ export async function applyProfileToCharacter(
   existing: CharacterRow,
   profile: Record<string, unknown>,
   jsonStr: string,
-  opts?: { keepDisplayName?: boolean; extraSet?: { sourceProfileId?: string } },
+  opts?: {
+    keepDisplayName?: boolean;
+    extraSet?: { sourceProfileId?: string };
+    // exactThemeColor: テーマカラーをJSONの値そのまま（未設定なら空）で
+    // 反映する。「設定を編集する」で色を消した場合に、既存色の保持で
+    // 消せなくならないようにするため。レビュー適用などでは付けず、
+    // JSONに色が無い時は既存色を保持する従来の扱いにする。
+    exactThemeColor?: boolean;
+  },
 ): Promise<CharacterRow> {
   const parts = profileToParts(profile);
   // keepDisplayName: 表示名を名前に合わせて付け直さず、既存の表示名を保持する
@@ -75,7 +88,7 @@ export async function applyProfileToCharacter(
       // 差分取り込みの記録: 適用するJSONに updated_at があれば取り込み時点の
       // 元プロファイル更新日時として更新する。無ければ既存の記録を保持する。
       sourceUpdatedAt: parts.sourceUpdatedAt ?? existing.sourceUpdatedAt,
-      themeColor: parts.themeColor || existing.themeColor,
+      themeColor: opts?.exactThemeColor ? parts.themeColor : parts.themeColor || existing.themeColor,
       ...(opts?.extraSet?.sourceProfileId !== undefined
         ? { sourceProfileId: opts.extraSet.sourceProfileId }
         : {}),
@@ -105,7 +118,10 @@ type ReviewRowFull = typeof schema.reviews.$inferSelect;
 export const reviewHistoryEntryOut = z.object({
   id: z.number(),
   // 種別: "manual" = 手動レビュー、"auto" = 自動レビュー、
-  // "rereview" = 再レビュー（parent_review_id が元のレビュー）。
+  // "rereview" = 再レビュー（parent_review_id が元のレビュー）、
+  // "tidy" = 指示書に沿って整理。差分があった見直しは種別によらず
+  // 承認待ち status=awaiting_approval で止まり、承認で done・却下で
+  // rejected になる（2026-12-16）。
   review_kind: z.string(),
   parent_review_id: z.number().nullable(),
   character_id: z.number(),

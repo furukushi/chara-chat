@@ -12,7 +12,7 @@ import { CollapsibleFrame } from "./widgets";
 import { editInputStyle } from "./settings-form";
 import { errMsg, FIELDS } from "./shared";
 import type { ScheduleItem, SchedulesData } from "./shared";
-import { ConfirmSheet, TopActionBar } from "./sheets";
+import { ConfirmSheet, SheetHeader, TopActionBar } from "./sheets";
 
 
 // ------------------------------------------------------------------ scheduling (v2.0 / B)
@@ -130,6 +130,7 @@ export function SchedulingSection({
                 s.allow_guests ? T.schedule.guestsOn : "",
                 s.allow_mobs ? T.schedule.mobsOn : "",
                 s.target_type === "new" && s.allow_narration ? T.schedule.narrationOn : "",
+                s.target_type === "new" && s.web_search ? T.schedule.searchOn : "",
                 s.target_type === "new"
                   ? s.friendliness_random
                     ? T.friendliness.scheduleRandomSummary
@@ -209,6 +210,7 @@ export function ScheduleEditSheet({
   const [allowGuests, setAllowGuests] = useState(initial?.allow_guests ?? false);
   const [allowMobs, setAllowMobs] = useState(initial?.allow_mobs ?? false);
   const [allowNarration, setAllowNarration] = useState(initial?.allow_narration ?? false);
+  const [webSearch, setWebSearch] = useState(initial?.web_search ?? false);
   // 友好度（2026-12-07 追加要望）: 新規チャット型で作成されるグループ全体の
   // 友好度レベル。既定は 3（ふつう）。メンバーはスケジュール側では決まらない
   // ため、メンバー別上書きは持たない。
@@ -251,6 +253,7 @@ export function ScheduleEditSheet({
     allow_guests: allowGuests,
     allow_mobs: allowMobs,
     allow_narration: allowNarration,
+    web_search: webSearch,
     friendliness_level: friendlinessLevel,
     friendliness_random: friendlinessRandom,
     tone_level: toneLevel,
@@ -280,7 +283,7 @@ export function ScheduleEditSheet({
     if (cleanedTimes.length === 0) { setError(T.scheduleEdit.timeRequired); return; }
     if (frequency === "weekly" && weekdays.length === 0) { setError(T.scheduleEdit.weekdayRequired); return; }
     if (targetType === "existing" && targetGroupId == null) { setError(T.scheduleEdit.targetGroupRequired); return; }
-    // ローカル改善: 新規チャット型でカテゴリ未指定の場合は全キャラが対象になるため、未指定でも保存できる。
+    // 新規チャット型でカテゴリ未指定の場合は全キャラが対象になるため、未指定でも保存できる。
     if (minMembers > maxMembers) { setError(T.scheduleEdit.membersRangeError); return; }
     setError("");
     save.mutate();
@@ -313,6 +316,7 @@ export function ScheduleEditSheet({
             onLeft={onClose}
             rightLabel={T.common.next}
             onRight={goNextSchedule}
+            onClose={onClose}
           />
         ) : (
           <TopActionBar
@@ -323,6 +327,7 @@ export function ScheduleEditSheet({
             rightLabel={save.isPending ? T.common.saving : initial ? T.common.save : T.scheduleEdit.create}
             onRight={submit}
             rightDisabled={save.isPending}
+            onClose={onClose}
           />
         )}
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
@@ -549,10 +554,13 @@ export function ScheduleEditSheet({
             <GuestMobToggles
               containerClassName="mt-2 flex flex-col gap-1"
               variant="simple"
-              value={{ guests: allowGuests, mobs: allowMobs, narration: allowNarration }}
-              onChange={(v) => { setAllowGuests(v.guests); setAllowMobs(v.mobs); setAllowNarration(v.narration); }}
-              labels={{ guests: T.schedule.guestsOn, mobs: T.schedule.mobsOn, narration: T.schedule.narrationOn }}
+              value={{ guests: allowGuests, mobs: allowMobs, narration: allowNarration, search: webSearch }}
+              onChange={(v) => { setAllowGuests(v.guests); setAllowMobs(v.mobs); setAllowNarration(v.narration); setWebSearch(v.search ?? false); }}
+              labels={{ guests: T.schedule.guestsOn, mobs: T.schedule.mobsOn, narration: T.schedule.narrationOn, search: T.schedule.searchOn }}
             />
+            <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+              {T.webSearch.desc}
+            </p>
             </CollapsibleFrame>
             <CollapsibleFrame title={T.scheduleEdit.gaugesTitle}>
             {/* 友好度（2026-12-07 追加要望）: 新規作成時に全体レベルをスライダーで
@@ -665,7 +673,7 @@ export function ScheduleEditSheet({
         {showAutomationSettings && (
           <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.autoTopic.automationSettingsAria} style={{ zIndex: 60 }}>
             <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-              <h2 className="font-display text-lg font-bold" style={{ color: "var(--text)" }}>{T.autoTopic.automationSettingsTitle}</h2>
+              <SheetHeader title={T.autoTopic.automationSettingsTitle} closeAria={T.common.close} onClose={() => setShowAutomationSettings(false)} />
               <AutoTopicFrequencyAndRequest
                 unrelatedIdx={draftUnrelatedIdx}
                 onUnrelatedChange={setDraftUnrelatedIdx}

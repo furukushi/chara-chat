@@ -22,13 +22,15 @@ import { isTopicPending } from "./topics";
 export const groupActions = {
 
   createGroup: defineAction({
-    description: "1〜8人のキャラクターでグループチャットを作成します（なりきり機能で利用者自身も参加できるため、1人から作成できます）。ゲスト・モブの許可（allow_guests / allow_mobs）とナレーションの許可（allow_narration）も作成時に指定できます。auto_title=true（名前おまかせ）の時は、返信が生成されるたびに、その掛け合いの内容を要約したタイトルがグループ名として代入され直します。member_friendliness_overrides を渡すと、作成と同時にメンバー別の友好度上書き（1〜5）も保存できます（未指定のメンバーは全体レベルに従います）。tone_level / member_tone_overrides も同様に、友好度とは独立した第2のゲージ「トーン（シリアス⇔コメディ）」の全体レベルとメンバー別上書きを作成時に保存できます。friendliness_random / tone_random=true のゲージは、レベル指定を使わず作成時点で 1〜5 を振って決めた具体値を保存します。",
+    description: "1〜8人のキャラクターでグループチャットを作成します（なりきり機能で利用者自身も参加できるため、1人から作成できます）。ゲスト・モブの許可（allow_guests / allow_mobs）とナレーションの許可（allow_narration）、Web検索の許可（web_search。true の時は返信生成で生成するAIが必要に応じてWeb検索できます。既定は false）も作成時に指定できます。auto_title=true（名前おまかせ）の時は、返信が生成されるたびに、その掛け合いの内容を要約したタイトルがグループ名として代入され直します。member_friendliness_overrides を渡すと、作成と同時にメンバー別の友好度上書き（1〜5）も保存できます（未指定のメンバーは全体レベルに従います）。tone_level / member_tone_overrides も同様に、友好度とは独立した第2のゲージ「トーン（シリアス⇔コメディ）」の全体レベルとメンバー別上書きを作成時に保存できます。friendliness_random / tone_random=true のゲージは、レベル指定を使わず作成時点で 1〜5 を振って決めた具体値を保存します。",
     request: z.object({
       name: z.string().trim().max(60).default(""),
       character_ids: z.array(z.number().int().positive()).min(1).max(8),
       allow_guests: z.boolean().default(false),
       allow_mobs: z.boolean().default(false),
       allow_narration: z.boolean().default(false),
+      // Web検索（2026-12-13）: 作成時に指定できる。既定オフ。
+      web_search: z.boolean().default(false),
       auto_title: z.boolean().default(false),
       // 友好度（2026-12-07）: グループ全体の雰囲気レベル 1〜5。既定 3（ふつう）。
       friendliness_level: z.number().int().min(1).max(5).default(3),
@@ -83,7 +85,7 @@ export const groupActions = {
       const toneLevel = args.tone_random ? rollGaugeLevel() : args.tone_level;
       const ins = await db
         .insert(schema.groups)
-        .values({ name, status: "active", allowGuests: args.allow_guests ? 1 : 0, allowMobs: args.allow_mobs ? 1 : 0, allowNarration: args.allow_narration ? 1 : 0, autoTitle: args.auto_title ? 1 : 0, friendlinessLevel, toneLevel })
+        .values({ name, status: "active", allowGuests: args.allow_guests ? 1 : 0, allowMobs: args.allow_mobs ? 1 : 0, allowNarration: args.allow_narration ? 1 : 0, webSearchEnabled: args.web_search ? 1 : 0, autoTitle: args.auto_title ? 1 : 0, friendlinessLevel, toneLevel })
         .returning({ id: schema.groups.id });
       const gid = ins[0]!.id;
       // メンバー別上書きの解決: 参加メンバーへの指定だけを採用する。
@@ -104,7 +106,7 @@ export const groupActions = {
     },
   }),
 
-  // 「今すぐランダム作成」（ローカル改善#7改訂: 上流リポジトリには無い）。
+  // ランダム作成。
   // スケジュールの新規チャット型と同じサーバ側の共通経路（createRandomGroup）で
   // グループを作成する。条件はボタン専用に固定: 対象は全キャラ（カテゴリ指定
   // なし）、人数は3〜8人からランダム、ゲスト/モブ/ナレーションの可否は
@@ -112,6 +114,9 @@ export const groupActions = {
   // 友好度（2026-12-07 追加要望）: 全体レベルも 1〜5 からランダムに決める
   // （従来は未指定で既定 3 固定だった）。トーン（2026-12-07）も同様に
   // 1〜5 からランダムに決める（友好度とは独立に振る）。
+  // Web検索（2026-12-13）はランダムにしない: 返信が遅くなり使用量枠を
+  // 消費し、検索の言葉が外部へ送られるため、利用者が明示的にオンに
+  // したチャット／グループだけで有効にする（ここでは常にオフ）。
   createRandomGroupNow: defineAction({
     description: "登録済みの全キャラクターからランダムに3〜8人を選び、ゲスト/モブ/ナレーションの可否と全体の友好度（1〜5）、全体のトーン（1〜5）もランダムに決めて、グループチャットをその場で1件作成します（スケジュールの新規チャット型と共通の作成経路）。作成のみで会話の生成は開始しません。キャラクターが3人未満の場合は作成せずエラーを返します。",
     request: z.object({}),
@@ -126,6 +131,7 @@ export const groupActions = {
         allowGuests: Math.random() < 0.5 ? 1 : 0,
         allowMobs: Math.random() < 0.5 ? 1 : 0,
         allowNarration: Math.random() < 0.5 ? 1 : 0,
+        webSearchEnabled: 0,
         friendlinessLevel: 1 + Math.floor(Math.random() * 5),
         toneLevel: 1 + Math.floor(Math.random() * 5),
         flavors: [],
@@ -178,6 +184,9 @@ export const groupActions = {
       // ナレーションの許可（v3.1）: true の時、生成で会話の背景説明・場面転換・
       // 時間経過の説明（ナレーション）が入ることがある。
       allow_narration: z.boolean(),
+      // Web検索（2026-12-13）: true の時、返信生成で生成するAIが
+      // 必要に応じてWeb検索して調べられる。既定オフ。
+      web_search_enabled: z.boolean(),
       // 履歴の使用設定（設計書 v3.2）: false の間は生成に過去の履歴を含めない。
       use_history: z.boolean(),
       // レビューモードの保持状態（2026-11-28）: 1対1と同じくグループごとに保存された ON/OFF。
@@ -235,7 +244,7 @@ export const groupActions = {
           no_history: z.boolean(),
           segment_date: z.string().nullable(),
           created_at: z.string(),
-          // 自動議題の投稿かどうかと、その出所（ローカル改善）。
+          // 自動議題の投稿かどうかと、その出所。
           is_topic: z.boolean(),
           topic_source: z.string(),
           // 大声の発言かどうか（2026-11-30）: kind="character" の発言だけに付く。
@@ -244,7 +253,7 @@ export const groupActions = {
       ),
       request: requestInfoOut,
       draft: draftOut,
-      // 自動議題（ローカル改善）: 自動投稿の設定と、議題の準備中かどうか。
+      // 自動議題: 自動投稿の設定と、議題の準備中かどうか。
       auto_topic_enabled: z.boolean(),
       // 関係ない話題の頻度（2026-11-29）: 「自動設定」の現在値。
       auto_topic_unrelated: z.enum(["none", "sometimes", "often", "always"]),
@@ -357,6 +366,7 @@ export const groupActions = {
         allow_guests: g.allowGuests === 1,
         allow_mobs: g.allowMobs === 1,
         allow_narration: g.allowNarration === 1,
+        web_search_enabled: g.webSearchEnabled === 1,
         use_history: g.useHistory === 1,
         review_mode: g.reviewMode === 1,
         members,
@@ -598,21 +608,30 @@ export const groupActions = {
   }),
 
   setGroupGuestMob: defineAction({
-    description: "グループチャットのゲスト・モブ・ナレーション設定を保存します。allow_guests=true の時は参加者以外のキャラクター（登録済み・未登録を問わない実在の人物名のキャラ）が、allow_mobs=true の時は名前のない一般の人々（住民・生徒・兵士などの一般名詞）が、生成の場面に応じて会話に混じることがあります（混じらないこともあります）。allow_narration=true の時は、会話の背景説明・場面転換・時間経過の説明（ナレーション）が入ることがあります。参加者・会話履歴には影響しません。",
+    description: "グループチャットのゲスト・モブ・ナレーション設定を保存します。allow_guests=true の時は参加者以外のキャラクター（登録済み・未登録を問わない実在の人物名のキャラ）が、allow_mobs=true の時は名前のない一般の人々（住民・生徒・兵士などの一般名詞）が、生成の場面に応じて会話に混じることがあります（混じらないこともあります）。allow_narration=true の時は、会話の背景説明・場面転換・時間経過の説明（ナレーション）が入ることがあります。web_search は任意で、渡した時だけWeb検索設定も一緒に保存します（省略時は現在のWeb検索設定を変えません。画面ではWeb検索はオプション設定から取り出され、設定吹き出しの単体項目で切り替えます。Web検索だけを変える時は setWebSearch を使ってください）。参加者・会話履歴には影響しません。",
     request: z.object({
       group_id: z.number().int().positive(),
       allow_guests: z.boolean(),
       allow_mobs: z.boolean(),
       allow_narration: z.boolean(),
+      web_search: z.boolean().optional(),
     }),
     response: okResponse,
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       const db = getDb(ctx);
       const g = await getGroupOrThrow(db, args.group_id);
       if (g.status !== "active") throw new Error("解散したグループの設定は変更できません");
+      // web_search 省略時は現在のWeb検索設定を保持する（2026-12-17、
+      // オプション設定シートの保存で単体項目側の切り替えを上書きしないため）。
+      const patch: { allowGuests: number; allowMobs: number; allowNarration: number; webSearchEnabled?: number } = {
+        allowGuests: args.allow_guests ? 1 : 0,
+        allowMobs: args.allow_mobs ? 1 : 0,
+        allowNarration: args.allow_narration ? 1 : 0,
+      };
+      if (args.web_search !== undefined) patch.webSearchEnabled = args.web_search ? 1 : 0;
       await db
         .update(schema.groups)
-        .set({ allowGuests: args.allow_guests ? 1 : 0, allowMobs: args.allow_mobs ? 1 : 0, allowNarration: args.allow_narration ? 1 : 0 })
+        .set(patch)
         .where(eq(schema.groups.id, g.id));
       ctx.invalidateQueries();
       return { ok: true };
@@ -698,6 +717,26 @@ export const groupActions = {
       await db
         .update(t.table)
         .set({ reviewMode: args.review_mode ? 1 : 0 })
+        .where(eq(t.idCol, t.row.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  setWebSearch: defineAction({
+    description: "1対1チャット／グループチャットのWeb検索 ON/OFF を保存します（2026-12-13）。オンの間は、そのチャット／グループの返信生成で、生成するAIが必要に応じてWeb検索して調べられます（検索しないと分からない事を調べるための設定です）。代償として返信が遅くなり、使用量枠も余分に消費します。検索の言葉は外部へ送られ、結果が誤ることもあります。GitHub Copilot では検索できず、オンでも検索なしで生成されます。既定はオフで、チャット／グループごとに保持されます。レビューの見直し・小説の生成には影響しません。再生成は元の生成時点のON/OFFを引き継ぎます。",
+    request: z.object({
+      target_kind: z.enum(["chat", "group"]),
+      target_id: z.number().int().positive(),
+      web_search_enabled: z.boolean(),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      const t = await getTargetOrThrow(db, args.target_kind, args.target_id, "解散したグループの設定は変更できません");
+      await db
+        .update(t.table)
+        .set({ webSearchEnabled: args.web_search_enabled ? 1 : 0 })
         .where(eq(t.idCol, t.row.id));
       ctx.invalidateQueries();
       return { ok: true };
@@ -841,7 +880,7 @@ export const groupActions = {
             }),
             db
               .update(schema.groups)
-              // 利用者が発言したら、自動議題の連続自動投稿の数え直しをする（ローカル改善）。
+              // 利用者が発言したら、自動議題の連続自動投稿の数え直しをする。
               // あわせて、前回の生成で提示された返事の選択肢は消す（利用者が
               // 何か送信したらその回の選択肢は消える。2026-11-30）。
               .set({ nextSeq: seq + 1, lastReadSeq: Math.max(g.lastReadSeq, seq), autoTopicCount: 0, pendingChoices: "[]" })
@@ -887,7 +926,7 @@ export const groupActions = {
       const seq = g.nextSeq;
       const stmts: [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]] = [
         db.insert(schema.groupMessages).values({ groupId: g.id, kind: "user", speakerName: "", body: args.body, seq, segmentNo: g.currentSegmentNo }),
-        // 利用者が発言したら、自動議題の連続自動投稿の数え直しをする（ローカル改善）。
+        // 利用者が発言したら、自動議題の連続自動投稿の数え直しをする。
         // あわせて、前回の生成で提示された返事の選択肢は消す（2026-11-30）。
         db.update(schema.groups).set({ nextSeq: seq + 1, autoTopicCount: 0, pendingChoices: "[]" }).where(eq(schema.groups.id, g.id)),
       ];

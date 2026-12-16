@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
-import { normalizeKanaForSearch, sortCharacterLike } from "../../server/src/character-list";
-import type { CharSort, CharSortDir } from "../../server/src/character-list";
+import { normalizeKanaForSearch, sortCharacterLike, sortCharacterOccurrencesByCategory } from "../../server/src/character-list";
+import type { CategorySortNode, CharSort, CharSortDir } from "../../server/src/character-list";
 import { api } from "./api";
 import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
@@ -216,7 +216,7 @@ export function useImportStatus() {
       queryClient.invalidateQueries({ queryKey: ["import-status"] });
     },
   });
-  // 一括取り込みのステータス（ローカル改善4の復元）: 状態をポーリングし、
+  // 一括取り込みのステータス: 状態をポーリングし、
   // 取り込み中はバナーを出し、完了・失敗したら一覧を再取得して結果バナーを出す。
   const importStatus = useQuery({
     queryKey: ["import-status"],
@@ -342,13 +342,35 @@ export type { CharSort, CharSortDir };
  * 規則の実体は共用モジュール（server/src/character-list）の
  * sortCharacterLike が正で、逐次表示のサーバ側の切り分けと同一順になる。
  * ここでは応答の形（display_name 等）を共用モジュールの形へ写して委譲する。 */
-export function sortCharactersBy(list: CharacterItem[], sort: CharSort, dir: CharSortDir = "asc"): CharacterItem[] {
-  return sortCharacterLike(list, sort, dir, (c) => ({
+export function sortCharactersBy(
+  list: CharacterItem[],
+  sort: CharSort,
+  dir: CharSortDir = "asc",
+  categories: readonly CategorySortNode[] = [],
+): CharacterItem[] {
+  return sortCharacterLike(list, sort, dir, characterSortKeys, categories);
+}
+
+function characterSortKeys(c: CharacterItem) {
+  return {
     id: c.id,
     displayName: c.display_name,
     isFavorite: c.is_favorite,
     lastActivityAt: c.last_activity_at,
-  }));
+    categoryIds: c.category_ids,
+  };
+}
+
+/** カテゴリ順の出現列（区画付き）。複数カテゴリのキャラは各カテゴリの
+ * 区画に現れるため、同じキャラが複数回出ることがある。規則の実体は
+ * 共用モジュールの sortCharacterOccurrencesByCategory が正で、
+ * 逐次表示のサーバ側の切り分けと同一順になる。 */
+export function categoryOccurrencesBy(
+  list: CharacterItem[],
+  dir: CharSortDir,
+  categories: readonly CategorySortNode[],
+): { item: CharacterItem; sectionId: number | null }[] {
+  return sortCharacterOccurrencesByCategory(list, dir, characterSortKeys, categories);
 }
 
 /** ファイルのダウンロード（このアプリが生成した内容をブラウザへ保存する）。 */

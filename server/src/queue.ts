@@ -20,11 +20,11 @@ import { rateLimitResumeAt } from "./rate-limit";
 // - topic: meta の topic_pending が立っている対象（保留は topic_auth_wait、
 //   制限待ちは topic_rate_wait）
 //
-// auth_wait（2026-12-02）: Claude のログイン切れ（auth_error）で失敗と
+// auth_wait（2026-12-02）: 生成AI（Claude / GitHub Copilot / Codex CLI）のログイン切れ（auth_error）で失敗と
 // せず保留している状態。キュー画面では「ログイン待ち」として通常の
 // 待機中・処理中と区別して表示する。再開は runSignalAll の保留再開判定
 // （releaseAuthHeld*）が担い、ここでは表示と取りやめだけを行う。
-// rate_wait（2026-12-08）: Claude の使用量上限（rate_limited）で失敗と
+// rate_wait（2026-12-08）: 生成AIの使用量上限（rate_limited）で失敗と
 // せず保留している状態。キュー画面では「制限待ち」として区別し、再開
 // 予定時刻（resume_at）も示す。再開は releaseRateHeld* が担う。
 
@@ -107,7 +107,8 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
       id: r.id,
       target_kind: r.targetKind,
       target_label: targetLabelForReview,
-      detail: r.targetKind === "settings" ? "settings" : charName,
+      // 指示書に沿って整理（tidy）は設定全体レビューと区別できる印にする。
+      detail: r.reviewKind === "tidy" ? "tidy" : r.targetKind === "settings" ? "settings" : charName,
       status: queueStatusOf(r.status),
       origin: r.reviewKind === "auto" ? "auto" : "manual",
       created_at: r.createdAt.toISOString(),

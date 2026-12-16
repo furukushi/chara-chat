@@ -25,26 +25,6 @@ export function formatDateTime(iso: string): string {
   return d.toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
-/** レビューモードの切替ボタン。通常モードでは目立たないよう低コントラストで小さく表示する。 */
-export function ReviewModeToggle({ active, onToggle }: { active: boolean; onToggle: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onToggle}
-      aria-pressed={active}
-      className="shrink-0 rounded-full px-2.5 py-1 text-xs whitespace-nowrap"
-      style={{
-        background: active ? "var(--accent-soft)" : "transparent",
-        color: "var(--dim)",
-        border: "1px solid var(--border)",
-        opacity: active ? 1 : 0.6,
-      }}
-    >
-      {T.review.modeToggle(active)}
-    </button>
-  );
-}
-
 /** 選択した発言へのレビューパネル。
  * まずグッド／バッドの二択を選ばせる（2026-12-04）。バッドは従来通り
  * 改善点の指摘（必須）を書いて送り、設定の見直しが行われる。グッドは
@@ -395,6 +375,7 @@ type ReviewHistoryEntryData = ReviewHistoryData["reviews"][number];
 
 /** 再レビュー・取り消し後に、履歴・会話・全体ログの表示をまとめて更新する。 */
 function invalidateReviewQueries(queryClient: ReturnType<typeof useQueryClient>) {
+  queryClient.invalidateQueries({ queryKey: ["pendingReviewApprovals"] });
   queryClient.invalidateQueries({ queryKey: ["reviewHistory"] });
   queryClient.invalidateQueries({ queryKey: ["conversationReviews"] });
   queryClient.invalidateQueries({ queryKey: ["home"] });
@@ -531,6 +512,28 @@ function ReviewHistoryEntry({ r, showCharacterName = false }: { r: ReviewHistory
   const [confirmRevert, setConfirmRevert] = useState(false);
   const [copied, setCopied] = useState(false);
   const [revertError, setRevertError] = useState("");
+  // レビュー結果の承認・却下（2026-12-16、全経路共通）: 確認を挟んで
+  // から実行する。メインページの確認待ちセルからも同じ操作ができる。
+  const [confirmApproval, setConfirmApproval] = useState<"approve" | "reject" | null>(null);
+  const [approvalError, setApprovalError] = useState("");
+  const approveReview = useMutation({
+    mutationFn: async (reviewId: number) => await api.approveReview({ review_id: reviewId }),
+    onSuccess: () => {
+      setConfirmApproval(null);
+      setApprovalError("");
+      invalidateReviewQueries(queryClient);
+    },
+    onError: (e) => setApprovalError(errMsg(e, T.reviewHistory.approveFailed)),
+  });
+  const rejectReview = useMutation({
+    mutationFn: async (reviewId: number) => await api.rejectReview({ review_id: reviewId }),
+    onSuccess: () => {
+      setConfirmApproval(null);
+      setApprovalError("");
+      invalidateReviewQueries(queryClient);
+    },
+    onError: (e) => setApprovalError(errMsg(e, T.reviewHistory.rejectFailed)),
+  });
   const revert = useMutation({
     mutationFn: async (revisionId: number) => await api.revertRevision({ revision_id: revisionId }),
     onSuccess: () => {
@@ -549,7 +552,9 @@ function ReviewHistoryEntry({ r, showCharacterName = false }: { r: ReviewHistory
     }
   };
   const finished = r.status === "done" || r.status === "no_change";
-  const canRevert = !!r.revision && !r.revision.reverted_at;
+  const canRevert = r.status === "done" && !!r.revision && !r.revision.reverted_at;
+  const isTidy = r.review_kind === "tidy";
+  const awaiting = r.status === "awaiting_approval";
   const revertConfirmBox = (message: string) => (
     <div className="mt-3 rounded-xl p-3" style={{ background: "var(--surface)" }}>
       <p className="text-sm" style={{ color: "var(--text)" }}>{message}</p>
@@ -589,15 +594,25 @@ function ReviewHistoryEntry({ r, showCharacterName = false }: { r: ReviewHistory
         {r.review_kind === "rereview" && (
           <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--surface)", color: "var(--gold)" }}>{T.reviewHistory.rereviewBadge}</span>
         )}
+        {isTidy && (
+          <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--surface)", color: "var(--gold)" }}>{T.reviewHistory.tidyBadge}</span>
+        )}
         {r.revision?.reverted_at && (
           <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--surface)", color: "var(--danger)" }}>{T.reviewHistory.revertedBadge}</span>
         )}
       </div>
       <p className="mt-2 text-xs font-bold" style={{ color: "var(--dim)" }}>{r.target_kind === "novel" ? T.novel.workReviewTargetHeading : r.batch_text.trim() && r.target_kind !== "settings" ? T.reviewHistory.autoTargetHeading : T.reviewHistory.targetHeading}</p>
       <p className="mt-0.5 line-clamp-4 text-sm whitespace-pre-wrap" style={{ color: "var(--text)" }}>{r.target_kind === "settings" ? T.reviewHistory.settingsTargetBody : r.target_kind === "novel" ? T.reviewHistory.novelTargetBody(r.message_body) : r.batch_text.trim() ? r.batch_text : r.message_body}</p>
-      <p className="mt-2 text-xs font-bold" style={{ color: "var(--dim)" }}>{r.verdict === "good" ? T.reviewHistory.goodFeedbackHeading : r.review_kind === "auto" ? T.reviewHistory.autoFeedbackHeading : r.review_kind === "rereview" ? T.reviewHistory.rereviewFeedbackHeading : T.reviewHistory.feedbackHeading}</p>
+      <p className="mt-2 text-xs font-bold" style={{ color: "var(--dim)" }}>{r.verdict === "good" ? T.reviewHistory.goodFeedbackHeading : r.review_kind === "auto" ? T.reviewHistory.autoFeedbackHeading : r.review_kind === "rereview" ? T.reviewHistory.rereviewFeedbackHeading : isTidy ? T.reviewHistory.tidyFeedbackHeading : T.reviewHistory.feedbackHeading}</p>
       <p className="mt-0.5 text-sm whitespace-pre-wrap" style={{ color: "var(--text)" }}>{r.verdict === "good" && !r.feedback.trim() ? T.reviewHistory.goodNoReason : r.feedback}</p>
       <ReviewOutcome status={r.status} failReason={r.fail_reason} failDetail={r.fail_detail} intent={r.intent} />
+      {awaiting && (
+        <p className="mt-2 text-sm font-bold" style={{ color: "var(--gold)" }}>{T.reviewHistory.awaitingNote}</p>
+      )}
+      {r.status === "rejected" && (
+        <p className="mt-2 text-sm" style={{ color: "var(--dim)" }}>{T.reviewHistory.rejectedNote}</p>
+      )}
+      {approvalError && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{approvalError}</p>}
       {revertError && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{revertError}</p>}
       {r.revision && (
         <>
@@ -627,9 +642,51 @@ function ReviewHistoryEntry({ r, showCharacterName = false }: { r: ReviewHistory
           {r.revision.reverted_at && (
             <p className="mt-2 text-xs" style={{ color: "var(--dim)" }}>{T.reviewHistory.revertedNote(formatDateTime(r.revision.reverted_at))}</p>
           )}
+          {awaiting && (
+            confirmApproval ? (
+              <div className="mt-3 rounded-xl p-3" style={{ background: "var(--surface)" }}>
+                <p className="text-sm" style={{ color: "var(--text)" }}>
+                  {confirmApproval === "approve" ? T.reviewHistory.approveConfirm : T.reviewHistory.rejectConfirm}
+                </p>
+                <div className="mt-2 flex gap-2">
+                  <button type="button" onClick={() => setConfirmApproval(null)} className="flex-1 rounded-full px-3 py-2 text-sm font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
+                    {T.reviewHistory.approvalCancel}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={approveReview.isPending || rejectReview.isPending}
+                    onClick={() => (confirmApproval === "approve" ? approveReview.mutate(r.id) : rejectReview.mutate(r.id))}
+                    className="flex-1 rounded-full px-3 py-2 text-sm font-bold text-white disabled:opacity-50"
+                    style={{ background: confirmApproval === "approve" ? "var(--accent)" : "var(--danger)" }}
+                  >
+                    {confirmApproval === "approve" ? T.reviewHistory.approveDo : T.reviewHistory.rejectDo}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-3 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => { setConfirmApproval("approve"); setApprovalError(""); }}
+                  className="flex-1 rounded-full px-4 py-2 text-sm font-bold text-white"
+                  style={{ background: "var(--accent)" }}
+                >
+                  {T.reviewHistory.approveButton}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setConfirmApproval("reject"); setApprovalError(""); }}
+                  className="rounded-full px-4 py-2 text-sm font-bold"
+                  style={{ background: "var(--surface)", color: "var(--danger)" }}
+                >
+                  {T.reviewHistory.rejectButton}
+                </button>
+              </div>
+            )
+          )}
         </>
       )}
-      {(r.review_kind === "auto" || r.review_kind === "rereview") && (
+      {(r.review_kind === "auto" || r.review_kind === "rereview" || isTidy) && (
         <ReviewPromptResponse prompt={r.prompt_text} response={r.response_text} />
       )}
       {finished && <RereviewPanel reviewId={r.id} revision={r.revision} />}
@@ -704,6 +761,160 @@ export function ConversationReviewHistorySheet({ targetKind, targetId, messageId
         </div>
       </div>
     </div>
+  );
+}
+
+type PendingApprovalData = ApiResponse<typeof api, "listPendingReviewApprovals">;
+type PendingApprovalEntry = PendingApprovalData["reviews"][number];
+
+/** 承認待ちレビューの差分ウィンドウ（2026-12-16）。メインページの
+ * 確認待ちセルから開き、差分と改訂の意図を見て承認・却下する。
+ * 承認ボタンはウィンドウの上と下に2つ置く（差分が長くても、読み
+ * 終えた位置と開いた直後のどちらからでも押せるように。却下も同じ
+ * 並びで上下に置く）。承認すると設定へ適用されてセルごと消える。
+ * 下余白はキャラ設定・レビュー画面と同じく Muse のフッター分を
+ * 無視し、セーフエリア分だけにする（2026-12-16 利用者要望。
+ * theme.css の sheet-overlay-ignore-host-footer 参照）。 */
+function ReviewApprovalSheet({ entry, onClose }: { entry: PendingApprovalEntry; onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const [error, setError] = useState("");
+  const panelRef = useTopScrollRef<HTMLDivElement>();
+  const approve = useMutation({
+    mutationFn: async () => await api.approveReview({ review_id: entry.id }),
+    onSuccess: () => {
+      invalidateReviewQueries(queryClient);
+      onClose();
+    },
+    onError: (e) => setError(errMsg(e, T.reviewApproval.approveFailed)),
+  });
+  const reject = useMutation({
+    mutationFn: async () => await api.rejectReview({ review_id: entry.id }),
+    onSuccess: () => {
+      invalidateReviewQueries(queryClient);
+      onClose();
+    },
+    onError: (e) => setError(errMsg(e, T.reviewApproval.rejectFailed)),
+  });
+  const busy = approve.isPending || reject.isPending;
+  // 上下2か所に置くため、読み上げ名（aria-label）で区別する。
+  const actionButtons = (position: "top" | "bottom") => (
+    <div className="flex gap-2">
+      <button
+        type="button"
+        aria-label={position === "top" ? T.reviewApproval.approveButtonTopAria : T.reviewApproval.approveButtonBottomAria}
+        disabled={busy}
+        onClick={() => { setError(""); approve.mutate(); }}
+        className="flex-1 rounded-full px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"
+        style={{ background: "var(--accent)" }}
+      >
+        {approve.isPending ? T.reviewApproval.approving : T.reviewApproval.approveButton}
+      </button>
+      <button
+        type="button"
+        aria-label={position === "top" ? T.reviewApproval.rejectButtonTopAria : T.reviewApproval.rejectButtonBottomAria}
+        disabled={busy}
+        onClick={() => { setError(""); reject.mutate(); }}
+        className="rounded-full px-4 py-2.5 text-sm font-bold disabled:opacity-50"
+        style={{ background: "var(--surface-alt)", color: "var(--danger)" }}
+      >
+        {reject.isPending ? T.reviewApproval.rejecting : T.reviewApproval.rejectButton}
+      </button>
+    </div>
+  );
+  const isTidy = entry.review_kind === "tidy";
+  return (
+    <div className="sheet-overlay sheet-overlay-ignore-host-footer" role="dialog" aria-modal="true" aria-label={T.reviewApproval.sheetAria(entry.character_name)}>
+      <div ref={panelRef} className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+        <SheetHeader title={T.reviewApproval.sheetTitle(entry.character_name)} closeAria={T.reviewApproval.closeAria} onClose={onClose} size="sm" />
+        <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+          {T.reviewApproval.note}
+        </p>
+        <div className="mt-3">{actionButtons("top")}</div>
+        {error && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }} role="alert">{error}</p>}
+        <div className="mt-4 rounded-2xl p-3" style={{ background: "var(--surface-alt)" }}>
+          <div className="flex flex-wrap items-center gap-2">
+            <ReviewStatusBadge status={entry.status} labels={T.review.statusLabels} />
+            <span className="text-xs" style={{ color: "var(--dim)" }}>{formatDateTime(entry.created_at)}</span>
+            {isTidy && (
+              <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--surface)", color: "var(--gold)" }}>{T.reviewHistory.tidyBadge}</span>
+            )}
+            {entry.review_kind === "rereview" && (
+              <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--surface)", color: "var(--gold)" }}>{T.reviewHistory.rereviewBadge}</span>
+            )}
+          </div>
+          {entry.target_kind !== "settings" && (
+            <>
+              <p className="mt-2 text-xs font-bold" style={{ color: "var(--dim)" }}>{T.reviewApproval.targetHeading}</p>
+              <p className="mt-0.5 line-clamp-4 text-sm whitespace-pre-wrap" style={{ color: "var(--text)" }}>
+                {entry.target_kind === "novel" ? T.reviewApproval.novelTargetBody(entry.message_body) : entry.batch_text.trim() ? entry.batch_text : entry.message_body}
+              </p>
+            </>
+          )}
+          <p className="mt-2 text-xs font-bold" style={{ color: "var(--dim)" }}>{isTidy ? T.reviewApproval.tidyFeedbackHeading : T.reviewApproval.feedbackHeading}</p>
+          <p className="mt-0.5 text-sm whitespace-pre-wrap" style={{ color: "var(--text)" }}>{entry.feedback}</p>
+          <ReviewOutcome status={entry.status} failReason={entry.fail_reason} failDetail={entry.fail_detail} intent={entry.intent} />
+          {entry.revision && (
+            <>
+              <DiffList diff={entry.revision.diff} />
+              <RevisionJsonDetails beforeJson={entry.revision.before_json} afterJson={entry.revision.after_json} />
+            </>
+          )}
+        </div>
+        {error && <p className="mt-3 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
+        <div className="mt-4">{actionButtons("bottom")}</div>
+      </div>
+    </div>
+  );
+}
+
+/** メインページのタブ下に出す、承認待ちレビュー結果の確認待ちセル
+ * （2026-12-16）。承認待ちごとに「〇〇のレビュー結果の確認待ちです」
+ * と赤字で表示し、押すと差分ウィンドウが開く。セルだけではタップ
+ * できるか分かりにくいため、右端に「確認」ボタンも表示する
+ * （2026-12-16 利用者要望。本文側のタップも従来通り有効）。
+ * 承認・却下するとセルは消える。承認待ちが無ければ何も表示しない。 */
+export function ReviewApprovalCells() {
+  const approvals = useQuery({
+    queryKey: ["pendingReviewApprovals"],
+    queryFn: () => api.listPendingReviewApprovals({}),
+    refetchInterval: 10000,
+    refetchOnWindowFocus: false,
+  });
+  const [openId, setOpenId] = useState<number | null>(null);
+  const entries = approvals.data?.reviews ?? [];
+  const openEntry = entries.find((e) => e.id === openId) ?? null;
+  if (entries.length === 0) return null;
+  return (
+    <>
+      <div className="mt-3 flex flex-col gap-2">
+        {entries.map((e) => (
+          <div
+            key={e.id}
+            className="flex w-full items-center gap-3 rounded-2xl px-4 py-3"
+            style={{ background: "var(--danger-soft)", border: "1px solid var(--danger)" }}
+          >
+            <button
+              type="button"
+              aria-label={T.reviewApproval.cellAria(e.character_name)}
+              onClick={() => setOpenId(e.id)}
+              className="min-w-0 flex-1 text-left text-sm font-bold"
+              style={{ color: "var(--danger)" }}
+            >
+              {T.reviewApproval.cellText(e.character_name)}
+            </button>
+            <button
+              type="button"
+              onClick={() => setOpenId(e.id)}
+              className="shrink-0 rounded-full px-4 py-1.5 text-sm font-bold"
+              style={{ background: "var(--surface)", color: "var(--danger)", border: "1px solid var(--danger)" }}
+            >
+              {T.reviewApproval.cellButton}
+            </button>
+          </div>
+        ))}
+      </div>
+      {openEntry && <ReviewApprovalSheet entry={openEntry} onClose={() => setOpenId(null)} />}
+    </>
   );
 }
 

@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
 import { errMsg, FIELDS } from "./shared";
+import { SheetHeader } from "./sheets";
 
 
 // ------------------------------------------------------------------ image edit
@@ -179,6 +180,10 @@ export function useDraftRestore(
   }, [draft, setDraftText]);
 }
 
+/** キャラ画像の変更（トリミング）シート。下余白はキャラ設定・
+ * レビュー画面と同じく Muse のフッター分を無視し、セーフエリア分
+ * だけにする（2026-12-16 利用者要望。theme.css の
+ * sheet-overlay-ignore-host-footer 参照）。 */
 export function ImageEditSheet({
   characterId,
   characterName,
@@ -282,9 +287,9 @@ export function ImageEditSheet({
   };
 
   return (
-    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.imageEdit.title(characterName)}>
+    <div className="sheet-overlay sheet-overlay-ignore-host-footer" role="dialog" aria-modal="true" aria-label={T.imageEdit.title(characterName)}>
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-        <h2 className="font-display text-lg font-bold" style={{ color: "var(--text)" }}>{T.imageEdit.title(characterName)}</h2>
+        <SheetHeader title={T.imageEdit.title(characterName)} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.imageEdit.description}
         </p>

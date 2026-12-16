@@ -2,13 +2,14 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
-import { AutoTopicSheet } from "./auto-topic";
-import { buildAutoReviewBatches, GearIcon, MessageReviewHistoryButton, AutoReviewResultButton, AutoReviewResultSheet, MenuSheet } from "./character-menu";
+import { AutoTopicSheet, WebSearchInputNote } from "./auto-topic";
+import { buildAutoReviewBatches, GearIcon, MessageReviewHistoryButton, AutoReviewResultButton, AutoReviewResultSheet, CellMenuPopover, popoverIcons, ActiveSettingBadges } from "./character-menu";
+import type { PopoverAnchor } from "./character-menu";
 import { FlavorSheet } from "./flavor";
 import { useDraftRestore } from "./image-edit";
 import { RegenBatchBar, RegenSheet, RegenHistorySheet, DeleteBatchSheet } from "./regen";
 import type { RegenBatch } from "./regen";
-import { ReviewModeToggle, ReviewPanel, ReviewHistorySheet, ConversationReviewHistorySheet } from "./review";
+import { ReviewPanel, ReviewHistorySheet, ConversationReviewHistorySheet } from "./review";
 import { useLockBodyScroll, errMsg, formatClock, loudBubbleClass, FIELDS, isTouchPrimary, CHAT_BOTTOM_PADDING } from "./shared";
 import type { ChatState } from "./shared";
 import { groupIntoSegments, SegmentBand, NewMessageDivider, ExportSheet, ConfirmSheet } from "./sheets";
@@ -30,7 +31,8 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   const [topicError, setTopicError] = useState("");
   const [cancelNotice, setCancelNotice] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
-  const [showChatMenu, setShowChatMenu] = useState(false);
+  // 設定吹き出し（2026-12-17）: 開いている間だけ「設定」ボタンの位置を持つ。
+  const [chatMenuAnchor, setChatMenuAnchor] = useState<PopoverAnchor | null>(null);
   const [showChatAutoTopic, setShowChatAutoTopic] = useState(false);
   const [showExport, setShowExport] = useState(false);
   const [showFlavors, setShowFlavors] = useState(false);
@@ -126,7 +128,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
     },
     onError: (e) => setSendError(errMsg(e, T.chat.sendFailed)),
   });
-  // 「自動」ボタン（ローカル改善）: 押すと議題の仲介が起動し、少し遅れて
+  // 「自動」ボタン: 押すと議題の仲介が起動し、少し遅れて
   // 議題が投稿される。投稿されれば既存の経路で返信生成が始まる。
   const topic = useMutation({
     mutationFn: async () => await api.requestTopic({ target_kind: "chat", target_id: characterId }),
@@ -177,6 +179,29 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
       queryClient.invalidateQueries({ queryKey: ["home"] });
     },
     onError: (e) => setSendError(errMsg(e, T.favorite.saveFailed)),
+  });
+  // Web検索の切り替え（2026-12-17、利用者要望）: 別ウィンドウを出さず、
+  // 設定吹き出しの項目を押した瞬間に ON/OFF を切り替える。入力欄の
+  // 「Web検索機能が有効です」表示もその場で追随するよう、キャッシュを
+  // 先に書き換え（楽観更新）、保存に失敗したら元へ戻して知らせる。
+  const webSearchToggle = useMutation({
+    mutationFn: async (v: boolean) => await api.setWebSearch({ target_kind: "chat", target_id: characterId, web_search_enabled: v }),
+    onMutate: async (v) => {
+      await queryClient.cancelQueries({ queryKey: ["chat", characterId] });
+      const prev = queryClient.getQueryData<ChatState>(["chat", characterId]);
+      queryClient.setQueryData<ChatState>(["chat", characterId], (old) =>
+        old ? { ...old, web_search_enabled: v } : old,
+      );
+      return { prev };
+    },
+    onError: (e, _v, context) => {
+      if (context?.prev) queryClient.setQueryData<ChatState>(["chat", characterId], context.prev);
+      setSendError(errMsg(e, T.webSearch.saveFailed));
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["chat", characterId] });
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+    },
   });
   const submitReview = useMutation({
     mutationFn: async (args: { message_id: number; feedback: string; verdict: "good" | "bad" }) =>
@@ -258,7 +283,17 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
               <h2 className="font-display min-w-0 flex-1 truncate text-lg font-black" style={{ color: "var(--text)" }}>{data.character.display_name}</h2>
               <button
                 type="button"
-                onClick={() => setShowChatMenu(true)}
+                onClick={(e) => {
+                  if (chatMenuAnchor) {
+                    setChatMenuAnchor(null);
+                  } else {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    setChatMenuAnchor({ top: r.top, bottom: r.bottom, left: r.left, right: r.right });
+                  }
+                }}
+                data-cell-menu-anchor="chat-settings"
+                aria-haspopup="menu"
+                aria-expanded={chatMenuAnchor != null}
                 aria-label={T.chat.settingsAria}
                 className="flex shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-xs font-bold"
                 style={{ background: "var(--surface)", color: "var(--dim)" }}
@@ -269,54 +304,14 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
             </>
           )}
         </div>
-        {data && (
+        {data && (data.auto_topic_enabled || data.flavors.length > 0) && (
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowChatAutoTopic(true)}
-              aria-pressed={data.auto_topic_enabled}
-              className="shrink-0 rounded-full px-3 py-1.5 text-xs font-bold whitespace-nowrap"
-              style={
-                data.auto_topic_enabled
-                  ? { background: "var(--accent)", color: "#fff" }
-                  : { background: "var(--surface)", color: "var(--dim)" }
-              }
-            >
-              {T.chatMenu.autoTopic}
-            </button>
-            <button
-              type="button"
-              onClick={() => historyToggle.mutate(!data.use_history)}
-              disabled={historyToggle.isPending}
-              aria-pressed={data.use_history}
-              aria-label={T.chat.historyToggleAria}
-              className="shrink-0 rounded-full px-3 py-1.5 text-xs font-bold whitespace-nowrap disabled:opacity-50"
-              style={
-                data.use_history
-                  ? { background: "var(--accent)", color: "#fff" }
-                  : { background: "var(--surface)", color: "var(--dim)" }
-              }
-            >
-              {data.use_history ? T.chat.historyOn : T.chat.historyOff}
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowFlavors(true)}
-              aria-label={T.flavors.buttonAria}
-              aria-pressed={data.flavors.length > 0}
-              className="shrink-0 rounded-full px-3 py-1.5 text-xs font-bold whitespace-nowrap"
-              style={
-                data.flavors.length > 0
-                  ? { background: "var(--accent)", color: "#fff" }
-                  : { background: "var(--surface)", color: "var(--dim)" }
-              }
-            >
-              {data.flavors.length > 0 ? T.flavors.buttonWithCount(data.flavors.length) : T.flavors.button}
-            </button>
-            <ReviewModeToggle
-              active={reviewMode}
-              onToggle={toggleReviewMode}
-            />
+            {/* 自動設定・Web検索・フレーバー・レビューモード・履歴は
+                「設定」吹き出しへ移した（2026-12-17、利用者要望。
+                レビューモードも同日に追加）。自動設定・フレーバーは
+                設定されている場合だけ「自動」「フレーバー：N」と
+                表示し、どちらも無い時はこの行自体を出さない。 */}
+            <ActiveSettingBadges autoEnabled={data.auto_topic_enabled} flavorCount={data.flavors.length} />
           </div>
         )}
       </header>
@@ -484,6 +479,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
           />
         )}
         <DismissibleNotice text={cancelNotice} onDismiss={() => setCancelNotice("")} />
+        <WebSearchInputNote enabled={data?.web_search_enabled ?? false} />
         <div className="flex items-end gap-2 pb-2">
           <button
             type="button"
@@ -571,30 +567,68 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
         />
       )}
 
-      {showChatMenu && data && (
-        <MenuSheet
-          title={T.chatMenu.title(data.character.display_name)}
+      {chatMenuAnchor && data && (
+        <CellMenuPopover
           ariaLabel={T.chatMenu.menuAria}
-          titleTruncate
+          anchor={chatMenuAnchor}
+          anchorId="chat-settings"
           items={[
             {
+              label: T.chatMenu.autoTopic,
+              icon: popoverIcons.autoTopic,
+              trailing: data.auto_topic_enabled ? T.common.on : T.common.off,
+              onSelect: () => setShowChatAutoTopic(true),
+            },
+            {
+              // 別ウィンドウは出さず、押した瞬間に ON/OFF を切り替える
+              // （2026-12-17、利用者要望）。
+              label: T.webSearch.button,
+              icon: popoverIcons.webSearch,
+              trailing: data.web_search_enabled ? T.common.on : T.common.off,
+              disabled: webSearchToggle.isPending,
+              onSelect: () => webSearchToggle.mutate(!data.web_search_enabled),
+            },
+            {
+              label: T.flavors.button,
+              icon: popoverIcons.flavor,
+              trailing: data.flavors.length > 0 ? String(data.flavors.length) : T.common.off,
+              onSelect: () => setShowFlavors(true),
+            },
+            {
+              // レビューモードも設定の中へ（2026-12-17、利用者要望。
+              // グループ側と同じ単体項目で、その場で切り替わる）。
+              label: T.review.mode,
+              icon: popoverIcons.reviewMode,
+              trailing: reviewMode ? T.common.on : T.common.off,
+              onSelect: toggleReviewMode,
+            },
+            {
+              label: T.chat.history,
+              icon: popoverIcons.history,
+              trailing: data.use_history ? T.common.on : T.common.off,
+              disabled: historyToggle.isPending,
+              onSelect: () => historyToggle.mutate(!data.use_history),
+            },
+            {
               label: data.is_favorite ? T.favorite.remove : T.favorite.add,
-              description: data.is_favorite ? T.favorite.removeDesc : T.favorite.addDesc,
-              onSelect: () => { setShowChatMenu(false); favoriteToggle.mutate(!data.is_favorite); },
+              icon: popoverIcons.favorite,
+              separatorBefore: true,
+              disabled: favoriteToggle.isPending,
+              onSelect: () => favoriteToggle.mutate(!data.is_favorite),
             },
             {
               label: T.chat.export,
-              description: T.chatMenu.exportDesc,
-              onSelect: () => { setShowChatMenu(false); setShowExport(true); },
+              icon: popoverIcons.exportText,
+              onSelect: () => setShowExport(true),
             },
             {
               label: T.chatMenu.clearHistory,
-              description: T.chatMenu.clearHistoryDesc,
+              icon: popoverIcons.delete,
               danger: true,
-              onSelect: () => { setShowChatMenu(false); setConfirmClear(true); },
+              onSelect: () => setConfirmClear(true),
             },
           ]}
-          onClose={() => setShowChatMenu(false)}
+          onClose={() => setChatMenuAnchor(null)}
         />
       )}
 

@@ -2,7 +2,7 @@ import { defineAction, z } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
 import { asc, eq, sql } from "drizzle-orm";
 import * as schema from "./schema";
-import { avatarLinkKickResponse, avatarReceiverInfoResponse, okResponse, runRequestImport, imageFailureOutSchema, cleanupExpiredImageUploads, IMAGE_UPLOAD_TTL_MS } from "./action-shared";
+import { avatarLinkKickResponse, avatarReceiverInfoResponse, checkAvatarToolAvailable, okResponse, runRequestImport, imageFailureOutSchema, cleanupExpiredImageUploads, IMAGE_UPLOAD_TTL_MS } from "./action-shared";
 import { addAppLog } from "./app-log";
 import { kickCategoryPush, readCategoryPushStatus, writeCategoryPushStatus } from "./category-push";
 import { getDb, strVal, getCharacterOrThrow } from "./core";
@@ -10,6 +10,7 @@ import {
   assertAvatarLinkEnabled,
   avatarLinkDisabledResult,
   avatarLinkStartedResult,
+  avatarToolUnavailableResult,
   isAvatarLinkEnabled,
 } from "./global-prefs";
 import type { AvatarLinkKickResult } from "./global-prefs";
@@ -19,6 +20,13 @@ import { importOneProfile, profileImageUrl, profileImageThumbBase64, listImageFe
 import type { ImportImageStatus } from "./import-profile";
 import { readImportStatus, writeImportStatus } from "./import-status";
 import { allCategoryRows, categoryIdsByCharacter, categoryNamePath } from "./state-builders";
+import { PROFILE_GENERATION_PROMPT } from "./settings-guide";
+
+// キャラクターの追加・取り込みまわりのアクション。追加の経路は
+// 「一から作成」（actions-chat の createCharacter）、書き出しJSONの
+// 貼り付け・ファイル選択（importCharacter）、アバター総合管理との
+// 一括取り込み（連携ONの時のみ。2026-12-16 PR #21で受け口を復活し、
+// 全体設定「アバター管理との連携」でON/OFFできるようにした）。
 export const importActions = {
 
   importCharacter: defineAction({
@@ -47,8 +55,7 @@ export const importActions = {
     },
   }),
 
-  // 一括転送（ローカル改善: 上流リポジトリには無い。次回 pull で競合したら
-  // マージ/破棄を利用者に聞くこと）: アバター総合管理の exportAllProfiles の
+  // 一括転送: アバター総合管理の exportAllProfiles の
   // 各エントリ（プロファイルID・更新日時・本体JSON）をまとめて受け取り、
   // 差分判定と取り込みをサーバ側で一括処理する。従来の「仲介が1件ずつ
   // 読んで1件ずつ書く」手順はこの一括手順に置き換えた（importCharacter
@@ -175,7 +182,7 @@ export const importActions = {
     },
   }),
 
-  // アバター連携の自己紹介（ローカル改善: 上流リポジトリには無い）。
+  // アバター連携の自己紹介。
   // 連携先の発見を slug やアプリIDのような環境特有の値に依存させないため、
   // 受け口の特徴（プロトコル名・形式・送信先アクション名）を固定の値で返す。
   // importCharactersBulk / getImportStates / getImportStatus は外部アプリとの
@@ -237,7 +244,7 @@ export const importActions = {
     request: z.object({}),
     response: avatarLinkKickResponse,
     // 仲介手順文の slug 解決（環境変数化）に privileged を使う。
-    privileged: [privileged.resolveMediatorPaths],
+    privileged: [privileged.resolveMediatorPaths, privileged.checkAvatarManagerAvailability],
     async handler(ctx): Promise<AvatarLinkKickResult> {
       return runRequestImport(ctx);
     },
@@ -248,7 +255,7 @@ export const importActions = {
     request: z.object({}),
     response: avatarLinkKickResponse,
     // 仲介手順文の slug 解決（環境変数化）に privileged を使う。
-    privileged: [privileged.resolveMediatorPaths],
+    privileged: [privileged.resolveMediatorPaths, privileged.checkAvatarManagerAvailability],
     async handler(ctx): Promise<AvatarLinkKickResult> {
       return runRequestImport(ctx);
     },
@@ -269,6 +276,16 @@ export const importActions = {
       const base = await readImportStatus(db);
       const image_failures = await listImageFetchFailures(db);
       return { ...base, image_failures };
+    },
+  }),
+
+
+  getProfileGenerationPrompt: defineAction({
+    description: "外部AIにキャラ設定JSONを作らせるための生成用プロンプトを返します（2026-12-16）。キャラ設定の指示書（settings-guide.ts の正本）＋avatar-profile JSONの形式説明＋生成用追記（不明な欄は空にすること等）で、キャラクター追加画面のコピーボタンが使います。利用者は末尾に対象キャラを書いて外部AIへ貼り、返ってきたJSONを importCharacter で取り込みます。",
+    request: z.object({}),
+    response: z.object({ prompt: z.string() }),
+    async handler() {
+      return { prompt: PROFILE_GENERATION_PROMPT };
     },
   }),
 
@@ -543,10 +560,11 @@ export const importActions = {
     request: z.object({}),
     response: avatarLinkKickResponse,
     // 仲介手順文の slug 解決（環境変数化）に privileged を使う。
-    privileged: [privileged.resolveMediatorPaths],
+    privileged: [privileged.resolveMediatorPaths, privileged.checkAvatarManagerAvailability],
     async handler(ctx): Promise<AvatarLinkKickResult> {
       const db = getDb(ctx);
       if (!(await isAvatarLinkEnabled(db))) return avatarLinkDisabledResult();
+      if (!(await checkAvatarToolAvailable(ctx))) return avatarToolUnavailableResult(true);
       await kickCategoryPush(ctx, db);
       ctx.invalidateQueries();
       return avatarLinkStartedResult();

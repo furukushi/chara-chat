@@ -288,7 +288,7 @@ export function RequestBanner({ request, isGroup }: { request: RequestInfo; isGr
   );
 }
 
-/** 「自動」の議題の投稿カード（ローカル改善）。利用者の発言ともキャラの発言とも
+/** 「自動」の議題の投稿カード。利用者の発言ともキャラの発言とも
  *  区別できるよう、中央に「自動」と分かる形で表示する。 */
 export function TopicCard({ body, source }: { body: string; source: string }) {
   const label = T.autoTopic.sourceLabels[source];
@@ -307,27 +307,45 @@ export function TopicCard({ body, source }: { body: string; source: string }) {
 
 /** 開閉できる枠（2026-12-08、利用者要望）: 見出しボタンで本文を開閉する
  * 枠。作成シート類の長い設定群を畳んでおくために使う。初期状態は閉。
- * 開閉状態はこの部品の中だけで持ち、呼び出し側は意識しない。 */
+ * 開閉状態はこの部品の中だけで持ち、呼び出し側は意識しない。
+ * summary は閉じていても見出し右に出す補足（件数や色見本など）。
+ * open / onOpenChange を渡すと呼び出し側が開閉を制御できる
+ * （入力エラー時に該当の枠を開く等、2026-12-16）。 */
 export function CollapsibleFrame({
   title,
   children,
   className = "",
+  summary,
+  open: openProp,
+  onOpenChange,
 }: {
   title: string;
   children: ReactNode;
   className?: string;
+  summary?: ReactNode;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [openState, setOpenState] = useState(false);
+  const open = openProp ?? openState;
+  const toggle = () => {
+    const next = !open;
+    if (openProp === undefined) setOpenState(next);
+    onOpenChange?.(next);
+  };
   return (
     <div className={`rounded-2xl ${className}`} style={{ border: "1px solid var(--border)" }}>
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={toggle}
         aria-expanded={open}
         aria-label={T.common.sectionToggleAria(title, open)}
         className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left"
       >
-        <span className="text-sm font-bold" style={{ color: "var(--text)" }}>{title}</span>
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="text-sm font-bold" style={{ color: "var(--text)" }}>{title}</span>
+          {summary}
+        </span>
         <span
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-sm font-bold"
           style={{ background: "var(--surface-alt)", color: "var(--text)" }}

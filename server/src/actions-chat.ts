@@ -6,7 +6,7 @@ import * as schema from "./schema";
 import { okResponse, createCharacterResponse } from "./action-shared";
 import { addAppLog } from "./app-log";
 import { autoReviewOut, autoReviewsForTarget, reviewedMessageIds, deletePendingAutoReviews } from "./auto-review";
-import { getDb, getCharacterOrThrow, objRec, strVal } from "./core";
+import { getDb, getCharacterOrThrow, getMeta, objRec, setMeta, strVal } from "./core";
 import { sweepTimeouts } from "./failures";
 import { parseFlavors } from "./flavor-history";
 import { validImageMime, sha256Hex, fetchImageBytesDetailed } from "./images-fetch";
@@ -19,6 +19,21 @@ import { characterSettingsFormFields, applySettingsFormToProfile, characterSetti
 import { finishPost } from "./signal";
 import { requestInfoOut, draftOut, regenBatchOut, unrepliedFromRows, lastDoneUpto, segmentDateLabels, charImageUrl, allCategoryRows, categoryIdsByCharacter, categoryNamePath } from "./state-builders";
 import { isTopicPending } from "./topics";
+
+/** migrateVideoNotes の想定値照合用ハッシュ（FNV-1a 64bit、UTF-8）。
+ * 想定値そのものを引数で運ばずに、移行準備後に編集されたキャラを
+ * 触らないための照合に使う。 */
+function videoNotesHash(s: string): string {
+  let h = 0xcbf29ce484222325n;
+  const prime = 0x100000001b3n;
+  const mask = 0xffffffffffffffffn;
+  for (const b of new TextEncoder().encode(s)) {
+    h ^= BigInt(b);
+    h = (h * prime) & mask;
+  }
+  return h.toString(16).padStart(16, "0");
+}
+
 export const chatActions = {
 
   getChatState: defineAction({
@@ -39,6 +54,9 @@ export const chatActions = {
       // レビューモードの保持状態（2026-11-28）: チャットごとに保存された
       // ON/OFF。画面はこれを初期値として表示し、切り替えは setReviewMode で保存する。
       review_mode: z.boolean(),
+      // Web検索（2026-12-13）: このチャットの返信生成でWeb検索を
+      // 許可するか。切り替えは setWebSearch で保存する。既定オフ。
+      web_search_enabled: z.boolean(),
       // フレーバー: このチャットで指定されているフレーバー一式（貼られた
       // テキストそのままの配列）。生成時は全件が絶対のルールとして含まれる。
       flavors: z.array(z.string()),
@@ -58,7 +76,7 @@ export const chatActions = {
           no_history: z.boolean(),
           segment_date: z.string().nullable(),
           created_at: z.string(),
-          // 自動議題の投稿かどうかと、その出所（ローカル改善）。
+          // 自動議題の投稿かどうかと、その出所。
           is_topic: z.boolean(),
           topic_source: z.string(),
           // 大声の発言かどうか（2026-11-30）: キャラの発言だけに付く。
@@ -68,7 +86,7 @@ export const chatActions = {
       ),
       request: requestInfoOut,
       draft: draftOut,
-      // 自動議題（ローカル改善）: 自動投稿の設定と、議題の準備中かどうか。
+      // 自動議題: 自動投稿の設定と、議題の準備中かどうか。
       auto_topic_enabled: z.boolean(),
       // 関係ない話題の頻度（2026-11-29）: 「自動設定」の現在値。
       auto_topic_unrelated: z.enum(["none", "sometimes", "often", "always"]),
@@ -117,6 +135,7 @@ export const chatActions = {
         use_history: c.useHistory === 1,
         is_favorite: c.isFavorite === 1,
         review_mode: c.reviewMode === 1,
+        web_search_enabled: c.webSearchEnabled === 1,
         flavors: parseFlavors(c.flavors),
         messages: msgs.map((m) => ({
           id: m.id,
@@ -169,7 +188,7 @@ export const chatActions = {
       const seq = c.nextSeq;
       const stmts: [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]] = [
         db.insert(schema.messages).values({ characterId: c.id, speaker: "user", body: args.body, seq, segmentNo: c.currentSegmentNo }),
-        // 利用者が発言したら、自動議題の連続自動投稿の数え直しをする（ローカル改善）。
+        // 利用者が発言したら、自動議題の連続自動投稿の数え直しをする。
         db.update(schema.characters).set({ nextSeq: seq + 1, autoTopicCount: 0 }).where(eq(schema.characters.id, c.id)),
       ];
       await db.batch(stmts);
@@ -234,7 +253,7 @@ export const chatActions = {
       await db
         .delete(schema.replyRequests)
         .where(and(eq(schema.replyRequests.targetKind, "chat"), eq(schema.replyRequests.targetId, args.character_id)));
-      // 履歴が無くなったので、自動議題の連続自動投稿も数え直す（ローカル改善）。
+      // 履歴が無くなったので、自動議題の連続自動投稿も数え直す。
       await db.update(schema.characters).set({ autoTopicCount: 0 }).where(eq(schema.characters.id, args.character_id));
       await clearDraft(db, "chat", args.character_id);
       ctx.invalidateQueries();
@@ -486,7 +505,7 @@ export const chatActions = {
   }),
 
   getCharacterSettingsForm: defineAction({
-    description: "キャラクターの設定を項目ごとの編集フォーム用に返します（avatar-profile v1.0 の構造に対応: 名前・概要・挨拶・背景・演じる姿・状況・参考動画URL・口調の参考資料・話し方・関係と呼び方・見た目の要素・フレーバー特性）。元JSONが無い/読めない場合は editable=false を返します。",
+    description: "キャラクターの設定を項目ごとの編集フォーム用に返します（avatar-profile v1.0 の構造に対応: 名前・概要・挨拶・背景・演じる姿・状況・参考動画URL・性格・態度の所見（参考。内部キーは video_notes）・話し方・テーマカラー・関係と呼び方・見た目の要素・フレーバー全体の量と特性（個別頻度・出る場面含む））。JSON取り込みで保持されている既存値がそのまま入ります。元JSONが無い/読めない場合は editable=false を返します。",
     request: z.object({ character_id: z.number().int().positive() }),
     response: z.object({
       id: z.number(),
@@ -508,14 +527,18 @@ export const chatActions = {
       speech_second_person: z.string(),
       speech_catchphrase: z.string(),
       speech_memo: z.string(),
+      theme_color: z.string(),
       avatar_memory: z.string(),
       elements: z.array(z.object({ key: z.string(), value: z.string() })),
+      flavor_level: z.number(),
       traits: z.array(
         z.object({
           id: z.string(),
           label: z.string(),
           examples: z.array(z.string()),
           enabled: z.boolean(),
+          frequency: z.number().nullable(),
+          scenes: z.array(z.string()),
         }),
       ),
     }),
@@ -542,9 +565,18 @@ export const chatActions = {
         speech_second_person: "",
         speech_catchphrase: "",
         speech_memo: "",
+        theme_color: c.themeColor,
         avatar_memory: "",
         elements: [] as { key: string; value: string }[],
-        traits: [] as { id: string; label: string; examples: string[]; enabled: boolean }[],
+        flavor_level: 3,
+        traits: [] as {
+          id: string;
+          label: string;
+          examples: string[];
+          enabled: boolean;
+          frequency: number | null;
+          scenes: string[];
+        }[],
       };
       const profile = parseAvatarProfile(c.sourceJson);
       if (!profile) return base;
@@ -555,6 +587,10 @@ export const chatActions = {
       const elementsObj = objRec(imageBase["elements"]);
       const flavor = objRec(profile["flavor"]);
       const traitsRaw = Array.isArray(flavor["traits"]) ? flavor["traits"] : [];
+      const clampInt = (v: unknown, min: number, max: number, fallback: number): number =>
+        typeof v === "number" && Number.isFinite(v)
+          ? Math.min(max, Math.max(min, Math.round(v)))
+          : fallback;
       return {
         ...base,
         editable: true,
@@ -578,10 +614,14 @@ export const chatActions = {
         speech_second_person: strVal(st["second_person"]),
         speech_catchphrase: strVal(st["catchphrase"]),
         speech_memo: strVal(st["memo"]),
+        // JSONに色が無くてもカラムに残っている色（レビュー適用で保持された
+        // もの等）はフォームに出し、保存でJSON側へも書き戻す。
+        theme_color: strVal(profile["theme_color"]) || c.themeColor,
         avatar_memory: strVal(profile["avatar_memory"]),
         elements: Object.entries(elementsObj)
           .filter(([, v]) => typeof v === "string")
           .map(([key, value]) => ({ key, value: value as string })),
+        flavor_level: clampInt(flavor["level"], 0, 5, 3),
         traits: traitsRaw.map((t, i) => {
           const to = objRec(t);
           return {
@@ -591,6 +631,13 @@ export const chatActions = {
               (e): e is string => typeof e === "string",
             ),
             enabled: to["enabled"] !== false,
+            frequency:
+              typeof to["frequency"] === "number" && Number.isFinite(to["frequency"])
+                ? clampInt(to["frequency"], 0, 5, 3)
+                : null,
+            scenes: (Array.isArray(to["scenes"]) ? to["scenes"] : []).filter(
+              (s): s is string => typeof s === "string" && s.trim() !== "",
+            ),
           };
         }),
       };
@@ -598,7 +645,7 @@ export const chatActions = {
   }),
 
   updateCharacterSettings: defineAction({
-    description: "キャラクターの設定を項目ごとのフォーム入力から保存します。元の設定JSONを土台に、フォームの項目だけを書き換えて再構築し（テーマカラーなどフォームに無い項目は既存値を保持）、レビュー適用と同じ経路で設定本文へ反映します。表示名は変更しません。アバター管理ツールの正本には触れません。",
+    description: "キャラクターの設定を項目ごとのフォーム入力から保存します。元の設定JSONを土台に、フォームの項目だけを書き換えて再構築し（話し方チューニングなどフォームに無い項目は既存値を保持するが表示・生成には使わない）、レビュー適用と同じ経路で設定本文へ反映します。テーマカラーは空欄で未設定に戻ります（アバターの枠色は通常の色に戻ります）。表示名は変更しません。アバター管理ツールの正本には触れません。",
     request: z.object({
       character_id: z.number().int().positive(),
       ...characterSettingsFormFields,
@@ -622,7 +669,10 @@ export const chatActions = {
       // 妥当性検証を兼ねて、レビュー適用と同じ経路で設定本文へ反映する。
       // この編集では表示名を扱わない設計のため、表示名は保持させる。
       const prevDisplayName = c.displayName;
-      await applyProfileToCharacter(db, c, profile, jsonStr, { keepDisplayName: true });
+      await applyProfileToCharacter(db, c, profile, jsonStr, {
+        keepDisplayName: true,
+        exactThemeColor: true,
+      });
       await addAppLog(db, "settings", `キャラ設定を変更: ${prevDisplayName}`, "「設定を編集する」のフォームから設定を書き換えました。", "character", c.id);
       ctx.invalidateQueries();
       return { ok: true };
@@ -647,6 +697,234 @@ export const chatActions = {
       await addAppLog(db, "settings", `キャラを追加: ${displayName}`, "アプリ内の「一から作成する」フォームからキャラクターを作成しました。", "character", row.id);
       ctx.invalidateQueries();
       return { id: row.id, display_name: displayName };
+    },
+  }),
+
+  refreshCharacterSettingsTexts: defineAction({
+    description: "全キャラクターの設定本文・関係・呼び方を、保持している設定JSON（avatar-profile）から現在の変換で組み直します。変換仕様が変わった時に、取り込み済みキャラへ新しい変換を効かせるための保守用アクションです。設定JSON自体・表示名・画像・会話履歴は変更しません。JSONが無い/読めないキャラはそのまま残します。",
+    request: z.object({}),
+    response: z.object({ updated: z.number(), skipped: z.number() }),
+    async handler(ctx) {
+      const db = getDb(ctx);
+      const rows = await db.select().from(schema.characters);
+      let updated = 0;
+      let skipped = 0;
+      for (const c of rows) {
+        const profile = parseAvatarProfile(c.sourceJson);
+        if (!profile) {
+          skipped++;
+          continue;
+        }
+        let parts: ReturnType<typeof profileToParts>;
+        try {
+          parts = profileToParts(profile);
+        } catch {
+          skipped++;
+          continue;
+        }
+        if (
+          parts.settingsText === c.settingsText &&
+          parts.relationText === c.relationText &&
+          (parts.themeColor || c.themeColor) === c.themeColor
+        ) {
+          continue;
+        }
+        await db
+          .update(schema.characters)
+          .set({
+            settingsText: parts.settingsText,
+            relationText: parts.relationText,
+            themeColor: parts.themeColor || c.themeColor,
+          })
+          .where(eq(schema.characters.id, c.id));
+        updated++;
+      }
+      if (updated > 0) {
+        await addAppLog(
+          db,
+          "settings",
+          "キャラ設定本文を組み直しました",
+          `保持している設定JSONから現在の変換で組み直しました（${updated}件更新、${skipped}件は対象外）。`,
+        );
+      }
+      ctx.invalidateQueries();
+      return { updated, skipped };
+    },
+  }),
+
+  // 性格・態度の所見への移行（2026-12-16、利用者要望）: background.video_notes
+  // の役割変更に合わせ、既存値をキャラごとに指定した新しい値へ置き換える
+  // 保守用アクション。作業メモ型は空にし、口調分析型は態度の部分だけを
+  // 残し、口調の未反映分は speech_style_append で話し方の説明へ移す。
+  // 現在の値のハッシュ（FNV-1a 64bit、UTF-8）が expected_video_notes_hash
+  // と一致するキャラだけを対象にし、
+  // 一致しないキャラ（移行の準備後に編集された等）は触らず skipped に
+  // 数える。置き換え前の値は meta の控え（video_notes_migration_backup_
+  // <backup_label>。既にあれば上書きしない）へ保存してから適用する。
+  // 最後に全キャラの設定本文を現在の変換で組み直す（見出し変更の反映）。
+  migrateVideoNotes: defineAction({
+    description: "保守用: background.video_notes（性格・態度の所見）の既存値を、指定したキャラごとに新しい値へ置き換えます。現在の値のハッシュ（FNV-1a 64bit、UTF-8、16進16桁）が expected_video_notes_hash と一致するキャラだけが対象で、一致しないキャラは触らず skipped に数えます。speech_style_append があれば話し方の説明の末尾へ追加します（既に含まれていれば追加しません）。置き換え前の値は meta へ控えとして保存し、最後に全キャラの設定本文を現在の変換で組み直します。",
+    request: z.object({
+      backup_label: z.string().trim().min(1).max(50),
+      items: z
+        .array(
+          z.object({
+            character_id: z.number().int().positive(),
+            expected_video_notes_hash: z.string().regex(/^[0-9a-f]{16}$/),
+            video_notes: z.string().max(5000),
+            speech_style_append: z.string().max(1000).optional(),
+          }),
+        )
+        .max(200),
+    }),
+    response: z.object({
+      updated: z.number(),
+      skipped: z.number(),
+      refreshed: z.number(),
+      backup_saved: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      const rows = await db.select().from(schema.characters);
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      type Planned = {
+        characterId: number;
+        displayName: string;
+        videoNotesBefore: string;
+        speechStyleBefore: string;
+        jsonStr: string;
+        settingsText: string;
+        relationText: string;
+        themeColor: string;
+      };
+      const planned: Planned[] = [];
+      let skipped = 0;
+      for (const item of args.items) {
+        const c = byId.get(item.character_id);
+        const profile = c ? parseAvatarProfile(c.sourceJson) : null;
+        if (!c || !profile) {
+          skipped++;
+          continue;
+        }
+        const bg = objRec(profile["background"]);
+        const current = strVal(bg["video_notes"]);
+        if (videoNotesHash(current) !== item.expected_video_notes_hash) {
+          skipped++;
+          continue;
+        }
+        const speech = objRec(profile["speech"]);
+        const styleBefore = strVal(speech["style"]);
+        const style = styleBefore.trim();
+        const append = (item.speech_style_append ?? "").trim();
+        const styleAfter =
+          append && !style.includes(append)
+            ? style
+              ? /[。！？]$/.test(style)
+                ? style + append
+                : `${style}。${append}`
+              : append
+            : style;
+        if (current === item.video_notes && styleAfter === style) {
+          skipped++;
+          continue;
+        }
+        bg["video_notes"] = item.video_notes.trim() ? item.video_notes : null;
+        profile["background"] = bg;
+        if (styleAfter !== style) {
+          speech["style"] = styleAfter;
+          profile["speech"] = speech;
+        }
+        let parts: ReturnType<typeof profileToParts>;
+        try {
+          parts = profileToParts(profile);
+        } catch {
+          skipped++;
+          continue;
+        }
+        planned.push({
+          characterId: c.id,
+          displayName: c.displayName,
+          videoNotesBefore: current,
+          speechStyleBefore: styleBefore,
+          jsonStr: JSON.stringify(profile, null, 2),
+          settingsText: parts.settingsText,
+          relationText: parts.relationText,
+          themeColor: parts.themeColor || c.themeColor,
+        });
+      }
+      // 適用前に置き換え前の値を控える（同じ backup_label の控えが
+      // 既にあれば、最初の控えを残して上書きしない）。
+      let backupSaved = false;
+      if (planned.length > 0) {
+        const backupKey = `video_notes_migration_backup_${args.backup_label}`;
+        if ((await getMeta(db, backupKey)) === "") {
+          await setMeta(
+            db,
+            backupKey,
+            JSON.stringify({
+              saved_at: new Date().toISOString(),
+              items: planned.map((p) => ({
+                character_id: p.characterId,
+                display_name: p.displayName,
+                video_notes_before: p.videoNotesBefore,
+                speech_style_before: p.speechStyleBefore,
+              })),
+            }),
+          );
+          backupSaved = true;
+        }
+      }
+      for (const p of planned) {
+        await db
+          .update(schema.characters)
+          .set({
+            sourceJson: p.jsonStr,
+            settingsText: p.settingsText,
+            relationText: p.relationText,
+            themeColor: p.themeColor,
+          })
+          .where(eq(schema.characters.id, p.characterId));
+      }
+      // 見出し変更（「参考所見（話し方は上の欄が正本）」）を、移行対象外の
+      // キャラも含めて設定本文へ反映する。
+      let refreshed = 0;
+      const afterRows = await db.select().from(schema.characters);
+      for (const c of afterRows) {
+        const profile = parseAvatarProfile(c.sourceJson);
+        if (!profile) continue;
+        let parts: ReturnType<typeof profileToParts>;
+        try {
+          parts = profileToParts(profile);
+        } catch {
+          continue;
+        }
+        if (
+          parts.settingsText === c.settingsText &&
+          parts.relationText === c.relationText &&
+          (parts.themeColor || c.themeColor) === c.themeColor
+        ) {
+          continue;
+        }
+        await db
+          .update(schema.characters)
+          .set({
+            settingsText: parts.settingsText,
+            relationText: parts.relationText,
+            themeColor: parts.themeColor || c.themeColor,
+          })
+          .where(eq(schema.characters.id, c.id));
+        refreshed++;
+      }
+      if (planned.length > 0 || refreshed > 0) {
+        await addAppLog(
+          db,
+          "settings",
+          "性格・態度の所見へ移行しました",
+          `background.video_notes を性格・態度の所見へ移行しました（${planned.length}件更新、${skipped}件は現在の値が想定と異なるため対象外、設定本文の組み直し${refreshed}件）。置き換え前の値は控えとして保存しています。`,
+        );
+      }
+      ctx.invalidateQueries();
+      return { updated: planned.length, skipped, refreshed, backup_saved: backupSaved };
     },
   }),
 };

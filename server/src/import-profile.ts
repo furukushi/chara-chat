@@ -43,12 +43,9 @@ async function logImportSettingsChange(db: Db, batchId: string | undefined, disp
 // ------------------------------------------------------- プロファイル取り込み（共通処理）
 //
 // importCharacter（単発）と importCharactersBulk（一括転送）の共通処理。
-// 一括転送は上流リポジトリに無いローカル改善: アバター総合管理の
-// exportAllProfiles が返した全プロファイルを1回のアクション呼び出しで
-// 受け取り、差分判定（source_updated_at との突き合わせ）もサーバ側で
-// 行う。次回上流から更新分を pull する際、この変更と差分/コンフリクトが
-// 発生したら、マージするか破棄するかを必ず利用者に聞くこと
-// （他のローカル改善と同じ扱い）。
+// 一括転送: アバター総合管理の exportAllProfiles が返した全プロファイルを
+// 1回のアクション呼び出しで受け取り、差分判定（source_updated_at との
+// 突き合わせ）もサーバ側で行う。
 
 type ImportOneResult = { id: number; name: string; display_name: string; is_new: boolean; has_image: boolean };
 
