@@ -6,7 +6,7 @@ import type { ImportStatusData } from "./import-status";
 import { buildSlugMessage } from "./mediator";
 
 
-// ------------------------------------------------------- カテゴリのアバター管理への反映（ローカル改善）
+// ------------------------------------------------------- カテゴリのアバター管理への反映
 // キャラクターチャット側で登録されているカテゴリ割り当てを、アバター総合管理の
 // 同名プロファイルへ適用する一方向の反映。状態は取り込みと別に meta へ
 // 保持する（catpush_state / catpush_started_at / catpush_finished_at /

@@ -419,10 +419,13 @@ export function CategoryAssignSheet({
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.categoryAssign.sheetAria(character.display_name)}>
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-        <div className="flex items-center gap-3">
-          <Avatar imageUrl={character.image_url} name={character.display_name} themeColor={character.theme_color} size={40} />
-          <h2 className="font-display min-w-0 flex-1 truncate text-lg font-bold" style={{ color: "var(--text)" }}>{T.categoryAssign.title(character.display_name)}</h2>
-        </div>
+        <SheetHeader
+          title={T.categoryAssign.title(character.display_name)}
+          closeAria={T.common.close}
+          onClose={onClose}
+          leading={<Avatar imageUrl={character.image_url} name={character.display_name} themeColor={character.theme_color} size={40} />}
+          titleTruncate
+        />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.categoryAssign.description}
         </p>

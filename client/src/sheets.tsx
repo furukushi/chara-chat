@@ -173,6 +173,8 @@ export function ConfirmSheet({
   onConfirm,
   onCancel,
   busy,
+  confirmTone = "danger",
+  children,
 }: {
   title: string;
   body: string;
@@ -180,12 +182,18 @@ export function ConfirmSheet({
   onConfirm: () => void;
   onCancel: () => void;
   busy?: boolean;
+  // 既定は削除などの危険操作向けの赤。ランダム選択の確認のような
+  // 通常操作では "accent" を渡す（2026-12-17）。
+  confirmTone?: "danger" | "accent";
+  // 本文とボタンの間に入れる追加の入力（人数の選択など）。
+  children?: ReactNode;
 }) {
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={title}>
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-        <h2 className="font-display text-lg font-bold" style={{ color: "var(--text)" }}>{title}</h2>
+        <SheetHeader title={title} closeAria={T.common.close} onClose={onCancel} />
         <p className="mt-2 text-sm whitespace-pre-wrap" style={{ color: "var(--dim)" }}>{body}</p>
+        {children}
         <div className="mt-5 flex gap-3">
           <button
             type="button"
@@ -199,8 +207,12 @@ export function ConfirmSheet({
             type="button"
             onClick={onConfirm}
             disabled={busy}
-            className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--danger)" }}
+            className="flex-1 rounded-full px-4 py-2.5 font-bold disabled:opacity-50"
+            style={
+              confirmTone === "accent"
+                ? { background: "var(--accent)", color: "var(--on-accent)" }
+                : { background: "var(--danger)", color: "#fff" }
+            }
           >
             {confirmLabel}
           </button>
@@ -216,7 +228,10 @@ export function ConfirmSheet({
  * シート内では flex レイアウトの先頭に置いて固定し、ページ内では
  * sticky で使う。stepLabel には「1 / 2 キャラクター選択」のような段階表示を渡す。
  * 右ボタンが無効（rightDisabled）の時はグレー地＋淡色文字にして、押せない
- * ことが見て分かるようにする（キャラ選択の最小人数不足など）。 */
+ * ことが見て分かるようにする（キャラ選択の最小人数不足など）。
+ * onClose を渡した時（シートとして使う時）は、主操作ボタンの右に
+ * ×閉じるボタンを置く（2026-12-17、利用者要望: ウィンドウは基本的に
+ * 右上に×を配置する）。ページとして使う小説作成画面では渡さない。 */
 export function TopActionBar({
   title,
   stepLabel,
@@ -227,6 +242,7 @@ export function TopActionBar({
   rightDisabled,
   leftAriaLabel,
   rightAriaLabel,
+  onClose,
 }: {
   title: ReactNode;
   stepLabel?: string;
@@ -237,6 +253,7 @@ export function TopActionBar({
   rightDisabled?: boolean;
   leftAriaLabel?: string;
   rightAriaLabel?: string;
+  onClose?: () => void;
 }) {
   return (
     <div
@@ -255,7 +272,7 @@ export function TopActionBar({
       <div className="min-w-0 flex-1">
         <h2 className="font-display truncate text-base font-bold" style={{ color: "var(--text)" }}>{title}</h2>
         {stepLabel ? (
-          <p className="text-xs font-bold" style={{ color: "var(--dim)" }}>{stepLabel}</p>
+          <p className="truncate text-xs font-bold" style={{ color: "var(--dim)" }}>{stepLabel}</p>
         ) : null}
       </div>
       {rightLabel && onRight ? (
@@ -275,6 +292,7 @@ export function TopActionBar({
           {rightLabel}
         </button>
       ) : null}
+      {onClose ? <SheetCloseButton ariaLabel={T.common.close} onClick={onClose} /> : null}
     </div>
   );
 }
@@ -282,35 +300,70 @@ export function TopActionBar({
 /** キャラ一覧の設定ボタンから開くメニュー。項目は今後ここへ追加していく。
  * 削除もここから行う（一覧行の×ボタンは廃止）。赤字の項目を選ぶと、呼び出し側が
  * 従来通りの確認ダイアログを挟んでから削除する。 */
-/** シート共通の見出し行（タイトル＋×閉じるボタン）。size はボタンの大きさと
- * 行の間隔: "lg" は h-9 w-9・gap-3、"sm" は h-8 w-8・gap-2。 */
+/** シート右上の×閉じるボタン（SheetHeader と TopActionBar で共用）。
+ * size はボタンの大きさ: "lg" は h-9 w-9、"sm" は h-8 w-8。 */
+function SheetCloseButton({
+  ariaLabel,
+  onClick,
+  size = "lg",
+  disabled,
+}: {
+  ariaLabel: string;
+  onClick: () => void;
+  size?: "lg" | "sm";
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      aria-label={ariaLabel}
+      className={
+        size === "lg"
+          ? "flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-base disabled:opacity-50"
+          : "flex h-8 w-8 shrink-0 items-center justify-center rounded-full disabled:opacity-50"
+      }
+      style={{ background: "var(--surface-alt)", color: "var(--dim)" }}
+    >
+      ×
+    </button>
+  );
+}
+
+/** シート共通の見出し行（タイトル＋右上の×閉じるボタン。2026-12-17
+ * 利用者要望で、全シート／ダイアログの見出しは基本的にこの形に統一）。
+ * size はボタンの大きさと行の間隔: "lg" は h-9 w-9・gap-3、
+ * "sm" は h-8 w-8・gap-2。leading はタイトル左に置く要素
+ * （キャラのアバターなど）。titleTruncate は長いタイトルを1行で
+ * 省略表示するかどうか。 */
 export function SheetHeader({
   title,
   closeAria,
   onClose,
   size = "lg",
+  leading,
+  titleTruncate,
+  closeDisabled,
 }: {
   title: ReactNode;
   closeAria: string;
   onClose: () => void;
   size?: "lg" | "sm";
+  leading?: ReactNode;
+  titleTruncate?: boolean;
+  closeDisabled?: boolean;
 }) {
   return (
-    <div className={`flex items-start justify-between ${size === "lg" ? "gap-3" : "gap-2"}`}>
-      <h2 className="font-display text-lg font-bold" style={{ color: "var(--text)" }}>{title}</h2>
-      <button
-        type="button"
-        onClick={onClose}
-        aria-label={closeAria}
-        className={
-          size === "lg"
-            ? "flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-base"
-            : "flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
-        }
-        style={{ background: "var(--surface-alt)", color: "var(--dim)" }}
+    <div className={`flex justify-between ${leading ? "items-center" : "items-start"} ${size === "lg" ? "gap-3" : "gap-2"}`}>
+      {leading}
+      <h2
+        className={`font-display min-w-0 flex-1 text-lg font-bold${titleTruncate ? " truncate" : ""}`}
+        style={{ color: "var(--text)" }}
       >
-        ×
-      </button>
+        {title}
+      </h2>
+      <SheetCloseButton ariaLabel={closeAria} onClick={onClose} size={size} disabled={closeDisabled} />
     </div>
   );
 }

@@ -7,7 +7,7 @@ import type { CategoryItem, CategoryFilter } from "./categories";
 import { sortCharactersBy, errMsg, FIELDS } from "./shared";
 import type { CharacterItem, View } from "./shared";
 import { Avatar, CharacterCheckList, CollapsibleFrame, SelectedCharacterIcons } from "./widgets";
-import { TopActionBar } from "./sheets";
+import { ConfirmSheet, TopActionBar } from "./sheets";
 import { FriendlinessSlider, MemberGaugeBadge, ToneSlider } from "./group";
 
 
@@ -51,9 +51,16 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
     characters.filter((c) => charMatchesFilter(c, categories, catFilter)),
     "gojuon",
   );
+  // 誰も選ばずに「次へ」を押した時のランダム選択の確認（2026-12-17、
+  // 利用者要望）。表示中のキャラ（選択中のカテゴリ）から、最低〜最大の
+  // 範囲で人数をランダムに決めて選ぶ。既定は従来のランダム作成と同じ
+  // 3〜8人で、表示中が少ない時はその人数までに寄せる。
+  const [showRandomConfirm, setShowRandomConfirm] = useState(false);
+  const [randomMin, setRandomMin] = useState(3);
+  const [randomMax, setRandomMax] = useState(8);
   const create = useMutation({
-    // ゲスト・モブ・ナレーションは作成時には指定しない（全てオフで作成し、
-    // 必要なら作成後にグループ設定から変える）。
+    // ゲスト・モブ・ナレーション・Web検索は作成時には指定しない（全て
+    // オフで作成し、必要なら作成後にグループ設定から変える）。
     // メンバー別上書きは、スライダーを動かした（＝ memberOverrides にある）
     // メンバー分だけを送る。未設定のメンバーは送らない（サーバ側で null）。
     mutationFn: async () =>
@@ -63,6 +70,7 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
         allow_guests: false,
         allow_mobs: false,
         allow_narration: false,
+        web_search: false,
         auto_title: autoTitle,
         friendliness_level: friendliness,
         friendliness_random: friendlinessRandom,
@@ -107,7 +115,33 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
     });
   };
   const goNext = () => {
-    if (selected.length < 1) { setError(T.createGroup.selectRequired); return; }
+    if (selected.length < 1) {
+      // 誰も選んでいない時は、表示中のキャラでランダムに選ぶか確認する。
+      if (visibleCharacters.length < 1) { setError(T.createGroup.randomNoVisible); return; }
+      const cap = Math.min(8, visibleCharacters.length);
+      setRandomMin(Math.min(3, cap));
+      setRandomMax(cap);
+      setError("");
+      setShowRandomConfirm(true);
+      return;
+    }
+    setError("");
+    setStep(2);
+  };
+  const confirmRandomSelect = () => {
+    const cap = Math.min(8, visibleCharacters.length);
+    const min = Math.max(1, Math.min(randomMin, cap));
+    const max = Math.max(min, Math.min(randomMax, cap));
+    const count = min + Math.floor(Math.random() * (max - min + 1));
+    const shuffled = [...visibleCharacters];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = shuffled[i]!;
+      shuffled[i] = shuffled[j]!;
+      shuffled[j] = tmp;
+    }
+    setSelected(shuffled.slice(0, count).map((c) => c.id));
+    setShowRandomConfirm(false);
     setError("");
     setStep(2);
   };
@@ -129,7 +163,7 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
             onLeft={onClose}
             rightLabel={T.common.next}
             onRight={goNext}
-            rightDisabled={selected.length < 1}
+            onClose={onClose}
           />
         ) : (
           <TopActionBar
@@ -140,6 +174,7 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
             rightLabel={T.createGroup.create}
             onRight={submit}
             rightDisabled={create.isPending}
+            onClose={onClose}
           />
         )}
         <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
@@ -408,6 +443,56 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
           {error && <p className="mt-3 text-sm" role="alert" style={{ color: "var(--danger)" }}>{error}</p>}
         </div>
       </div>
+      {showRandomConfirm && (
+        <ConfirmSheet
+          title={T.createGroup.randomConfirmTitle}
+          body={T.createGroup.randomConfirmBody(visibleCharacters.length)}
+          confirmLabel={T.createGroup.randomYes}
+          confirmTone="accent"
+          onCancel={() => setShowRandomConfirm(false)}
+          onConfirm={confirmRandomSelect}
+        >
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <label className="text-sm font-bold" style={{ color: "var(--text)" }} htmlFor="group-random-min">
+              {T.createGroup.randomMinLabel}
+            </label>
+            <select
+              id="group-random-min"
+              value={randomMin}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setRandomMin(v);
+                if (v > randomMax) setRandomMax(v);
+              }}
+              className="rounded-full px-3 py-1.5 text-sm font-bold"
+              style={{ background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }}
+            >
+              {Array.from({ length: Math.min(8, visibleCharacters.length) }, (_, i) => i + 1).map((n) => (
+                <option key={n} value={n}>{T.createGroup.randomMemberCount(n)}</option>
+              ))}
+            </select>
+            <span aria-hidden="true" style={{ color: "var(--dim)" }}>〜</span>
+            <label className="text-sm font-bold" style={{ color: "var(--text)" }} htmlFor="group-random-max">
+              {T.createGroup.randomMaxLabel}
+            </label>
+            <select
+              id="group-random-max"
+              value={randomMax}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setRandomMax(v);
+                if (v < randomMin) setRandomMin(v);
+              }}
+              className="rounded-full px-3 py-1.5 text-sm font-bold"
+              style={{ background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }}
+            >
+              {Array.from({ length: Math.min(8, visibleCharacters.length) }, (_, i) => i + 1).map((n) => (
+                <option key={n} value={n}>{T.createGroup.randomMemberCount(n)}</option>
+              ))}
+            </select>
+          </div>
+        </ConfirmSheet>
+      )}
     </div>
   );
 }

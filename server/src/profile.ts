@@ -16,6 +16,22 @@ if (!s) return null;
 return `「${title}」\n${s}`;
 }
 
+/**
+ * 見た目の要素（image_base.elements、2026-12-16、利用者要望）:
+ * 以前はメモ欄で生成に渡らなかったが、キャラ同士が互いの見た目を
+ * 判別できるよう設定本文の「見た目」節として生成に含める。外見の
+ * 正本はこの欄で、人物設定（background.text）冒頭の外見要点1文とは
+ * 重複させない（指示書 settings-guide.ts 参照）。細部まで伝える
+ * 必要が無ければ書かない／空にする事で調整できるよう、書かれた
+ * 要素はそのまま渡し、空の要素（項目名か内容が空）は出さない。
+ */
+export function appearanceElements(profile: Record<string, unknown>): { key: string; value: string }[] {
+const elements = objVal(objVal(profile["image_base"])["elements"]);
+return Object.entries(elements)
+.map(([key, value]) => ({ key: key.trim(), value: strVal(value).trim() }))
+.filter((e) => e.key !== "" && e.value !== "");
+}
+
 /** avatar-profile v1.0 JSON → 設定本文＋関係・呼び方（配信ツールの変換仕様と同一）。 */
 export function profileToParts(profile: Record<string, unknown>): ProfileParts {
 if (!profile || profile["format"]!== "avatar-profile") {
@@ -28,6 +44,10 @@ parts.push(section("挨拶の例", profile["greeting"]));
 const bg = objVal(profile["background"]);
 const bgText = strVal(bg["text"]);
 parts.push(section("人物設定", bgText? bgText.slice(0, 4000): ""));
+const appearance = appearanceElements(profile);
+if (appearance.length) {
+parts.push(`「見た目」\n${appearance.map((e) => `${e.key}: ${e.value}`).join("\n")}`);
+}
 parts.push(section("参考情報の要約", bg["link_summary"]));
 // 演じる姿・状況（v3.0）: portrayal_focus_status が "failed" の時は、資料に
 // 当たる部分が無いと判定済みで指定は無効のため、含めない。
@@ -50,12 +70,20 @@ strVal(st["catchphrase"])? `口癖: ${strVal(st["catchphrase"])}`: null,
 strVal(st["memo"])? `話し方のメモ: ${strVal(st["memo"])}`: null,
 ].filter(Boolean);
 if (structuredLines.length) parts.push(`「話し方の要点」\n${structuredLines.join("\n")}`);
-// 口調の参考資料（v3.0）: 参考動画の台詞から得た所見。参考資料であり、
-// 台詞や言い回しの正本ではない旨を明記して区別する。
+// 話し方チューニング（speech.tuning）はこのアプリでは使わない
+// （2026-12-16 に一度組み込んだが、アバター管理でも適切に使われて
+// いないため同日に撤回）。保持JSON内の値は壊さず残すが、表示・生成の
+// どちらにも出さない。
+// 性格・態度の所見（2026-12-16、利用者要望）: background.video_notes の
+// 役割を「口調の参考資料（参考動画の所見）」から「性格・態度の所見
+// （出典不問）」へ改めた。生成には渡すが、話し方・言い回しの根拠には
+// させない。見出し1行で、話し方の正本が上の欄である事だけを示す
+// （注意書きの段落と「動画」への言及は外した）。内部キー video_notes は
+// アバター管理との互換のため据え置き。空の時は見出しごと出さない。
 const videoNotes = strVal(bg["video_notes"]).trim();
 if (videoNotes) {
 parts.push(
-`「口調の参考資料」\n（以下は参考動画の台詞から得た口調の所見です。参考資料であり、このキャラクターの台詞や言い回しの正本ではありません）\n${videoNotes}`,
+`「参考所見（話し方は上の欄が正本）」\n${videoNotes}`,
 );
 }
 const flavor = objVal(profile["flavor"]);

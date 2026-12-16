@@ -2,19 +2,20 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
-import { GuestMobToggles, AutoTopicSheet } from "./auto-topic";
+import { GuestMobToggles, AutoTopicSheet, WebSearchInputNote } from "./auto-topic";
 import { charMatchesFilter, CategoryFilterSelect } from "./categories";
 import type { CategoryItem, CategoryFilter } from "./categories";
-import { MenuSheet, buildAutoReviewBatches, GearIcon, AutoReviewResultButton, MessageReviewHistoryButton, AutoReviewResultSheet } from "./character-menu";
+import { CellMenuPopover, popoverIcons, ActiveSettingBadges, buildAutoReviewBatches, GearIcon, AutoReviewResultButton, MessageReviewHistoryButton, AutoReviewResultSheet } from "./character-menu";
+import type { PopoverAnchor, PopoverMenuItem } from "./character-menu";
 import { FlavorSheet } from "./flavor";
 import { useDraftRestore } from "./image-edit";
 import { RegenBatchBar, RegenSheet, RegenHistorySheet, DeleteBatchSheet } from "./regen";
 import type { RegenBatch } from "./regen";
-import { ReviewModeToggle, ReviewPanel, ReviewHistorySheet, ConversationReviewHistorySheet } from "./review";
+import { ReviewPanel, ReviewHistorySheet, ConversationReviewHistorySheet } from "./review";
 import { RenameSheet } from "./settings-form";
 import { errMsg, FIELDS, sortCharactersBy, useLockBodyScroll, formatClock, loudBubbleClass, isTouchPrimary, CHAT_BOTTOM_PADDING } from "./shared";
 import type { GroupState, CharacterItem } from "./shared";
-import { groupIntoSegments, SegmentBand, NewMessageDivider, ExportSheet, ConfirmSheet, TopActionBar } from "./sheets";
+import { groupIntoSegments, SegmentBand, NewMessageDivider, ExportSheet, ConfirmSheet, SheetHeader, TopActionBar } from "./sheets";
 import { Avatar, CharacterCheckList, SelectedCharacterIcons, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice } from "./widgets";
 
 
@@ -81,6 +82,7 @@ function RoleplaySheet({
           rightLabel={save.isPending ? T.common.saving : T.roleplay.apply}
           onRight={() => save.mutate()}
           rightDisabled={save.isPending}
+          onClose={onClose}
         />
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
         <p className="text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
@@ -212,57 +214,6 @@ function RoleplaySheet({
         </div>
       </div>
     </div>
-  );
-}
-
-/** グループ設定メニュー（グループ画面の「設定」ボタンから開く）。項目は「お気に入りに登録／解除」「名前を変える」「参加者を変える」「友好度設定」「雰囲気設定」「生成内容の設定（オプション設定）」「全文出力」「グループを削除」。「自動設定」は設定一覧には置かず、グループ画面上部のボタンから直接開く。フレーバーは設定一覧には置かず、グループ画面上部のボタンから開くシートで選ぶ。履歴の使用設定も設定一覧には無く、グループ画面上部のタブで切り替える。 */
-function GroupMenuSheet({
-  groupName,
-  isFavorite,
-  onClose,
-  onToggleFavorite,
-  onRename,
-  onEditMembers,
-  onFriendliness,
-  onTone,
-  onGuestMob,
-  onExport,
-  onDelete,
-}: {
-  groupName: string;
-  isFavorite: boolean;
-  onClose: () => void;
-  onToggleFavorite: () => void;
-  onRename: () => void;
-  onEditMembers: () => void;
-  onFriendliness: () => void;
-  onTone: () => void;
-  onGuestMob: () => void;
-  onExport: () => void;
-  onDelete: () => void;
-}) {
-  const items: { label: string; description: string; danger?: boolean; onSelect: () => void }[] = [
-    {
-      label: isFavorite ? T.favorite.remove : T.favorite.add,
-      description: isFavorite ? T.favorite.removeDesc : T.favorite.addDesc,
-      onSelect: onToggleFavorite,
-    },
-    { label: T.groupMenu.rename, description: T.groupMenu.renameDesc, onSelect: onRename },
-    { label: T.groupMenu.editMembers, description: T.groupMenu.editMembersDesc, onSelect: onEditMembers },
-    { label: T.groupMenu.friendliness, description: T.groupMenu.friendlinessDesc, onSelect: onFriendliness },
-    { label: T.groupMenu.tone, description: T.groupMenu.toneDesc, onSelect: onTone },
-    { label: T.groupMenu.guestMob, description: T.groupMenu.guestMobDesc, onSelect: onGuestMob },
-    { label: T.group.export, description: T.groupMenu.exportDesc, onSelect: onExport },
-    { label: T.groupMenu.deleteGroup, description: T.groupMenu.deleteGroupDesc, danger: true, onSelect: onDelete },
-  ];
-  return (
-    <MenuSheet
-      title={T.groupMenu.title(groupName)}
-      ariaLabel={T.groupMenu.menuAria}
-      titleTruncate
-      items={items}
-      onClose={onClose}
-    />
   );
 }
 
@@ -462,10 +413,13 @@ export function ToneSlider(props: {
   return <GaugeSlider {...props} texts={T.tone} randomBadge={T.tone.randomBadge} />;
 }
 
-/** 生成内容の設定シート（グループ設定メニューの「生成内容の設定」から開く）。
+/** オプション設定シート（グループ設定吹き出しの「オプション設定」から開く）。
  *  オンにすると、生成の場面に応じて参加者以外のキャラ（ゲスト）や名前のない人々
  *  （モブ）が会話に混じることがある。混じらないこともある。ナレーションは、会話の
- *  背景説明・場面転換・時間経過の説明が、誰の台詞でもない形で入ることがある。 */
+ *  背景説明・場面転換・時間経過の説明が、誰の台詞でもない形で入ることがある。
+ *  Web検索はここから取り出し、個人チャットと同じく設定吹き出しの単体項目で
+ *  押した瞬間に切り替える形にした（2026-12-17、利用者要望）。保存時に
+ *  web_search を渡さないため、このシートの保存でWeb検索設定は変わらない。 */
 function GroupGuestMobSheet({
   groupId,
   currentGuests,
@@ -498,13 +452,14 @@ function GroupGuestMobSheet({
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.groupGuestMob.title}>
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-        <h2 className="font-display text-lg font-bold" style={{ color: "var(--text)" }}>{T.groupGuestMob.title}</h2>
+        <SheetHeader title={T.groupGuestMob.title} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.groupGuestMob.intro}
         </p>
         <GuestMobToggles
           containerClassName="mt-4 flex flex-col gap-2"
           variant="described"
+          showSearch={false}
           value={{ guests, mobs, narration }}
           onChange={(v) => { setGuests(v.guests); setMobs(v.mobs); setNarration(v.narration); }}
           labels={{
@@ -595,7 +550,7 @@ function GroupFriendlinessSheet({
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.friendliness.sheetTitle}>
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-        <h2 className="font-display text-lg font-bold" style={{ color: "var(--text)" }}>{T.friendliness.sheetTitle}</h2>
+        <SheetHeader title={T.friendliness.sheetTitle} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.friendliness.sheetDesc}
         </p>
@@ -736,7 +691,7 @@ function GroupToneSheet({
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.tone.sheetTitle}>
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-        <h2 className="font-display text-lg font-bold" style={{ color: "var(--text)" }}>{T.tone.sheetTitle}</h2>
+        <SheetHeader title={T.tone.sheetTitle} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.tone.sheetDesc}
         </p>
@@ -936,6 +891,7 @@ function GroupMembersSheet({
           rightLabel={save.isPending ? T.common.saving : T.common.change}
           onRight={submit}
           rightDisabled={save.isPending || selected.length < 1}
+          onClose={onClose}
         />
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
           <p className="text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
@@ -1000,7 +956,8 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   const [confirm, setConfirm] = useState<"delete" | null>(null);
   const [showExport, setShowExport] = useState(false);
   const [showRoleplay, setShowRoleplay] = useState(false);
-  const [showGroupMenu, setShowGroupMenu] = useState(false);
+  // 設定吹き出し（2026-12-17）: 開いている間だけ「設定」ボタンの位置を持つ。
+  const [groupMenuAnchor, setGroupMenuAnchor] = useState<PopoverAnchor | null>(null);
   const [showRenameGroup, setShowRenameGroup] = useState(false);
   const [showEditMembers, setShowEditMembers] = useState(false);
   const [showFriendliness, setShowFriendliness] = useState(false);
@@ -1097,7 +1054,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
     },
     onError: (e) => setSendError(errMsg(e, T.chat.sendFailed)),
   });
-  // 「自動」ボタン（ローカル改善）: 1対1と同じく、押すと議題の仲介が
+  // 「自動」ボタン: 1対1と同じく、押すと議題の仲介が
   // 起動し、少し遅れて議題が投稿され、掛け合い生成が始まる。
   const topic = useMutation({
     mutationFn: async () => await api.requestTopic({ target_kind: "group", target_id: groupId }),
@@ -1147,6 +1104,29 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
       queryClient.invalidateQueries({ queryKey: ["home"] });
     },
     onError: (e) => setSendError(errMsg(e, T.favorite.saveFailed)),
+  });
+  // Web検索の切り替え（2026-12-17、利用者要望）: オプション設定から
+  // 取り出し、個人チャットと同じく設定吹き出しの単体項目で押した瞬間に
+  // ON/OFF を切り替える。入力欄の表示もその場で追随するようキャッシュを
+  // 先に書き換え（楽観更新）、保存に失敗したら元へ戻して知らせる。
+  const webSearchToggle = useMutation({
+    mutationFn: async (v: boolean) => await api.setWebSearch({ target_kind: "group", target_id: groupId, web_search_enabled: v }),
+    onMutate: async (v) => {
+      await queryClient.cancelQueries({ queryKey: ["group", groupId] });
+      const prev = queryClient.getQueryData<GroupState>(["group", groupId]);
+      queryClient.setQueryData<GroupState>(["group", groupId], (old) =>
+        old ? { ...old, web_search_enabled: v } : old,
+      );
+      return { prev };
+    },
+    onError: (e, _v, context) => {
+      if (context?.prev) queryClient.setQueryData<GroupState>(["group", groupId], context.prev);
+      setSendError(errMsg(e, T.webSearch.saveFailed));
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["group", groupId] });
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+    },
   });
   const submitReview = useMutation({
     mutationFn: async (args: { message_id: number; feedback: string; verdict: "good" | "bad" }) =>
@@ -1247,10 +1227,20 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
             ←
           </button>
           <h2 className="font-display min-w-24 flex-1 truncate text-lg font-black" style={{ color: "var(--text)" }}>{data?.group.name ?? T.group.fallbackName}</h2>
-          {data && data.group.status === "active" && (
+          {data && (
             <button
               type="button"
-              onClick={() => setShowGroupMenu(true)}
+              onClick={(e) => {
+                if (groupMenuAnchor) {
+                  setGroupMenuAnchor(null);
+                } else {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  setGroupMenuAnchor({ top: r.top, bottom: r.bottom, left: r.left, right: r.right });
+                }
+              }}
+              data-cell-menu-anchor="group-settings"
+              aria-haspopup="menu"
+              aria-expanded={groupMenuAnchor != null}
               aria-label={T.group.settingsAria}
               className="flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-bold"
               style={{ background: "var(--surface)", color: "var(--dim)" }}
@@ -1259,53 +1249,12 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               {T.group.settings}
             </button>
           )}
-          {data && data.group.status === "active" && (
-            <button
-              type="button"
-              onClick={() => historyToggle.mutate(!data.use_history)}
-              disabled={historyToggle.isPending}
-              aria-pressed={data.use_history}
-              aria-label={T.chat.historyToggleAria}
-              className="rounded-full px-3 py-1.5 text-xs font-bold disabled:opacity-50"
-              style={
-                data.use_history
-                  ? { background: "var(--accent)", color: "#fff" }
-                  : { background: "var(--surface)", color: "var(--dim)" }
-              }
-            >
-              {T.group.historyTab(data.use_history)}
-            </button>
-          )}
-          {data && data.group.status === "active" && (
-            <button
-              type="button"
-              onClick={() => setShowFlavors(true)}
-              aria-label={T.flavors.buttonAria}
-              aria-pressed={data.flavors.length > 0}
-              className="rounded-full px-3 py-1.5 text-xs font-bold"
-              style={
-                data.flavors.length > 0
-                  ? { background: "var(--accent)", color: "#fff" }
-                  : { background: "var(--surface)", color: "var(--dim)" }
-              }
-            >
-              {data.flavors.length > 0 ? T.flavors.buttonWithCount(data.flavors.length) : T.flavors.button}
-            </button>
-          )}
-          {data && data.group.status === "active" && (
-            <button
-              type="button"
-              onClick={() => setShowGroupAutoTopic(true)}
-              aria-pressed={data.auto_topic_enabled}
-              className="rounded-full px-3 py-1.5 text-xs font-bold"
-              style={
-                data.auto_topic_enabled
-                  ? { background: "var(--accent)", color: "#fff" }
-                  : { background: "var(--surface)", color: "var(--dim)" }
-              }
-            >
-              {T.groupMenu.autoTopic}
-            </button>
+          {/* フレーバー・自動設定・Web検索・レビューモード・履歴は「設定」
+              吹き出しへ移した（2026-12-17、利用者要望）。自動設定・
+              フレーバーは設定されている場合だけ「自動」「フレーバー：N」
+              と表示する。 */}
+          {data && (
+            <ActiveSettingBadges autoEnabled={data.auto_topic_enabled} flavorCount={data.flavors.length} />
           )}
           {data && data.group.status === "active" && (
             <button
@@ -1322,10 +1271,6 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               {T.group.roleplayButton}
             </button>
           )}
-          <ReviewModeToggle
-            active={reviewMode}
-            onToggle={toggleReviewMode}
-          />
         </div>
         {data && (
           <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -1679,6 +1624,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
             />
           )}
           <DismissibleNotice text={cancelNotice} onDismiss={() => setCancelNotice("")} />
+          <WebSearchInputNote enabled={data?.web_search_enabled ?? false} />
           <div className="flex items-end gap-2 pb-2">
             <button
               type="button"
@@ -1770,43 +1716,75 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
         />
       )}
 
-      {showGroupMenu && data && (
-        <GroupMenuSheet
-          groupName={data.group.name}
-          isFavorite={data.is_favorite}
-          onClose={() => setShowGroupMenu(false)}
-          onToggleFavorite={() => {
-            setShowGroupMenu(false);
-            favoriteToggle.mutate(!data.is_favorite);
-          }}
-          onRename={() => {
-            setShowGroupMenu(false);
-            setShowRenameGroup(true);
-          }}
-          onEditMembers={() => {
-            setShowGroupMenu(false);
-            setShowEditMembers(true);
-          }}
-          onFriendliness={() => {
-            setShowGroupMenu(false);
-            setShowFriendliness(true);
-          }}
-          onTone={() => {
-            setShowGroupMenu(false);
-            setShowTone(true);
-          }}
-          onGuestMob={() => {
-            setShowGroupMenu(false);
-            setShowGuestMob(true);
-          }}
-          onExport={() => {
-            setShowGroupMenu(false);
-            setShowExport(true);
-          }}
-          onDelete={() => {
-            setShowGroupMenu(false);
-            setConfirm("delete");
-          }}
+      {groupMenuAnchor && data && (
+        <CellMenuPopover
+          ariaLabel={T.groupMenu.menuAria}
+          anchor={groupMenuAnchor}
+          anchorId="group-settings"
+          items={((): PopoverMenuItem[] => {
+            const reviewItem: PopoverMenuItem = {
+              label: T.review.mode,
+              icon: popoverIcons.reviewMode,
+              trailing: reviewMode ? T.common.on : T.common.off,
+              onSelect: toggleReviewMode,
+            };
+            // 解散済みグループはログ閲覧のみのため、設定吹き出しには
+            // レビューモードだけを出す（従来もレビューモードだけは
+            // 解散済みでも切り替えられた）。
+            if (data.group.status !== "active") return [reviewItem];
+            return [
+              {
+                label: T.flavors.button,
+                icon: popoverIcons.flavor,
+                trailing: data.flavors.length > 0 ? String(data.flavors.length) : T.common.off,
+                onSelect: () => setShowFlavors(true),
+              },
+              {
+                label: T.groupMenu.autoTopic,
+                icon: popoverIcons.autoTopic,
+                trailing: data.auto_topic_enabled ? T.common.on : T.common.off,
+                onSelect: () => setShowGroupAutoTopic(true),
+              },
+              {
+                // オプション設定から取り出した単体項目。個人チャットと
+                // 同じく、押した瞬間に ON/OFF を切り替える
+                // （2026-12-17、利用者要望）。
+                label: T.webSearch.button,
+                icon: popoverIcons.webSearch,
+                trailing: data.web_search_enabled ? T.common.on : T.common.off,
+                disabled: webSearchToggle.isPending,
+                onSelect: () => webSearchToggle.mutate(!data.web_search_enabled),
+              },
+              reviewItem,
+              {
+                label: T.chat.history,
+                icon: popoverIcons.history,
+                trailing: data.use_history ? T.common.on : T.common.off,
+                disabled: historyToggle.isPending,
+                onSelect: () => historyToggle.mutate(!data.use_history),
+              },
+              {
+                label: data.is_favorite ? T.favorite.remove : T.favorite.add,
+                icon: popoverIcons.favorite,
+                separatorBefore: true,
+                disabled: favoriteToggle.isPending,
+                onSelect: () => favoriteToggle.mutate(!data.is_favorite),
+              },
+              { label: T.groupMenu.rename, icon: popoverIcons.rename, onSelect: () => setShowRenameGroup(true) },
+              { label: T.groupMenu.editMembers, icon: popoverIcons.members, onSelect: () => setShowEditMembers(true) },
+              { label: T.groupMenu.friendliness, icon: popoverIcons.friendliness, onSelect: () => setShowFriendliness(true) },
+              { label: T.groupMenu.tone, icon: popoverIcons.tone, onSelect: () => setShowTone(true) },
+              { label: T.groupMenu.guestMob, icon: popoverIcons.options, onSelect: () => setShowGuestMob(true) },
+              { label: T.group.export, icon: popoverIcons.exportText, onSelect: () => setShowExport(true) },
+              {
+                label: T.groupMenu.deleteGroup,
+                icon: popoverIcons.delete,
+                danger: true,
+                onSelect: () => setConfirm("delete"),
+              },
+            ];
+          })()}
+          onClose={() => setGroupMenuAnchor(null)}
         />
       )}
 

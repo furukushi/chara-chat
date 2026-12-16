@@ -1,14 +1,18 @@
 import { useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
-import { errMsg, FIELDS } from "./shared";
+import { deviceKey, errMsg, FIELDS } from "./shared";
+import { SheetHeader } from "./sheets";
 
 
-/** ゲスト・モブ・ナレーションの許可チェック3点セット（スケジュール作成・
- * グループ作成・グループ設定で共用）。variant は行の見た目:
- * "simple" はラベルだけの行、"described" は説明つきの行。 */
-type GuestMobFlags = { guests: boolean; mobs: boolean; narration: boolean };
+/** ゲスト・モブ・ナレーション・Web検索の許可チェック（スケジュール作成・
+ * グループ設定で共用）。variant は行の見た目:
+ * "simple" はラベルだけの行、"described" は説明つきの行。
+ * グループのオプション設定では Web検索を取り出して設定吹き出しの
+ * 単体項目にしたため（2026-12-17、利用者要望）、showSearch=false で
+ * Web検索の行を出さない（スケジュール作成では従来通り出す）。 */
+type GuestMobFlags = { guests: boolean; mobs: boolean; narration: boolean; search?: boolean };
 
 export function GuestMobToggles({
   value,
@@ -16,6 +20,7 @@ export function GuestMobToggles({
   labels,
   variant,
   containerClassName,
+  showSearch = true,
 }: {
   value: GuestMobFlags;
   onChange: (next: GuestMobFlags) => void;
@@ -23,18 +28,22 @@ export function GuestMobToggles({
     guests: string;
     mobs: string;
     narration: string;
+    search?: string;
     guestsDesc?: string;
     mobsDesc?: string;
     narrationDesc?: string;
+    searchDesc?: string;
   };
   variant: "simple" | "described";
   containerClassName: string;
+  showSearch?: boolean;
 }) {
   const rows = [
     { key: "guests" as const, checked: value.guests, aria: T.guestMob.allowGuestsAria, label: labels.guests, desc: labels.guestsDesc },
     { key: "mobs" as const, checked: value.mobs, aria: T.guestMob.allowMobsAria, label: labels.mobs, desc: labels.mobsDesc },
     { key: "narration" as const, checked: value.narration, aria: T.guestMob.allowNarrationAria, label: labels.narration, desc: labels.narrationDesc },
-  ];
+    { key: "search" as const, checked: value.search ?? false, aria: T.guestMob.allowWebSearchAria, label: labels.search ?? "", desc: labels.searchDesc },
+  ].filter((r) => showSearch || r.key !== "search");
   return (
     <div className={containerClassName}>
       {rows.map((r) =>
@@ -141,7 +150,7 @@ export function AutoTopicFrequencyAndRequest({
   );
 }
 
-/** 「自動」の設定シート（ローカル改善）。各チャットの設定メニューから開く。
+/** 「自動」の設定シート。各チャットの設定メニューから開く。
  *  オンにすると、会話が一区切りして入力待ちのまま30分動きが無い時に、
  *  議題が1つ自動で投稿されてキャラが反応する。関係ない話題の頻度と
  *  リクエストもここで選ぶ（議題生成へ効く）。頻度とリクエストの項目は
@@ -187,7 +196,7 @@ export function AutoTopicSheet({
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.autoTopic.sheetAria}>
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-        <h2 className="font-display text-lg font-bold" style={{ color: "var(--text)" }}>{T.autoTopic.sheetTitle}</h2>
+        <SheetHeader title={T.autoTopic.sheetTitle} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-1 text-sm" style={{ color: "var(--dim)" }}>{targetName}</p>
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.autoTopic.sheetIntro(T.autoTopic.hint)}
@@ -237,6 +246,39 @@ export function AutoTopicSheet({
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** 発言欄のWeb検索表示（2026-12-13、利用者要望）。検索が有効な
+ *  チャット／グループの入力欄の上に出す。現在の生成AIが
+ *  GitHub Copilot の時は検索できないため、代わりに使えない旨を
+ *  赤系で出す。生成AIは全体設定（App・ホームと同じ
+ *  ["global-settings"] クエリ）から読むため、全体設定で切り替えると
+ *  保存時の無効化でこの表示も追随する。無効時は表示しない。 */
+export function WebSearchInputNote({ enabled }: { enabled: boolean }) {
+  const globalSettings = useQuery({
+    queryKey: ["global-settings"],
+    queryFn: () => api.getGlobalSettings({ device_key: deviceKey() }),
+    staleTime: 60000,
+    refetchOnWindowFocus: false,
+    enabled,
+  });
+  if (!enabled) return null;
+  const copilot = globalSettings.data?.reply_engine === "copilot";
+  return (
+    <div className="mb-2">
+      <span
+        role="status"
+        className="inline-block rounded-full px-2.5 py-1 text-xs font-bold"
+        style={
+          copilot
+            ? { background: "var(--danger-soft)", color: "var(--danger)" }
+            : { background: "var(--accent-soft)", color: "var(--text)" }
+        }
+      >
+        {copilot ? T.webSearch.inputNoteCopilot : T.webSearch.inputNoteEnabled}
+      </span>
     </div>
   );
 }

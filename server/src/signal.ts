@@ -116,17 +116,21 @@ export async function recordUserPost(
  *   それでも始まらなければ失敗処理へ回す。
  * - 執筆待ちで次回予定が到来した作品、執筆中・推敲中で仕事が途絶えた作品は、
  *   kickWriting で次の仕事を入れ直す。
- * 戻り値は「pending の小説の仕事があるか」（仲介起動の判定用）。
+ * 戻り値は「pending の小説の仕事があるか」と「この見張りで保留
+ * （auth_wait／rate_wait）を解除した件数」（仲介起動の判定用。解除が
+ * あった時は runSignalAll が強制キックで即起動する）。
  */
-async function sweepNovels(ctx: Ctx, db: Db): Promise<boolean> {
+async function sweepNovels(ctx: Ctx, db: Db): Promise<{ pending: boolean; released: number }> {
   const now = Date.now();
   // ログイン待ちの再開。
-  await db
+  const authReleased = await db
     .update(schema.novelWorkItems)
     .set({ status: "pending", startedAt: null })
-    .where(eq(schema.novelWorkItems.status, "auth_wait"));
+    .where(eq(schema.novelWorkItems.status, "auth_wait"))
+    .returning({ id: schema.novelWorkItems.id });
   // 制限待ちの再開（再開予定時刻を過ぎたものだけ）。
-  await releaseDueRateHeldNovelWork(db);
+  const rateReleased = await releaseDueRateHeldNovelWork(db);
+  const released = authReleased.length + rateReleased;
   // processing のタイムアウト。
   const staleProcessing = await db
     .select()
@@ -206,7 +210,7 @@ async function sweepNovels(ctx: Ctx, db: Db): Promise<boolean> {
     .from(schema.novelWorkItems)
     .where(eq(schema.novelWorkItems.status, "pending"))
     .limit(1);
-  return pendingNovel.length > 0;
+  return { pending: pendingNovel.length > 0, released };
 }
 
 export async function runSignalAll(
@@ -231,19 +235,26 @@ export async function runSignalAll(
   // 由来（手動／自動／スケジュール）や経過時間によらず pending へ戻す
   // （2026-12-04 修正で時間条件を廃止。理由は failures.ts の auth_wait
   // 節の修正コメント参照）。戻した仕事はこの後の通常の走査（対象・
-  // レビュー・再生成の pending 検出と仲介起動）がそのまま拾うため、
-  // 再ログイン後は自動で生成が再開する。まだログイン切れなら、仲介の
-  // fail 系が再び保留へ戻すだけで、仕事は消費されない。議題は専用の
-  // 蹴り直しで再開する。
-  await releaseAuthHeldRequestsAndReviews(db);
+  // レビュー・再生成の pending 検出）が拾い、仲介の起動は解除があった
+  // 時だけ末尾で強制キックにする（下の releasedHeld のコメント参照）。
+  // まだログイン切れなら、仲介の fail 系が再び保留へ戻すだけで、仕事は
+  // 消費されない。議題は専用の蹴り直しで再開する。
+  let releasedHeld = await releaseAuthHeldRequestsAndReviews(db);
   // 使用量上限の制限待ち（rate_wait、2026-12-08）の再開判定: 再開予定
   // 時刻（失敗の詳細のリセット時刻。解釈できなければ保留から60分後）を
   // 過ぎた制限待ちだけを pending へ戻す。予定前のものは残し、次の合図で
-  // 改めて判定する。戻した仕事はこの後の通常の走査がそのまま拾う。
-  await releaseRateHeldRequestsAndReviews(db);
-  const novelPending = await sweepNovels(ctx, db);
-  await releaseAuthHeldRegenerations(db);
-  await releaseRateHeldRegenerations(db);
+  // 改めて判定する。解除の起動も auth_wait と同じく強制キックに載せる
+  // （通常キックで拾われない遅れは制限待ちの解除でも同じ形で起きる。
+  // 解除自体は再開予定時刻を過ぎた時だけ起きるため、予定前に余分な
+  // 起動が増えることはない）。
+  releasedHeld += await releaseRateHeldRequestsAndReviews(db);
+  const novelSweep = await sweepNovels(ctx, db);
+  const novelPending = novelSweep.pending;
+  releasedHeld += novelSweep.released;
+  releasedHeld += await releaseAuthHeldRegenerations(db);
+  releasedHeld += await releaseRateHeldRegenerations(db);
+  // 議題の保留解除は topics.ts 側が専用キーで議題タスクを蹴り直して
+  // 即起動するため、仲介の強制キックの対象には数えない。
   await releaseAuthHeldTopics(ctx, db);
   await releaseRateHeldTopics(ctx, db);
   // 古いグループの自動削除（2026-12-16）: 全体設定で ON の時だけ、
@@ -358,11 +369,25 @@ export async function runSignalAll(
     .limit(1);
   // 通知（notify_outbox）の配送は v2.3 から専用の配送cronが担い、仲介は
   // 通知に触れないため、未送信の通知だけが残っている場合は仲介を起動しない。
-  if (targets.length || reviewTargets.length || pendingRegens.length || novelPending) {
+  if (targets.length || reviewTargets.length || pendingRegens.length || novelPending || releasedHeld > 0) {
     ctx.invalidateQueries();
-    await kickMediator(ctx, db, firstRequestId);
+    if (releasedHeld > 0) {
+      // 保留（auth_wait／rate_wait）を解除した合図では、見張りと同じ
+      // 強制キックで即起動する（2026-12-13 実測: 再ログイン後の解除が
+      // 通常キック（30秒スロットル＋重複排除キー「chara-mediator」）で
+      // 拾われず、3分間隔の見張りの強制キック2回目でようやく着手し
+      // 約4分遅れた。直後の通常送信は11秒で着手しており、遅れるのは
+      // 解除直後だけだった）。専用キーは解除のたびに変えず固定にし、
+      // 起動済みの仲介が動いている間の重複した解除合図は重複排除で
+      // 1つに集約する（過剰な起動防止の意図は保つ。通常キーとは別枠
+      // なので、仕事取得を終えた通常起動の仲介に吸収されることはない）。
+      // 解除が無い通常送信・定期合図の起動は従来通り通常キックのまま。
+      await kickMediator(ctx, db, firstRequestId, { force: true, dedupeKey: "chara-mediator-hold-release" });
+    } else {
+      await kickMediator(ctx, db, firstRequestId);
+    }
   }
-  // 自動議題の自動投稿もこの定期の流れに相乗りさせる（ローカル改善）。
+  // 自動議題の自動投稿もこの定期の流れに相乗りさせる。
   await scanAutoTopics(ctx, db);
   return { created: targets.length, targets, review_targets: reviewTargets };
 }

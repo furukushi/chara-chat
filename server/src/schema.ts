@@ -33,6 +33,12 @@ const isFavoriteCol = () => integer("is_favorite").notNull().default(0);
 const flavorsCol = () => text("flavors").notNull().default("[]");
 const historyBoundarySeqCol = () => integer("history_boundary_seq").notNull().default(0);
 const currentSegmentNoCol = () => integer("current_segment_no").notNull().default(1);
+// Web検索（2026-12-13）: 1 の時、そのチャット／グループの返信生成で、
+// 生成するAIが必要に応じてWeb検索して調べられる。既定は 0（従来通り
+// 検索なし）。検索は返信が遅くなり使用量枠も余分に消費するため、
+// チャット／グループごとに利用者が明示的にオンにする。characters /
+// groups / schedules（新規チャット型のみ意味を持つ）で共用する。
+const webSearchEnabledCol = () => integer("web_search_enabled").notNull().default(0);
 const autoTopicEnabledCol = () => integer("auto_topic_enabled").notNull().default(0);
 const autoTopicCountCol = () => integer("auto_topic_count").notNull().default(0);
 // 関係ない話題の頻度（2026-11-29）: 「自動」の議題生成で、会話の流れと
@@ -114,7 +120,7 @@ export const characters = sqliteTable("characters", {
   // 旧カラムの扱いは schedules.use_history と統一し、どちらも「スキーマ定義に
   // 残して保持のみ」とする（冗長性レビュー B-13）。
   categoryId: integer("category_id"),
-  // 自動議題（ローカル改善: 上流リポジトリには無い）: 会話が一区切りして
+  // 自動議題: 会話が一区切りして
   // 入力待ちのまま30分動きが無い時、ランダムな議題を自動投稿する設定
   // （既定オフ）と、利用者の発言が無いまま自動投稿した連続回数
   // （上限3回で停止し、利用者が発言すると0に戻る）。
@@ -139,6 +145,9 @@ export const characters = sqliteTable("characters", {
   reviewMode: integer("review_mode").notNull().default(0),
   // お気に入り（2026-12-04）: このキャラとの1対1チャットのお気に入り印。
   isFavorite: isFavoriteCol(),
+  // Web検索（2026-12-13）: このキャラとの1対1チャットの返信生成で
+  // Web検索を許可するか。既定オフ。
+  webSearchEnabled: webSearchEnabledCol(),
   createdAt: createdAtCol(),
 });
 
@@ -167,7 +176,7 @@ export const messages = sqliteTable("messages", {
   characterId: integer("character_id").notNull(),
   speaker: text("speaker", { enum: ["user", "character"] }).notNull(),
   body: text("body").notNull(),
-  // 「自動」の議題の投稿（ローカル改善#6、旧称: 自動議題）: 1 の発言は
+  // 「自動」の議題の投稿（旧称: 自動議題）: 1 の発言は
   // 「自動」の議題として表示する。
   // speaker は "user" のままなので、返信生成の対象判定は従来どおり。
   // topic_source は議題の出所: "news"（時事ネタ）/ "interest"（キャラの
@@ -220,7 +229,7 @@ export const groups = sqliteTable("groups", {
   // 混じらないこともある。既定はどちらも 0（従来通り参加者だけ）。
   allowGuests: integer("allow_guests").notNull().default(0),
   allowMobs: integer("allow_mobs").notNull().default(0),
-  // 自動議題（ローカル改善）: characters 側と同じ意味。既定オフ、
+  // 自動議題: characters 側と同じ意味。既定オフ、
   // 連続自動投稿は上限3回で停止し、利用者が発言すると0に戻る。
   autoTopicEnabled: autoTopicEnabledCol(),
   autoTopicCount: autoTopicCountCol(),
@@ -232,6 +241,9 @@ export const groups = sqliteTable("groups", {
   // 時間経過の説明（ナレーション）が入ることがある。誰かの台詞ではなく、
   // 次の会話までに起きた事をただ記載する。既定は 0（従来通り入れない）。
   allowNarration: integer("allow_narration").notNull().default(0),
+  // Web検索（2026-12-13）: 1 の時、このグループの返信生成で生成するAIが
+  // 必要に応じてWeb検索して調べられる。既定は 0（従来通り検索なし）。
+  webSearchEnabled: webSearchEnabledCol(),
   // 名前おまかせ: 1 の時、返信が生成されるたびに、その掛け合いの内容を
   // 要約したタイトルがグループ名として代入され直す。作成時とグループ設定
   // （名前変更シート）で切り替える。既定は 0（従来通り名前は固定）。
@@ -336,7 +348,7 @@ export const groupMessages = sqliteTable("group_messages", {
   // 行のために印と判定側の除外（未返信判定・返信対象の収集から外す）は
   // 残す。表示は利用者自身の発言と同一。
   aiAuthored: integer("ai_authored").notNull().default(0),
-  // 「自動」の議題の投稿（ローカル改善#6）: 1 の発言は「自動」の議題として表示する。
+  // 「自動」の議題の投稿: 1 の発言は「自動」の議題として表示する。
   // kind は "user" のままなので、掛け合い生成の対象判定は従来どおり。
   // topic_source の意味は messages 側と同じ。通常の話題・指示は ""。
   isTopic: integer("is_topic").notNull().default(0),
@@ -387,12 +399,12 @@ export const replyRequests = sqliteTable("reply_requests", {
     .notNull()
     .default("pending"),
   failReason: failReasonCol(),
-  // 失敗の詳細（ローカル改善: 上流リポジトリには無い）: 理由コードだけでは
+  // 失敗の詳細: 理由コードだけでは
   // 原因を追えないため、生成コマンドの終了コードやエラー出力の末尾などを
   // 仲介が failRequest の detail で渡し、ここへ原文のまま残す。サーバ側で
   // 確定した失敗（タイムアウト等）も、その経緯をここへ書く。
   failDetail: failDetailCol(),
-  // pending 放置の見張り（ローカル改善）: pending のまま開始されない
+  // pending 放置の見張り: pending のまま開始されない
   // リクエストは、見張りが仲介を叩き直した回数と最終の叩き直し時刻を
   // ここに記録し、上限まで叩き直しても始まらなければ failed に確定する。
   kickCount: kickCountCol(),
@@ -411,7 +423,8 @@ export const meta = sqliteTable("meta", {
 });
 
 // レビュー（設計書 v1.5 / 4.4章）: 特定のキャラ発言への指摘。状態は
-// pending / processing / done（自動適用済み）/ no_change（変更なし）/ failed。
+// pending / processing / awaiting_approval（承認待ち）/ done（承認して
+// 適用済み）/ no_change（変更なし）/ rejected（却下）/ failed。
 // message_body は発言が削除されても履歴が読めるよう登録時の複写を保持する。
 // 設定全体レビュー（概要確認画面から登録）: target_kind = "settings" で、
 // 特定の発言を持たないため message_id は null、message_body は空、
@@ -423,12 +436,19 @@ export const reviews = sqliteTable("reviews", {
   // auto = 自動レビュー（返信生成の前に、その回に送られた利用者の
   // メッセージだけを材料として自動登録されていたもの。2026-12-03 に廃止し、
   // 新規登録はされない。過去の記録は履歴として残る）。見直し・差分記録・
-  // 自動適用・取り消しの流れは両種別で同一。
+  // 承認待ち・適用・取り消しの流れは全種別で同一（2026-12-16）。
   // rereview = 再レビュー（2026-11-30）: 終了したレビューの結果が意図通りで
   // 無かった時に、そのレビューを親として登録される。材料は親レビューの
   // レスポンス・改訂の意図・変更内容・対象の発言だけで、その他のチャット
   // 履歴は渡さない。親は parent_review_id で指す。
-  reviewKind: text("review_kind", { enum: ["manual", "auto", "rereview"] }).notNull().default("manual"),
+  // tidy = 指示書に沿って整理（2026-12-16）: キャラ設定の指示書
+  // （settings-guide.ts）に沿って全欄の整理（削除・移動・圧縮・重複排除・
+  // 関係の一元化）を行う見直し。対象は設定全体（target_kind = "settings"）。
+  // 結果は他のレビューと同じく自動適用せず、status = "awaiting_approval"
+  // （承認待ち）で止め、利用者が差分と改訂の意図を確認して承認した時に
+  // 初めて適用する（approveReview。却下は rejected）。
+  // 差分が無ければ通常レビューと同じく no_change で終わる。
+  reviewKind: text("review_kind", { enum: ["manual", "auto", "rereview", "tidy"] }).notNull().default("manual"),
   // 再レビューの親レビュー（review_kind = "rereview" の時だけ意味を持つ）:
   // 元になったレビューのID。見直しの材料（レスポンス・意図・変更内容）は
   // 親レビューとその改訂行から組み立て時に引く。
@@ -486,13 +506,18 @@ export const reviews = sqliteTable("reviews", {
   // cancelled（2026-12-02）: キュー画面から利用者が取りやめた状態。
   // good（2026-12-04）: グッド評価の記録専用レビューの完了状態。登録時点で
   // この状態になり、見直し処理の対象にはならない（pending を経由しない）。
+  // awaiting_approval / rejected（2026-12-16）: レビュー結果の承認待ち／
+  // 却下。差分があった見直しは種別（手動・設定全体・再レビュー・小説・
+  // 指示書整理）によらず承認待ちになる。承認待ちの間、結果は
+  // setting_revisions に記録済みだが設定へは未適用。承認で done、
+  // 却下で rejected になる。グッドレビューは見直しが無いため対象外。
   status: text("status", {
-    enum: ["pending", "processing", "done", "no_change", "failed", "auth_wait", "rate_wait", "cancelled", "good"],
+    enum: ["pending", "processing", "done", "no_change", "failed", "auth_wait", "rate_wait", "cancelled", "good", "awaiting_approval", "rejected"],
   })
     .notNull()
     .default("pending"),
   failReason: failReasonCol(),
-  // 失敗の詳細と pending 放置の見張り（ローカル改善）: reply_requests 側と同じ意味。
+  // 失敗の詳細と pending 放置の見張り: reply_requests 側と同じ意味。
   failDetail: failDetailCol(),
   kickCount: kickCountCol(),
   lastKickAt: lastKickAtCol(),
@@ -504,7 +529,8 @@ export const reviews = sqliteTable("reviews", {
   finishedAt: finishedAtCol(),
 });
 
-// 設定改訂（設計書 v1.5）: レビュー見直しの自動適用の記録。変更前JSONを保持し、
+// 設定改訂（設計書 v1.5）: レビュー見直しの結果の記録（承認待ちの間も
+// ここに保持され、承認で適用される）。変更前JSONを保持し、
 // 取り消し（reverted_at）でその改訂の変更前JSONへ戻せる。diff は
 // [{ path, before, after }] のJSON文字列（値は表示用に文字列化済みの場合がある）。
 export const settingRevisions = sqliteTable("setting_revisions", {
@@ -544,6 +570,10 @@ export const schedules = sqliteTable("schedules", {
   // ナレーション（設計書 v3.1）: 新規チャット型でのみ意味を持ち、作成される
   // グループの allow_narration へ引き継ぐ。既存グループ型はグループ側の設定に従う。
   allowNarration: integer("allow_narration").notNull().default(0),
+  // Web検索（2026-12-13）: 新規チャット型でのみ意味を持ち、作成される
+  // グループの web_search_enabled へ引き継ぐ。既存グループ型はグループ側の
+  // 設定に従う。既定は 0（検索なし）。
+  webSearchEnabled: webSearchEnabledCol(),
   // 友好度（2026-12-07 追加要望）: 新規チャット型でのみ意味を持ち、作成される
   // グループの friendliness_level へ引き継ぐ全体レベル（1〜5）。既定は 3
   // （ふつう）で、既存スケジュールも 3 のまま（従来どおり）。既存グループ型は
@@ -655,7 +685,7 @@ export const imageUploads = sqliteTable("image_uploads", {
 // 捕捉した、文脈の凍結材料。snapshot_json はシステム／ユーザープロンプト全文、
 // 設定ブロック（キャラID・設定本文・関係本文）、履歴に使った発言（IDと本文）、
 // 今回の対象発言、フレーバー、参加キャラID一覧、生成モード情報（自参加・
-// なりきり・ゲスト／モブ／ナレーション許可、その回に実際に送ったゲスト候補の
+// なりきり・ゲスト／モブ／ナレーション許可・Web検索ON/OFF、その回に実際に送ったゲスト候補の
 // IDと表示名、自動生成かどうか）、使用AI、
 // 基準時刻を JSON で保持する。再生成ではこの材料から、設定だけを現在のものへ
 // 差し替えたプロンプトを組み直す。request_id ごとに1件（組み立て直しのたびに
@@ -695,6 +725,10 @@ export const regenerations = sqliteTable("regenerations", {
   model: text("model").notNull().default(""),
   modelLabel: text("model_label").notNull().default(""),
   nonIsolated: integer("non_isolated").notNull().default(0),
+  // Web検索（2026-12-13）: 元の生成の文脈スナップショットに凍結された
+  // Web検索ON/OFFを、そのまま引き継ぐ（再生成でも同じ条件で生成する）。
+  // スナップショットが無い既存バッチ（ログ復元）は 0。
+  webSearch: integer("web_search").notNull().default(0),
   settingsJson: text("settings_json").notNull().default("[]"),
   settingsHash: text("settings_hash").notNull().default(""),
   contextSnapshotId: integer("context_snapshot_id"),
@@ -933,7 +967,7 @@ export const novelPlanReviews = sqliteTable("novel_plan_reviews", {
 // ここに履歴として残るだけで改善処理は行わない。バッドで登録キャラを
 // 選んだ場合は、あわせて通常のキャラ設定レビュー（reviews、
 // target_kind = "novel"）を作成して linked_review_id で紐付け、そちらの
-// 見直し・自動適用・レビュー履歴の流れに乗せる（この小説限りのキャラ＝
+// 見直し・承認待ち・レビュー履歴の流れに乗せる（この小説限りのキャラ＝
 // 登録キャラでないAI追加キャラは character_id を持たないため選択肢に
 // 出さず、ここにも character_id は入らない）。
 // scene_id / scene_no: どのシーンへの指摘か（任意）。未選択は作品全体への

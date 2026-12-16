@@ -1,6 +1,6 @@
-import { useState } from "react";
-import type { ReactNode } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
@@ -8,7 +8,6 @@ import { ReviewHistorySheet, ReviewStatusBadge, ReviewOutcome, DiffList, ReviewP
 import { errMsg, FIELDS } from "./shared";
 import type { CharacterItem } from "./shared";
 import { SheetHeader } from "./sheets";
-import { Avatar } from "./widgets";
 
 
 // ------------------------------------------------------------------ character settings menu (v1.8)
@@ -24,7 +23,11 @@ export function GearIcon() {
 
 type MenuSheetItem = { label: string; description: string; onSelect: () => void; danger?: boolean; disabled?: boolean };
 
-/** メニューシート共通の土台（タイトル＋項目ボタン列＋閉じるボタン）。
+/** メニューシート共通の土台（タイトル＋右上の×＋項目ボタン列＋閉じるボタン）。
+ * その他などの設定メニューはこの土台を使う（チャット／グループ画面の
+ * 設定は2026-12-17に吹き出しへ移した）。ウィンドウの外（背景）を押しても閉じる
+ * （2026-12-17、利用者要望。内側のシートの背景を押した時は
+ * target がこの背景自身でないため閉じない）。
  * leading はタイトル左に置く要素（キャラのアバターなど）。titleTruncate は
  * 長いタイトルを1行で省略表示するかどうか。 */
 export function MenuSheet({
@@ -43,16 +46,17 @@ export function MenuSheet({
   onClose: () => void;
 }) {
   return (
-    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={ariaLabel}>
+    <div
+      className="sheet-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label={ariaLabel}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-        {leading ? (
-          <div className="flex items-center gap-3">
-            {leading}
-            <h2 className="font-display min-w-0 flex-1 truncate text-lg font-bold" style={{ color: "var(--text)" }}>{title}</h2>
-          </div>
-        ) : (
-          <h2 className={`font-display text-lg font-bold${titleTruncate ? " min-w-0 truncate" : ""}`} style={{ color: "var(--text)" }}>{title}</h2>
-        )}
+        <SheetHeader title={title} closeAria={T.common.close} onClose={onClose} leading={leading} titleTruncate={leading ? true : titleTruncate} />
         <div className="mt-4 flex flex-col gap-2">
           {items.map((item) => (
             <button
@@ -81,8 +85,322 @@ export function MenuSheet({
   );
 }
 
-export function CharacterMenuSheet({
+/** 一覧セルの「⋯」から開く吹き出しメニューの項目（アイコン＋名前）。
+ * Discord のメッセージ操作メニューの形で、説明文は付けない。 */
+export type PopoverMenuItem = {
+  label: string;
+  icon: ReactNode;
+  onSelect: () => void;
+  danger?: boolean;
+  disabled?: boolean;
+  // 右端に出す現在の状態（ON/OFF・件数など。2026-12-17、チャット／
+  // グループ設定の吹き出し用）。説明文は付けない方針のまま、状態だけ添える。
+  trailing?: string;
+  // この項目の上に区切り線を引く（danger 項目は従来通り自動で引く）。
+  separatorBefore?: boolean;
+};
+
+/** 吹き出しの基準になる「⋯」ボタンの位置（getBoundingClientRect の控え）。 */
+export type PopoverAnchor = { top: number; bottom: number; left: number; right: number };
+
+function PopoverIcon({ children }: { children: ReactNode }) {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {children}
+    </svg>
+  );
+}
+
+export const popoverIcons = {
+  editSettings: (
+    <PopoverIcon>
+      <path d="M4 7h8M18 7h2M4 17h2M12 17h8" />
+      <circle cx="15" cy="7" r="2.2" />
+      <circle cx="9" cy="17" r="2.2" />
+    </PopoverIcon>
+  ),
+  editImage: (
+    <PopoverIcon>
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <circle cx="8.5" cy="10" r="1.6" />
+      <path d="m5 19 5-5 3 3 3-3 3 3" />
+    </PopoverIcon>
+  ),
+  rename: (
+    <PopoverIcon>
+      <path d="M5 6V4h14v2M12 4v16M9 20h6" />
+    </PopoverIcon>
+  ),
+  setCategory: (
+    <PopoverIcon>
+      <path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8Z" />
+      <circle cx="7.5" cy="7.5" r="1.2" />
+    </PopoverIcon>
+  ),
+  delete: (
+    <PopoverIcon>
+      <path d="M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10 11v6M14 11v6" />
+    </PopoverIcon>
+  ),
+  // 以下はチャット／グループ画面の設定吹き出し用（2026-12-17）。
+  autoTopic: (
+    <PopoverIcon>
+      <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z" />
+      <path d="M19 15.5l.8 2.2 2.2.8-2.2.8L19 21.5l-.8-2.2-2.2-.8 2.2-.8L19 15.5Z" />
+    </PopoverIcon>
+  ),
+  webSearch: (
+    <PopoverIcon>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M3 12h18" />
+      <path d="M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3Z" />
+    </PopoverIcon>
+  ),
+  flavor: (
+    <PopoverIcon>
+      <path d="m12 3 9 5-9 5-9-5 9-5Z" />
+      <path d="m3 13 9 5 9-5" />
+    </PopoverIcon>
+  ),
+  history: (
+    <PopoverIcon>
+      <path d="M3 12a9 9 0 1 0 2.6-6.4L3 8" />
+      <path d="M3 3v5h5" />
+      <path d="M12 7v5l3 2" />
+    </PopoverIcon>
+  ),
+  reviewMode: (
+    <PopoverIcon>
+      <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" />
+      <circle cx="12" cy="12" r="3" />
+    </PopoverIcon>
+  ),
+  favorite: (
+    <PopoverIcon>
+      <path d="m12 3 2.7 5.6 6.1.8-4.5 4.3 1.1 6.1-5.4-2.9-5.4 2.9 1.1-6.1L3.2 9.4l6.1-.8L12 3Z" />
+    </PopoverIcon>
+  ),
+  exportText: (
+    <PopoverIcon>
+      <path d="M12 3v11" />
+      <path d="m7 10 5 5 5-5" />
+      <path d="M4 19h16" />
+    </PopoverIcon>
+  ),
+  members: (
+    <PopoverIcon>
+      <circle cx="9" cy="8" r="3.5" />
+      <path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6" />
+      <path d="M15.5 4.9a3.5 3.5 0 0 1 0 6.2" />
+      <path d="M17.5 14.2c2.1.8 3.5 2.9 3.5 5.8" />
+    </PopoverIcon>
+  ),
+  friendliness: (
+    <PopoverIcon>
+      <path d="M12 20.2 4.8 13a4.9 4.9 0 1 1 7.2-6.1A4.9 4.9 0 1 1 19.2 13L12 20.2Z" />
+    </PopoverIcon>
+  ),
+  tone: (
+    <PopoverIcon>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M8.5 14.5c1 1.2 2.2 1.8 3.5 1.8s2.5-.6 3.5-1.8" />
+      <path d="M9 9.5h.01M15 9.5h.01" />
+    </PopoverIcon>
+  ),
+  options: (
+    <PopoverIcon>
+      <path d="M10 6h11M10 12h11M10 18h11" />
+      <path d="m3.5 6 1.2 1.2L7 4.9M3.5 12l1.2 1.2L7 10.9M3.5 18l1.2 1.2L7 16.9" />
+    </PopoverIcon>
+  ),
+};
+
+/**
+ * 設定吹き出し（2026-12-17、利用者要望。Discord の操作メニューを
+ * 参考にした形）。個人タブ・グループタブの各セルの「⋯」と、個人／
+ * グループチャット画面上部の「設定」ボタンがこれを使う（同日追加要望で
+ * チャット側もシートから吹き出しへ移した。その他メニュー等の他の
+ * 設定ウィンドウは従来のシートのまま）。項目を押すと吹き出しを閉じて
+ * からその項目のウィンドウを開き（トグル項目はその場で切り替わり）、
+ * 外側を押す・Esc・スクロール・画面回転で閉じる。位置はボタンの真下
+ * （下に収まらなければ真上）に、ボタンのある側へ寄せて画面内に収める。
+ * 項目数が多く画面に収まらない時は吹き出し内をスクロールさせる。
+ * anchorId はボタン側の data-cell-menu-anchor と対応させ、ボタン自身の
+ * 押下（開閉の切り替え）を外側押下として扱わないために使う。
+ */
+export function CellMenuPopover({
+  ariaLabel,
+  anchor,
+  anchorId,
+  items,
+  onClose,
+}: {
+  ariaLabel: string;
+  anchor: PopoverAnchor;
+  anchorId: string;
+  items: PopoverMenuItem[];
+  onClose: () => void;
+}) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ top: number; left: number; origin: string } | null>(null);
+  // onClose は親の再描画のたびに新しい関数になることがあるため、ref に
+  // 控えて最新を呼ぶ。リスナー付け直しと focus の再実行を避けるため、
+  // 下の effect の依存には入れない。
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (!panel) return;
+    const w = panel.offsetWidth;
+    const h = panel.offsetHeight;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const alignLeft = anchor.left < vw / 2;
+    const left = Math.min(
+      Math.max(8, alignLeft ? anchor.left : anchor.right - w),
+      Math.max(8, vw - w - 8),
+    );
+    const belowTop = anchor.bottom + 6;
+    const aboveTop = anchor.top - h - 6;
+    const placeAbove = belowTop + h > vh - 8 && aboveTop >= 8;
+    const top = placeAbove ? aboveTop : Math.min(belowTop, Math.max(8, vh - h - 8));
+    setPos({ top, left, origin: `${placeAbove ? "bottom" : "top"} ${alignLeft ? "left" : "right"}` });
+  }, [anchor]);
+
+  // focus は開いた直後の初回だけ（親の再描画で奪い直さない）。
+  useEffect(() => {
+    panelRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  useEffect(() => {
+    const close = () => onCloseRef.current();
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Element | null;
+      if (!target) return;
+      if (panelRef.current?.contains(target)) return;
+      if (target.closest(`[data-cell-menu-anchor="${anchorId}"]`)) return;
+      close();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    const onScroll = (e: Event) => {
+      // 吹き出し自身の中のスクロールでは閉じない。一覧側が動いたら
+      // 基準の「⋯」と離れてしまうため閉じる。
+      if (e.target instanceof Node && panelRef.current?.contains(e.target)) return;
+      close();
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [anchorId]);
+
+  const onPanelKeyDown = (e: ReactKeyboardEvent) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
+    const buttons = Array.from(
+      panelRef.current?.querySelectorAll<HTMLButtonElement>("[role='menuitem']:not(:disabled)") ?? [],
+    );
+    if (buttons.length === 0) return;
+    e.preventDefault();
+    const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const next =
+      e.key === "Home"
+        ? 0
+        : e.key === "End"
+          ? buttons.length - 1
+          : e.key === "ArrowDown"
+            ? (current + 1) % buttons.length
+            : (current - 1 + buttons.length) % buttons.length;
+    buttons[next]?.focus();
+  };
+
+  return (
+    <div
+      ref={panelRef}
+      role="menu"
+      aria-label={ariaLabel}
+      tabIndex={-1}
+      onKeyDown={onPanelKeyDown}
+      className="popover-menu fixed z-[60] max-h-[calc(100dvh-16px)] w-[min(260px,calc(100vw-16px))] overflow-y-auto rounded-2xl p-1.5 shadow-xl outline-none"
+      style={{
+        top: pos?.top ?? anchor.bottom + 6,
+        left: pos?.left ?? anchor.left,
+        visibility: pos ? "visible" : "hidden",
+        transformOrigin: pos?.origin ?? "top left",
+        background: "var(--surface)",
+        border: "1px solid var(--border)",
+        color: "var(--text)",
+      }}
+    >
+      {items.map((item, i) => (
+        <div key={item.label}>
+          {(item.danger || item.separatorBefore) && i > 0 && (
+            <div aria-hidden="true" className="mx-2 my-1.5 border-t" style={{ borderColor: "var(--border)" }} />
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            disabled={item.disabled}
+            onClick={() => {
+              onClose();
+              item.onSelect();
+            }}
+            className="popover-menu-item flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm disabled:opacity-50"
+            style={{ color: item.danger ? "var(--danger)" : "var(--text)" }}
+          >
+            <span className="flex shrink-0 items-center" aria-hidden="true">{item.icon}</span>
+            <span className="min-w-0 flex-1 truncate">{item.label}</span>
+            {item.trailing && (
+              <span className="shrink-0 text-xs font-bold" style={{ color: "var(--dim)" }}>{item.trailing}</span>
+            )}
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** チャット上部の状態表示（2026-12-17、利用者要望）。自動設定・
+ * フレーバーは設定吹き出しへ移したが、設定されている場合だけ上部に
+ * 「自動」「フレーバー：N」とそれぞれ表示する（押せるボタンではない）。 */
+export function ActiveSettingBadges({
+  autoEnabled,
+  flavorCount,
+}: {
+  autoEnabled: boolean;
+  flavorCount: number;
+}) {
+  const badgeClass = "shrink-0 rounded-full px-3 py-1.5 text-xs font-bold whitespace-nowrap text-white";
+  return (
+    <>
+      {autoEnabled && (
+        <span className={badgeClass} style={{ background: "var(--accent)" }}>
+          {T.autoTopic.headerBadge}
+        </span>
+      )}
+      {flavorCount > 0 && (
+        <span className={badgeClass} style={{ background: "var(--accent)" }}>
+          {T.flavors.buttonWithCount(flavorCount)}
+        </span>
+      )}
+    </>
+  );
+}
+
+/** 個人タブのセル「⋯」から開く設定の吹き出し（2026-12-17、利用者要望）。
+ * 項目はアイコン＋名前だけで、押すと各項目のウィンドウが開く。 */
+export function CharacterCellMenuPopover({
   character,
+  anchor,
+  anchorId,
   onClose,
   onEditSettings,
   onEditImage,
@@ -91,6 +409,8 @@ export function CharacterMenuSheet({
   onDelete,
 }: {
   character: CharacterItem;
+  anchor: PopoverAnchor;
+  anchorId: string;
   onClose: () => void;
   onEditSettings: () => void;
   onEditImage: () => void;
@@ -98,33 +418,70 @@ export function CharacterMenuSheet({
   onSetCategory: () => void;
   onDelete: () => void;
 }) {
-  const items: { label: string; description: string; onSelect: () => void; danger?: boolean }[] = [
-    { label: T.characterMenu.editSettings, description: T.characterMenu.editSettingsDesc, onSelect: onEditSettings },
-    { label: T.characterMenu.editImage, description: T.characterMenu.editImageDesc, onSelect: onEditImage },
-    { label: T.characterMenu.rename, description: T.characterMenu.renameDesc, onSelect: onRename },
-    { label: T.characterMenu.setCategory, description: T.characterMenu.setCategoryDesc, onSelect: onSetCategory },
-    { label: T.characterMenu.deleteCharacter, description: T.characterMenu.deleteCharacterDesc, onSelect: onDelete, danger: true },
+  const items: PopoverMenuItem[] = [
+    { label: T.characterMenu.editSettings, icon: popoverIcons.editSettings, onSelect: onEditSettings },
+    { label: T.characterMenu.editImage, icon: popoverIcons.editImage, onSelect: onEditImage },
+    { label: T.characterMenu.rename, icon: popoverIcons.rename, onSelect: onRename },
+    { label: T.characterMenu.setCategory, icon: popoverIcons.setCategory, onSelect: onSetCategory },
+    { label: T.characterMenu.deleteCharacter, icon: popoverIcons.delete, onSelect: onDelete, danger: true },
   ];
   return (
-    <MenuSheet
-      title={T.characterMenu.title(character.display_name)}
+    <CellMenuPopover
       ariaLabel={T.characterMenu.menuAria(character.display_name)}
-      leading={<Avatar imageUrl={character.image_url} name={character.display_name} themeColor={character.theme_color} size={40} />}
+      anchor={anchor}
+      anchorId={anchorId}
       items={items}
       onClose={onClose}
     />
   );
 }
 
-/** 設定全体へのレビューのフォーム（「設定を編集する」画面の詳細設定画面に置く）。
+/** 設定全体へのレビューのフォーム（「設定を編集する」画面のレビュー画面に置く）。
  * 特定の発言ではなく設定全体への指摘を送ると、通常のレビューと同じ流れで
- * 見直し・自動適用され、結果はレビュー履歴に残る。 */
+ * 見直され、差分があれば承認待ちになって承認後に適用される。結果は
+ * レビュー履歴に残る。 */
 function SettingsReviewSection({ characterId, characterName }: { characterId: number; characterName: string }) {
   const queryClient = useQueryClient();
   const [reviewText, setReviewText] = useState("");
   const [reviewError, setReviewError] = useState("");
   const [reviewDone, setReviewDone] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  const [tidyError, setTidyError] = useState("");
+  const [tidyDone, setTidyDone] = useState(false);
+  // 指示書の本文表示（2026-12-16 利用者要望）: 「指示書に沿って整理」欄で
+  // 指示書そのものを読めるようにする。正本はサーバ側（settings-guide.ts）
+  // にあるため、開いた時に getSettingsGuide で取得して欄内に展開する
+  // （文面はビルドで固定のため、取得後は再取得しない）。
+  const [showGuide, setShowGuide] = useState(false);
+  const guide = useQuery({
+    queryKey: ["settings-guide"],
+    queryFn: () => api.getSettingsGuide({}),
+    enabled: showGuide,
+    staleTime: Infinity,
+  });
+  // 承認待ちのレビュー結果があれば、この画面でも分かるようにする
+  // （確認・承認はメインページの確認待ちセルかレビュー履歴から）。
+  // 履歴シートと同じクエリを共有する。
+  const history = useQuery({
+    queryKey: ["reviewHistory", characterId],
+    queryFn: () => api.getReviewHistory({ character_id: characterId }),
+    refetchInterval: 10000,
+  });
+  const awaiting = (history.data?.reviews ?? []).some(
+    (r) => r.status === "awaiting_approval",
+  );
+  const submitTidyReview = useMutation({
+    mutationFn: async () => await api.submitTidyReview({ character_id: characterId }),
+    onSuccess: () => {
+      setTidyError("");
+      setTidyDone(true);
+      queryClient.invalidateQueries({ queryKey: ["reviewHistory", characterId] });
+    },
+    onError: (e) => {
+      setTidyDone(false);
+      setTidyError(errMsg(e, T.characterSettings.tidyFailed));
+    },
+  });
   const submitSettingsReview = useMutation({
     mutationFn: async (feedback: string) => await api.submitSettingsReview({ character_id: characterId, feedback }),
     onSuccess: () => {
@@ -185,6 +542,76 @@ function SettingsReviewSection({ characterId, characterName }: { characterId: nu
           </button>
         </div>
       </div>
+      <div className="mt-3 rounded-2xl p-3" style={{ background: "var(--surface-alt)" }}>
+        <h3 className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.characterSettings.tidyHeading}</h3>
+        <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+          {T.characterSettings.tidyDesc}
+        </p>
+        <div className="mt-2">
+          <button
+            type="button"
+            onClick={() => setShowGuide((v) => !v)}
+            aria-expanded={showGuide}
+            className="rounded-full px-3 py-1.5 text-xs font-bold"
+            style={{ background: "var(--surface)", color: "var(--dim)" }}
+          >
+            {showGuide ? T.characterSettings.tidyGuideHide : T.characterSettings.tidyGuideShow}
+          </button>
+          {showGuide && (
+            <div className="mt-2 rounded-2xl p-3" style={{ background: "var(--surface)" }}>
+              {guide.isPending && (
+                <p className="text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>
+              )}
+              {guide.error && (
+                <div>
+                  <p className="text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
+                  <button
+                    type="button"
+                    onClick={() => guide.refetch()}
+                    className="mt-2 rounded-full px-3 py-1.5 text-xs font-bold"
+                    style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+                  >
+                    {T.common.reload}
+                  </button>
+                </div>
+              )}
+              {guide.data && (
+                <p className="text-sm leading-relaxed whitespace-pre-wrap" style={{ color: "var(--text)" }}>
+                  {guide.data.guide}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+        {awaiting && (
+          <p className="mt-2 text-sm font-bold" style={{ color: "var(--gold)" }} role="status">
+            {T.characterSettings.awaitingNote}
+          </p>
+        )}
+        {tidyError && <p className="mt-1 text-sm" style={{ color: "var(--danger)" }}>{tidyError}</p>}
+        {tidyDone && !awaiting && (
+          <p className="mt-1 text-sm" style={{ color: "var(--text)" }} role="status">{T.characterSettings.tidyRegistered}</p>
+        )}
+        <div className="mt-3 flex items-center gap-2">
+          <button
+            type="button"
+            disabled={submitTidyReview.isPending}
+            onClick={() => submitTidyReview.mutate()}
+            className="rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
+            style={{ background: "var(--accent)" }}
+          >
+            {submitTidyReview.isPending ? T.characterSettings.tidySending : T.characterSettings.tidyButton}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowHistory(true)}
+            className="rounded-full px-3 py-2 text-xs font-bold"
+            style={{ background: "var(--surface)", color: "var(--dim)" }}
+          >
+            {T.characterSettings.tidyOpenHistory}
+          </button>
+        </div>
+      </div>
       {showHistory && (
         <ReviewHistorySheet characterId={characterId} characterName={characterName} onClose={() => setShowHistory(false)} />
       )}
@@ -192,27 +619,30 @@ function SettingsReviewSection({ characterId, characterName }: { characterId: nu
   );
 }
 
-/** 詳細設定の画面（「設定を編集する」画面の保存ボタンの上にある「詳細設定」
- * ボタンから移動する）。レビュー関連の項目（設定全体へのレビュー）だけを
- * 集めた画面で、この画面で変更してそのまま保存できる（レビューは送信
- * ボタン）。本体の編集フォームとは独立しており、戻ると編集画面へ戻る。
+/** レビューの画面（「設定を編集する」画面の保存ボタンの上にある「レビュー」
+ * ボタンから移動する。2026-12-16 に「詳細設定」から改名。中身がレビュー
+ * だけのため）。設定全体へのレビューだけを集めた画面で、この画面で変更して
+ * そのまま保存できる（レビューは送信ボタン）。本体の編集フォームとは
+ * 独立しており、戻ると編集画面へ戻る。右上の×も下の「設定の編集に
+ * 戻る」ボタンと同じく編集画面へ戻す（2026-12-16 利用者要望。以前は
+ * ×で設定画面まで閉じていた）。
  * 自動レビューの ON/OFF はここには無い: 自動レビューはキャラ設定ではなく、
- * チャット画面のレビューモードを ON にして送信した時に実行される。 */
-export function CharacterAdvancedSettingsSheet({
+ * チャット画面のレビューモードを ON にして送信した時に実行される。
+ * 下余白は設定画面と同じく Muse のフッター分を無視し、セーフエリア分
+ * だけにする（2026-12-16 利用者要望。theme.css 参照）。 */
+export function CharacterReviewSheet({
   character,
   onBack,
-  onClose,
 }: {
   character: CharacterItem;
   onBack: () => void;
-  onClose: () => void;
 }) {
   return (
-    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.settingsEdit.advancedAria(character.display_name)}>
+    <div className="sheet-overlay sheet-overlay-ignore-host-footer" role="dialog" aria-modal="true" aria-label={T.settingsEdit.reviewAria(character.display_name)}>
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-        <SheetHeader title={T.settingsEdit.advancedTitle} closeAria={T.common.close} onClose={onClose} />
+        <SheetHeader title={T.settingsEdit.reviewTitle} closeAria={T.settingsEdit.reviewBack} onClose={onBack} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
-          {T.settingsEdit.advancedIntro}
+          {T.settingsEdit.reviewIntro}
         </p>
         <div className="mt-4">
           <SettingsReviewSection characterId={character.id} characterName={character.display_name} />
@@ -223,7 +653,7 @@ export function CharacterAdvancedSettingsSheet({
           className="mt-5 w-full rounded-full px-4 py-2.5 font-bold"
           style={{ background: "var(--surface-alt)", color: "var(--text)" }}
         >
-          {T.settingsEdit.advancedBack}
+          {T.settingsEdit.reviewBack}
         </button>
       </div>
     </div>

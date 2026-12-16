@@ -43,6 +43,17 @@
 :root {
   color-scheme: light dark;
   --radius: 16px;
+  /* 動きのイージング共通変数（2026-12-17、利用者要望。判断基準は
+     DATA-PLAN.md「UIの動きの判断基準」）。--ease-out は入場・押下
+     フィードバック用で、Tailwind の ease-out ユーティリティが参照
+     する同名変数を上書きするため、小説リーダーの既存
+     motion-safe:ease-out（250ms）もこの曲線になる。--ease-in-out は
+     画面内を移動する物（タブ選択表示のスライド）用。ease-in は
+     開始が遅く感じられるため使わない。テーマカラーと違い配色で
+     変わらないため :root に置く（外枠 div の data-theme-color は
+     従来通り配色だけを切り替える）。 */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   /* レビュー中バッジ用の青。一覧の状態表示でのみ使う。
      グループ一覧の枠色（--auto-frame / --schedule-frame）は、
      自動設定が有効な行とスケジュール対象の行に付ける青で、
@@ -219,7 +230,17 @@
    この内側に max-h-full で収める。これによりシート下部のボタンが
    フッターに隠れてタップできなくなることがなくなる。
    Tailwind の p-4（レイヤー内）より優先させるためレイヤー外で定義する。
-   配置・背景もここへ一本化し、画面側は className="sheet-overlay" だけで使う。 */
+   配置・背景もここへ一本化し、画面側は className="sheet-overlay" だけで使う。
+   例外はキャラ設定画面とその中のレビューウィンドウ、レビュー結果確認
+   ダイアログ（承認待ちの差分ウィンドウ）、画像トリミングダイアログ
+   （キャラ画像の変更シート）、キャラ作成シート（設定編集と同じ
+   フォーム）（2026-12-16 利用者要望）: サイドチャット
+   から開くと下に出る Muse のフッター分まで空ける形が下部に被って
+   見えたため、小説縦書き本文・最後に読んだ小説フッター・チャット
+   入力欄と同じ「Muse フッター無視」にし、下余白はシート自身の
+   1rem＋端末のセーフエリア（ホームインジケータ）分だけにする
+   （.sheet-overlay-ignore-host-footer を併記する）。他のシートは従来通り
+   フッター分を避ける。 */
 .sheet-overlay {
   position: fixed;
   inset: 0;
@@ -232,6 +253,66 @@
   padding-right: 1rem;
   padding-top: calc(1rem + var(--header-height, 0px));
   padding-bottom: calc(1rem + var(--hatch-space-bottom-padding, 0px));
+}
+.sheet-overlay.sheet-overlay-ignore-host-footer {
+  padding-bottom: calc(1rem + var(--twsa-safe-area-inset-bottom, 0px));
+}
+
+/* シートの入場（2026-12-17、利用者要望）: 背景（オーバーレイ全体の
+   不透明度）とパネル（直下の子。scale(0.97)→1＋不透明度）を200msで
+   フェードインさせる。退場は即時アンマウントのため付けない。
+   transform / opacity のみを動かす。動きを減らす設定ではパネルの
+   拡大を外し、不透明度だけにする。 */
+@keyframes sheet-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes sheet-panel-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+.sheet-overlay {
+  animation: sheet-fade-in 200ms var(--ease-out);
+}
+.sheet-overlay > * {
+  animation: sheet-panel-in 200ms var(--ease-out);
+}
+@media (prefers-reduced-motion: reduce) {
+  .sheet-overlay > * {
+    animation-name: sheet-fade-in;
+  }
+}
+
+/* 一覧セルの設定吹き出し（2026-12-17、利用者要望。Discord の操作
+   メニューの形）。入場は「⋯」の位置を起点に scale(0.97)→1＋
+   不透明度を160ms（transform-origin は画面側が配置に合わせて付ける）。
+   退場は即時アンマウントのため付けない。項目のホバー／フォーカスは
+   地色で示す。動きを減らす設定では拡大を外し不透明度だけにする。 */
+@keyframes popover-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+.popover-menu {
+  animation: popover-menu-in 160ms var(--ease-out);
+}
+@media (prefers-reduced-motion: reduce) {
+  .popover-menu {
+    animation-name: sheet-fade-in;
+  }
+}
+@media (hover: hover) {
+  .popover-menu-item:hover:not(:disabled) {
+    background: var(--surface-alt);
+  }
+}
+.popover-menu-item:focus-visible {
+  background: var(--surface-alt);
+  outline: none;
 }
 
 /* 一覧セル（個人の行／カード・グループの行）のホバー色。
@@ -256,6 +337,19 @@
   );
 }
 .list-cell-main:active {
+  background-image: none;
+}
+
+/* 小説縦書きヘッダーの章タイトルボタン（2026-12-17、利用者要望）。
+   タップでアニメーションさせず（.no-press 併記で押下 scale を除外）、
+   マウスオーバー・押下・フォーカスでも背景色を変えない。土台の
+   button:hover の背景は Tailwind の hover:bg-transparent では
+   打ち消せなかったため、レイヤー外の専用クラスで上書きする。 */
+.reader-chapter-title,
+.reader-chapter-title:hover,
+.reader-chapter-title:active,
+.reader-chapter-title:focus {
+  background-color: transparent;
   background-image: none;
 }
 
@@ -304,10 +398,57 @@
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
 }
 
+/* メインページのタブ（個人／グループ／小説）の選択表示スライド
+   （2026-12-17、利用者要望）。選択表示はボタン自身の背景ではなく、
+   ボタン列の裏に置いた1枚の面（.home-tab-indicator）を transform で
+   200ms滑らせる。タブボタンは押下フィードバックの scale 対象から
+   外し（.no-press を併記）、文字色だけを同じ速さで切り替える。
+   動きを減らす設定では選択表示を即時に切り替える。 */
+.home-tab-indicator {
+  transition: transform 200ms var(--ease-in-out);
+}
+.home-tab {
+  transition: color 200ms var(--ease-out);
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-tab-indicator {
+    transition: none;
+  }
+}
+
 /* Phone tap targets: at least 32px tall. */
 @layer base {
   button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
     min-height: 2rem;
+  }
+
+  /* 押下フィードバックとタップ痕跡の除去（2026-12-17、利用者要望）。
+     ボタン共通に、押している間だけ scale(0.98) へ160msで縮める。
+     除外は、一覧セル全体を開くボタン（.list-cell-main。セル全体の
+     :active 色で示す）、小説のページ送りタップ領域・縦書きヘッダーの
+     章タイトルボタンとタブボタン
+     （.no-press）、スライダー（range 入力は対象外で、touch-action も
+     付けない。ドラッグ操作を妨げないため）。
+     touch-action: manipulation でダブルタップ拡大待ちの遅延を無くす。
+     Tailwind の transition ユーティリティを持つボタン（選択肢の
+     押し込み等）はユーティリティ側の遷移が優先される。
+     動きを減らす設定では縮小を付けない。 */
+  button, [role="button"], summary, select {
+    touch-action: manipulation;
+  }
+  button:not(.list-cell-main):not(.no-press) {
+    transition: transform 160ms var(--ease-out);
+  }
+  button:not(.list-cell-main):not(.no-press):not(:disabled):active {
+    transform: scale(0.98);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    button:not(.list-cell-main):not(.no-press) {
+      transition: none;
+    }
+    button:not(.list-cell-main):not(.no-press):not(:disabled):active {
+      transform: none;
+    }
   }
 }
 
@@ -318,6 +459,9 @@ html,
 body {
   overscroll-behavior: none;
   background: var(--bg);
+  /* タップ時のハイライト（灰色の痕跡）を出さない（2026-12-17）。
+     押下の手応えはボタンの scale と一覧セルの :active 色で示す。 */
+  -webkit-tap-highlight-color: transparent;
   /* 長いURLのような空白の無い長い文字列が枠からはみ出し、画面全体が
      横に広がってしまうのを防ぐ。overflow-wrap は継承されるため、個別に
      指定していない全てのテキストへ効く（anywhere は min-content 幅の

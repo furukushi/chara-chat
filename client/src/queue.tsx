@@ -5,6 +5,7 @@ import { TEXTS as T } from "./display-texts";
 import { formatDateTime } from "./review";
 import { useScrollToTopOnMount } from "./shared";
 import type { QueueItem } from "./shared";
+import { SheetHeader } from "./sheets";
 
 
 // ------------------------------------------------------------------ 生成待ちキュー（2026-12-02）
@@ -15,10 +16,10 @@ import type { QueueItem } from "./shared";
  * reply / topic = スケジュール名（スケジュール由来の時だけ）、
  * review = 対象キャラ名（設定全体レビューの時は "settings" の印）、
  * regen = 候補の連番（文字列）。
- * 状態 auth_wait は「ログイン待ち」: Claude のログイン切れで失敗とせず
+ * 状態 auth_wait は「ログイン待ち」: 生成AI（Claude / GitHub Copilot / Codex CLI）のログイン切れで失敗とせず
  * 保留しているもので、再ログイン後に自動で再開する。通常の待機中・
  * 処理中とはバッジの色と言葉で区別する。
- * 状態 rate_wait は「制限待ち」（2026-12-08）: Claude の使用量上限で
+ * 状態 rate_wait は「制限待ち」（2026-12-08）: 生成AIの使用量上限で
  * 失敗とせず保留しているもので、再開予定時刻（resume_at）をあわせて
  * 示し、その時刻に自動で再開する。
  * キャンセル（2026-12-02）: 項目ごとのキャンセルボタンと、確認を挟む
@@ -55,7 +56,7 @@ export function QueueView({ back }: { back: () => void }) {
   const detailText = (it: QueueItem): string => {
     if (it.kind === "review") {
       // 設定全体レビューは対象表示名がキャラ名そのものなので、種別を補う。
-      return it.detail === "settings" ? T.queue.settingsReviewNote : it.detail;
+      return it.detail === "tidy" ? T.queue.tidyReviewNote : it.detail === "settings" ? T.queue.settingsReviewNote : it.detail;
     }
     if (it.kind === "novel") {
       // 小説: detail は生成種別（構想生成・シーン生成など）がそのまま入る。
@@ -153,7 +154,7 @@ export function QueueView({ back }: { back: () => void }) {
       {confirmAll && (
         <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.queue.cancelConfirmTitle}>
           <div className="w-full max-w-sm rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-            <h3 className="font-display text-base font-black" style={{ color: "var(--text)" }}>{T.queue.cancelConfirmTitle}</h3>
+            <SheetHeader title={T.queue.cancelConfirmTitle} closeAria={T.common.close} onClose={() => setConfirmAll(false)} closeDisabled={cancelAll.isPending} />
             <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
               {T.queue.cancelConfirmBody(items.length)}
             </p>

@@ -6,6 +6,7 @@ import { deletePendingAutoReviews } from "./auto-review";
 import { TEN_MIN_MS, PENDING_STALE_MS, PENDING_MAX_KICKS, findCharacter } from "./core";
 import type { Db, RequestRow, ReviewRow } from "./core";
 import { kickMediator } from "./mediator";
+import { engineLabel } from "./reply-ai";
 import { rateLimitResumeAt, formatResumeAt } from "./rate-limit";
 import { materializeFailedDraft, closeOutAutoRequest } from "./requests";
 
@@ -40,7 +41,7 @@ export async function sweepTimeouts(db: Db) {
 }
 
 /**
- * pending 放置の見張り（ローカル改善: 上流リポジトリには無い）。
+ * pending 放置の見張り。
  * processing のタイムアウト（sweepTimeouts）と違い、こちらは「仲介に一度も
  * 拾われず pending のまま止まった」リクエスト／レビューが対象。従来はこの
  * 状態に救済経路が無く、合図（signalAll）が流れても仲介が起動しない／起動
@@ -104,7 +105,16 @@ export async function sweepStalePending(ctx: Ctx, db: Db) {
       ),
     )
     .orderBy(asc(schema.reviews.id));
+  // 同じキャラに処理中・承認待ちのレビューがある間は、その決定まで
+  // 次の見直しを意図的に待たせている（getReviewWorkItems が返さない。
+  // 2026-12-16）。待たされている pending を見張りで失敗確定させない。
+  const blockedRows = await db
+    .select({ characterId: schema.reviews.characterId })
+    .from(schema.reviews)
+    .where(inArray(schema.reviews.status, ["processing", "awaiting_approval"]));
+  const blockedChars = new Set(blockedRows.map((r) => r.characterId));
   for (const rev of staleRevs) {
+    if (blockedChars.has(rev.characterId)) continue;
     const base = Math.max(rev.lastKickAt?.getTime() ?? 0, rev.createdAt.getTime());
     if (now - base < PENDING_STALE_MS) continue;
     if (rev.kickCount < PENDING_MAX_KICKS) {
@@ -211,7 +221,7 @@ export async function failReviewRow(
 
 // ------------------------------------------------------- ログイン切れ保留（auth_wait、2026-12-02）
 //
-// Claude のログイン切れ（auth_error）で失敗した仕事は、失敗として確定
+// 生成AI（Claude / GitHub Copilot / Codex CLI）のログイン切れ（auth_error）で失敗した仕事は、失敗として確定
 // させず状態 auth_wait でキューに残し、再ログインを待つ。保留中は各見張り
 // （processing タイムアウト・pending 放置・議題）の対象外になり、仕事は
 // 消費されない。保留の開始時刻は finished_at へ記録する（記録用で、再開の
@@ -242,7 +252,7 @@ export async function failReviewRow(
  * 対象の利用者発言は取り除かず、下書きも作らない（生成待ちのまま残る）。
  * 状態条件（pending / processing）に合わなければ何もせず false を返す。
  */
-export async function holdRequestForAuth(db: Db, req: RequestRow, detail: string): Promise<boolean> {
+export async function holdRequestForAuth(db: Db, req: RequestRow, detail: string, engine?: string): Promise<boolean> {
   const res = await db
     .update(schema.replyRequests)
     .set({
@@ -261,13 +271,13 @@ export async function holdRequestForAuth(db: Db, req: RequestRow, detail: string
     db,
     req,
     "保留",
-    "理由: auth_error（Claudeのログイン切れ）。失敗として確定せず保留し、再ログイン後に自動で再開します。",
+    `理由: auth_error（${engineLabel(engine ?? "claude")}のログイン切れ）。失敗として確定せず保留し、再ログイン後に自動で再開します。`,
   );
   return true;
 }
 
 /** レビューをログイン切れ保留（auth_wait）にする。設定は変更しない。 */
-export async function holdReviewForAuth(db: Db, rev: ReviewRow, detail: string): Promise<boolean> {
+export async function holdReviewForAuth(db: Db, rev: ReviewRow, detail: string, engine?: string): Promise<boolean> {
   const res = await db
     .update(schema.reviews)
     .set({
@@ -287,7 +297,7 @@ export async function holdReviewForAuth(db: Db, rev: ReviewRow, detail: string):
     db,
     "review",
     `レビュー結果: ${c?.displayName ?? "（削除済みのキャラクター）"}（ログイン待ち）`,
-    `指摘: ${rev.feedback}\n結果: Claudeのログイン切れ（auth_error）のため、失敗として確定せず保留しました。再ログイン後に自動で再開します。設定は変更されていません。`,
+    `指摘: ${rev.feedback}\n結果: ${engineLabel(engine ?? "claude")}のログイン切れ（auth_error）のため、失敗として確定せず保留しました。再ログイン後に自動で再開します。設定は変更されていません。`,
     "review",
     rev.id,
   );
@@ -332,7 +342,7 @@ export async function releaseAuthHeldRequestsAndReviews(db: Db): Promise<number>
 
 // ------------------------------------------------------- 使用量上限の制限待ち（rate_wait、2026-12-08）
 //
-// Claude の使用量上限（rate_limited）で失敗した仕事は、auth_error と同様に
+// 生成AIの使用量上限（rate_limited。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）で失敗した仕事は、auth_error と同様に
 // 失敗として確定させず、状態 rate_wait（制限待ち）でキューに残す。保留中は
 // 各見張りの対象外で、仕事は消費されず、自動再試行の回数にも数えない。
 // 再開予定時刻は失敗の詳細に含まれるリセット時刻から求め（解釈できなけ
@@ -349,7 +359,7 @@ export async function releaseAuthHeldRequestsAndReviews(db: Db): Promise<number>
  * 残る）。状態条件（pending / processing）に合わなければ何もせず false
  * を返す。
  */
-export async function holdRequestForRateLimit(db: Db, req: RequestRow, detail: string): Promise<boolean> {
+export async function holdRequestForRateLimit(db: Db, req: RequestRow, detail: string, engine?: string): Promise<boolean> {
   const now = Date.now();
   const resumeAt = rateLimitResumeAt(detail, now);
   const res = await db
@@ -370,13 +380,13 @@ export async function holdRequestForRateLimit(db: Db, req: RequestRow, detail: s
     db,
     req,
     "制限待ち",
-    `理由: rate_limited（Claudeの使用量上限）。失敗として確定せず制限待ちにし、${formatResumeAt(resumeAt)}（日本時間）に自動で再開します。${detail ? `\n詳細: ${detail}` : ""}`,
+    `理由: rate_limited（${engineLabel(engine ?? "claude")}の使用量上限）。失敗として確定せず制限待ちにし、${formatResumeAt(resumeAt)}（日本時間）に自動で再開します。${detail ? `\n詳細: ${detail}` : ""}`,
   );
   return true;
 }
 
 /** レビューを使用量上限の制限待ち（rate_wait）にする。設定は変更しない。 */
-export async function holdReviewForRateLimit(db: Db, rev: ReviewRow, detail: string): Promise<boolean> {
+export async function holdReviewForRateLimit(db: Db, rev: ReviewRow, detail: string, engine?: string): Promise<boolean> {
   const now = Date.now();
   const resumeAt = rateLimitResumeAt(detail, now);
   const res = await db
@@ -398,7 +408,7 @@ export async function holdReviewForRateLimit(db: Db, rev: ReviewRow, detail: str
     db,
     "review",
     `レビュー結果: ${c?.displayName ?? "（削除済みのキャラクター）"}（制限待ち）`,
-    `指摘: ${rev.feedback}\n結果: Claudeの使用量上限（rate_limited）のため、失敗として確定せず制限待ちにしました。${formatResumeAt(resumeAt)}（日本時間）に自動で再開します。設定は変更されていません。`,
+    `指摘: ${rev.feedback}\n結果: ${engineLabel(engine ?? "claude")}の使用量上限（rate_limited）のため、失敗として確定せず制限待ちにしました。${formatResumeAt(resumeAt)}（日本時間）に自動で再開します。設定は変更されていません。`,
     "review",
     rev.id,
   );

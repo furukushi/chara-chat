@@ -3,7 +3,7 @@ import * as schema from "./schema";
 import { findCharacter } from "./core";
 import type { Db, RequestRow } from "./core";
 import { readReplyAiSettings, replyAiLabel } from "./reply-ai";
-import type { ReplyAiSettings } from "./reply-ai";
+import type { ReplyAiChoice } from "./reply-ai";
 
 
 // ------------------------------------------------------- 全体ログ（設計書 v2.0 / D）
@@ -95,7 +95,7 @@ export async function ensureGenerationPromptLog(
   req: RequestRow,
   systemPrompt: string,
   userPrompt: string,
-  known?: { ai: ReplyAiSettings; targetName: string },
+  known?: { ai: ReplyAiChoice; targetName: string },
 ) {
   if (await findGenerationLog(db, req.id)) return;
   const name = known?.targetName ?? (await requestTargetName(db, req));

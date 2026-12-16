@@ -4,6 +4,7 @@ import { bytesToBase64 } from "@hatch/space-sdk/client";
 import { api } from "./api";
 import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
+import { EngineWarning, ModelPicker, isValidModelName } from "./engine-picker";
 import { formatDateTime } from "./review";
 import { ConfirmSheet, SheetHeader, TopActionBar } from "./sheets";
 import { GearIcon } from "./character-menu";
@@ -439,7 +440,7 @@ function CoverLightbox({
   }, [onClose]);
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center px-4 motion-safe:transition-opacity motion-safe:duration-300"
+      className="fixed inset-0 z-[60] flex items-center justify-center px-4 motion-safe:transition-opacity motion-safe:duration-200 motion-safe:ease-out"
       style={{
         background: "rgba(0, 0, 0, 0.78)",
         opacity: visible ? 1 : 0,
@@ -484,7 +485,7 @@ function CoverLightbox({
             decoding="async"
             onLoad={() => setLoaded(true)}
             onError={() => setFailed(true)}
-            className="absolute inset-0 h-full w-full object-cover motion-safe:transition-opacity motion-safe:duration-300"
+            className="absolute inset-0 h-full w-full object-cover motion-safe:transition-opacity motion-safe:duration-200 motion-safe:ease-out"
             style={{ opacity: loaded ? 1 : 0 }}
           />
         )}
@@ -956,6 +957,14 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
   const [skipReview, setSkipReview] = useState(false);
   const [engine, setEngine] = useState("");
   const [model, setModel] = useState("");
+  // 自由入力モデルの有効性と、実行可否の赤色警告用の全体設定（2026-12-12）。
+  const [modelValid, setModelValid] = useState(true);
+  const globalSettings = useQuery({
+    queryKey: ["global-settings"],
+    queryFn: () => api.getGlobalSettings({ device_key: readerDeviceKey() }),
+    staleTime: 60000,
+    refetchOnWindowFocus: false,
+  });
   const [error, setError] = useState("");
   const [step, setStep] = useState<1 | 2>(1);
 
@@ -1012,6 +1021,9 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
 
   const submit = () => {
     setError("");
+    if ((engine === "claude" || engine === "copilot" || engine === "codex") && (!modelValid || (model !== "" && !isValidModelName(model)))) {
+      return setError(T.enginePicker.customRequired);
+    }
     if (!selected.length) { setStep(1); return setError(T.novel.errNoCharacter); }
     if (selected.length > 16) return setError(T.novel.errTooManyCharacters);
     if (skipReview && tier !== "scene" && !intervalTouched) return setError(T.novel.errIntervalRequired);
@@ -1248,29 +1260,32 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
             <select
               aria-label={T.novel.aiSetting}
               value={engine}
-              onChange={(e) => setEngine(e.target.value)}
+              onChange={(e) => { setEngine(e.target.value); setModel(e.target.value === "claude" ? "sonnet" : e.target.value === "copilot" || e.target.value === "codex" ? "auto" : ""); }}
               className="rounded-full px-3 py-2 text-sm font-bold"
               style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
             >
               <option value="">{T.novel.aiFollowGlobal}</option>
               <option value="claude">{T.novel.aiClaude}</option>
               <option value="muse">{T.novel.aiMuse}</option>
+              <option value="copilot">{T.novel.aiCopilot}</option>
+              <option value="codex">{T.novel.aiCodex}</option>
             </select>
-            {engine === "claude" && (
-              <select
-                aria-label="モデル"
-                value={model || "sonnet"}
-                onChange={(e) => setModel(e.target.value)}
-                className="rounded-full px-3 py-2 text-sm font-bold"
-                style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
-              >
-                <option value="sonnet">Sonnet</option>
-                <option value="opus">Opus</option>
-                <option value="haiku">Haiku</option>
-                <option value="auto">自動</option>
-              </select>
+            {(engine === "claude" || engine === "copilot" || engine === "codex") && (
+              <ModelPicker
+                engine={engine as "claude" | "copilot" | "codex"}
+                value={model || (engine === "copilot" || engine === "codex" ? "auto" : "sonnet")}
+                ariaLabel={T.enginePicker.modelLabel}
+                onChange={setModel}
+                onValidityChange={setModelValid}
+                selectClassName="rounded-full px-3 py-2 text-sm font-bold disabled:opacity-50"
+                selectStyle={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+              />
             )}
           </div>
+          <EngineWarning
+            status={globalSettings.data?.engine_status}
+            engine={engine || (globalSettings.data?.reply_engine ?? "")}
+          />
         </section>
 
         {error && (
@@ -3038,7 +3053,10 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
 //   まま表示）。選択はデバイスごとにサーバ側（meta）に保存され、その
 //   デバイスで次に本文ページを開いた時も同じ表示になる（文字の向き・
 //   フォント・文字サイズ・行間も同じくデバイス別）。
-//   本文の上部に小さいボタンで「前の章に戻る」「次の章に進む」（横書きでは「目次」も）、
+//   本文の上部に小さいボタンで「前の章に戻る」「次の章に進む」（横書きでは「目次」も。
+//   縦書きのヘッダーには前後の章ボタンを置かず、章タイトルをタップすると
+//   全章のタイトルが並ぶスクロールできる吹き出しが出て、選んだ章の最初へ
+//   移動する。2026-12-17 利用者要望）、
 //   下部で「前の章に戻る」「次の章に進む」を選べ、
 //   「作品ページに移動」は下部だけに出す（2026-12-08）。開いた章は
 //   「最後に読んだ章」としてサーバへ記録する。横書き⇄縦書きを
@@ -3358,7 +3376,7 @@ function ReaderLoading({ className, style }: { className: string; style?: CSSPro
  *  スライドして収まる。左右タップ・矢印キーも同じ速さでスライド
  *  する）と、PCでは左右の矢印キー（左=次、右=前）で受け付け、
  *  それ以外の部分のタップは
- *  メニュー（戻る・タイトル・設定・前後の章）の表示／非表示の
+ *  メニュー（戻る・タイトル・設定）の表示／非表示の
  *  切り替えに使う。タップ領域はホバーでもタップでも色を変えない
  *  （ハイライト無し）。章の最後のページで進むと次の章へ、最初の
  *  ページで戻ると前の章へ移る（2026-12-12 利用者要望で、章の境界も
@@ -3569,9 +3587,11 @@ function segmentVerticalItems(items: VerticalItem[]): VerticalItem[][] {
 }
 
 /** タップ領域の共通クラス。ホバー・タップ・フォーカスで色を一切変えず、
- *  タップ時のハイライトも出さない。キーボード操作の時だけ枠線を出す。 */
+ *  タップ時のハイライトも出さない。キーボード操作の時だけ枠線を出す。
+ *  no-press はボタン共通の押下フィードバック（scale）の除外印
+ *  （2026-12-17。ページ送りは頻繁な操作のため動かさない）。 */
 const READER_TAP_CLASS =
-  "absolute cursor-pointer touch-manipulation bg-transparent select-none outline-none hover:bg-transparent active:bg-transparent focus:bg-transparent focus-visible:outline-2 focus-visible:-outline-offset-2";
+  "no-press absolute cursor-pointer touch-manipulation bg-transparent select-none outline-none hover:bg-transparent active:bg-transparent focus:bg-transparent focus-visible:outline-2 focus-visible:-outline-offset-2";
 
 /** 縦書き本文の上下の余白（px）。下はページ数表示（下端から約18px）と
  *  重ならない範囲でできるだけ詰め、本文を下まで表示する
@@ -5222,12 +5242,29 @@ export function NovelReaderView({
   // 最後のページへ戻ってしまうため）。
   const [entryAtLast, setEntryAtLast] = useState(atLast ?? false);
   // 縦書きでは既定で本文だけを画面いっぱいに表示し、戻る・タイトル・
-  // 設定・前後の章は中央タップで上から被せて出す（もう一度タップで
-  // 本文だけに戻る）。章を移動したら本文だけの表示に戻す。ただし
-  // ヘッダーが出ている時にヘッダー内の「次の章に進む」「前の章に戻る」
-  // をタップした場合は、移動先の章でもヘッダーを開いたままにする
-  // （2026-12-12 利用者要望）。
+  // 設定は中央タップで上から被せて出す（もう一度タップで本文だけに
+  // 戻る）。章を移動したら本文だけの表示に戻す。ただしヘッダーが
+  // 出ている時に章一覧の吹き出しから章を選んだ場合は、移動先の章でも
+  // ヘッダーを開いたままにする（2026-12-12 利用者要望。対象は当時の
+  // 前後の章ボタンから章一覧へ引き継いだ）。
   const [chromeVisible, setChromeVisible] = useState(false);
+  // 縦書きのヘッダーの章タイトルをタップすると出る章一覧の吹き出し
+  // （2026-12-17 利用者要望）。全章のタイトルが並び、今の章が中央に
+  // 来る位置からスクロールできる。章を選ぶとその章の最初へ移動する。
+  const [chapterListOpen, setChapterListOpen] = useState(false);
+  const chapterListRef = useRef<HTMLDivElement | null>(null);
+  // メニューを閉じたら章一覧も残さない。Esc でも閉じる。
+  useEffect(() => {
+    if (!chromeVisible) setChapterListOpen(false);
+  }, [chromeVisible]);
+  useEffect(() => {
+    if (!chapterListOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setChapterListOpen(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [chapterListOpen]);
   // 章移動後のメニュー表示: "show" は開いたまま、"keep" は現在の
   // 開閉のまま（ページ送りで章を跨いだ時）、null は本文だけに戻す。
   const keepChromeRef = useRef<"show" | "keep" | null>(null);
@@ -5241,6 +5278,7 @@ export function NovelReaderView({
     [],
   );
   useEffect(() => {
+    setChapterListOpen(false);
     if (keepChromeRef.current === "show") {
       keepChromeRef.current = null;
       setChromeVisible(true);
@@ -5556,6 +5594,16 @@ export function NovelReaderView({
         .filter(({ item }) => !item.chapter),
     [verticalItems],
   );
+  // 章一覧の吹き出しを開いた時は、今の章が一覧の中央に来る位置まで
+  // スクロールしておく（前後の章が上下に見える形。2026-12-17 利用者
+  // 要望）。章が少ない・今の章が端にある時はスクロール範囲で止まる。
+  useLayoutEffect(() => {
+    if (!chapterListOpen) return;
+    const list = chapterListRef.current;
+    const current = list?.querySelector<HTMLElement>('[data-current-chapter="true"]');
+    if (!list || !current) return;
+    list.scrollTop = current.offsetTop - (list.clientHeight - current.offsetHeight) / 2;
+  }, [chapterListOpen, chapterNo]);
 
   // 開いた章を「最後に読んだ章」として記録する（作品ページの本文欄に
   // 表示するため）。同じ作品・同じ章では再送しない。記録に失敗したら
@@ -5769,10 +5817,12 @@ export function NovelReaderView({
 
   // 章の移動ボタン一式（本文の下部）。「次の章に進む」はオレンジで
   // 強調し、次章が未生成の時は「続きを生成する」に切り替わる。
-  // 上部は小さいボタンで「前の章に戻る」「次の章に進む」を置く
-  // （横書きでも縦書きでも表示する）。「目次」ボタンは横書きだけに置く
-  // （縦書きのヘッダーには戻るボタンが常にあるため不要。2026-12-12
-  // 利用者要望）。
+  // 上部は小さいボタンで「前の章に戻る」「次の章に進む」を置くが、
+  // 縦書きのヘッダーには置かない（2026-12-17 利用者要望。代わりに
+  // 章タイトルをタップすると全章の吹き出しが出る）。「目次」ボタンは
+  // 横書きだけに置く（縦書きのヘッダーには戻るボタンが常にあるため
+  // 不要。2026-12-12 利用者要望）。縦書きでも、次が未生成の時の
+  // 「続きを生成する」だけはヘッダーに残す。
   const goChapter = (
     chapterNo: number | null,
     atLast = false,
@@ -5859,7 +5909,9 @@ export function NovelReaderView({
   );
   const smallNavButton =
     "rounded-full px-3.5 py-1.5 text-xs font-bold disabled:opacity-50";
-  const chapterNavTop = (
+  // 縦書きで出す物が無い時は行自体を出さず、ヘッダーをタイトルの
+  // 行だけにする（本文の縮小量もその分小さくなる）。
+  const chapterNavTop = immersiveVertical && !showGenerate && !actionError ? null : (
     <div className="mt-3 flex flex-col gap-2">
       {actionError && (
         <p className="text-sm font-bold" role="alert" style={{ color: "var(--danger)" }}>{actionError}</p>
@@ -5884,9 +5936,10 @@ export function NovelReaderView({
           </button>
         )}
         <div className="flex items-center gap-2">
-          {/* 「次の章に進む」の横に「前の章に戻る」も置く（横書きでも
-              縦書きでも表示する。2026-12-12 利用者要望）。 */}
-          {prev && (
+          {/* 「次の章に進む」の横に「前の章に戻る」も置く（横書きのみ。
+              縦書きのヘッダーでは章タイトルの吹き出しに置き換えた。
+              2026-12-17 利用者要望）。 */}
+          {!immersiveVertical && prev && (
             <button
               type="button"
               onClick={() => goChapter(prev.chapterNo, false, true)}
@@ -5897,7 +5950,7 @@ export function NovelReaderView({
               {T.novel.prevChapterButton}
             </button>
           )}
-          {nextReadable && next ? (
+          {!immersiveVertical && nextReadable && next ? (
             <button
               type="button"
               onClick={() => goChapter(next.chapterNo, false, true)}
@@ -5932,9 +5985,42 @@ export function NovelReaderView({
       <button type="button" onClick={back} tabIndex={chromeTabIndex} aria-label={backAriaLabel} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-xl" style={{ background: "var(--surface)", color: "var(--text)" }}>
         ←
       </button>
-      <h2 className="min-w-0 flex-1 truncate font-display text-lg font-black" style={{ color: "var(--text)" }}>
-        {heading}
-      </h2>
+      {immersiveVertical ? (
+        // 縦書きでは章タイトル自体が章一覧の吹き出しを開くボタン
+        // （2026-12-17 利用者要望）。押せることが分かるよう右に小さな
+        // ▾ を付け、開いている間は向きを反転させる。
+        // このボタンはタップでアニメーションさせず、マウスオーバー・
+        // 押下・フォーカスでも背景色を変えない（2026-12-17 利用者要望）。
+        // no-press でボタン共通の押下 scale を外し、reader-chapter-title
+        // （theme.css）で土台の button:hover 等の背景色を打ち消す。
+        // Tailwind の hover:bg-transparent では土台側に負けて灰色の帯が
+        // 残ったため、専用クラスで上書きする。▾ の反転も遷移なしで即時にする。
+        <h2 className="min-w-0 flex-1">
+          <button
+            type="button"
+            onClick={() => setChapterListOpen((v) => !v)}
+            tabIndex={chromeTabIndex}
+            aria-haspopup="true"
+            aria-expanded={chapterListOpen}
+            aria-label={T.novel.readerChapterListButtonAria(heading)}
+            className="reader-chapter-title no-press flex w-full min-w-0 items-center gap-1 text-left font-display text-lg font-black"
+            style={{ color: "var(--text)" }}
+          >
+            <span className="min-w-0 truncate">{heading}</span>
+            <span
+              aria-hidden="true"
+              className={`shrink-0 text-xs ${chapterListOpen ? "rotate-180" : ""}`}
+              style={{ color: "var(--dim)" }}
+            >
+              ▾
+            </span>
+          </button>
+        </h2>
+      ) : (
+        <h2 className="min-w-0 flex-1 truncate font-display text-lg font-black" style={{ color: "var(--text)" }}>
+          {heading}
+        </h2>
+      )}
       <button
         type="button"
         onClick={() => setSettingsOpen(true)}
@@ -6026,7 +6112,7 @@ export function NovelReaderView({
     </div>
   ) : null;
 
-  // 縦書きの時は、前後の章のボタンも戻る・タイトル・設定も既定では
+  // 縦書きの時は、戻る・タイトル・設定も既定では
   // 出さず、本文だけを画面いっぱい（横幅・高さとも）に表示する
   // （2026-12-12 利用者要望）。中央タップでメニューが上から被さり、
   // もう一度タップすると本文だけに戻る。高さはチャット画面と同じ
@@ -6359,6 +6445,105 @@ export function NovelReaderView({
           {headerRow}
           {chapterNavTop}
         </div>
+        {/* 章一覧の吹き出し（2026-12-17 利用者要望）: ヘッダーの章
+            タイトルをタップすると、ヘッダーの下に全章のタイトルが
+            並ぶスクロールできる吹き出しが出る。今の章が中央に来る
+            位置から開き（上の useLayoutEffect）、章をタップすると
+            その章の最初へ移動する。未生成の章も並べるが押せない
+            （目次と同じ扱い）。本文に被せて出すため、ヘッダーの
+            高さ（本文の縮小量）には影響しない。外側のタップ・Esc・
+            章タイトルの再タップで閉じる（外側タップは下の透明な
+            面が受け、本文のページ送り・メニュー開閉には渡さない）。 */}
+        {chapterListOpen && chromeVisible && (
+          <>
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 z-[35]"
+              onClick={() => setChapterListOpen(false)}
+            />
+            <div
+              role="dialog"
+              aria-label={T.novel.readerChapterListTitle}
+              className="popover-menu absolute inset-x-3 z-[36] mx-auto max-w-md rounded-2xl shadow-xl"
+              style={{
+                top: (chromeOverlayH > 0 ? chromeOverlayH : 64) + 8,
+                transformOrigin: "top center",
+                background: "var(--surface)",
+                border: "1px solid var(--border)",
+                color: "var(--text)",
+              }}
+            >
+              <span
+                aria-hidden="true"
+                className="absolute -top-1.5 left-16 h-3 w-3 rotate-45"
+                style={{
+                  background: "var(--surface)",
+                  borderTop: "1px solid var(--border)",
+                  borderLeft: "1px solid var(--border)",
+                }}
+              />
+              <div
+                ref={chapterListRef}
+                // 高さは7章分ほどにし、今の章が中央に来て前後3章ずつが
+                // 見える形にする（全章が収まる高さだと中央に寄せられない
+                // ため）。章が7つ以下の時は全章分だけの高さにする。
+                className={`relative overflow-y-auto overscroll-contain rounded-2xl p-1.5 ${
+                  units.length > 7 ? "h-[min(52dvh,18.25rem)]" : "max-h-[min(52dvh,18.25rem)]"
+                }`}
+              >
+                {units.map((u, i) => {
+                  const readable = unitDoneCount(u) > 0;
+                  const current = i === idx;
+                  const titleLabel = u.chapterNo != null ? u.title : T.novel.tocWholeTitle;
+                  return (
+                    <button
+                      key={String(u.chapterNo ?? "whole")}
+                      type="button"
+                      disabled={!readable}
+                      data-current-chapter={current ? "true" : undefined}
+                      aria-current={current ? "true" : undefined}
+                      aria-label={T.novel.tocOpenChapterAria(titleLabel)}
+                      onClick={() => {
+                        setChapterListOpen(false);
+                        if (current) {
+                          // 今の章を選んだらその章の最初のページへ戻す
+                          // （章が変わらないため goChapter では動かない）。
+                          cancelSliderJump();
+                          setPendingJump(null);
+                          setEntryAtLast(false);
+                          jumpToPageRef.current?.(0);
+                        } else {
+                          goChapter(u.chapterNo, false, true);
+                        }
+                      }}
+                      className="popover-menu-item flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-sm disabled:opacity-50"
+                      style={{
+                        background: current ? "var(--accent-soft)" : undefined,
+                        color: "var(--text)",
+                        fontWeight: current ? 700 : undefined,
+                      }}
+                    >
+                      <span className="min-w-0 flex-1 truncate">{titleLabel}</span>
+                      {current && (
+                        <span className="shrink-0 text-xs font-bold" style={{ color: "var(--accent)" }}>
+                          {T.novel.readerCurrentChapter}
+                        </span>
+                      )}
+                      {!readable && (
+                        <span
+                          className="shrink-0 rounded-full px-2.5 py-0.5 text-xs font-bold"
+                          style={{ background: "var(--surface-alt)", color: "var(--dim)" }}
+                        >
+                          {T.novel.tocNotGenerated}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </>
+        )}
         {/* ページ移動スライダー（2026-12-12 利用者要望）: 中央タップで
             メニューを出した時に下部へフェードで表示し、スライドすると
             全章通しのページ数で一気に移動でき、別の章まで跳べる
@@ -6651,6 +6836,14 @@ function NovelSettingsSheet({
   const [styleSample, setStyleSample] = useState(novel.style_sample);
   const [engine, setEngine] = useState(novel.engine);
   const [model, setModel] = useState(novel.model);
+  // 自由入力モデルの有効性と、実行可否の赤色警告用の全体設定（2026-12-12）。
+  const [modelValid, setModelValid] = useState(true);
+  const globalSettings = useQuery({
+    queryKey: ["global-settings"],
+    queryFn: () => api.getGlobalSettings({ device_key: readerDeviceKey() }),
+    staleTime: 60000,
+    refetchOnWindowFocus: false,
+  });
   const [tier, setTier] = useState(novel.length_tier as "scene" | "short" | "medium" | "long");
   const [targetChars, setTargetChars] = useState(novel.target_chars ? String(novel.target_chars) : "");
   const [theme, setTheme] = useState(novel.theme);
@@ -6708,6 +6901,7 @@ function NovelSettingsSheet({
             rightLabel={T.common.next}
             onRight={goNextSettings}
             rightDisabled={selected.length < 1}
+            onClose={onClose}
           />
         ) : (
           <TopActionBar
@@ -6716,8 +6910,15 @@ function NovelSettingsSheet({
             leftLabel={structuralEditable ? T.common.back : T.common.cancel}
             onLeft={structuralEditable ? () => setStep(1) : onClose}
             rightLabel={T.novel.saveSettings}
-            onRight={() => save.mutate()}
+            onRight={() => {
+              if ((engine === "claude" || engine === "copilot" || engine === "codex") && (!modelValid || (model !== "" && !isValidModelName(model)))) {
+                setError(T.enginePicker.customRequired);
+                return;
+              }
+              save.mutate();
+            }}
             rightDisabled={save.isPending || (structuralEditable && !selected.length)}
+            onClose={onClose}
           />
         )}
         {structuralEditable && step === 2 && (
@@ -6784,30 +6985,33 @@ function NovelSettingsSheet({
                 aria-label={T.novel.aiSetting}
                 value={engine}
                 disabled={completed}
-                onChange={(e) => setEngine(e.target.value)}
+                onChange={(e) => { setEngine(e.target.value); setModel(e.target.value === "claude" ? "sonnet" : e.target.value === "copilot" || e.target.value === "codex" ? "auto" : ""); }}
                 className="rounded-full px-3 py-2 text-sm font-bold disabled:opacity-50"
                 style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
               >
                 <option value="">{T.novel.aiFollowGlobal}</option>
                 <option value="claude">{T.novel.aiClaude}</option>
                 <option value="muse">{T.novel.aiMuse}</option>
+                <option value="copilot">{T.novel.aiCopilot}</option>
+              <option value="codex">{T.novel.aiCodex}</option>
               </select>
-              {engine === "claude" && (
-                <select
-                  aria-label="モデル"
-                  value={model || "sonnet"}
+              {(engine === "claude" || engine === "copilot" || engine === "codex") && (
+                <ModelPicker
+                  engine={engine as "claude" | "copilot" | "codex"}
+                  value={model || (engine === "copilot" || engine === "codex" ? "auto" : "sonnet")}
                   disabled={completed}
-                  onChange={(e) => setModel(e.target.value)}
-                  className="rounded-full px-3 py-2 text-sm font-bold disabled:opacity-50"
-                  style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
-                >
-                  <option value="sonnet">Sonnet</option>
-                  <option value="opus">Opus</option>
-                  <option value="haiku">Haiku</option>
-                  <option value="auto">自動</option>
-                </select>
+                  ariaLabel={T.enginePicker.modelLabel}
+                  onChange={setModel}
+                  onValidityChange={setModelValid}
+                  selectClassName="rounded-full px-3 py-2 text-sm font-bold disabled:opacity-50"
+                  selectStyle={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+                />
               )}
             </div>
+            <EngineWarning
+              status={globalSettings.data?.engine_status}
+              engine={engine || (globalSettings.data?.reply_engine ?? "")}
+            />
           </section>
           <section>
             {label(`${T.novel.length}・${T.novel.theme}・${T.novel.seed}`)}
@@ -6896,6 +7100,14 @@ function NovelGenSettingsSheet({
   });
   const [engine, setEngine] = useState(novel.engine);
   const [model, setModel] = useState(novel.model);
+  // 自由入力モデルの有効性と、実行可否の赤色警告用の全体設定（2026-12-12）。
+  const [modelValid, setModelValid] = useState(true);
+  const globalSettings = useQuery({
+    queryKey: ["global-settings"],
+    queryFn: () => api.getGlobalSettings({ device_key: readerDeviceKey() }),
+    staleTime: 60000,
+    refetchOnWindowFocus: false,
+  });
   const [error, setError] = useState("");
   // 完成済みの作品では生成間隔・生成に使うAIを変更できない。
   const completed = novel.status === "done";
@@ -6914,6 +7126,10 @@ function NovelGenSettingsSheet({
     onError: (e) => setError(errMsg(e, T.novel.actionFailed)),
   });
   const submit = () => {
+    if ((engine === "claude" || engine === "copilot" || engine === "codex") && (!modelValid || (model !== "" && !isValidModelName(model)))) {
+      setError(T.enginePicker.customRequired);
+      return;
+    }
     if (interval.kind === "weekly" && (!interval.weekdays.length || !interval.time)) {
       setError(T.novel.errWeekly);
       return;
@@ -6945,30 +7161,33 @@ function NovelGenSettingsSheet({
                 aria-label={T.novel.aiSetting}
                 value={engine}
                 disabled={completed}
-                onChange={(e) => setEngine(e.target.value)}
+                onChange={(e) => { setEngine(e.target.value); setModel(e.target.value === "claude" ? "sonnet" : e.target.value === "copilot" || e.target.value === "codex" ? "auto" : ""); }}
                 className="rounded-full px-3 py-2 text-sm font-bold disabled:opacity-50"
                 style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
               >
                 <option value="">{T.novel.aiFollowGlobal}</option>
                 <option value="claude">{T.novel.aiClaude}</option>
                 <option value="muse">{T.novel.aiMuse}</option>
+                <option value="copilot">{T.novel.aiCopilot}</option>
+              <option value="codex">{T.novel.aiCodex}</option>
               </select>
-              {engine === "claude" && (
-                <select
-                  aria-label="モデル"
-                  value={model || "sonnet"}
+              {(engine === "claude" || engine === "copilot" || engine === "codex") && (
+                <ModelPicker
+                  engine={engine as "claude" | "copilot" | "codex"}
+                  value={model || (engine === "copilot" || engine === "codex" ? "auto" : "sonnet")}
                   disabled={completed}
-                  onChange={(e) => setModel(e.target.value)}
-                  className="rounded-full px-3 py-2 text-sm font-bold disabled:opacity-50"
-                  style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
-                >
-                  <option value="sonnet">Sonnet</option>
-                  <option value="opus">Opus</option>
-                  <option value="haiku">Haiku</option>
-                  <option value="auto">自動</option>
-                </select>
+                  ariaLabel={T.enginePicker.modelLabel}
+                  onChange={setModel}
+                  onValidityChange={setModelValid}
+                  selectClassName="rounded-full px-3 py-2 text-sm font-bold disabled:opacity-50"
+                  selectStyle={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+                />
               )}
             </div>
+            <EngineWarning
+              status={globalSettings.data?.engine_status}
+              engine={engine || (globalSettings.data?.reply_engine ?? "")}
+            />
           </section>
         </div>
         {error && <p className="mt-2 text-sm font-bold" role="alert" style={{ color: "var(--danger)" }}>{error}</p>}

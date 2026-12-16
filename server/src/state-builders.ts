@@ -6,7 +6,7 @@ import { pruneAncestorCategoryIds } from "./category-tree";
 import { strVal, objVal, GUEST_CARD_LIMIT, GUEST_CANDIDATE_MAX, HISTORY_LIMIT, jstParts, pad2, stripDialogueQuoteWrap } from "./core";
 import type { Db, RequestRow, CharacterRow } from "./core";
 import { NARRATION_MARKER } from "./output-split";
-import { parseAvatarProfile } from "./profile";
+import { appearanceElements, parseAvatarProfile } from "./profile";
 
 
 /** 最後に done になったリクエストの upto_seq（未返信判定の基準）。
@@ -112,6 +112,12 @@ request_status: z.string(),
 // 正は character_categories 結合テーブルのみ。旧カラム（characters.category_id）由来の
 // 互換項目 category_id は撤去済み（カラム自体は移行時点の値を保持するだけで読み書きしない）。
 category_ids: z.array(z.number()),
+// カテゴリ順の区画（2026-12-17）: 逐次表示（listHomeCharacters）で
+// カテゴリ順の時、この出現が属する区画のカテゴリID（未分類は null）。
+// 複数カテゴリのキャラは区画ごとに1件ずつ現れるため、出現ごとに値が
+// 変わる。カテゴリ順でない時と全件取得（listHome）では常に null で、
+// 画面側は category_ids とカテゴリ一覧から区画を組み立てる。
+category_section_id: z.number().nullable(),
 // 「新着」区切り（設計書 v1.8 / 4.9章）: 現時点の未読の先頭キャラ発言の seq。
 // 会話を開く直前に一覧が計算した値をチャット画面へ渡し、区切り位置を固定する。
 // 未読が無ければ null。
@@ -123,9 +129,9 @@ last_activity_at: z.string().nullable(),
 // 空白・改行を1つの空白へ畳んで先頭200文字までにしたもの。発言が無い
 // 場合は空文字。表示側は行幅に収まらない分を「…」で省略する。
 last_message_preview: z.string(),
-// 自動議題の自動投稿がオンかどうか（ローカル改善）。設定メニューの初期値用。
+// 自動議題の自動投稿がオンかどうか。設定メニューの初期値用。
 auto_topic_enabled: z.boolean(),
-// 自動投稿の残り回数（ローカル改善）: 連続自動投稿の上限（TOPIC_MAX_AUTO）
+// 自動投稿の残り回数: 連続自動投稿の上限（TOPIC_MAX_AUTO）
 // から現在の連続自動投稿回数（auto_topic_count）を引いたもの。0未満には
 // ならない。自動がオンでも残り0なら一覧では通常表示に戻すために使う。
 auto_topic_remaining: z.number(),
@@ -176,6 +182,9 @@ export const regenCandidateOut = z.object({
   model: z.string(),
   model_label: z.string(),
   non_isolated: z.boolean(),
+  // Web検索（2026-12-13）: その段の生成でWeb検索がオンだったか
+  // （元の生成のスナップショットから引き継いだ値）。
+  web_search: z.boolean(),
   status: z.string(),
   error: z.string(),
   created_at: z.string(),
@@ -666,19 +675,35 @@ function settingsSectionBody(text: string, title: string): string {
   return (next >= 0 ? rest.slice(0, next) : rest).trim();
 }
 
+/** ゲスト候補カードの外見1句（2026-12-16、利用者要望）: 見た目の要素欄
+ * （image_base.elements）の先頭3件までを「項目名: 内容」でつなぎ、60字で
+ * 切る。要素欄が外見の正本のため、人物設定冒頭の文などからは作らない
+ * （要素欄が空のキャラは外見行自体を出さない）。 */
+const GUEST_APPEARANCE_LIMIT = 60;
+function guestAppearancePhrase(profile: Record<string, unknown>): string {
+  const phrase = appearanceElements(profile)
+    .slice(0, 3)
+    .map((e) => `${e.key}: ${firstLineOf(e.value)}`)
+    .join("、");
+  return phrase.length > GUEST_APPEARANCE_LIMIT ? `${phrase.slice(0, GUEST_APPEARANCE_LIMIT - 1)}…` : phrase;
+}
+
 /**
  * ゲスト候補の要約カード（2026-11-30、利用者指定で設定抜粋800字から差し替え）:
  * ゲスト候補として生成材料へ送るのは、1人あたり次の項目だけの要約カードにする。
- * 名前（表示名）／概要1行（所属と役割）／一人称／口癖・決め台詞1つ／話し方1行
+ * 名前（表示名）／概要1行（所属と役割）／外見1句（見た目の要素欄の先頭3件
+ * まで、60字まで。2026-12-16 追加）／一人称／口癖・決め台詞1つ／話し方1行
  * （語尾・敬語か否か・荒さ）／性格の核1行（頻度が最も高い特徴を最大2つ）。
- * 1人あたり約200字を上限とする。送らないもの: 人物設定の全文、参考情報の
- * 要約、挨拶の例、性格特徴の全リスト、二人称と関係性（相手依存で誤用を招く
- * ため。参加者は名前で呼ばせる）、見た目。
+ * 1人あたり約240字を上限とする（外見1句の追加に合わせて200字から拡大）。
+ * 送らないもの: 人物設定の全文、参考情報の要約、挨拶の例、性格特徴の
+ * 全リスト、二人称と関係性（相手依存で誤用を招くため。参加者は名前で
+ * 呼ばせる）。
  * カードは保持しているプロフィールJSON（無ければ設定本文の節）からの機械的な
  * 抜き出しで作り、新たな要約生成はしない。
  */
 export function guestSummaryCard(c: CharacterRow): string {
   let summary = "";
+  let appearance = "";
   let firstPerson = "";
   let catchphrase = "";
   let speechStyle = "";
@@ -686,6 +711,7 @@ export function guestSummaryCard(c: CharacterRow): string {
   const profile = c.sourceJson ? parseAvatarProfile(c.sourceJson) : null;
   if (profile) {
     summary = firstLineOf(strVal(profile["summary"]));
+    appearance = guestAppearancePhrase(profile);
     const speech = objVal(profile["speech"]);
     speechStyle = firstLineOf(strVal(speech["style"]));
     const st = objVal(speech["structured"]);
@@ -715,6 +741,16 @@ export function guestSummaryCard(c: CharacterRow): string {
   } else {
     // 保持JSONが無いキャラは、設定本文の節から同じ項目を機械的に抜き出す。
     summary = firstLineOf(settingsSectionBody(c.settingsText, "概要"));
+    const appearanceLines = settingsSectionBody(c.settingsText, "見た目")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .slice(0, 3)
+      .join("、");
+    appearance =
+      appearanceLines.length > GUEST_APPEARANCE_LIMIT
+        ? `${appearanceLines.slice(0, GUEST_APPEARANCE_LIMIT - 1)}…`
+        : appearanceLines;
     speechStyle = firstLineOf(settingsSectionBody(c.settingsText, "話し方"));
     const points = settingsSectionBody(c.settingsText, "話し方の要点");
     for (const line of points.split("\n")) {
@@ -736,6 +772,7 @@ export function guestSummaryCard(c: CharacterRow): string {
   const lines = [
     `【${c.displayName}】`,
     summary ? `概要: ${summary}` : null,
+    appearance ? `外見: ${appearance}` : null,
     firstPerson ? `一人称: ${firstPerson}` : null,
     catchphrase ? `口癖: ${catchphrase}` : null,
     speechStyle ? `話し方: ${speechStyle}` : null,

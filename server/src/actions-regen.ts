@@ -9,7 +9,7 @@ import { kickMediator } from "./mediator";
 import { notifyAuthFailure } from "./notify";
 import { looksLikeRefusal } from "./output-split";
 import { sweepRegenTimeouts, isRegenLocked, resolveFrozenContext, renderRegenSystemPrompt, ensureOriginalRegeneration, parseRegenOutput, parseSettingsEntries, parseParsedLines, regenBatchInfo, setRegenLock, clearRegenLock } from "./regen";
-import { REPLY_ENGINES, CLAUDE_MODELS, replyAiLabel } from "./reply-ai";
+import { REPLY_ENGINES, MODEL_NAME_MAX, MODEL_NAME_PATTERN, normalizeReplyAi, engineLabel, replyAiLabel, clearEngineAuthError } from "./reply-ai";
 import { rateLimitResumeAt, formatResumeAt } from "./rate-limit";
 import { activeRequest } from "./requests";
 import { regenCandidateOut, lastDoneUpto } from "./state-builders";
@@ -18,13 +18,22 @@ export const regenActions = {
   // ----------------------------------------------------- regeneration (設計書 v0.2)
 
   startRegeneration: defineAction({
-    description: "再生成を開始します: レビューモード中の会話で、対象の生成バッチ（request_id）について、現在のキャラ設定と凍結した元の文脈で、指定した段数（1〜10）・段ごとのAI種別とClaudeモデルで再生成を登録します。結果はチャットへ反映されず、再生成履歴にだけ保存されます（反映は adoptRegeneration）。自動生成・スケジュール生成のバッチも対象です。",
+    description: "再生成を開始します: レビューモード中の会話で、対象の生成バッチ（request_id）について、現在のキャラ設定と凍結した元の文脈で、指定した段数（1〜10）・段ごとのAI種別（claude / muse / copilot / codex）とそのエンジンのモデル（選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで）で再生成を登録します。結果はチャットへ反映されず、再生成履歴にだけ保存されます（反映は adoptRegeneration）。自動生成・スケジュール生成のバッチも対象です。Web検索のON/OFFは元の生成のスナップショットから引き継ぎます（現在のチャット／グループ設定では決めません）。",
     request: z.object({
       target_kind: z.enum(["chat", "group"]),
       target_id: z.number().int().positive(),
       request_id: z.number().int().positive(),
       slots: z
-        .array(z.object({ engine: z.enum(REPLY_ENGINES), model: z.enum(CLAUDE_MODELS) }))
+        .array(
+          z.object({
+            engine: z.enum(REPLY_ENGINES),
+            // モデルは選択肢の値に加え自由入力の文字列も受ける
+            // （2026-12-12。空文字・100文字超・制御文字・空白・シェルで
+            // 特別な意味を持つ文字は弾く）。保存時に normalizeReplyAi で
+            // 正規化する。
+            model: z.string().trim().min(1).max(MODEL_NAME_MAX).regex(MODEL_NAME_PATTERN),
+          }),
+        )
         .min(1)
         .max(10),
     }),
@@ -80,7 +89,7 @@ export const regenActions = {
       const promptText = `--- システムプロンプト ---\n${rendered.system_prompt}\n\n--- ユーザープロンプト ---\n${frozen.user_prompt}`;
       const settingsJson = JSON.stringify(rendered.entries);
       for (let i = 0; i < args.slots.length; i++) {
-        const slot = args.slots[i]!;
+        const slot = normalizeReplyAi(args.slots[i]!.engine, args.slots[i]!.model);
         const modelLabel = replyAiLabel({ engine: slot.engine, model: slot.model });
         const ins = await db
           .insert(schema.regenerations)
@@ -94,6 +103,9 @@ export const regenActions = {
             model: slot.model,
             modelLabel,
             nonIsolated: slot.engine === "muse" ? 1 : 0,
+            // Web検索（2026-12-13）: 元の生成のスナップショットの
+            // ON/OFFをそのまま引き継ぐ（現在のチャット設定では決めない）。
+            webSearch: frozen.snapshot?.web_search ? 1 : 0,
             settingsJson,
             settingsHash: rendered.settings_hash,
             contextSnapshotId: frozen.context_snapshot_id,
@@ -130,7 +142,7 @@ export const regenActions = {
   }),
 
   getRegenerationWorkItems: defineAction({
-    description: "仲介用: pending の再生成を最古の1件だけ返します（実行は逐次）。各 item の engine / model はその段で選ばれたAI種別とClaudeモデルで、返信生成と同じ規則で処理してください（claude = 分離Claude Codeで生成し model を --model に渡す / muse = 仲介エージェント自身が材料に従って文を考えて completeRegeneration へ代入する）。結果は completeRegeneration / failRegeneration で書き戻し、通常の completeRequest / failRequest は使わないでください。",
+    description: "仲介用: pending の再生成を最古の1件だけ返します（実行は逐次）。各 item の engine / model はその段で選ばれたAI種別とそのエンジンのモデルで、返信生成と同じ規則で処理してください（claude = 分離Claude Codeで生成し model を --model に渡す / copilot = 分離GitHub Copilot CLIで生成し、システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し model を --model に渡す / codex = 分離Codex CLIで生成し、システムプロンプトを model_instructions_file で分離して渡し model を -m に渡す（auto の時は -m を付けない） / muse = 仲介エージェント自身が材料に従って文を考えて completeRegeneration へ代入する）。web_search は元の生成のスナップショットから引き継いだWeb検索ON/OFFで、返信生成と同じ規則で検索の有効化／無効化を生成コマンドへ反映してください（true の時は Claude Code は WebSearch / WebFetch だけを許可、Codex CLI は web_search=\"live\"、Muse は仲介自身が検索してよい。GitHub Copilot は検索なし。false の時は検索を有効化せず、Codex CLI では web_search=\"disabled\" を明示）。結果は completeRegeneration / failRegeneration で書き戻し、通常の completeRequest / failRequest は使わないでください。",
     request: z.object({}),
     response: z.object({
       items: z.array(
@@ -143,6 +155,10 @@ export const regenActions = {
           user_prompt: z.string(),
           engine: z.string(),
           model: z.string(),
+          // Web検索（2026-12-13）: 元の生成のスナップショットから
+          // 引き継いだON/OFF。返信生成と同じ規則で、仲介がエンジン
+          // ごとに検索の有効化／無効化を生成コマンドへ反映する。
+          web_search: z.boolean(),
         }),
       ),
     }),
@@ -166,6 +182,7 @@ export const regenActions = {
           user_prompt: r.userPrompt,
           engine: r.engine,
           model: r.model,
+          web_search: r.webSearch === 1,
         });
       }
       return { items };
@@ -210,6 +227,9 @@ export const regenActions = {
         return { accepted: true, saved_messages: 0 };
       };
       if (!output) return failMark("generation_error", "生成コマンドの出力が空でした。");
+      // 生成結果が返ってきた＝その段のエンジンのログインは生きている
+      // ため、赤色表示用のログイン切れ記録を消す（2026-12-12）。
+      await clearEngineAuthError(db, regen.engine);
       if (looksLikeRefusal(output)) return failMark("generation_error", "生成結果が拒否応答と判定されたため、保存しませんでした。");
       const parsed = await parseRegenOutput(db, regen, output);
       if (!parsed || !parsed.lines.length) return failMark("generation_error", "生成結果を発言として解析できませんでした。");
@@ -231,11 +251,12 @@ export const regenActions = {
   }),
 
   failRegeneration: defineAction({
-    description: "仲介用: 再生成の段の失敗を記録します（理由: timeout / generation_error / rate_limited / auth_error など）。pending・processing の段にだけ受理されます。失敗した段は履歴に「失敗」として残り、他の段は続行されます。auth_error は通常生成と同じくClaudeへ通知されます。ただし理由が auth_error（Claudeのログイン切れ）の場合は失敗として確定せず、その段は保留（ログイン待ち）としてキューに残り、再ログイン後に自動で再開します（他の段はそのまま続行されます）。理由が rate_limited（Claudeの使用量上限）の場合も失敗として確定せず、その段は制限待ちとしてキューに残り、詳細に含まれるリセット時刻（解釈できなければ1時間後）に自動で再開します。",
+    description: "仲介用: 再生成の段の失敗を記録します（理由: timeout / generation_error / rate_limited / auth_error など）。engine にはその item の engine を渡してください（通知・ログにエンジン名を出すため。省略時はその段に保存された engine を使います）。pending・processing の段にだけ受理されます。失敗した段は履歴に「失敗」として残り、他の段は続行されます。auth_error は通常生成と同じく通知されます。ただし理由が auth_error（生成AIのログイン切れ）の場合は失敗として確定せず、その段は保留（ログイン待ち）としてキューに残り、再ログイン後に自動で再開します（他の段はそのまま続行されます）。理由が rate_limited（生成AIの使用量上限。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）の場合も失敗として確定せず、その段は制限待ちとしてキューに残り、詳細に含まれるリセット時刻（解釈できなければ1時間後、クレジット枯渇らしい場合は24時間後）に自動で再開します。",
     request: z.object({
       regeneration_id: z.number().int().positive(),
       reason: z.string().trim().min(1).max(100),
       detail: z.string().max(2000).optional(),
+      engine: z.enum(REPLY_ENGINES).optional(),
     }),
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
@@ -257,7 +278,7 @@ export const regenActions = {
           db,
           regen,
           "保留",
-          `理由: auth_error（Claudeのログイン切れ）。失敗として確定せず保留し、再ログイン後に自動で再開します。${detail ? `\n詳細: ${detail}` : ""}`,
+          `理由: auth_error（${engineLabel(args.engine ?? regen.engine)}のログイン切れ）。失敗として確定せず保留し、再ログイン後に自動で再開します。${detail ? `\n詳細: ${detail}` : ""}`,
         );
       } else if (args.reason === "rate_limited") {
         // 使用量上限の制限待ち（2026-12-08）: 失敗として残さず rate_wait
@@ -272,7 +293,7 @@ export const regenActions = {
           db,
           regen,
           "制限待ち",
-          `理由: rate_limited（Claudeの使用量上限）。失敗として確定せず制限待ちにし、${formatResumeAt(rateLimitResumeAt(detail, now))}（日本時間）に自動で再開します。${detail ? `\n詳細: ${detail}` : ""}`,
+          `理由: rate_limited（${engineLabel(args.engine ?? regen.engine)}の使用量上限）。失敗として確定せず制限待ちにし、${formatResumeAt(rateLimitResumeAt(detail, now))}（日本時間）に自動で再開します。${detail ? `\n詳細: ${detail}` : ""}`,
         );
       } else {
         await db
@@ -283,7 +304,7 @@ export const regenActions = {
       }
       if (args.reason === "auth_error") {
         const name = await targetLabel(db, regen.targetKind, regen.targetId, "request");
-        await notifyAuthFailure(db, `${name}の再生成`);
+        await notifyAuthFailure(db, `${name}の再生成`, args.engine ?? regen.engine);
       }
       ctx.invalidateQueries();
       return { ok: true };
@@ -327,6 +348,7 @@ export const regenActions = {
         model: r.model,
         model_label: r.modelLabel,
         non_isolated: r.nonIsolated === 1,
+        web_search: r.webSearch === 1,
         status: r.status,
         error: r.error,
         created_at: (r.finishedAt ?? r.createdAt).toISOString(),
@@ -890,6 +912,7 @@ export const regenActions = {
         model: r.model,
         model_label: r.modelLabel,
         non_isolated: r.nonIsolated === 1,
+        web_search: r.webSearch === 1,
         settings: parseSettingsEntries(r.settingsJson),
         settings_hash: r.settingsHash,
         context_snapshot_id: r.contextSnapshotId,

@@ -30,6 +30,8 @@ export const scheduleOutSchema = z.object({
   allow_guests: z.boolean(),
   allow_mobs: z.boolean(),
   allow_narration: z.boolean(),
+  // Web検索（2026-12-13）: 新規チャット型で作成されるグループへ引き継ぐ。
+  web_search: z.boolean(),
   // 友好度（2026-12-07 追加要望）: 新規チャット型で作成されるグループの全体レベル。
   friendliness_level: z.number(),
   // トーン（2026-12-07）: 新規チャット型で作成されるグループの全体レベル。
@@ -64,6 +66,7 @@ export function scheduleToOut(s: ScheduleRow, targetGroupName: string | null): z
     allow_guests: s.allowGuests === 1,
     allow_mobs: s.allowMobs === 1,
     allow_narration: s.allowNarration === 1,
+    web_search: s.webSearchEnabled === 1,
     friendliness_level: s.friendlinessLevel,
     tone_level: s.toneLevel,
     friendliness_random: s.friendlinessRandom === 1,
@@ -94,6 +97,10 @@ export const scheduleInputSchema = z.object({
   allow_guests: z.boolean(),
   allow_mobs: z.boolean(),
   allow_narration: z.boolean(),
+  // Web検索（2026-12-13）: 新規チャット型でのみ意味を持ち、作成される
+  // グループの web_search_enabled へ引き継ぐ。既存グループ型では使わない
+  // （保存はする）。default(false) により、未指定の呼び出しでもオフになる。
+  web_search: z.boolean().default(false),
   // 友好度（2026-12-07 追加要望）: 新規チャット型で作成されるグループ全体の
   // 友好度レベル（1〜5）。既定 3。既存グループ型では使わない（保存はする）。
   // .default(3) により、未指定の呼び出し（旧クライアント等）でも従来どおり 3。
@@ -131,7 +138,7 @@ export async function validateScheduleInput(db: Db, input: ScheduleInput) {
       throw new Error("なりきり設定が有効なグループはスケジュールの対象にできません");
     }
   } else {
-    // ローカル改善（上流リポジトリには無い）: 新規チャット型ではカテゴリ未指定を
+    // 新規チャット型ではカテゴリ未指定を
     // 許可し、その場合は全キャラが抽選対象になる。指定がある場合だけ存在を検証する。
     if (input.category_ids.length) {
       const catRows = await allCategoryRows(db);
@@ -158,6 +165,7 @@ export function scheduleInputToValues(input: ScheduleInput) {
     allowGuests: input.allow_guests ? 1 : 0,
     allowMobs: input.allow_mobs ? 1 : 0,
     allowNarration: input.allow_narration ? 1 : 0,
+    webSearchEnabled: input.web_search ? 1 : 0,
     friendlinessLevel: input.friendliness_level,
     toneLevel: input.tone_level,
     friendlinessRandom: input.friendliness_random ? 1 : 0,
@@ -185,6 +193,7 @@ export function scheduleRowToInput(s: ScheduleRow): ScheduleInput {
     allow_guests: s.allowGuests === 1,
     allow_mobs: s.allowMobs === 1,
     allow_narration: s.allowNarration === 1,
+    web_search: s.webSearchEnabled === 1,
     friendliness_level: s.friendlinessLevel,
     tone_level: s.toneLevel,
     friendliness_random: s.friendlinessRandom === 1,

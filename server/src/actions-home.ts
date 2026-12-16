@@ -3,7 +3,7 @@ import type { Ctx } from "@hatch/space-sdk";
 import { asc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { categoryDescendantIds, pruneAncestorCategoryIds } from "./category-tree";
-import { normalizeKanaForSearch, sortCharacterLike } from "./character-list";
+import { normalizeKanaForSearch, sortCharacterLike, sortCharacterOccurrencesByCategory } from "./character-list";
 import type { CharSort, CharSortDir } from "./character-list";
 import { okResponse } from "./action-shared";
 import { addAppLog } from "./app-log";
@@ -110,6 +110,8 @@ async function buildCharacterItems(
       unread_count: st.unreadCount,
       request_status: homeRequestStatus(req?.active ?? null, req?.latest ?? null, req?.failAcked ?? 0),
       category_ids: catMap.get(c.id) ?? [],
+      // カテゴリ順の区画。逐次表示のカテゴリ順の時だけ出現ごとに上書きする。
+      category_section_id: null as number | null,
       first_unread_seq: st.firstUnreadSeq,
       last_activity_at: st.lastActivityAt,
       last_message_preview: st.lastMessagePreview,
@@ -130,7 +132,14 @@ async function readListPrefs(db: Db): Promise<{ sort: CharSort; dir: CharSortDir
   const prefs = await getMetaMany(db, ["pref_char_sort", "pref_char_sort_dir", "pref_char_compact"]);
   const savedSortRaw = prefs.get("pref_char_sort") ?? "";
   return {
-    sort: savedSortRaw === "gojuon" ? "gojuon" : savedSortRaw === "recent" ? "recent" : "added",
+    sort:
+      savedSortRaw === "gojuon"
+        ? "gojuon"
+        : savedSortRaw === "recent"
+          ? "recent"
+          : savedSortRaw === "category"
+            ? "category"
+            : "added",
     dir: prefs.get("pref_char_sort_dir") === "desc" ? "desc" : "asc",
     compact: prefs.get("pref_char_compact") === "1",
   };
@@ -144,7 +153,7 @@ export const homeActions = {
     description: "キャラ一覧とグループ一覧（未返信数・リクエスト状態つき）を返します。",
     request: z.object({}),
     response: z.object({
-      char_sort: z.enum(["added", "gojuon", "recent"]),
+      char_sort: z.enum(["added", "gojuon", "recent", "category"]),
       char_sort_dir: z.enum(["asc", "desc"]),
       char_compact: z.boolean(),
       categories: categoriesOut,
@@ -302,23 +311,26 @@ export const homeActions = {
   // 画面がまだ設定を知らないため）。応答には毎回、実効の表示設定と
   // カテゴリ一覧を含める（画面のコントロールを先行表示するため）。
   listHomeCharacters: defineAction({
-    description: "キャラ一覧を最終表示順（検索・カテゴリ絞り込み・並び替え適用済み）のまま、offset から limit 人分だけ返します。個人タブの初回表示用で、表示中ページ分（最大100人）を1回で取得します。",
+    description: "キャラ一覧を最終表示順（検索・カテゴリ絞り込み・お気に入りのみ表示・並び替え適用済み）のまま、offset から limit 人分だけ返します。個人タブの初回表示用で、表示中ページ分（最大100人）を1回で取得します。favorites_only=true の時はお気に入りのキャラだけに絞ります。",
     request: z.object({
       offset: z.number().int().min(0).max(100000),
       limit: z.number().int().min(1).max(100),
-      sort: z.enum(["added", "gojuon", "recent"]).optional(),
+      sort: z.enum(["added", "gojuon", "recent", "category"]).optional(),
       sort_dir: z.enum(["asc", "desc"]).optional(),
       search: z.string().max(200).optional(),
       // "all" = 全員 / "none" = 未分類のみ / 数値 = そのカテゴリ（子孫含む）。
       category_filter: z.union([z.literal("all"), z.literal("none"), z.number().int().positive()]).optional(),
+      // お気に入りのみ表示（2026-12-17、個人タブにも追加）。
+      favorites_only: z.boolean().optional(),
     }),
     response: z.object({
       characters: z.array(characterOut),
-      // 絞り込み後の総人数と、絞り込み前の全キャラ数。
+      // 絞り込み後の総人数（カテゴリ順では区画ごとの出現数）と、
+      // 絞り込み前の全キャラ数。
       total: z.number(),
       total_characters: z.number(),
       offset: z.number(),
-      char_sort: z.enum(["added", "gojuon", "recent"]),
+      char_sort: z.enum(["added", "gojuon", "recent", "category"]),
       char_sort_dir: z.enum(["asc", "desc"]),
       char_compact: z.boolean(),
       categories: categoriesOut,
@@ -360,18 +372,32 @@ export const homeActions = {
       const descendantIds =
         typeof filter === "number" ? categoryDescendantIds(categoryRows, filter) : null;
       const filtered = orderRows.filter((c) => {
+        if (args.favorites_only && c.isFavorite !== 1) return false;
         if (needle !== "" && !normalizeKanaForSearch(c.displayName).includes(needle)) return false;
         if (filter === "none") return (catMap.get(c.id) ?? []).length === 0;
         if (descendantIds) return (catMap.get(c.id) ?? []).some((cid) => descendantIds.has(cid));
         return true;
       });
-      const ordered = sortCharacterLike(filtered, sort, dir, (c) => ({
+      const orderKeys = (c: (typeof filtered)[number]) => ({
         id: c.id,
         displayName: c.displayName,
         isFavorite: c.isFavorite === 1,
         lastActivityAt: lastActivityById.get(c.id) ?? null,
-      }));
-      const sliceIds = ordered.slice(args.offset, args.offset + args.limit).map((c) => c.id);
+        categoryIds: catMap.get(c.id) ?? [],
+      });
+      // カテゴリ順は区画（カテゴリ名の欄）付きの出現列で切る。複数
+      // カテゴリのキャラは区画ごとに現れるため、総数（total）も出現数で
+      // 数える。画面側の全件表示（categoryOccurrencesBy）と同じ規則で、
+      // 単位を連結した列は全件の出現列と一致する。
+      const ordered =
+        sort === "category"
+          ? sortCharacterOccurrencesByCategory(filtered, dir, orderKeys, categoryRows)
+          : sortCharacterLike(filtered, sort, dir, orderKeys).map((item) => ({
+              item,
+              sectionId: null as number | null,
+            }));
+      const slice = ordered.slice(args.offset, args.offset + args.limit);
+      const sliceIds = slice.map((o) => o.item.id);
       let characters: Awaited<ReturnType<typeof buildCharacterItems>> = [];
       if (sliceIds.length > 0) {
         const [rows, stats, requestStates] = await Promise.all([
@@ -382,12 +408,26 @@ export const homeActions = {
           homeStatsBulk(db, { chatIds: sliceIds, groupIds: [] }),
           requestStatesBulk(db, { chatIds: sliceIds, groupIds: [] }),
         ]);
-        // 取得順ではなく確定済みの表示順に並べ直す。
+        // 取得順ではなく確定済みの表示順に並べ直す。カテゴリ順では
+        // 同じキャラが区画ごとに複数回現れるため、出現（slice）と
+        // 行を対にしてから欠けた行を落とし、区画がずれないようにする。
         const byId = new Map(rows.map((r) => [r.id, r]));
-        const sliceRows = sliceIds
-          .map((id) => byId.get(id))
-          .filter((r): r is CharacterLightRow => r != null);
-        characters = await buildCharacterItems(ctx, sliceRows, catMap, stats.chat, requestStates);
+        const slicePairs = slice
+          .map((o) => ({ row: byId.get(o.item.id), sectionId: o.sectionId }))
+          .filter((p): p is { row: CharacterLightRow; sectionId: number | null } => p.row != null);
+        characters = await buildCharacterItems(
+          ctx,
+          slicePairs.map((p) => p.row),
+          catMap,
+          stats.chat,
+          requestStates,
+        );
+        // カテゴリ順の区画を出現ごとに付ける（同じキャラの出現でも
+        // 区画が違えば値が変わる）。
+        characters = characters.map((c, i) => ({
+          ...c,
+          category_section_id: slicePairs[i]?.sectionId ?? null,
+        }));
       }
       return {
         characters,
@@ -433,9 +473,9 @@ export const homeActions = {
   }),
 
   saveListPrefs: defineAction({
-    description: "キャラ一覧の並び替え（種類と昇順／降順）・簡易表示の選択をサーバ側に保存し、次回開いた時も保持します。",
+    description: "キャラ一覧の並び替え（種類と昇順／降順）・表示形式（グリッド／一覧）の選択をサーバ側に保存し、次回開いた時も保持します。",
     request: z.object({
-      char_sort: z.enum(["added", "gojuon", "recent"]),
+      char_sort: z.enum(["added", "gojuon", "recent", "category"]),
       char_sort_dir: z.enum(["asc", "desc"]),
       char_compact: z.boolean(),
     }),

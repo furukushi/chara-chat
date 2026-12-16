@@ -35,7 +35,14 @@ unfinishedWork,
 updateNovel,
 } from "./novel";
 import type { MemoItem, NovelRow } from "./novel";
-import { replyAiLabel } from "./reply-ai";
+import { MODEL_NAME_MAX, MODEL_NAME_PATTERN, normalizeReplyAi, replyAiLabel, sanitizeNovelAi } from "./reply-ai";
+// 作品ごとのAI指定のモデル。空文字は「全体設定のそのエンジン用モデル」。
+// 自由入力のモデル名も受ける（2026-12-12。検証の正は reply-ai.ts の
+// isValidModelName と同じ形）。
+const novelModelSchema = z.union([
+  z.literal(""),
+  z.string().trim().min(1).max(MODEL_NAME_MAX).regex(MODEL_NAME_PATTERN),
+]);
 import { runSignalAll } from "./signal";
 import { rateLimitResumeAt } from "./rate-limit";
 import { validImageMime } from "./images-fetch";
@@ -1031,7 +1038,7 @@ return { novels: ordered.map(({ _fav, _created, _viewed, ...rest }) => rest) };
 
 createNovel: defineAction({
 description:
-"小説を新規作成し、構想生成を開始します。メインキャラは登録キャラクターから最大16人。ゲスト・モブの設定項目はありません。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。",
+"小説を新規作成し、構想生成を開始します。メインキャラは登録キャラクターから最大16人。ゲスト・モブの設定項目はありません。engine / model で作品ごとのAI指定ができます（engine = claude / muse / copilot / codex、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。",
 request: z.object({
 character_ids: z.array(z.number().int().positive()).min(1).max(16),
 length_tier: z.enum(["scene", "short", "medium", "long"]),
@@ -1048,7 +1055,7 @@ viewpoint_name: z.string().trim().max(100),
 viewpoint_person: z.enum(["first", "third"]),
 skip_review: z.boolean(),
 engine: z.string().max(20),
-model: z.string().max(20),
+model: novelModelSchema,
 ...intervalShape,
 }),
 response: z.object({ novel_id: z.number()}),
@@ -1081,8 +1088,7 @@ stylePreset: args.style_preset,
 viewpointName,
 viewpointPerson: args.viewpoint_person,
 skipReview: args.skip_review? 1: 0,
-engine: args.engine === "claude" || args.engine === "muse"? args.engine: "",
-model: ["sonnet", "opus", "haiku", "auto"].includes(args.model)? args.model: "",
+...sanitizeNovelAi(args.engine, args.model),
 intervalKind: args.length_tier === "scene"? "immediate": args.interval_kind,
 intervalMinutes: args.interval_minutes,
 weeklyWeekdays: JSON.stringify(args.weekly_weekdays),
@@ -1637,12 +1643,7 @@ getNovelDetail: defineAction({
       work,
       snapshot: snap
         ? {
-            engine_label: replyAiLabel({
-              engine: snap.engine === "claude" ? "claude" : "muse",
-              model: (["sonnet", "opus", "haiku", "auto"].includes(snap.model)
-                ? snap.model
-                : "sonnet") as "sonnet" | "opus" | "haiku" | "auto",
-            }),
+            engine_label: replyAiLabel(normalizeReplyAi(snap.engine, snap.model)),
             character_names: parseJsonArraySafe<string>(snap.namesJson).filter(
               (n): n is string => typeof n === "string",
             ),
@@ -2097,12 +2098,7 @@ work.status === "rate_wait"
 : null,
 snapshot: snap
 ? {
-engine_label: replyAiLabel({
-engine: snap.engine === "claude"? "claude": "muse",
-model: (["sonnet", "opus", "haiku", "auto"].includes(snap.model)
-? snap.model
-: "sonnet") as "sonnet" | "opus" | "haiku" | "auto",
-}),
+engine_label: replyAiLabel(normalizeReplyAi(snap.engine, snap.model)),
 character_names: parseJsonArraySafe<{ name: string}>(snap.settingsJson).map((s) => s.name),
 }
 : null,
@@ -2299,7 +2295,7 @@ return { ok: true};
 
 updateNovelSettings: defineAction({
 description:
-"小説の作品設定を変更します。生成間隔と文体と文体見本と作品ごとのAI指定は変更できます（間隔は次回予定を変更時刻から数え直し、文体と文体見本は次のシーン生成から反映）。文体見本は完成した作品でも変更できます。長さ・テーマ・物語の種・メインキャラの変更はレビュー中のみで、構想を作り直します。確定前にキャラが削除されて要対応になった作品では、状態によらずメインキャラを外す／差し替えることができ、その場合も構想を作り直します。",
+"小説の作品設定を変更します。生成間隔と文体と文体見本と作品ごとのAI指定（engine = claude / muse / copilot / codex、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）は変更できます（間隔は次回予定を変更時刻から数え直し、文体と文体見本は次のシーン生成から反映）。文体見本は完成した作品でも変更できます。長さ・テーマ・物語の種・メインキャラの変更はレビュー中のみで、構想を作り直します。確定前にキャラが削除されて要対応になった作品では、状態によらずメインキャラを外す／差し替えることができ、その場合も構想を作り直します。",
 request: z.object({
 novel_id: novelIdArg,
 interval_kind: z.enum(["immediate", "minutes", "weekly"]).optional(),
@@ -2311,7 +2307,7 @@ style_preset: z.enum(["objective", "emotional", "subjective", "minimal"]).option
 // 次のシーン生成から反映される。空文字で見本を消せる。
 style_sample: z.string().max(20000).optional(),
 engine: z.string().max(20).optional(),
-model: z.string().max(20).optional(),
+model: novelModelSchema.optional(),
 length_tier: z.enum(["scene", "short", "medium", "long"]).optional(),
 target_chars: z.number().int().positive().max(10000000).nullable().optional(),
 theme: z.string().max(50).optional(),
@@ -2351,8 +2347,11 @@ if (args.style_sample!== undefined) {
 // 状態によらず保存する。変更は次のシーン生成・再推敲から反映される。
 patch.styleSample = args.style_sample;
 }
-if (args.engine!== undefined) patch.engine = args.engine === "claude" || args.engine === "muse"? args.engine: "";
-if (args.model!== undefined) patch.model = ["sonnet", "opus", "haiku", "auto"].includes(args.model)? args.model: "";
+if (args.engine!== undefined || args.model!== undefined) {
+const sanitized = sanitizeNovelAi(args.engine?? novel.engine, args.model?? novel.model);
+patch.engine = sanitized.engine;
+patch.model = sanitized.model;
+}
 const structuralChange =
 args.length_tier!== undefined || args.theme!== undefined || args.seed!== undefined || args.character_ids!== undefined;
 if (structuralChange) {
@@ -3502,8 +3501,7 @@ viewpointName: strVal(n.viewpoint_name) || strVal(viewpointIn.name),
 viewpointPerson,
 skipReview: n.skip_review === true ? 1 : 0,
 everConfirmed: 1,
-engine: n.engine === "claude" || n.engine === "muse" ? strVal(n.engine) : "",
-model: ["sonnet", "opus", "haiku", "auto"].includes(strVal(n.model)) ? strVal(n.model) : "",
+...sanitizeNovelAi(strVal(n.engine), strVal(n.model)),
 intervalKind,
 intervalMinutes:
 typeof n.interval_minutes === "number" && Number.isInteger(n.interval_minutes) && n.interval_minutes > 0
@@ -3777,7 +3775,7 @@ return { novel_id: novelId, title, unmatched_characters: unmatched };
 
 submitNovelReview: defineAction({
 description:
-"完成した小説作品へのレビューを登録します。グッド／バッドの二択とレビュー内容（feedback、必須）を受け取ります。あわせて、どのシーンへの指摘か（scene_id、任意）も受け取ります。未選択は作品全体への指摘です。選んだシーンは作品レビュー記録に scene_id / scene_no として残し、履歴表示でも分かるようにします。グッドは作品レビュー履歴に記録するだけです。バッドで登場キャラ（character_id）を選んだ場合は、そのキャラの設定に対する指摘として通常のレビュー（reviews、target_kind=novel）をあわせて登録し、通常のレビューと同じ仕組みで設定の見直し・自動適用が行われ、キャラ側のレビュー履歴にも残ります。その際、対象シーンの情報（シーン番号・設計・要約・本文）も見直しの材料に含めます。選べるのはその作品に登場する登録キャラだけで、この小説限りの未登録キャラは選べません。バッドでキャラを選ばなかった場合は、作品へのレビューとして作品側の履歴に残るだけで、改善処理は行いません。",
+"完成した小説作品へのレビューを登録します。グッド／バッドの二択とレビュー内容（feedback、必須）を受け取ります。あわせて、どのシーンへの指摘か（scene_id、任意）も受け取ります。未選択は作品全体への指摘です。選んだシーンは作品レビュー記録に scene_id / scene_no として残し、履歴表示でも分かるようにします。グッドは作品レビュー履歴に記録するだけです。バッドで登場キャラ（character_id）を選んだ場合は、そのキャラの設定に対する指摘として通常のレビュー（reviews、target_kind=novel）をあわせて登録し、通常のレビューと同じ仕組みで設定の見直しが行われ、差分があれば承認待ちになって利用者の承認後に適用され、キャラ側のレビュー履歴にも残ります。その際、対象シーンの情報（シーン番号・設計・要約・本文）も見直しの材料に含めます。選べるのはその作品に登場する登録キャラだけで、この小説限りの未登録キャラは選べません。バッドでキャラを選ばなかった場合は、作品へのレビューとして作品側の履歴に残るだけで、改善処理は行いません。",
 request: z.object({
 novel_id: novelIdArg,
 verdict: z.enum(["good", "bad"]),

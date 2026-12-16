@@ -5,8 +5,7 @@ import { findCharacter, getMeta, setMeta, TEN_MIN_MS, stripLoudMarker, stripDial
 import type { Db, RequestRow, CharacterRow } from "./core";
 import { sha256Hex } from "./images-fetch";
 import { splitGroupOutput } from "./output-split";
-import { CLAUDE_MODEL_LABELS, readReplyAiSettings, replyAiLabel, CLAUDE_MODELS } from "./reply-ai";
-import type { ReplyAiSettings } from "./reply-ai";
+import { CLAUDE_MODEL_LABELS, COPILOT_MODEL_LABELS, CODEX_MODEL_LABELS, normalizeReplyAi, readReplyAiSettings, replyAiLabel } from "./reply-ai";
 import { groupMemberRows, guestCandidatePoolRows } from "./state-builders";
 import { rateLimitResumeAt } from "./rate-limit";
 
@@ -82,6 +81,10 @@ type ContextSnapshotData = {
   ai: { engine: string; model: string };
   origin: string;
   base_time: string;
+  // Web検索（2026-12-13）: その回の生成でWeb検索がオンだったか。
+  // 再生成でも同じON/OFFを引き継ぐ。この仕組みより前のスナップショット
+  // には無いため、読み側はオフとして扱う。
+  web_search?: boolean;
   group: {
     allow_guests: boolean;
     allow_mobs: boolean;
@@ -434,7 +437,8 @@ export async function renderRegenSystemPrompt(
   return { system_prompt: rendered, entries, settings_hash: settingsHash, template_hash: await sha256Hex(template) };
 }
 
-/** 全体ログの見出しに残るAI表示（例: "Claude / Sonnet"）から engine / model を復元する。 */
+/** 全体ログの見出しに残るAI表示（例: "Claude / Sonnet"）から engine / model を復元する。
+ * 表示名の表に無いモデル名は自由入力の値そのものなので、そのまま保持する。 */
 function parseAiLabelFromLogTitle(title: string): { engine: string; model: string } | null {
   const m = /【(.+?)】/.exec(title);
   if (!m) return null;
@@ -442,8 +446,18 @@ function parseAiLabelFromLogTitle(title: string): { engine: string; model: strin
   if (label === "Muse") return { engine: "muse", model: "sonnet" };
   const mm = /^Claude \/ (.+)$/.exec(label);
   if (mm) {
-    const model = Object.entries(CLAUDE_MODEL_LABELS).find(([, v]) => v === mm[1])?.[0] ?? "auto";
-    return { engine: "claude", model: model === "自動" ? "auto" : model };
+    const model = Object.entries(CLAUDE_MODEL_LABELS).find(([, v]) => v === mm[1])?.[0] ?? mm[1]!;
+    return { engine: "claude", model };
+  }
+  const cm = /^GitHub Copilot \/ (.+)$/.exec(label);
+  if (cm) {
+    const model = Object.entries(COPILOT_MODEL_LABELS).find(([, v]) => v === cm[1])?.[0] ?? cm[1]!;
+    return { engine: "copilot", model };
+  }
+  const xm = /^Codex CLI \/ (.+)$/.exec(label);
+  if (xm) {
+    const model = Object.entries(CODEX_MODEL_LABELS).find(([, v]) => v === xm[1])?.[0] ?? xm[1]!;
+    return { engine: "codex", model };
   }
   return null;
 }
@@ -528,8 +542,9 @@ export async function ensureOriginalRegeneration(db: Db, req: RequestRow): Promi
       seqNo: 0,
       engine: ai.engine,
       model: ai.model,
-      modelLabel: replyAiLabel({ engine: ai.engine === "claude" ? "claude" : "muse", model: (CLAUDE_MODELS as readonly string[]).includes(ai.model) ? (ai.model as ReplyAiSettings["model"]) : "sonnet" }),
+      modelLabel: replyAiLabel(normalizeReplyAi(ai.engine, ai.model)),
       nonIsolated: ai.engine === "muse" ? 1 : 0,
+      webSearch: frozen.snapshot?.web_search ? 1 : 0,
       settingsJson: JSON.stringify(entries),
       settingsHash,
       contextSnapshotId: frozen.context_snapshot_id,
@@ -595,8 +610,9 @@ export async function recordOriginalRegeneration(
     seqNo: 0,
     engine: ai.engine,
     model: ai.model,
-    modelLabel: replyAiLabel({ engine: ai.engine === "claude" ? "claude" : "muse", model: (CLAUDE_MODELS as readonly string[]).includes(ai.model) ? (ai.model as ReplyAiSettings["model"]) : "sonnet" }),
+    modelLabel: replyAiLabel(normalizeReplyAi(ai.engine, ai.model)),
     nonIsolated: ai.engine === "muse" ? 1 : 0,
+    webSearch: frozen?.snapshot?.web_search ? 1 : 0,
     settingsJson: JSON.stringify(entries),
     settingsHash,
     contextSnapshotId: frozen?.context_snapshot_id ?? null,

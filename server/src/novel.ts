@@ -4,8 +4,8 @@ import { addAppLog } from "./app-log";
 import { findCharacter, JST_OFFSET_MS, jstParts, pad2, strVal, parseJsonArray, parseJsonRecord } from "./core";
 import type { Db } from "./core";
 import { notifyNovelCompleted, notifyNovelPlanReady } from "./notify";
-import { readReplyAiSettings, replyAiLabel } from "./reply-ai";
-import type { ReplyAiSettings } from "./reply-ai";
+import { isReplyEngine, isValidModelName, normalizeReplyAi, readReplyAiSettings, replyAiLabel } from "./reply-ai";
+import type { ReplyAiChoice, ReplyAiSettings } from "./reply-ai";
 import { rateLimitResumeAt } from "./rate-limit";
 import { JsonFormatError } from "./json-fix";
 
@@ -452,7 +452,7 @@ const t = inner.trim();
 if (t.length > 200) return false;
 if (/^出典\s*[:：]/.test(t)) return true;
 if (/^\d{4}-\d{2}-\d{2}\s*調査$/.test(t)) return true;
-if (!t.includes("。") && /(ニコニコ大百科|ピクシブ百科事典|Wikipedia|netkeiba|Game8|Gamerch|攻略Wiki|大百科)/.test(t)) return true;
+if (!t.includes("。") && /(情報源サイト|ピクシブ百科事典|Wikipedia|netkeiba|Game8|Gamerch|攻略Wiki|大百科)/.test(t)) return true;
 return false;
 };
 {
@@ -507,24 +507,29 @@ return db
 /** 作品で使うAI（作品指定があればそれ、無ければ全体設定）。 */
 export async function resolveNovelAi(db: Db, novel: NovelRow): Promise<ReplyAiSettings> {
 const global = await readReplyAiSettings(db);
-return {
-engine: novel.engine === "claude" || novel.engine === "muse"? novel.engine: global.engine,
-model:
-novel.model === "sonnet" || novel.model === "opus" || novel.model === "haiku" || novel.model === "auto"
+// 作品指定のエンジンがあればそれを使い、モデルは作品指定（自由入力の
+// モデル名を含む）があればそれ、無ければ全体設定のそのエンジン用
+// モデルを使う。
+// エンジン指定が無い作品は全体設定をそのまま使う（作品の model 列は
+// エンジン指定とセットでのみ意味を持つ）。
+if (!isReplyEngine(novel.engine)) return global;
+const engine = novel.engine;
+const model = isValidModelName(novel.model)
 ? novel.model
-: global.model,
-};
+: engine === "copilot"
+? global.copilotModel
+: engine === "codex"
+? global.codexModel
+: global.claudeModel;
+return { engine, model, claudeModel: global.claudeModel, copilotModel: global.copilotModel, codexModel: global.codexModel };
 }
 
 /** 確定済み作品ではスナップショットのAIを使う（設計書 10.7）。 */
-export async function snapshotAi(db: Db, novel: NovelRow): Promise<ReplyAiSettings | null> {
+export async function snapshotAi(db: Db, novel: NovelRow): Promise<ReplyAiChoice | null> {
 const rows = await db.select().from(schema.novelSnapshots).where(eq(schema.novelSnapshots.novelId, novel.id));
 const s = rows[0];
 if (!s) return null;
-return {
-engine: s.engine === "claude"? "claude": "muse",
-model: (["sonnet", "opus", "haiku", "auto"].includes(s.model)? s.model: "sonnet") as ReplyAiSettings["model"],
-};
+return normalizeReplyAi(s.engine, s.model);
 }
 
 // ------------------------------------------------------- 削除キャラの検出（設計書 10.7）
@@ -637,7 +642,7 @@ export async function ensureNovelWorkLog(
 db: Db,
 novel: NovelRow,
 work: NovelWorkRow,
-ai: ReplyAiSettings,
+ai: ReplyAiChoice,
 systemPrompt: string,
 userPrompt: string,
 ) {

@@ -3,6 +3,7 @@ import * as schema from "./schema";
 import { requestTargetName } from "./app-log";
 import { getMeta, setMeta } from "./core";
 import type { Db, RequestRow } from "./core";
+import { engineLabel, readReplyAiSettings, recordEngineAuthError } from "./reply-ai";
 
 
 // ------------------------------------------------------- Claude への通知（v2.1 / v2.2 / v2.3）
@@ -10,9 +11,11 @@ import type { Db, RequestRow } from "./core";
 // 返信が届いた時（生成の成功時）に、Muse 側（メインのチャット）へ通知
 // メッセージを送る。全体設定「返信が届いたらClaudeに通知する」（meta の
 // pref_notify_reply、既定は OFF）が ON の時だけ送る。
-// ただし、Claude のログイン切れ（トークン切れ＝auth_error）による生成失敗は、
-// 設定にかかわらず必ず通知する（再ログインしないと全ての生成が失敗し続ける
-// ため）。認証失敗の通知は、失敗が連続しても煩くならないよう30分に1回まで。
+// ただし、生成AI（Claude / GitHub Copilot / Codex CLI）のログイン切れ
+// （トークン切れ＝auth_error）による生成失敗は、設定にかかわらず必ず
+// 通知する（再ログインしないと全ての生成が失敗し続けるため）。
+// 認証失敗の通知は、失敗が連続しても煩くならないようエンジンごとに
+// 30分に1回まで。
 //
 // v2.2 での経路変更（2026-11-25 の実発生を受けた修復）: v2.1 は
 // completeRequest / failRequest の処理中から ctx.agent.spawnTask で通知専用
@@ -111,14 +114,31 @@ export async function notifyNovelCompleted(db: Db, novelId: number, title: strin
   );
 }
 
-/** Claude のログイン切れ（auth_error）による失敗の通知。全体設定にかかわらず送る（30分に1回まで）。 */
-export async function notifyAuthFailure(db: Db, where: string) {
-  const last = Number((await getMeta(db, "last_auth_notify_at")) || "0");
+/**
+ * 生成AIのログイン切れ（auth_error）による失敗の通知。全体設定に
+ * かかわらず送る（エンジンごとに30分に1回まで）。engine は失敗した
+ * 生成のエンジン（"claude" / "copilot" / "codex" 等）で、通知文にエンジン名を
+ * 出す。省略時は全体設定のエンジンとして扱う。
+ */
+export async function notifyAuthFailure(db: Db, where: string, engineArg?: string) {
+  const engine = engineArg ?? (await readReplyAiSettings(db)).engine;
+  // 設定画面の赤色表示用に、ログイン切れが起きたエンジンを記録する
+  // （2026-12-12）。通知のクールダウン中でも記録は毎回行う。
+  await recordEngineAuthError(db, engine);
+  const name = engineLabel(engine);
+  const cooldownKey = `last_auth_notify_at:${engine}`;
+  const last = Number((await getMeta(db, cooldownKey)) || "0");
   if (Date.now() - last < AUTH_NOTIFY_COOLDOWN_MS) return;
-  await setMeta(db, "last_auth_notify_at", String(Date.now()));
+  await setMeta(db, cooldownKey, String(Date.now()));
+  const relogin =
+    engine === "copilot"
+      ? "GitHub Copilotへ再ログインしてください（copilot login --device-code）。"
+      : engine === "codex"
+        ? "Codex CLIへ再ログインしてください（codex login）。"
+        : `${name}へ再ログインしてください。`;
   await enqueueNotification(
     db,
-    "auth-error",
-    `【キャラクターチャット】生成がClaudeのログイン切れ（トークン切れ）で失敗しています（${where}）。このままでは返信が作れません。Claudeへ再ログインしてください。`,
+    `auth-error:${engine}`,
+    `【キャラクターチャット】生成が${name}のログイン切れ（トークン切れ）で失敗しています（${where}）。このままでは返信が作れません。${relogin}`,
   );
 }

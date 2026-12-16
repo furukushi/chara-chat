@@ -133,9 +133,9 @@ async function fireExistingSchedule(ctx: Ctx, db: Db, s: ScheduleRow, slotKey: s
 }
 
 /**
- * ランダム抽選でグループを作成する共通経路（ローカル改善#7改訂: 上流リポジトリには無い）。
- * スケジュールの新規チャット型（fireNewSchedule）と「今すぐランダム作成」
- * ボタン（createRandomGroupNow アクション）が共用する。母集団から
+ * ランダム抽選でグループを作成する共通経路。
+ * スケジュールの新規チャット型（fireNewSchedule）と
+ * createRandomGroupNow アクション（画面のボタンは2026-12-17に撤去）が共用する。母集団から
  * minMembers〜maxMembers の人数をランダムに決めて抽選し、グループと参加者を
  * 保存する。生成（返信リクエストの作成）は含まない — 必要な呼び出し側が
  * 別途行う。母集団が minMembers 未満なら null を返す。
@@ -150,6 +150,9 @@ export async function createRandomGroup(
     allowGuests: number;
     allowMobs: number;
     allowNarration: number;
+    // Web検索（2026-12-13）: 作成するグループの web_search_enabled。
+    // 未指定の呼び出しは従来どおりオフ（0）。
+    webSearchEnabled?: number;
     // 友好度（2026-12-07 追加要望）: 作成するグループ全体の友好度レベル。
     // 未指定の呼び出しは従来どおり既定 3（ふつう）。
     friendlinessLevel?: number;
@@ -180,6 +183,7 @@ export async function createRandomGroup(
       allowGuests: opts.allowGuests,
       allowMobs: opts.allowMobs,
       allowNarration: opts.allowNarration,
+      webSearchEnabled: opts.webSearchEnabled ?? 0,
       friendlinessLevel: opts.friendlinessLevel ?? 3,
       toneLevel: opts.toneLevel ?? 3,
       flavors: JSON.stringify(opts.flavors),
@@ -193,7 +197,7 @@ export async function createRandomGroup(
 }
 
 /** 新規チャット対象の発火。カテゴリの母集団からランダム抽選してグループを作る。
- * ローカル改善（上流リポジトリには無い）: カテゴリ未指定（category_ids が空）の
+ * カテゴリ未指定（category_ids が空）の
  * 場合は全登録キャラを母集団とする。カテゴリが指定されている場合は従来どおり
  * 選択カテゴリ（子孫展開）の和集合に属するキャラだけが母集団（未分類は含まない）。 */
 async function fireNewSchedule(ctx: Ctx, db: Db, s: ScheduleRow, slotKey: string, nowMs: number): Promise<string | null> {
@@ -201,7 +205,7 @@ async function fireNewSchedule(ctx: Ctx, db: Db, s: ScheduleRow, slotKey: string
   const allChars = await db.select().from(schema.characters).orderBy(asc(schema.characters.id));
   let population: typeof allChars;
   if (categoryIds.length === 0) {
-    // カテゴリ未指定＝全キャラ対象（ローカル改善）。
+    // カテゴリ未指定＝全キャラ対象。
     population = allChars;
   } else {
     const catRows = await allCategoryRows(db);
@@ -230,7 +234,7 @@ async function fireNewSchedule(ctx: Ctx, db: Db, s: ScheduleRow, slotKey: string
   // ランダムでないゲージは保存されている固定値をそのまま使う。
   const firedFriendliness = s.friendlinessRandom === 1 ? rollGaugeLevel() : s.friendlinessLevel;
   const firedTone = s.toneRandom === 1 ? rollGaugeLevel() : s.toneLevel;
-  // 作成そのものは「今すぐランダム作成」と共通の経路（createRandomGroup）に寄せる。
+  // 作成そのものは createRandomGroupNow と共通の経路（createRandomGroup）に寄せる。
   // 生成キック（返信リクエストの作成）はスケジュール側だけの処理としてここに残す。
   const created = await createRandomGroup(db, {
     population,
@@ -239,6 +243,8 @@ async function fireNewSchedule(ctx: Ctx, db: Db, s: ScheduleRow, slotKey: string
     allowGuests: s.allowGuests,
     allowMobs: s.allowMobs,
     allowNarration: s.allowNarration,
+    // Web検索: スケジュール側の設定を作成されるグループへ引き継ぐ。
+    webSearchEnabled: s.webSearchEnabled,
     // 友好度: スケジュールに設定した全体レベル（ランダム設定時はこの回に
     // 振り直した値）を、作成されるグループへ引き継ぐ。グループ側には
     // 決まった具体値だけが保存される。
