@@ -14,6 +14,8 @@
 // 複数の名前空間にまたがって使う同一文言は、表記のずれを防ぐため定数へ
 // 寄せて参照する。
 const GENERATION_FAILED = "生成に失敗しました";
+const IMPORT_DONE = "取り込みが完了しました。";
+const IMPORT_FAILED = "取り込みに失敗しました。";
 const GROUP_DELETE_DESC = "このグループを削除します。元には戻せません";
 const SCHEDULE_CREATE = "スケジュールを作成";
 // レビューまわりで名前空間をまたいで使う同一文言（通常レビュー・設定全体
@@ -325,6 +327,33 @@ export const TEXTS = {
     setFailed: "設定に失敗しました",
   },
 
+  // ------------------------------------------------------------ 一括取り込みのステータス（ローカル改善4の復元）
+  importStatus: {
+    running: "取り込み中…",
+    runningBanner: (elapsed: string) =>
+      elapsed ? `アバター管理から一括取り込み中です…（${elapsed}経過）` : "アバター管理から一括取り込み中です…",
+    runningNote: "取り込み中です。完了するまでしばらくお待ちください。このシートを閉じても取り込みは続きます。",
+    doneBanner: (note: string) => (note ? `${IMPORT_DONE}${note}` : IMPORT_DONE),
+    failedBanner: (note: string) => (note ? `${IMPORT_FAILED}${note}` : IMPORT_FAILED),
+    doneNote: (note: string) => (note ? note : IMPORT_DONE),
+    failedNote: (note: string) => (note ? note : IMPORT_FAILED),
+    dismissAria: "取り込み結果の表示を閉じる",
+    imageFailedNotice: (count: number) => `画像を取得できなかったキャラが${count}件あります`,
+  },
+
+  // ------------------------------------------------------------ カテゴリのアバター管理への反映
+  categoryPush: {
+    button: "カテゴリをアバター管理へ反映",
+    desc: "このアプリで登録したカテゴリ割り当てを、アバター管理の同名プロファイルへ適用します（カテゴリ以外は変更しません）。",
+    running: "反映中…",
+    runningBanner: (elapsed: string) =>
+      elapsed ? `カテゴリをアバター管理へ反映中です…（${elapsed}経過）` : "カテゴリをアバター管理へ反映中です…",
+    runningNote: "反映中です。完了するまでしばらくお待ちください。このシートを閉じても反映は続きます。",
+    doneBanner: (note: string) => (note ? `カテゴリの反映が完了しました。${note}` : "カテゴリの反映が完了しました。"),
+    failedBanner: (note: string) => (note ? `カテゴリの反映に失敗しました。${note}` : "カテゴリの反映に失敗しました。"),
+    started: "反映を開始しました。完了まで少し時間がかかります。",
+  },
+
   // ------------------------------------------------------------ お気に入り
   favorite: {
     add: "お気に入りに登録",
@@ -602,7 +631,12 @@ export const TEXTS = {
     favoriteMarkAria: "お気に入り",
     settingsAria: (name: string) => `${name}の設定`,
     noCharacters:
-      "まだキャラクターがいません。書き出しJSONを貼るか、一から作成して追加できます。",
+      "まだキャラクターがいません。アバター総合管理のプロファイルを取り込むか、書き出しJSONを貼って追加できます。",
+    bulkImport: "アバター管理から一括取り込み",
+    bulkImportDesc: "アバター総合管理の現在のプロファイルをまとめて取り込みます（画像つき）",
+    importStarted:
+      "取り込みを開始しました。反映まで少し時間がかかります。この画面は自動で更新されます。",
+    importStartedShort: "取り込みを開始しました。反映まで少し時間がかかります。",
     addByJson: "書き出しJSONで追加",
     categoryFilterEmpty:
       "このカテゴリのキャラクターはいません。キャラの設定メニュー「カテゴリを設定」から分類できます。",
@@ -619,6 +653,9 @@ export const TEXTS = {
     groupCreateFailed: "グループの作成に失敗しました",
     noGroups:
       "グループはまだありません。",
+    favoritesOnly: "お気に入りのみ表示",
+    favoritesOnlyEmpty:
+      "お気に入りのグループはまだありません。グループを開いて設定からお気に入りに登録できます。",
     openGroupAria: (name: string, unread: number) =>
       `グループ「${name}」を開く${unread > 0 ? `（未読の返信${unread}件）` : ""}`,
     groupMenuAria: (name: string) => `グループ「${name}」のメニュー`,
@@ -661,6 +698,15 @@ export const TEXTS = {
     engineMuseCaution:
       "Museの注意点: 生成は実行側のMuseがそのまま自分で考えて行います。実行側は生成専用ではなくエージェント側で要約されて渡ることもあるため、専用の生成プロセスで作るClaudeよりキャラの再現精度が落ちることがあります。また、実行側のモデルは選べません。",
     globalSettingsSaveFailed: "設定の保存に失敗しました。もう一度お試しください。",
+    avatarLink: "アバター管理との連携",
+    avatarLinkDesc:
+      "ONの時は、アバター管理からの一括取り込みとカテゴリの反映が使えます。OFFにするとそれらの導線が消え、連携先からの受け取りも止まります。書き出しJSONを貼る手動の取り込みはOFFでも使えます。",
+    groupAutoDelete: "古いグループチャットを自動削除",
+    groupAutoDeleteDesc:
+      "ONにすると、最後の発言（発言が無いグループは作成）から保持期間を過ぎたグループチャットが自動で削除されます。お気に入りのグループ、スケジュールの対象になっているグループ、生成待ち・生成中のグループは削除されません。削除した時は全体ログに記録されます。",
+    groupRetention: "保持期間",
+    groupRetentionDesc: "自動削除がONの時に使われます。期間は自動削除をONにする前に選んでおけます。",
+    groupRetentionDays: (days: number) => `${days}日`,
     themeColor: "テーマカラー",
     themeColorDesc: "システム全体の色を変更します。",
     themeColorDefault: "デフォルト",
@@ -1298,6 +1344,8 @@ export const TEXTS = {
       `ファイルから取り込みました（追加 ${added}件・更新 ${updated}件）。`,
     multiPartial: (added: number, updated: number, failedNames: string[]) =>
       `追加 ${added}件・更新 ${updated}件を取り込みましたが、${failedNames.length}件は取り込めませんでした（${failedNames.join("、")}）。`,
+    avatarLinkOffNote:
+      "アバター管理との連携はOFFです（全体設定で変更できます）。書き出しJSONでの取り込みはそのまま使えます。",
     createNewButton: "一から作成する",
   },
 
