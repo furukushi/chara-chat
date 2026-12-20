@@ -339,6 +339,16 @@ export function LastReadNovelFooter({ go }: { go: (v: View) => void }) {
     novel.progress_percent != null
       ? T.novel.lastReadNovelChapterWithProgress(chapterLabel, novel.progress_percent)
       : chapterLabel;
+  const openNovel = () =>
+    go({
+      kind: "novel-read",
+      novelId: novel.id,
+      chapterNo: novel.last_read_chapter_no,
+      // フッターから直接開いた印。戻るボタンは目次ではなく
+      // 一覧ページまで戻す（App.tsx）。
+      from: "footer",
+      resume: true,
+    });
   return (
     <>
       <div aria-hidden="true" className="h-[5.5rem]" />
@@ -359,26 +369,30 @@ export function LastReadNovelFooter({ go }: { go: (v: View) => void }) {
             border: "1px solid color-mix(in srgb, var(--border) 55%, var(--dim))",
             transformOrigin: "bottom center",
             transform: cellPressed ? "scale(1.015)" : "scale(1)",
+            // 音声再生セルと同じく、セル全体（余白含む）が
+            // クリック範囲で、カーソルも手の形にする。
+            cursor: "pointer",
           }}
           onPointerDownCapture={(e) => {
             if ((e.target as HTMLElement).closest("button")) setCellPressed(true);
+          }}
+          onClick={(e) => {
+            // 閉じるボタン以外の部分で本文へ移動する。
+            if ((e.target as HTMLElement).closest("button")) return;
+            openNovel();
           }}
         >
           <button
             type="button"
             aria-label={T.novel.lastReadNovelOpenAria(title, chapterAriaLabel)}
-            onClick={() =>
-              go({
-                kind: "novel-read",
-                novelId: novel.id,
-                chapterNo: novel.last_read_chapter_no,
-                // フッターから直接開いた印。戻るボタンは目次ではなく
-                // 一覧ページまで戻す（App.tsx）。
-                from: "footer",
-                resume: true,
-              })
-            }
+            onClick={(e) => {
+              e.stopPropagation();
+              openNovel();
+            }}
             className="no-press flex min-w-0 flex-1 items-center gap-3 text-left"
+            // 音声再生セルと同じく、マウスオーバーで矩形の
+            // 背景色が付かないよう透明に固定する。
+            style={{ background: "transparent" }}
           >
             <span className="block w-9 shrink-0">
               {novel.cover_url ? (
@@ -418,11 +432,9 @@ export function LastReadNovelFooter({ go }: { go: (v: View) => void }) {
             aria-label={T.novel.lastReadNovelDismissAria}
             disabled={dismiss.isPending}
             onClick={() => dismiss.mutate(novel.id)}
-            className="now-playing-btn flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-lg leading-none disabled:opacity-50"
-            style={{
-              background: "color-mix(in srgb, var(--surface-alt) 85%, transparent)",
-              color: "var(--dim)",
-            }}
+            // 音声再生セルの閉じるボタンと同じホバー表示
+            // （薄い青地＋青い×、少し大きくなる）。
+            className="now-playing-btn now-playing-control-btn now-playing-control-btn-dim flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-lg leading-none disabled:opacity-50"
           >
             ×
           </button>
