@@ -27,7 +27,6 @@ export const scheduleOutSchema = z.object({
   category_ids: z.array(z.number()),
   min_members: z.number(),
   max_members: z.number(),
-  allow_guests: z.boolean(),
   allow_mobs: z.boolean(),
   allow_narration: z.boolean(),
   // Web検索（2026-12-13）: 新規チャット型で作成されるグループへ引き継ぐ。
@@ -63,7 +62,6 @@ export function scheduleToOut(s: ScheduleRow, targetGroupName: string | null): z
     category_ids: parseJsonIntArray(s.categoryIds),
     min_members: s.minMembers,
     max_members: s.maxMembers,
-    allow_guests: s.allowGuests === 1,
     allow_mobs: s.allowMobs === 1,
     allow_narration: s.allowNarration === 1,
     web_search: s.webSearchEnabled === 1,
@@ -94,7 +92,8 @@ export const scheduleInputSchema = z.object({
   category_ids: z.array(z.number().int().positive()).max(100),
   min_members: z.number().int().min(1).max(8),
   max_members: z.number().int().min(1).max(8),
-  allow_guests: z.boolean(),
+  // 旧ゲスト許可（機能削除済み）。互換のため受け取るが無視する。
+  allow_guests: z.boolean().optional(),
   allow_mobs: z.boolean(),
   allow_narration: z.boolean(),
   // Web検索（2026-12-13）: 新規チャット型でのみ意味を持ち、作成される
@@ -162,7 +161,7 @@ export function scheduleInputToValues(input: ScheduleInput) {
     categoryIds: JSON.stringify([...new Set(input.category_ids)]),
     minMembers: input.min_members,
     maxMembers: input.max_members,
-    allowGuests: input.allow_guests ? 1 : 0,
+    allowGuests: 0,
     allowMobs: input.allow_mobs ? 1 : 0,
     allowNarration: input.allow_narration ? 1 : 0,
     webSearchEnabled: input.web_search ? 1 : 0,
@@ -190,7 +189,6 @@ export function scheduleRowToInput(s: ScheduleRow): ScheduleInput {
     category_ids: parseJsonIntArray(s.categoryIds),
     min_members: s.minMembers,
     max_members: s.maxMembers,
-    allow_guests: s.allowGuests === 1,
     allow_mobs: s.allowMobs === 1,
     allow_narration: s.allowNarration === 1,
     web_search: s.webSearchEnabled === 1,

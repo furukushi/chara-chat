@@ -279,28 +279,35 @@ export function applyMediatorSlugs(
 }
 
 function buildMediatorMessage(p: MediatorPaths, selfSlug: string): string {
+  // パス値自体にも {{self_slug}} が入り得る（フォールバック値や旧
+  // キャッシュ経由の runtimeDir / workDir 等）。手順文へ挿入する前に
+  // slug へ置換し、未置換のまま仲介へ渡らないようにする
+  // （第4回レビュー指摘。置換前は両Spaceとも同じ未置換パスになった）。
+  const slugIn = (value: string) => value.replaceAll("{{self_slug}}", selfSlug);
   const message = applyMediatorSlugs(MEDIATOR_MESSAGE, selfSlug, p.avatarManagerSlug)
-    .replaceAll("$HOME/.local/bin/claude", p.claudeBin)
-    .replaceAll("$HOME/workspace/your_files/chara-chat/claude-config", p.configDir)
-    .replaceAll("~/workspace/your_files/chara-chat/claude-config", p.configDir)
-    .replaceAll("~/.claude/.credentials.json", p.credentialsPath)
-    .replaceAll("{{claude_oauth_token_path}}", p.claudeOauthTokenPath)
-    .replaceAll("~/workspace/your_files/chara-chat/runtime", p.runtimeDir)
-    .replaceAll("~/workspace/your_files/chara-chat/workdir", p.workDir)
-    .replaceAll("{{copilot_bin}}", p.copilotBin)
-    .replaceAll("{{copilot_home}}", p.copilotHome)
-    .replaceAll("{{copilot_credentials_path}}", p.copilotCredentialsPath)
-    .replaceAll("{{codex_bin}}", p.codexBin)
-    .replaceAll("{{codex_home}}", p.codexHome)
-    .replaceAll("{{codex_credentials_path}}", p.codexCredentialsPath)
+    .replaceAll("$HOME/.local/bin/claude", slugIn(p.claudeBin))
+    .replaceAll("$HOME/workspace/your_files/chara-chat/claude-config", slugIn(p.configDir))
+    .replaceAll("~/workspace/your_files/chara-chat/claude-config", slugIn(p.configDir))
+    .replaceAll("~/.claude/.credentials.json", slugIn(p.credentialsPath))
+    .replaceAll("{{claude_oauth_token_path}}", slugIn(p.claudeOauthTokenPath))
+    .replaceAll("~/workspace/your_files/chara-chat/runtime", slugIn(p.runtimeDir))
+    .replaceAll("~/workspace/your_files/chara-chat/workdir", slugIn(p.workDir))
+    .replaceAll("{{copilot_bin}}", slugIn(p.copilotBin))
+    .replaceAll("{{copilot_home}}", slugIn(p.copilotHome))
+    .replaceAll("{{copilot_credentials_path}}", slugIn(p.copilotCredentialsPath))
+    .replaceAll("{{codex_bin}}", slugIn(p.codexBin))
+    .replaceAll("{{codex_home}}", slugIn(p.codexHome))
+    .replaceAll("{{codex_credentials_path}}", slugIn(p.codexCredentialsPath))
     .replaceAll(
       "{{gemini_cmd}}",
-      p.geminiCmd ? p.geminiCmd.replaceAll("{{self_slug}}", selfSlug) : "(Geminiアダプタ未導入)",
+      p.geminiCmd ? slugIn(p.geminiCmd) : "(Geminiアダプタ未導入)",
     )
-    .replaceAll("{{gemini_api_key_path}}", p.geminiApiKeyPath)
-    .replaceAll("{{gemini_helper_path}}", p.geminiHelperPath)
-    .replaceAll("{{tts_cmd}}", p.ttsCmd)
-    .replaceAll("{{voice_dir}}", p.voiceDir);
+    .replaceAll("{{gemini_api_key_path}}", slugIn(p.geminiApiKeyPath))
+    .replaceAll("{{gemini_helper_path}}", slugIn(p.geminiHelperPath))
+    .replaceAll("{{tts_cmd}}", slugIn(p.ttsCmd))
+    .replaceAll("{{voice_dir}}", slugIn(p.voiceDir))
+    // 挿入値に残った未置換も最後に掃く（自 slug は常に確定している）。
+    .replaceAll("{{self_slug}}", selfSlug);
   const notes: string[] = [];
   if (!p.geminiCmd) {
     notes.push(

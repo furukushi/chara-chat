@@ -16,7 +16,7 @@ import { parseFlavors, flavorPromptSection } from "./flavor-history";
 import { maybeNotifyReply, notifyAuthFailure, readNotifyOutbox, NOTIFY_OUTBOX_KEY } from "./notify";
 import { NARRATION_MARKER, CHOICE_MARKER, looksLikeRefusal, splitGroupOutput } from "./output-split";
 import { parseJsonRecord, profileToParts } from "./profile";
-import { saveContextSnapshot, recordOriginalRegeneration, guestCandidatesForRequest, guestIconMatchCandidates, snapshotPromptsForRequest } from "./regen";
+import { saveContextSnapshot, recordOriginalRegeneration, snapshotPromptsForRequest } from "./regen";
 import { isPolishAfterGenerationEnabled } from "./global-prefs";
 import { buildPolishPrompts } from "./polish";
 import { readReplyAiSettings, REPLY_ENGINES, recordEngineAuthError, clearEngineAuthError, clearGlobalEngineAuthError, normalizeReplyAi } from "./reply-ai";
@@ -27,7 +27,7 @@ import { runSignalAll, finishPost } from "./signal";
 import { buildJsonFixPrompt, parseJsonFixState } from "./json-fix";
 import { kickMediator } from "./mediator";
 import { createAutoVoiceJobsForReply } from "./voice";
-import { groupMemberRows, groupMessageLine, lastDoneUpto, chatRequestTargets, historyRange, groupRequestTargets, guestPromptCandidateRows, guestSummaryCard } from "./state-builders";
+import { groupMemberRows, groupMessageLine, lastDoneUpto, chatRequestTargets, historyRange, groupRequestTargets } from "./state-builders";
 import { effectiveFriendliness, friendlinessPromptSection } from "./friendliness";
 import { effectiveTone, tonePromptSection } from "./tone";
 import { isTopicPending, kickTopic, topicPendingStartedAt, topicClaimedKey, todayJstLabel, topicAutoKey, extractProfileItems, topicScheduleIdKey, topicScheduleUnrelatedKey, topicScheduleRequestKey, clearTopicState, failTopicPending, holdTopicPending, holdTopicForRateLimit } from "./topics";
@@ -215,24 +215,10 @@ async function finalizeReplyOutput(
   if (looksLikeRefusal(output)) return failWith("generation_error", "生成結果が拒否応答と判定されたため、返信として保存しませんでした。");
   const memberRows = await groupMemberRows(db, g.id);
   const present = memberRows.filter((m) => m.character);
-  // ゲスト・モブ（v1.24）: 許可されているグループでは、名簿外の名前形の行も
-  // ゲスト／モブの発言として受理する。登録済みキャラ全員との名前照合は
-  // しない（2026-11-26 再調整で廃止）が、ゲスト候補との名前照合だけは
-  // 行う（2026-12-03）: 一致したゲスト発言には guestCharacterId として
-  // そのキャラIDを付けて保存し、画面ではそのキャラのアイコン画像で
-  // 表示する。characterId は null のまま（参加者・元参加者の発言とは
-  // 混同しない）。照合集合は当初「その回に実際に送った候補（抽選の
-  // 最大6人）」だけだったが、母集団（参加者と同カテゴリの非参加
-  // キャラ全員）に入りながら抽選で送られなかった登録キャラが登場した
-  // 場合にアイコンが付かなかったため、
-  // 「送った候補 ∪ 母集団」へ広げた（guestIconMatchCandidates）。
-  // 母集団の外のゲストやモブは従来通り頭文字アバターで表示される。
-  const extraSpeakers = g.allowGuests === 1 || g.allowMobs === 1;
-  let guestCandidates: { characterId: number; displayName: string }[] = [];
-  if (extraSpeakers && g.allowGuests === 1) {
-    const sentCandidates = await guestCandidatesForRequest(db, req.id);
-    guestCandidates = await guestIconMatchCandidates(db, sentCandidates, new Set(present.map((m) => m.characterId)));
-  }
+  // モブ許可時は、名簿外の名前形の行もモブの発言として受理する
+  // （characterId=null・話者名は見出しのまま）。ゲスト機能は削除済みで、
+  // 参加者以外の名前のあるキャラクターは登場させない（プロンプト側）。
+  const extraSpeakers = g.allowMobs === 1;
   // ナレーション（v3.1）: 許可されているグループでは「【ナレーション】」行を
   // 発言者を持たない narration として分けて保存する。
   const allowNarration = g.allowNarration === 1;
@@ -252,7 +238,6 @@ async function finalizeReplyOutput(
           // 名前が空の時はプロンプト側の表示名（selfLabel）と揃えて
           // 「あなた」を渡す。selfJoinSave でない時は分割側で無視される。
           selfName: g.selfName.trim() || "あなた",
-          guestCandidates,
         }
       : undefined,
   );
@@ -265,10 +250,8 @@ async function finalizeReplyOutput(
         groupId: g.id,
         kind: line.kind,
         characterId: line.characterId,
-        // ゲスト候補のアイコン表示（2026-12-03）: 照合集合（送った
-        // 候補 ∪ 同カテゴリの母集団）と名前が一致したゲスト発言だけ、
-        // そのキャラIDを保持する。
-        guestCharacterId: line.guestCharacterId,
+        // 旧ゲスト発言の参照列。新規生成では常に null（過去発言の表示用に列だけ残す）。
+        guestCharacterId: null,
         speakerName: line.speakerName,
         body: line.body,
         // 大声（2026-11-30）: splitGroupOutput がマーカーを取り除いて
@@ -344,7 +327,7 @@ async function finalizeReplyOutput(
       db,
       req,
       output,
-      lines.map((l) => ({ kind: l.kind, character_id: l.characterId, guest_character_id: l.guestCharacterId, speaker_name: l.speakerName, body: l.body, is_loud: l.loud })),
+      lines.map((l) => ({ kind: l.kind, character_id: l.characterId, guest_character_id: null, speaker_name: l.speakerName, body: l.body, is_loud: l.loud })),
       choices,
     );
   } catch { /* 記録だけの処理のため握りつぶす */ }
@@ -1168,49 +1151,15 @@ export const mediatorActions = {
             presentShuffled[j] = tmp;
           }
           const nameList = presentShuffled.map((m) => m.character!.displayName);
-          // ゲスト・モブ（v1.24）: グループ設定で許可されている時だけ、生成材料に
-          // ゲスト候補の要約カードと、ゲスト／モブのルールを加える。許可されていない
-          // グループのプロンプトは従来と完全に同一にする。
-          const allowGuests = g.allowGuests === 1;
+          // モブ: グループ設定で許可されている時だけ、生成材料に
+          // モブのルールを加える。許可されていないグループのプロンプトは
+          // 従来と同一にする。ゲスト機能は削除済みで、参加者以外の
+          // 名前のあるキャラクターは登場させない。
           const allowMobs = g.allowMobs === 1;
-          // 送信するゲスト候補は、参加者と完全に同じカテゴリに直接属する
-          // キャラだけに絞り（2026-11-26、祖先・子孫への展開はしない）、
-          // 上限6人を超える場合は生成リクエストごとにランダムに6人を選ぶ
-          // （2026-11-30）。1人あたりは設定抜粋ではなく要約カード
-          // （guestSummaryCard、外見1句含め約240字まで）を送る。
-          let guestCandidates: CharacterRow[] = [];
-          if (allowGuests) {
-            const memberIds = new Set(present.map((m) => m.characterId));
-            guestCandidates = await guestPromptCandidateRows(db, memberIds);
-          }
-          const guestMobSections: string[] =
-            allowGuests && guestCandidates.length
-              ? [
-                  "--- ゲスト候補（このアプリに登録済みの、参加者と同カテゴリのキャラクター） ---",
-                  ...guestCandidates.map((c) => guestSummaryCard(c)),
-                  "",
-                ]
-              : [];
-          // 共有部分の出し分け（2026-11-30）: 片方だけ ON の時は、見出し・
-          // 共通注記の名義も ON 側だけにする。OFF 側の名前がプロンプトに
-          // 残ると、許可されていない側の登場を誘発しかねないため。
-          const guestMobLabel = allowGuests && allowMobs ? "ゲスト・モブ" : allowGuests ? "ゲスト" : "モブ";
-          const guestMobRules: string[] = [];
-          if (allowGuests || allowMobs) {
-            // 共通注記: 「必要な時だけ・毎回登場するとは限らない」はゲスト／モブ
-            // 共通の前提としてここへ分離し、各条は固有の内容だけに短くする。
-            // 名義は guestMobLabel で出し分け、OFF 側の名前は出さない。
-            guestMobRules.push(
-              `- ${guestMobLabel}共通: 登場させるのは、会話の流れで必要な時だけにしてください。毎回登場するとは限りませんし、無理に登場させる必要もありません。`,
-            );
-          }
-          if (allowGuests) {
-            guestMobRules.push(
-              "- ゲスト: 参加キャラクター以外のキャラクターが、場面に応じてゲストとして登場して発言することがあります。ゲストの発言も「名前：セリフ」の形式で、そのキャラクターの名前で書いてください。ゲストは「ゲスト候補」の中から選ぶ必要はありません。「ゲスト候補」に挙がっているキャラクター（参加者と同カテゴリの登録キャラクター）を登場させる時は、その要約カードに沿って演じてください。ゲスト候補にいないキャラクターでも、場面に合うと推測できる実在のキャラクター（作品の登場人物など）をゲストとして登場させて構いません。",
-            );
-          }
+          const mobRules: string[] = [];
           if (allowMobs) {
-            guestMobRules.push(
+            mobRules.push(
+              "- モブ共通: 登場させるのは、会話の流れで必要な時だけにしてください。毎回登場するとは限りませんし、無理に登場させる必要もありません。参加キャラクター以外の、名前のあるキャラクターを登場させてはいけません。",
               // モブの例（2026-12-08、問題1対応）: 行の形の例を「」で包まず、
               // 出力する行の形そのもので示す（名前の位置は一般名詞）。
               `- モブ: 名前のない一般の人々が、場面に応じて発言することがあります。モブの発言は、個人名ではなく一般名詞を名前の位置に書いてください。例（出力する行の形で示す）:
@@ -1323,7 +1272,7 @@ ${NARRATION_MARKER}3時間後
                     : []),
                   // 利用者本人の台詞を書かない条（2026-11-30）: 自参加の生成が
                   // 崩れると、生成側が「（キャラ名）の参加名：…」のような
-                  // 話者行で利用者の台詞を書き、その行がゲスト発言や
+                  // 話者行で利用者の台詞を書き、その行が名簿外の発言や
                   // ナレーションとして表示され、履歴に残って次の生成まで
                   // 崩れる事故があった（実例あり）。分割側でも打ち切るが、
                   // プロンプト側でも明示する。
@@ -1393,7 +1342,7 @@ A：ふう、落ち着いて、落ち着いて…
             // 捏造の代替行動としてグループへも入れる。回想は一律禁止では
             // なく、原作・関係を変えない小さな個人的な思い出までは許し、
             // 経歴・能力・人間関係の新しい事実を作ることだけを止める。
-            "- この場で起きる出来事、場所の様子、小道具、モブやゲストの登場は、話を進めるために自由に作ってよい。",
+            "- この場で起きる出来事、場所の様子、小道具、モブの登場は、話を進めるために自由に作ってよい。",
             "- キャラクターの経歴・能力・人間関係は、設定と原作に基づくこと。分からないことはキャラクターのまま自然にごまかすこと。",
             "- 回想に使ってよいのは、設定や原作にある出来事、利用者が語った出来事、そして原作の出来事や他のキャラクターとの関係を変えない小さな個人的な思い出だけです。経歴・能力・人間関係の新しい事実を回想で作らないこと。",
             `- ${RULE_ACCEPT_USER_MEMORY}。`,
@@ -1432,16 +1381,16 @@ A：ふう、落ち着いて、落ち着いて…
             effective: effectiveTone(toneOverrideByMemberId.get(m.characterId) ?? null, g.toneLevel),
           }));
           const toneSection = tonePromptSection(g.toneLevel, toneEntries);
-          // ゲスト・モブの材料は、上の3つのプロンプト変種すべてへ末尾に足す（v1.24）。
+          // モブのルールは、上の3つのプロンプト変種すべてへ末尾に足す。
           // ナレーションのルールも同じく末尾に足す（v3.1）。
           // Web検索のルールも同じく末尾に足す（2026-12-13）。
-          // フレーバーもゲスト・モブもナレーションもWeb検索も無いグループでは systemPromptBase のまま（従来と同一）。
-          const extraSections = [...flavorSection, ...guestMobSections, ...friendlinessSection, ...toneSection];
+          // フレーバーもモブもナレーションもWeb検索も無いグループでは systemPromptBase のまま（従来と同一）。
+          const extraSections = [...flavorSection, ...friendlinessSection, ...toneSection];
           const systemPrompt =
-            extraSections.length || guestMobRules.length || narrationRules.length || webSearchRules.length
+            extraSections.length || mobRules.length || narrationRules.length || webSearchRules.length
               ? `${systemPromptBase}\n\n${[
                   ...extraSections,
-                  ...(guestMobRules.length ? [`--- ${guestMobLabel}のルール ---`, ...guestMobRules] : []),
+                  ...(mobRules.length ? ["--- モブのルール ---", ...mobRules] : []),
                   ...(narrationRules.length ? ["--- ナレーションのルール ---", ...narrationRules] : []),
                   ...(webSearchRules.length ? ["--- Web検索のルール ---", ...webSearchRules] : []),
                 ].join("\n")}`
@@ -1494,7 +1443,7 @@ A：ふう、落ち着いて、落ち着いて…
             .where(eq(schema.replyRequests.id, req.id));
           // 文脈スナップショット（再生成機能 設計書 v0.2、1対1と同じ）。
           // 設定ブロックはプロンプトへ提示した順（シャッフル後）のまま保持し、
-          // グループの分割条件（ゲスト／モブ／ナレーション・自参加の選択肢
+          // グループの分割条件（モブ／ナレーション・自参加の選択肢
           // 切り分け）は生成時点の条件としてあわせて凍結する。
           await saveContextSnapshot(db, req, {
             v: 1,
@@ -1517,17 +1466,13 @@ A：ふう、落ち着いて、落ち着いて…
             // として凍結し、再生成でも同じON/OFFを引き継ぐ。
             web_search: groupWebSearch,
             group: {
-              allow_guests: allowGuests,
+              // ゲスト機能は削除済み。旧スナップショット互換のため false で残す。
+              allow_guests: false,
               allow_mobs: allowMobs,
               allow_narration: allowNarration,
               self_join_save: req.origin === "manual" && g.selfJoin === 1 && g.roleplayCharacterId == null,
               self_name: g.selfName.trim() || "あなた",
               roleplay_character_id: g.roleplayCharacterId,
-              // その回に実際に送ったゲスト候補（2026-12-03）: 書き戻し時に
-              // この集合とだけ名前照合し、一致したゲスト発言へアイコン表示
-              // 用のキャラIDを付けるために凍結する。候補はリクエストごとに
-              // ランダム抽選されるため、書き戻し側での再計算はしない。
-              guest_candidates: guestCandidates.map((c) => ({ character_id: c.id, display_name: c.displayName })),
               // 友好度（2026-12-07）: その回の生成に使った全体レベルと
               // メンバーごとの実効レベルを凍結する（記録用。再生成は凍結した
               // システムプロンプト全文をそのまま使うため、再計算はしない）。
@@ -1595,7 +1540,7 @@ A：ふう、落ち着いて、落ち着いて…
   }),
 
   completeRequest: defineAction({
-    description: "仲介用: 生成結果の原文を書き戻します。processing のリクエストにだけ受理され、1対1はそのまま保存、グループは表示名で分割して保存します。title は「名前おまかせ」が有効なグループ専用で、掛け合いの要約タイトルを渡すとグループ名として代入されます（おまかせでないグループや1対1では無視されます）。「自分も会話に入る」が有効なグループの手動生成では、出力の「【選択肢】」行は発言にせず次の返事の候補として保持されます。出力に利用者本人の台詞行（参加名、または「（キャラ名）の参加名」の話者行、話者名の無い鉤括弧だけの行、地の文に紛れた発話らしい裸行）が混ざった場合は、その行以降を破棄して会話をそのまま終了させ、選択肢も保持しません（閉じていない鉤括弧で始まる末尾の候補もどきの行も同様に破棄します）。仲介側の特別な処理は不要で、生成した原文をそのまま渡してください。ゲストのアイコン表示（2026-12-03）: グループでゲスト許可が有効な場合、ゲスト発言の名前が照合集合（その回に実際に送ったゲスト候補と、参加者と同カテゴリの非参加キャラ全員）と一致すると、その登録キャラのアイコン表示用のIDが自動で付きます（集合に無いゲスト・モブには付きません）。連続発言（2026-11-30）: 1対1では空行で区切られた段落ごとに別の発言として保存し、グループでは同じキャラクターの行が連続しても行ごとに別の発言として保存します。大声（2026-11-30）: キャラのセリフ先頭の「【大声】」マーカーは取り除かれ、大声フラグとして保存されます（仲介側の特別な処理は不要で、生成した原文をそのまま渡してください）。保存直後に、そのチャットの音声モードが自動（全体の「自動生成をオンにする」がONで全体に従う場合を含む）の時は、その返信バッチの音声読み上げ仕事も自動で作られます（2026-12-20。チャットを開いた時ではなく返信が生成されたタイミングで生成するため、既にある返信は自動生成されません。仲介側の特別な処理は不要で、自動分の音声仕事は通常通り getVoiceWorkItems の priority=auto で処理してください）。全体設定「生成後に推敲する」がONの時は、生成結果はまず原文として預かられ、応答の polish_pending=true で返ります（この時点では保存・通知・音声自動生成はまだ行われません）。その後 getWorkItems が同じ request_id の推敲用 item（polish=true）を出すため、同じ生成エンジンで推敲し、補正した最終文を改めて completeRequest へ渡してください（推敲完了まで生成完了とはみなしません）。推敲用 item の書き戻しでは title は渡さなくて構いません（生成時に渡した title はサーバが保持しています）。推敲結果が空・拒否応答の場合は原文のまま保存されます。polish_pending=false の時は従来通りその場で保存が完了しています。",
+    description: "仲介用: 生成結果の原文を書き戻します。processing のリクエストにだけ受理され、1対1はそのまま保存、グループは表示名で分割して保存します。title は「名前おまかせ」が有効なグループ専用で、掛け合いの要約タイトルを渡すとグループ名として代入されます（おまかせでないグループや1対1では無視されます）。「自分も会話に入る」が有効なグループの手動生成では、出力の「【選択肢】」行は発言にせず次の返事の候補として保持されます。出力に利用者本人の台詞行（参加名、または「（キャラ名）の参加名」の話者行、話者名の無い鉤括弧だけの行、地の文に紛れた発話らしい裸行）が混ざった場合は、その行以降を破棄して会話をそのまま終了させ、選択肢も保持しません（閉じていない鉤括弧で始まる末尾の候補もどきの行も同様に破棄します）。仲介側の特別な処理は不要で、生成した原文をそのまま渡してください。連続発言（2026-11-30）: 1対1では空行で区切られた段落ごとに別の発言として保存し、グループでは同じキャラクターの行が連続しても行ごとに別の発言として保存します。大声（2026-11-30）: キャラのセリフ先頭の「【大声】」マーカーは取り除かれ、大声フラグとして保存されます（仲介側の特別な処理は不要で、生成した原文をそのまま渡してください）。保存直後に、そのチャットの音声モードが自動（全体の「自動生成をオンにする」がONで全体に従う場合を含む）の時は、その返信バッチの音声読み上げ仕事も自動で作られます（2026-12-20。チャットを開いた時ではなく返信が生成されたタイミングで生成するため、既にある返信は自動生成されません。仲介側の特別な処理は不要で、自動分の音声仕事は通常通り getVoiceWorkItems の priority=auto で処理してください）。全体設定「生成後に推敲する」がONの時は、生成結果はまず原文として預かられ、応答の polish_pending=true で返ります（この時点では保存・通知・音声自動生成はまだ行われません）。その後 getWorkItems が同じ request_id の推敲用 item（polish=true）を出すため、同じ生成エンジンで推敲し、補正した最終文を改めて completeRequest へ渡してください（推敲完了まで生成完了とはみなしません）。推敲用 item の書き戻しでは title は渡さなくて構いません（生成時に渡した title はサーバが保持しています）。推敲結果が空・拒否応答の場合は原文のまま保存されます。polish_pending=false の時は従来通りその場で保存が完了しています。",
     request: z.object({
       request_id: z.number().int().positive(),
       output: z.string().max(100_000),
@@ -2392,6 +2337,8 @@ A：ふう、落ち着いて、落ち着いて…
     description: "仲介用: 見直し結果を書き戻します。変更がある場合は「修正後設定JSON全文＋「===改訂の意図===」以降の改訂の意図」、変更が無い場合は「===変更なし===」の行＋「===改訂の意図===」以降の変更しなかった理由（設定JSONは含めない）を受け付けます。processing のレビューにだけ受理され、JSONが返された場合は、JSONとして解釈でき・形式が avatar-profile で・名前とプロファイルIDが対象キャラと一致する場合のみ有効とします。意図はJSONから分離してレビューに保存し、履歴で差分・生データと並べて表示します。自動レビューでは、受け取った出力全文を検証より前にそのレビューの生記録（response_text）として原文のまま保存します。差分があれば経路によらず自動適用せず、承認待ち（status=awaiting_approval、outcome は awaiting_approval）として記録し、利用者の承認（approveReview）で初めて適用します（2026-12-16）。差分が無ければ「変更なし」と記録します。検証が形式違反（JSONとして解釈できない・avatar-profile形式でない・名前／IDの不一致など）だった場合は、失敗として確定せず、その出力を材料に形式だけを直す修正指示（json_fix=true の item）を自動で1回だけ追加実行し、outcome は json_fix_pending を返します。修正後も形式違反なら「失敗」として記録し設定は変更しません。",
     request: z.object({ review_id: z.number().int().positive(), output: z.string().max(200_000) }),
     response: z.object({ accepted: z.boolean(), outcome: z.string() }),
+    // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
+    privileged: [privileged.resolveMediatorPaths],
     async handler(ctx, args) {
       const db = getDb(ctx);
       const rows = await db.select().from(schema.reviews).where(eq(schema.reviews.id, args.review_id));

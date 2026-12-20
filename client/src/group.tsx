@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
-import { GuestMobToggles, AutoTopicSheet, WebSearchInputNote } from "./auto-topic";
+import { MobNarrationToggles, AutoTopicSheet, WebSearchInputNote } from "./auto-topic";
 import { charMatchesFilter, CategoryFilterSelect } from "./categories";
 import type { CategoryItem, CategoryFilter } from "./categories";
 import { CellMenuPopover, popoverIcons, ActiveSettingBadges, buildAutoReviewBatches, GearIcon, AutoReviewResultButton, MessageReviewHistoryButton, AutoReviewResultSheet } from "./character-menu";
@@ -415,33 +415,30 @@ export function ToneSlider(props: {
 }
 
 /** オプション設定シート（グループ設定吹き出しの「オプション設定」から開く）。
- *  オンにすると、生成の場面に応じて参加者以外のキャラ（ゲスト）や名前のない人々
- *  （モブ）が会話に混じることがある。混じらないこともある。ナレーションは、会話の
+ *  モブをオンにすると、生成の場面に応じて名前のない人々が会話に混じる
+ *  ことがある。混じらないこともある。ナレーションは、会話の
  *  背景説明・場面転換・時間経過の説明が、誰の台詞でもない形で入ることがある。
  *  Web検索はここから取り出し、個人チャットと同じく設定吹き出しの単体項目で
  *  押した瞬間に切り替える形にした（2026-12-17、利用者要望）。保存時に
  *  web_search を渡さないため、このシートの保存でWeb検索設定は変わらない。 */
-function GroupGuestMobSheet({
+function GroupOptionsSheet({
   groupId,
-  currentGuests,
   currentMobs,
   currentNarration,
   onClose,
 }: {
   groupId: number;
-  currentGuests: boolean;
   currentMobs: boolean;
   currentNarration: boolean;
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
-  const [guests, setGuests] = useState(currentGuests);
   const [mobs, setMobs] = useState(currentMobs);
   const [narration, setNarration] = useState(currentNarration);
   const [error, setError] = useState("");
   const save = useMutation({
     mutationFn: async () => {
-      await api.setGroupGuestMob({ group_id: groupId, allow_guests: guests, allow_mobs: mobs, allow_narration: narration });
+      await api.setGroupGuestMob({ group_id: groupId, allow_mobs: mobs, allow_narration: narration });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["group", groupId] });
@@ -451,25 +448,23 @@ function GroupGuestMobSheet({
     onError: (e) => setError(errMsg(e, T.common.saveFailed)),
   });
   return (
-    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.groupGuestMob.title}>
+    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.groupOptions.title}>
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-        <SheetHeader title={T.groupGuestMob.title} closeAria={T.common.close} onClose={onClose} />
+        <SheetHeader title={T.groupOptions.title} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
-          {T.groupGuestMob.intro}
+          {T.groupOptions.intro}
         </p>
-        <GuestMobToggles
+        <MobNarrationToggles
           containerClassName="mt-4 flex flex-col gap-2"
           variant="described"
           showSearch={false}
-          value={{ guests, mobs, narration }}
-          onChange={(v) => { setGuests(v.guests); setMobs(v.mobs); setNarration(v.narration); }}
+          value={{ mobs, narration }}
+          onChange={(v) => { setMobs(v.mobs); setNarration(v.narration); }}
           labels={{
-            guests: T.groupGuestMob.guestLabel,
-            mobs: T.groupGuestMob.mobLabel,
-            narration: T.groupGuestMob.narrationLabel,
-            guestsDesc: T.groupGuestMob.guestDesc,
-            mobsDesc: T.groupGuestMob.mobDesc,
-            narrationDesc: T.groupGuestMob.narrationDesc,
+            mobs: T.groupOptions.mobLabel,
+            narration: T.groupOptions.narrationLabel,
+            mobsDesc: T.groupOptions.mobDesc,
+            narrationDesc: T.groupOptions.narrationDesc,
           }}
         />
         {error && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
@@ -963,7 +958,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   const [showEditMembers, setShowEditMembers] = useState(false);
   const [showFriendliness, setShowFriendliness] = useState(false);
   const [showTone, setShowTone] = useState(false);
-  const [showGuestMob, setShowGuestMob] = useState(false);
+  const [showOptions, setShowOptions] = useState(false);
   const [showFlavors, setShowFlavors] = useState(false);
   const [showGroupAutoTopic, setShowGroupAutoTopic] = useState(false);
   const [showVoiceSettings, setShowVoiceSettings] = useState(false);
@@ -976,7 +971,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   // キャラのアイコン（参加者チップ・発言）のタップで開くキャラ設定
   // ウィンドウの対象（2026-12-20、利用者要望。一覧セルの設定
   // メニューから開く既存のウィンドウと同じもの）。削除済みキャラと
-  // 登録の無いゲスト・モブは設定が無いため開かない。
+  // 登録の無いモブ（過去のゲスト発言を含む）は設定が無いため開かない。
   const [settingsChar, setSettingsChar] = useState<CharacterSettingsTarget | null>(null);
   // 吹き出し下のボタンから開く、発言ごとのレビュー履歴シートの対象発言。
   const [reviewMessageId, setReviewMessageId] = useState<number | null>(null);
@@ -1575,10 +1570,9 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               );
             }
             const member = m.character_id != null ? memberById.get(m.character_id) : undefined;
-            // ゲスト候補のアイコン表示（2026-12-03）: 参加者・元参加者の発言は
-            // member 側の画像を使い、ゲスト発言（character_id が無い発言）は、
-            // その回の生成で送ったゲスト候補と一致した時にサーバが付けた
-            // guest_image_url / guest_theme_color を使う。どちらも無ければ
+            // 参加者・元参加者の発言は member 側の画像を使い、過去の
+            // ゲスト発言は guest_image_url / guest_theme_color を使う
+            // （ゲスト機能は削除済みで、新規発言では付かない）。どちらも無ければ
             // Avatar 側で頭文字アバターになる（画像が壊れている場合も
             // Avatar の onError で頭文字へ落ちる）。
             const avatarImageUrl = member?.image_url ?? m.guest_image_url;
@@ -1588,8 +1582,8 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
             // 自分で書いた発言はレビュー対象にしない。
             const isRoleplayLine = m.user_authored;
             // アイコンタップで開くキャラ設定の対象。参加者・元参加者は
-            // キャラ本体が残っている時だけ、ゲストは登録キャラと
-            // 一致した時だけ開く（モブ・未登録ゲストは開かない）。
+            // キャラ本体が残っている時だけ、過去のゲスト発言は登録キャラと
+            // 紐付いている時だけ開く（モブは開かない）。
             const settingsTarget: CharacterSettingsTarget | null =
               member && member.present
                 ? { id: member.character_id, display_name: member.display_name }
@@ -1876,7 +1870,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               { label: T.groupMenu.editMembers, icon: popoverIcons.members, onSelect: () => setShowEditMembers(true) },
               { label: T.groupMenu.friendliness, icon: popoverIcons.friendliness, onSelect: () => setShowFriendliness(true) },
               { label: T.groupMenu.tone, icon: popoverIcons.tone, onSelect: () => setShowTone(true) },
-              { label: T.groupMenu.guestMob, icon: popoverIcons.options, onSelect: () => setShowGuestMob(true) },
+              { label: T.groupMenu.options, icon: popoverIcons.options, onSelect: () => setShowOptions(true) },
               { label: T.group.export, icon: popoverIcons.exportText, onSelect: () => setShowExport(true) },
               {
                 label: T.groupMenu.deleteGroup,
@@ -1923,13 +1917,12 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
         />
       )}
 
-      {showGuestMob && data && (
-        <GroupGuestMobSheet
+      {showOptions && data && (
+        <GroupOptionsSheet
           groupId={groupId}
-          currentGuests={data.allow_guests}
           currentMobs={data.allow_mobs}
           currentNarration={data.allow_narration}
-          onClose={() => setShowGuestMob(false)}
+          onClose={() => setShowOptions(false)}
         />
       )}
 

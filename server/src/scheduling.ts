@@ -147,7 +147,6 @@ export async function createRandomGroup(
     population: CharacterRow[];
     minMembers: number;
     maxMembers: number;
-    allowGuests: number;
     allowMobs: number;
     allowNarration: number;
     // Web検索（2026-12-13）: 作成するグループの web_search_enabled。
@@ -180,7 +179,7 @@ export async function createRandomGroup(
     .values({
       name,
       status: "active",
-      allowGuests: opts.allowGuests,
+      allowGuests: 0,
       allowMobs: opts.allowMobs,
       allowNarration: opts.allowNarration,
       webSearchEnabled: opts.webSearchEnabled ?? 0,
@@ -240,7 +239,6 @@ async function fireNewSchedule(ctx: Ctx, db: Db, s: ScheduleRow, slotKey: string
     population,
     minMembers: s.minMembers,
     maxMembers: s.maxMembers,
-    allowGuests: s.allowGuests,
     allowMobs: s.allowMobs,
     allowNarration: s.allowNarration,
     // Web検索: スケジュール側の設定を作成されるグループへ引き継ぐ。

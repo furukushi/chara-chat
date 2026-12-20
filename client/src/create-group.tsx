@@ -59,7 +59,7 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
   const [randomMin, setRandomMin] = useState(3);
   const [randomMax, setRandomMax] = useState(8);
   const create = useMutation({
-    // ゲスト・モブ・ナレーション・Web検索は作成時には指定しない（全て
+    // モブ・ナレーション・Web検索は作成時には指定しない（全て
     // オフで作成し、必要なら作成後にグループ設定から変える）。
     // メンバー別上書きは、スライダーを動かした（＝ memberOverrides にある）
     // メンバー分だけを送る。未設定のメンバーは送らない（サーバ側で null）。
@@ -67,7 +67,6 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
       await api.createGroup({
         name: name.trim(),
         character_ids: selected,
-        allow_guests: false,
         allow_mobs: false,
         allow_narration: false,
         web_search: false,

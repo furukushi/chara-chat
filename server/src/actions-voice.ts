@@ -231,7 +231,7 @@ export const voiceActions = {
       device_key: deviceKeyArg,
     }),
     response: okResponse,
-    privileged: [privileged.checkVoiceAvailability],
+    privileged: [privileged.checkVoiceAvailability, privileged.resolveMediatorPaths],
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       const db = getDb(ctx);
       // 音声生成ツールが無い環境でも有効化できる（SE再生モード用。
@@ -440,7 +440,7 @@ export const voiceActions = {
 
   saveVoiceRole: defineAction({
     description:
-      "声の役割（モブ／ナレーター／自分の声）の枠を追加・変更します。枠では使う声 voice_id と、キャラの音声設定と同じ話し方 style・速さ speed（既定1.30）・感情付け emotion（inherit=全体設定に従う／off／weak／standard）を指定できます。style・speed・emotion を省略すると現在の値を維持します（新規枠は style 空・speed 1.30・emotion inherit）。画面では枠ごとの編集画面で指定します。声自体には種類や性別感の設定が無く、特徴の選択肢も別にありません。声の説明文（caption）が特徴の正本なので、枠へ声を選ぶ時は説明文を読んで判断してください。purpose=mob はモブ・未照合ゲスト用、narrator はナレーション用（1つだけ。2つ目は拒否します）、self は自分の声用（1つだけ。全体設定で自分の声がONの時に自分で打ったテキストを読みます。なりきり発言はこの枠ではなく、なりきったキャラの音声設定で読みます。ON/OFFは saveVoiceSettings の self_voice_enabled、チャット毎の個別指定は setChatVoiceSettings）です。画面では自分の声はモブ・ナレーターの一つ上に置きます。モブは複数用意でき、話者に合う声の説明を持つ枠が自動で使い分けられます。音声が設定されていないキャラ用の役割は無く、そのキャラの読み上げは生成されません。同じ場面に同じ声を重ねて選ぶことはできません。voice_id を空にすると声未設定の枠として残ります。id を省略すると新規追加し、応答の id が枠の識別子です。",
+      "声の役割（モブ／ナレーター／自分の声）の枠を追加・変更します。枠では使う声 voice_id と、キャラの音声設定と同じ話し方 style・速さ speed（既定1.30）・感情付け emotion（inherit=全体設定に従う／off／weak／standard）を指定できます。style・speed・emotion を省略すると現在の値を維持します（新規枠は style 空・speed 1.30・emotion inherit）。画面では枠ごとの編集画面で指定します。声自体には種類や性別感の設定が無く、特徴の選択肢も別にありません。声の説明文（caption）が特徴の正本なので、枠へ声を選ぶ時は説明文を読んで判断してください。purpose=mob はモブ用（過去の未照合ゲスト発言も含む）、narrator はナレーション用（1つだけ。2つ目は拒否します）、self は自分の声用（1つだけ。全体設定で自分の声がONの時に自分で打ったテキストを読みます。なりきり発言はこの枠ではなく、なりきったキャラの音声設定で読みます。ON/OFFは saveVoiceSettings の self_voice_enabled、チャット毎の個別指定は setChatVoiceSettings）です。画面では自分の声はモブ・ナレーターの一つ上に置きます。モブは複数用意でき、話者に合う声の説明を持つ枠が自動で使い分けられます。音声が設定されていないキャラ用の役割は無く、そのキャラの読み上げは生成されません。同じ場面に同じ声を重ねて選ぶことはできません。voice_id を空にすると声未設定の枠として残ります。id を省略すると新規追加し、応答の id が枠の識別子です。",
     request: z.object({
       id: z.string().trim().min(1).max(64).optional(),
       purpose: z.enum(["mob", "narrator", "self"]),

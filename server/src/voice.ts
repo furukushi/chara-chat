@@ -1654,7 +1654,7 @@ interface ResolveContext {
   purpose?: "state" | "manual" | "auto";
 }
 
-/** キャラ（参加者・照合済みゲスト・1対1相手）の声を解決する。 */
+/** キャラ（参加者・過去のゲスト発言のキャラ・1対1相手）の声を解決する。 */
 async function resolveCharacterVoice(
   rc: ResolveContext,
   character: CharacterRow,
@@ -1701,7 +1701,7 @@ async function resolveCharacterVoice(
   return { ...base, reason: "voice_unset" };
 }
 
-/** モブ・未照合ゲストの声を解決する（初回割当を保存して固定、§12.5）。 */
+/** モブ（過去の未照合ゲスト発言を含む）の声を解決する（初回割当を保存して固定、§12.5）。 */
 async function resolveMobVoice(
   rc: ResolveContext,
   group: GroupRow,

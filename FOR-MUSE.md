@@ -61,8 +61,10 @@
 | `CHARA_CHAT_IRODORI_BIN` | irodori-cpu バイナリのパス | `~/.local/bin/irodori-cpu`、無ければ PATH |
 | `CHARA_CHAT_TTS_CMD` | 音声生成アダプタのコマンド | 同梱アダプタ |
 | `CHARA_CHAT_AVATAR_MANAGER_SLUG` | アバター管理ツールの slug | 空（未指定の間は連携不可） |
-| `CHARA_CHAT_RUNTIME_DIR` | 仕事ごとの作業フォルダ（system.txt / user.txt の置き場）の親フォルダ | `~/.local/share/chara-chat/runtime` |
-| `CHARA_CHAT_WORK_DIR` | Claude Code を実行する時のカレントフォルダ | `~/.local/share/chara-chat/workdir` |
+| `CHARA_CHAT_RUNTIME_DIR` | 仕事ごとの作業フォルダ（system.txt / user.txt の置き場）の親フォルダ | `~/.local/share/chara-chat/<space-slug>/runtime` |
+| `CHARA_CHAT_WORK_DIR` | Claude Code を実行する時のカレントフォルダ | `~/.local/share/chara-chat/<space-slug>/workdir` |
+
+作業フォルダはSpaceごとに分離される。環境変数で親フォルダを指定した場合も、その配下へ `<space-slug>/runtime`（作業用カレントは `<space-slug>/workdir`）を足した場所を使う。指定したフォルダ名自体が slug、または `slug-runtime` / `slug-workdir` で終わる場合は二重に足さず、そのフォルダをそのまま使う。
 
 ## このリポジトリに入れていないもの
 

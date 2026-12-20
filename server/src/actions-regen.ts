@@ -1,4 +1,5 @@
 import { defineAction, z } from "@hatch/space-sdk";
+import { privileged } from "@space/privileged";
 import { and, asc, eq, gt, inArray } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
@@ -111,6 +112,8 @@ export const regenActions = {
         .max(10),
     }),
     response: z.object({ ok: z.boolean(), session_id: z.string(), created: z.number() }),
+    // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
+    privileged: [privileged.resolveMediatorPaths],
     async handler(ctx, args) {
       const db = getDb(ctx);
       await sweepTimeouts(db);
@@ -742,7 +745,7 @@ export const regenActions = {
                 groupId: targetId,
                 kind: (l.kind === "narration" ? "narration" : l.kind === "raw" ? "raw" : "character") as "character" | "raw" | "narration",
                 characterId: l.character_id,
-                // ゲスト候補のアイコン表示（2026-12-03）: 候補の parsed に
+                // 過去のゲスト発言のアイコン表示用: 候補の parsed に
                 // 残したゲストのキャラIDもそのまま引き継ぐ（旧候補の
                 // parsed には無いため、その場合は null）。
                 guestCharacterId: l.guest_character_id ?? null,

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
-import { UNRELATED_LEVELS, GuestMobToggles, AutoTopicFrequencyAndRequest } from "./auto-topic";
+import { UNRELATED_LEVELS, MobNarrationToggles, AutoTopicFrequencyAndRequest } from "./auto-topic";
 import type { UnrelatedFrequency } from "./auto-topic";
 import { categoryTreeEntries } from "./categories";
 import type { CategoryItem } from "./categories";
@@ -127,7 +127,6 @@ export function SchedulingSection({
                     ? T.schedule.drawFromAll(s.min_members, s.max_members)
                     : T.schedule.drawFromCategories(s.min_members, s.max_members)
                   : "",
-                s.allow_guests ? T.schedule.guestsOn : "",
                 s.allow_mobs ? T.schedule.mobsOn : "",
                 s.target_type === "new" && s.allow_narration ? T.schedule.narrationOn : "",
                 s.target_type === "new" && s.web_search ? T.schedule.searchOn : "",
@@ -207,7 +206,6 @@ export function ScheduleEditSheet({
   const [categoryIds, setCategoryIds] = useState<number[]>(initial?.category_ids ?? []);
   const [minMembers, setMinMembers] = useState(initial?.min_members ?? 2);
   const [maxMembers, setMaxMembers] = useState(initial?.max_members ?? 4);
-  const [allowGuests, setAllowGuests] = useState(initial?.allow_guests ?? false);
   const [allowMobs, setAllowMobs] = useState(initial?.allow_mobs ?? false);
   const [allowNarration, setAllowNarration] = useState(initial?.allow_narration ?? false);
   const [webSearch, setWebSearch] = useState(initial?.web_search ?? false);
@@ -250,7 +248,6 @@ export function ScheduleEditSheet({
     category_ids: categoryIds,
     min_members: minMembers,
     max_members: maxMembers,
-    allow_guests: allowGuests,
     allow_mobs: allowMobs,
     allow_narration: allowNarration,
     web_search: webSearch,
@@ -473,7 +470,7 @@ export function ScheduleEditSheet({
         {targetType === "new" && (
           <div className="mt-3 flex flex-col gap-3">
             {/* 新規チャット型の設定は4つの開閉枠にまとめる（2026-12-08、
-                利用者要望）: 抽選するカテゴリ／ゲスト・モブ・ナレーション／
+                利用者要望）: 抽選するカテゴリ／モブ・ナレーション／
                 友好度・トーン／フレーバー。初期状態は全て閉じている。 */}
             <CollapsibleFrame title={T.scheduleEdit.drawCategoriesTitle}>
             <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
@@ -547,16 +544,16 @@ export function ScheduleEditSheet({
               </select>
             </div>
             </CollapsibleFrame>
-            <CollapsibleFrame title={T.scheduleEdit.guestMobNarrationTitle}>
+            <CollapsibleFrame title={T.scheduleEdit.mobNarrationTitle}>
             <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
-              {T.scheduleEdit.guestMobNarrationNote}
+              {T.scheduleEdit.mobNarrationNote}
             </p>
-            <GuestMobToggles
+            <MobNarrationToggles
               containerClassName="mt-2 flex flex-col gap-1"
               variant="simple"
-              value={{ guests: allowGuests, mobs: allowMobs, narration: allowNarration, search: webSearch }}
-              onChange={(v) => { setAllowGuests(v.guests); setAllowMobs(v.mobs); setAllowNarration(v.narration); setWebSearch(v.search ?? false); }}
-              labels={{ guests: T.schedule.guestsOn, mobs: T.schedule.mobsOn, narration: T.schedule.narrationOn, search: T.schedule.searchOn }}
+              value={{ mobs: allowMobs, narration: allowNarration, search: webSearch }}
+              onChange={(v) => { setAllowMobs(v.mobs); setAllowNarration(v.narration); setWebSearch(v.search ?? false); }}
+              labels={{ mobs: T.schedule.mobsOn, narration: T.schedule.narrationOn, search: T.schedule.searchOn }}
             />
             <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
               {T.webSearch.desc}

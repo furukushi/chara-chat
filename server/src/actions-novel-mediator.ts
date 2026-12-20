@@ -1,4 +1,5 @@
 import { defineAction, z } from "@hatch/space-sdk";
+import { privileged } from "@space/privileged";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import * as schema from "./schema";
 import { okResponse } from "./action-shared";
@@ -702,6 +703,8 @@ export const novelMediatorActions = {
       "小説の仲介用: 生成結果を書き戻します。processing の時だけ受理します。結果の解釈（構想JSONの検証・シーン保存・推敲の記録など）はサーバ側で行います。JSON形式の出力を要求する工程（構想・章別シーン割り・構想の練り直し・リサーチ・推敲の全体／文体チェック）で結果が形式違反（解釈できない・必須項目の欠落など）だった場合は、失敗として確定せず、その出力を材料に形式だけを直す修正指示（json_fix=true の item）を自動で1回だけ追加実行します。修正後も形式違反だった場合や、それ以外の生成失敗の場合は、停止せずに最大5回まで自動で再生成します（再生成のたびに、形式違反への修正指示も改めて1回入ります。間隔指定のシーン生成は従来通り次回予定での再試行です）。上限まで再生成しても失敗したら要対応として止まります。",
     request: z.object({ work_id: z.number().int().positive(), output: z.string().max(400000) }),
     response: z.object({ ok: z.boolean() }),
+    // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
+    privileged: [privileged.resolveMediatorPaths],
     async handler(ctx, args) {
       const db = getDb(ctx);
       const rows = await db.select().from(schema.novelWorkItems).where(eq(schema.novelWorkItems.id, args.work_id));
@@ -828,6 +831,8 @@ export const novelMediatorActions = {
       engine: z.enum(REPLY_ENGINES).optional(),
     }),
     response: okResponse,
+    // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
+    privileged: [privileged.resolveMediatorPaths],
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       const db = getDb(ctx);
       const rows = await db.select().from(schema.novelWorkItems).where(eq(schema.novelWorkItems.id, args.work_id));

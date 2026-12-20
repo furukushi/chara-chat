@@ -1,4 +1,5 @@
 import { defineAction, z } from "@hatch/space-sdk";
+import { privileged } from "@space/privileged";
 import { and, asc, desc, eq, gt, inArray, isNotNull, or, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { deviceKeyArg, okResponse } from "./action-shared";
@@ -1074,7 +1075,7 @@ return { novels: ordered.map(({ _fav, _created, _viewed, ...rest }) => rest) };
 
 createNovel: defineAction({
 description:
-"小説を新規作成し、構想生成を開始します。メインキャラは登録キャラクターから最大16人。ゲスト・モブの設定項目はありません。engine / model で作品ごとのAI指定ができます（engine = claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。",
+"小説を新規作成し、構想生成を開始します。メインキャラは登録キャラクターから最大16人。engine / model で作品ごとのAI指定ができます（engine = claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。",
 request: z.object({
 character_ids: z.array(z.number().int().positive()).min(1).max(16),
 length_tier: z.enum(["scene", "short", "medium", "long"]),
@@ -2613,6 +2614,8 @@ description:
 "失敗して手動待ち（要対応）になった小説の工程を再試行します。生成の失敗は最大5回まで自動で再生成され、それでも失敗した時だけ要対応になります。試行回数と自動再生成の回数は0に戻します。確定前のキャラ削除による停止は、作品の設定からキャラを外す／差し替えることで復帰します（この再試行では直りません）。",
 request: z.object({ novel_id: novelIdArg}),
 response: okResponse,
+// 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
+privileged: [privileged.resolveMediatorPaths],
 async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
 const db = getDb(ctx);
 const novel = await getNovelOrThrow(db, args.novel_id);
@@ -2716,6 +2719,8 @@ instruction: z.string().trim().max(2000).default(""),
 chapter_no: z.number().int().positive().nullable().default(null),
 }),
 response: okResponse,
+// 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
+privileged: [privileged.resolveMediatorPaths],
 async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
 const db = getDb(ctx);
 const novel = await getNovelOrThrow(db, args.novel_id);
@@ -2854,6 +2859,8 @@ description:
 "小説の表紙画像の生成をリクエストします。自由記述の要望（request_text、空でも可）と作品の概要（あらすじ・テーマ・登場キャラなど）を材料に、既存の小説生成キュー（kind=cover）へ仕事を入れ、仲介が画像生成で表紙（縦横比2:3、タイトル等の文字なし）を作って設定します。生成中（未完了の仕事がある）作品では実行できません。ログイン切れの時は他の生成と同じくログイン待ちとしてキューに残ります。",
 request: z.object({ novel_id: novelIdArg, request_text: z.string().trim().max(1000)}),
 response: okResponse,
+// 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
+privileged: [privileged.resolveMediatorPaths],
 async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
 const db = getDb(ctx);
 const novel = await getNovelOrThrow(db, args.novel_id);
@@ -2875,6 +2882,8 @@ description:
 "仲介の指示文の不具合（2026-12-05）で構想生成が開始されないまま pending_timeout で失敗確定した小説を一括で復活させます。対象は status=planning・要対応・失敗工程=plan・失敗理由=pending_timeout で、未完了の仕事が無い作品だけに限ります。失敗記録を消して構想生成の仕事を入れ直し、合図（signalAll と同一経路）で仲介を起動します。対象が無ければ何もしません。",
 request: z.object({}),
 response: z.object({ revived: z.number()}),
+// 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
+privileged: [privileged.resolveMediatorPaths],
 async handler(ctx) {
 const db = getDb(ctx);
 const rows = await db
@@ -3832,6 +3841,8 @@ character_id: z.number().int().positive().nullable(),
 scene_id: z.number().int().positive().nullable().optional(),
 }),
 response: z.object({ review_id: z.number(), linked_review_id: z.number().nullable()}),
+// 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
+privileged: [privileged.resolveMediatorPaths],
 async handler(ctx, args) {
 const db = getDb(ctx);
 const novel = await getNovelOrThrow(db, args.novel_id);

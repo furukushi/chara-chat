@@ -6,7 +6,7 @@ import type { Db, RequestRow, CharacterRow } from "./core";
 import { sha256Hex } from "./images-fetch";
 import { splitGroupOutput } from "./output-split";
 import { CLAUDE_MODEL_LABELS, COPILOT_MODEL_LABELS, CODEX_MODEL_LABELS, GEMINI_MODEL_LABELS, normalizeReplyAi, readReplyAiSettings, replyAiLabel } from "./reply-ai";
-import { groupMemberRows, guestCandidatePoolRows } from "./state-builders";
+import { groupMemberRows } from "./state-builders";
 import { rateLimitResumeAt } from "./rate-limit";
 
 
@@ -35,11 +35,10 @@ import { rateLimitResumeAt } from "./rate-limit";
 type RegenRow = typeof schema.regenerations.$inferSelect;
 
 /** 再生成の解析後発言1件（regenerations.parsed_json の要素）。
- * guest_character_id（2026-12-03）: ゲスト発言の名前が照合集合（送った
- * ゲスト候補 ∪ 同カテゴリの母集団）と一致した時に付く登録キャラのID
- * （アイコン表示用）。参加者の発言（character_id）とは別に保持し、
- * 選び直しの適用でも引き継ぐ。この仕組みより前の parsed_json には
- * 無いため、読み側は null として扱う。 */
+ * guest_character_id: 旧ゲスト発言に付いていた登録キャラのID
+ * （アイコン表示用。ゲスト機能は2026-12-20に削除し、新規生成では
+ * 付かない）。過去の parsed_json の読み取りと選び直しの適用で
+ * 引き継ぐためだけに残す。無い場合は null として扱う。 */
 type RegenParsedLine = {
   kind: string;
   character_id: number | null;
@@ -92,10 +91,8 @@ type ContextSnapshotData = {
     self_join_save: boolean;
     self_name: string;
     roleplay_character_id: number | null;
-    // その回の生成で実際に送ったゲスト候補（2026-12-03）: 書き戻し時の
-    // 名前照合（候補と一致したゲスト発言へのアイコン表示）と、再生成の
-    // 解析でも同じ集合を使うために凍結する。この仕組みより前の
-    // スナップショットには無いため、読み側は空として扱う。
+    // 旧ゲスト候補（ゲスト機能は2026-12-20に削除）。旧スナップショット
+    // の読み取り互換のためだけに残し、新規生成では書かない。
     guest_candidates?: { character_id: number; display_name: string }[];
     // 友好度（2026-12-07）: その回の生成に使った全体レベルとメンバーごとの
     // 実効レベル。この仕組みより前のスナップショットには無いため任意項目。
@@ -187,14 +184,6 @@ export async function saveContextSnapshot(db: Db, req: RequestRow, data: Context
 }
 
 /**
- * その回の生成で実際に送ったゲスト候補を、文脈スナップショットから返す
- * （2026-12-03）。completeRequest の書き戻しで、ゲスト発言の名前照合の
- * 対象集合として使う。候補は生成リクエストごとにランダム抽選されるため、
- * 再計算では再現できず、凍結したスナップショットだけが正になる。
- * スナップショットが無い・候補が記録されていない場合は空を返す
- * （その場合ゲストは全て従来通り頭文字アバターになる）。
- */
-/**
  * その回の生成で実際に使ったプロンプト全文と生成エンジンを、文脈
  * スナップショットから返す（2026-12-20、生成後の推敲用）。推敲パスは
  * 生成時と同じ材料（キャラ設定・ルール・履歴）と、同じ生成エンジンで
@@ -217,47 +206,6 @@ export async function snapshotPromptsForRequest(
     engine: snap.ai?.engine ?? "",
     model: snap.ai?.model ?? "",
   };
-}
-
-export async function guestCandidatesForRequest(
-  db: Db,
-  requestId: number,
-): Promise<{ characterId: number; displayName: string }[]> {
-  const rows = await db
-    .select()
-    .from(schema.contextSnapshots)
-    .where(eq(schema.contextSnapshots.requestId, requestId));
-  const snap = rows[0] ? parseSnapshotData(rows[0].snapshotJson) : null;
-  return (snap?.group?.guest_candidates ?? []).map((c) => ({
-    characterId: c.character_id,
-    displayName: c.display_name,
-  }));
-}
-
-/**
- * ゲスト発言のアイコン表示に使う名前照合の集合（2026-12-03 拡張）。
- * 従来は「その回に実際に送った候補（ランダム抽選で最大6人）」だけが対象
- * だったため、母集団（参加者と同カテゴリの非参加キャラ）に入りながら
- * 抽選で送られなかった登録キャラが推測で登場した場合に、その発言へ
- * アイコンが付かなかった（実例あり）。照合対象を
- * 母集団全体へ広げ、実際に送った候補は集合へ残す（カテゴリ変更などで
- * 現在の母集団から外れていても、送った事実がある候補は対象のまま）。
- * 母集団の外のキャラ（同カテゴリでない登録キャラ・未登録の推測ゲスト）
- * やモブは従来通り対象外で、頭文字アバターになる。
- */
-export async function guestIconMatchCandidates(
-  db: Db,
-  sentCandidates: { characterId: number; displayName: string }[],
-  memberIds: Set<number>,
-): Promise<{ characterId: number; displayName: string }[]> {
-  const byId = new Map<number, { characterId: number; displayName: string }>();
-  for (const c of await guestCandidatePoolRows(db, memberIds)) {
-    byId.set(c.id, { characterId: c.id, displayName: c.displayName });
-  }
-  for (const c of sentCandidates) {
-    if (!byId.has(c.characterId)) byId.set(c.characterId, c);
-  }
-  return [...byId.values()];
 }
 
 /** 全体ログの生成記録の本文から、システム／ユーザープロンプトと生レスポンスを取り出す。 */
@@ -803,7 +751,7 @@ export async function releaseRateHeldRegenerations(db: Db): Promise<number> {
 
 /**
  * 再生成の出力を解析する（completeRequest と同じ規則。通常生成の保存経路には
- * 乗せず、解析結果だけを返す）。グループの分割条件（ゲスト／モブ／ナレーション
+ * 乗せず、解析結果だけを返す）。グループの分割条件（モブ／ナレーション
  * 許可・自参加の選択肢切り分け）は、文脈スナップショットに残した生成時点の
  * 条件を正とし、無い場合（ログ復元）は現在のグループ設定と元のリクエストの
  * 発生源から求める。
@@ -849,51 +797,31 @@ export async function parseRegenOutput(
   if (!g) return null;
   const memberRows = await groupMemberRows(db, g.id);
   const present = memberRows.filter((m) => m.character);
-  let extraSpeakers = g.allowGuests === 1 || g.allowMobs === 1;
+  let extraSpeakers = g.allowMobs === 1;
   let allowNarration = g.allowNarration === 1;
   let selfJoinSave = false;
   let selfName = g.selfName.trim() || "あなた";
-  // ゲスト候補の照合集合（2026-12-03、母集団へ拡張）: 元の生成で実際に
-  // 送った候補（スナップショットに凍結された集合）と、候補の母集団
-  // （参加者と同カテゴリの非参加キャラ全員）の和集合を使う。スナップ
-  // ショットが候補を記録していない世代のバッチでも、母集団は参加者
-  // 集合（スナップショットの participant_ids、無ければ現在の参加者）と
-  // 現在のカテゴリから求まるため、抽選で送られなかった同カテゴリの
-  // 登録キャラにもアイコンが付く。
-  // ログ復元（スナップショット無し）でも現在の参加者から母集団を求める。
-  let guestCandidates: { characterId: number; displayName: string }[] = [];
+  // ゲスト機能は削除済みのため、分割条件はモブ許可だけを見る
+  // （旧スナップショットの allow_guests は無視する）。
   const snapRows = regen.contextSnapshotId
     ? await db.select().from(schema.contextSnapshots).where(eq(schema.contextSnapshots.id, regen.contextSnapshotId))
     : [];
   const snap = snapRows[0] ? parseSnapshotData(snapRows[0].snapshotJson) : null;
   if (snap?.group) {
-    extraSpeakers = snap.group.allow_guests || snap.group.allow_mobs;
+    extraSpeakers = snap.group.allow_mobs;
     allowNarration = snap.group.allow_narration;
     selfJoinSave = snap.group.self_join_save;
     selfName = snap.group.self_name || selfName;
-    const sentCandidates = (snap.group.guest_candidates ?? []).map((c) => ({
-      characterId: c.character_id,
-      displayName: c.display_name,
-    }));
-    if (snap.group.allow_guests) {
-      const memberIds = new Set(snap.participant_ids.length ? snap.participant_ids : present.map((m) => m.characterId));
-      guestCandidates = await guestIconMatchCandidates(db, sentCandidates, memberIds);
-    }
   } else {
     const reqRows = await db.select().from(schema.replyRequests).where(eq(schema.replyRequests.id, regen.requestId));
     const req = reqRows[0];
     selfJoinSave = !!req && req.origin === "manual" && g.selfJoin === 1 && g.roleplayCharacterId == null;
-    // スナップショットが無い場合は、現在の参加者から母集団だけを求める
-    // （送った候補の記録は無いため、和集合は母集団のみになる）。
-    if (g.allowGuests === 1) {
-      guestCandidates = await guestIconMatchCandidates(db, [], new Set(present.map((m) => m.characterId)));
-    }
   }
   const { lines, choices } = splitGroupOutput(
     output,
     present.map((m) => ({ characterId: m.characterId, displayName: m.character!.displayName })),
     extraSpeakers || allowNarration || selfJoinSave
-      ? { extraSpeakers, allowNarration, selfJoin: selfJoinSave, selfName, guestCandidates }
+      ? { extraSpeakers, allowNarration, selfJoin: selfJoinSave, selfName }
       : undefined,
   );
   if (!lines.length) return null;
@@ -901,7 +829,7 @@ export async function parseRegenOutput(
     lines: lines.map((l) => ({
       kind: l.kind,
       character_id: l.characterId,
-      guest_character_id: l.guestCharacterId,
+      guest_character_id: null,
       speaker_name: l.speakerName,
       body: l.body,
       is_loud: l.loud,

@@ -23,11 +23,12 @@ import { deleteConversationData } from "./conversation-deletion";
 export const groupActions = {
 
   createGroup: defineAction({
-    description: "1〜8人のキャラクターでグループチャットを作成します（なりきり機能で利用者自身も参加できるため、1人から作成できます）。ゲスト・モブの許可（allow_guests / allow_mobs）とナレーションの許可（allow_narration）、Web検索の許可（web_search。true の時は返信生成で生成するAIが必要に応じてWeb検索できます。既定は false）も作成時に指定できます。auto_title=true（名前おまかせ）の時は、返信が生成されるたびに、その掛け合いの内容を要約したタイトルがグループ名として代入され直します。member_friendliness_overrides を渡すと、作成と同時にメンバー別の友好度上書き（1〜5）も保存できます（未指定のメンバーは全体レベルに従います）。tone_level / member_tone_overrides も同様に、友好度とは独立した第2のゲージ「トーン（シリアス⇔コメディ）」の全体レベルとメンバー別上書きを作成時に保存できます。friendliness_random / tone_random=true のゲージは、レベル指定を使わず作成時点で 1〜5 を振って決めた具体値を保存します。",
+    description: "1〜8人のキャラクターでグループチャットを作成します（なりきり機能で利用者自身も参加できるため、1人から作成できます）。モブの許可（allow_mobs）とナレーションの許可（allow_narration）、Web検索の許可（web_search。true の時は返信生成で生成するAIが必要に応じてWeb検索できます。既定は false）も作成時に指定できます。auto_title=true（名前おまかせ）の時は、返信が生成されるたびに、その掛け合いの内容を要約したタイトルがグループ名として代入され直します。member_friendliness_overrides を渡すと、作成と同時にメンバー別の友好度上書き（1〜5）も保存できます（未指定のメンバーは全体レベルに従います）。tone_level / member_tone_overrides も同様に、友好度とは独立した第2のゲージ「トーン（シリアス⇔コメディ）」の全体レベルとメンバー別上書きを作成時に保存できます。friendliness_random / tone_random=true のゲージは、レベル指定を使わず作成時点で 1〜5 を振って決めた具体値を保存します。",
     request: z.object({
       name: z.string().trim().max(60).default(""),
       character_ids: z.array(z.number().int().positive()).min(1).max(8),
-      allow_guests: z.boolean().default(false),
+      // 旧ゲスト許可（機能削除済み）。互換のため受け取るが無視する。
+      allow_guests: z.boolean().optional(),
       allow_mobs: z.boolean().default(false),
       allow_narration: z.boolean().default(false),
       // Web検索（2026-12-13）: 作成時に指定できる。既定オフ。
@@ -86,7 +87,7 @@ export const groupActions = {
       const toneLevel = args.tone_random ? rollGaugeLevel() : args.tone_level;
       const ins = await db
         .insert(schema.groups)
-        .values({ name, status: "active", allowGuests: args.allow_guests ? 1 : 0, allowMobs: args.allow_mobs ? 1 : 0, allowNarration: args.allow_narration ? 1 : 0, webSearchEnabled: args.web_search ? 1 : 0, autoTitle: args.auto_title ? 1 : 0, friendlinessLevel, toneLevel })
+        .values({ name, status: "active", allowGuests: 0, allowMobs: args.allow_mobs ? 1 : 0, allowNarration: args.allow_narration ? 1 : 0, webSearchEnabled: args.web_search ? 1 : 0, autoTitle: args.auto_title ? 1 : 0, friendlinessLevel, toneLevel })
         .returning({ id: schema.groups.id });
       const gid = ins[0]!.id;
       // メンバー別上書きの解決: 参加メンバーへの指定だけを採用する。
@@ -110,7 +111,7 @@ export const groupActions = {
   // ランダム作成。
   // スケジュールの新規チャット型と同じサーバ側の共通経路（createRandomGroup）で
   // グループを作成する。条件はボタン専用に固定: 対象は全キャラ（カテゴリ指定
-  // なし）、人数は3〜8人からランダム、ゲスト/モブ/ナレーションの可否は
+  // なし）、人数は3〜8人からランダム、モブ/ナレーションの可否は
   // ランダム、フレーバーなし。作成のみで、生成（返信リクエスト）は開始しない。
   // 友好度（2026-12-07 追加要望）: 全体レベルも 1〜5 からランダムに決める
   // （従来は未指定で既定 3 固定だった）。トーン（2026-12-07）も同様に
@@ -119,7 +120,7 @@ export const groupActions = {
   // 消費し、検索の言葉が外部へ送られるため、利用者が明示的にオンに
   // したチャット／グループだけで有効にする（ここでは常にオフ）。
   createRandomGroupNow: defineAction({
-    description: "登録済みの全キャラクターからランダムに3〜8人を選び、ゲスト/モブ/ナレーションの可否と全体の友好度（1〜5）、全体のトーン（1〜5）もランダムに決めて、グループチャットをその場で1件作成します（スケジュールの新規チャット型と共通の作成経路）。作成のみで会話の生成は開始しません。キャラクターが3人未満の場合は作成せずエラーを返します。",
+    description: "登録済みの全キャラクターからランダムに3〜8人を選び、モブ/ナレーションの可否と全体の友好度（1〜5）、全体のトーン（1〜5）もランダムに決めて、グループチャットをその場で1件作成します（スケジュールの新規チャット型と共通の作成経路）。作成のみで会話の生成は開始しません。キャラクターが3人未満の場合は作成せずエラーを返します。",
     request: z.object({}),
     response: z.object({ id: z.number() }),
     async handler(ctx) {
@@ -129,7 +130,6 @@ export const groupActions = {
         population: allChars,
         minMembers: 3,
         maxMembers: 8,
-        allowGuests: Math.random() < 0.5 ? 1 : 0,
         allowMobs: Math.random() < 0.5 ? 1 : 0,
         allowNarration: Math.random() < 0.5 ? 1 : 0,
         webSearchEnabled: 0,
@@ -147,7 +147,7 @@ export const groupActions = {
   }),
 
   getGroupState: defineAction({
-    description: "グループチャットの参加者・ログ・リクエスト状態を返します。members には現在の参加者（in_group=true）に加え、参加者変更で外れた元参加者も in_group=false で含めます（過去の発言の名前・画像の参照用。生成には参加しません）。ゲスト発言のうち、照合集合（その回に送ったゲスト候補と、参加者と同カテゴリの非参加キャラ全員）と名前が一致したものには guest_character_id と、そのキャラの画像URL・テーマカラー（guest_image_url / guest_theme_color）が付きます（アイコン表示用）。",
+    description: "グループチャットの参加者・ログ・リクエスト状態を返します。members には現在の参加者（in_group=true）に加え、参加者変更で外れた元参加者も in_group=false で含めます（過去の発言の名前・画像の参照用。生成には参加しません）。過去のゲスト発言（ゲスト機能は削除済みで新規生成では出ません）には、guest_character_id と、そのキャラの画像URL・テーマカラー（guest_image_url / guest_theme_color）が付く場合があります（過去発言のアイコン表示用）。",
     request: z.object({ group_id: z.number().int().positive() }),
     response: z.object({
       group: z.object({ id: z.number(), name: z.string(), status: z.string() }),
@@ -178,9 +178,8 @@ export const groupActions = {
       // 直近の生成で提示された「次の返事の候補」（最大2件）。利用者が何か
       // 送信すると消え、次の生成で新しい候補に置き換わる。
       pending_choices: z.array(z.string()),
-      // ゲスト・モブの許可（v1.24）: true の時、生成で参加者以外のキャラや
-      // 名前のない人々が場面に応じて混じることがある。
-      allow_guests: z.boolean(),
+      // モブの許可: true の時、生成で名前のない人々が場面に応じて
+      // 混じることがある。
       allow_mobs: z.boolean(),
       // ナレーションの許可（v3.1）: true の時、生成で会話の背景説明・場面転換・
       // 時間経過の説明（ナレーション）が入ることがある。
@@ -219,11 +218,8 @@ export const groupActions = {
           id: z.number(),
           kind: z.string(),
           character_id: z.number().nullable(),
-          // ゲスト候補のアイコン表示（2026-12-03）: その回の生成で送った
-          // ゲスト候補と名前が一致したゲスト発言に付く登録キャラのIDと、
-          // そのキャラの画像URL・テーマカラー（画像が無いキャラは
-          // guest_image_url が null で、画面では頭文字アバターになる）。
-          // ゲストでない発言・候補に無いゲスト・モブでは全て null / ""。
+          // 過去のゲスト発言のアイコン表示用（ゲスト機能は削除済み）。
+          // 新規発言では全て null / ""。
           guest_character_id: z.number().nullable(),
           guest_image_url: z.string().nullable(),
           guest_theme_color: z.string(),
@@ -324,10 +320,9 @@ export const groupActions = {
           members.push(await memberElement(fid, formerById.get(fid) ?? null, false));
         }
       }
-      // ゲスト候補のアイコン表示（2026-12-03）: ゲスト発言に付いた
-      // guest_character_id のキャラの画像・テーマカラーを引けるよう、
-      // 発言に現れるゲストキャラをまとめて解決する。members には含めない
-      // （参加者・元参加者の一覧とは別物として扱うため）。
+      // 過去のゲスト発言のアイコン表示用に、guest_character_id の
+      // キャラの画像・テーマカラーをまとめて解決する。members には
+      // 含めない（参加者・元参加者の一覧とは別物として扱うため）。
       const guestInfoById = new Map<number, { image_url: string | null; theme_color: string }>();
       const guestIds = [...new Set(msgs.map((m) => m.guestCharacterId).filter((x): x is number => x != null))];
       if (guestIds.length) {
@@ -364,7 +359,6 @@ export const groupActions = {
         self_name: g.selfName,
         self_profile: g.selfProfile,
         pending_choices: parseFlavors(g.pendingChoices).slice(0, 2),
-        allow_guests: g.allowGuests === 1,
         allow_mobs: g.allowMobs === 1,
         allow_narration: g.allowNarration === 1,
         web_search_enabled: g.webSearchEnabled === 1,
@@ -609,10 +603,11 @@ export const groupActions = {
   }),
 
   setGroupGuestMob: defineAction({
-    description: "グループチャットのゲスト・モブ・ナレーション設定を保存します。allow_guests=true の時は参加者以外のキャラクター（登録済み・未登録を問わない実在の人物名のキャラ）が、allow_mobs=true の時は名前のない一般の人々（住民・生徒・兵士などの一般名詞）が、生成の場面に応じて会話に混じることがあります（混じらないこともあります）。allow_narration=true の時は、会話の背景説明・場面転換・時間経過の説明（ナレーション）が入ることがあります。web_search は任意で、渡した時だけWeb検索設定も一緒に保存します（省略時は現在のWeb検索設定を変えません。画面ではWeb検索はオプション設定から取り出され、設定吹き出しの単体項目で切り替えます。Web検索だけを変える時は setWebSearch を使ってください）。参加者・会話履歴には影響しません。",
+    description: "グループチャットのモブ・ナレーション設定を保存します（アクション名は互換のため従来のまま）。allow_mobs=true の時は名前のない一般の人々（住民・生徒・兵士などの一般名詞）が、生成の場面に応じて会話に混じることがあります（混じらないこともあります）。参加者以外の名前のあるキャラクターは登場しません。allow_narration=true の時は、会話の背景説明・場面転換・時間経過の説明（ナレーション）が入ることがあります。web_search は任意で、渡した時だけWeb検索設定も一緒に保存します（省略時は現在のWeb検索設定を変えません。画面ではWeb検索はオプション設定から取り出され、設定吹き出しの単体項目で切り替えます。Web検索だけを変える時は setWebSearch を使ってください）。参加者・会話履歴には影響しません。",
     request: z.object({
       group_id: z.number().int().positive(),
-      allow_guests: z.boolean(),
+      // 旧ゲスト許可（機能削除済み）。互換のため受け取るが無視する。
+      allow_guests: z.boolean().optional(),
       allow_mobs: z.boolean(),
       allow_narration: z.boolean(),
       web_search: z.boolean().optional(),
@@ -625,7 +620,7 @@ export const groupActions = {
       // web_search 省略時は現在のWeb検索設定を保持する（2026-12-17、
       // オプション設定シートの保存で単体項目側の切り替えを上書きしないため）。
       const patch: { allowGuests: number; allowMobs: number; allowNarration: number; webSearchEnabled?: number } = {
-        allowGuests: args.allow_guests ? 1 : 0,
+        allowGuests: 0,
         allowMobs: args.allow_mobs ? 1 : 0,
         allowNarration: args.allow_narration ? 1 : 0,
       };

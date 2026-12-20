@@ -405,10 +405,111 @@ function discardContainsCharacter(
 }
 
 /**
+ * キャラ削除で対象になるグループを、現在の参加だけでなく過去の関係
+ * からも洗い出す（第4回レビュー指摘）。参加者変更で外れた元参加者や、
+ * 過去のゲスト発言でだけ関係したキャラでも、設定全文を含む生成材料・
+ * 音声材料が残らないよう、発言・スナップショット・再生成・破棄記録・
+ * 音声仕事／資産の全てから関係グループを集める。
+ */
+export async function relatedGroupIdsForCharacter(
+  db: Db,
+  character: CharacterRow,
+): Promise<number[]> {
+  const names = new Set([character.name, character.displayName].filter((n) => n !== ""));
+  const groupIds = new Set<number>();
+
+  const links = await db
+    .select({ groupId: schema.groupMembers.groupId })
+    .from(schema.groupMembers)
+    .where(eq(schema.groupMembers.characterId, character.id));
+  for (const l of links) groupIds.add(l.groupId);
+
+  // 過去発言（参加者としての発言・過去のゲスト発言・名前だけ残った発言）。
+  const messages = await db
+    .select({
+      id: schema.groupMessages.id,
+      groupId: schema.groupMessages.groupId,
+      characterId: schema.groupMessages.characterId,
+      guestCharacterId: schema.groupMessages.guestCharacterId,
+      speakerName: schema.groupMessages.speakerName,
+      kind: schema.groupMessages.kind,
+    })
+    .from(schema.groupMessages);
+  const characterMessageIds = new Set<number>();
+  for (const m of messages) {
+    if (
+      m.characterId === character.id ||
+      m.guestCharacterId === character.id ||
+      ((m.kind === "character" || m.kind === "raw") && names.has(m.speakerName))
+    ) {
+      groupIds.add(m.groupId);
+      characterMessageIds.add(m.id);
+    }
+  }
+
+  // 生成材料の中身（設定全文・参加者・過去のゲスト候補）からも拾う。
+  const snapshots = await db
+    .select({ targetId: schema.contextSnapshots.targetId, snapshotJson: schema.contextSnapshots.snapshotJson })
+    .from(schema.contextSnapshots)
+    .where(eq(schema.contextSnapshots.targetKind, "group"));
+  for (const s of snapshots) {
+    if (snapshotContainsCharacter(s.snapshotJson, character.id)) groupIds.add(s.targetId);
+  }
+  const regenerations = await db
+    .select({
+      targetId: schema.regenerations.targetId,
+      settingsJson: schema.regenerations.settingsJson,
+      parsedJson: schema.regenerations.parsedJson,
+    })
+    .from(schema.regenerations)
+    .where(eq(schema.regenerations.targetKind, "group"));
+  for (const r of regenerations) {
+    if (regenerationContainsCharacter(r, character.id)) groupIds.add(r.targetId);
+  }
+  const discards = await db
+    .select({ targetId: schema.discardRecords.targetId, discardedJson: schema.discardRecords.discardedJson })
+    .from(schema.discardRecords)
+    .where(eq(schema.discardRecords.targetKind, "group"));
+  for (const d of discards) {
+    if (discardContainsCharacter(d.discardedJson, character.id, names)) groupIds.add(d.targetId);
+  }
+
+  // 音声材料: 発言経由のほか、発言行が既に無い仕事は話者名でも拾う。
+  const voiceJobs = await db
+    .select({
+      targetId: schema.voiceJobs.targetId,
+      messageId: schema.voiceJobs.messageId,
+      speakerLabel: schema.voiceJobs.speakerLabel,
+    })
+    .from(schema.voiceJobs)
+    .where(eq(schema.voiceJobs.targetType, "group"));
+  for (const j of voiceJobs) {
+    if (characterMessageIds.has(j.messageId) || names.has(j.speakerLabel)) groupIds.add(j.targetId);
+  }
+  const voiceAssets = await db
+    .select({ targetId: schema.voiceAssets.targetId, messageId: schema.voiceAssets.messageId })
+    .from(schema.voiceAssets)
+    .where(eq(schema.voiceAssets.targetType, "group"));
+  for (const a of voiceAssets) {
+    if (characterMessageIds.has(a.messageId)) groupIds.add(a.targetId);
+  }
+
+  // なりきり対象としてだけ残っているグループも対象にする。
+  const roleplayGroups = await db
+    .select({ id: schema.groups.id })
+    .from(schema.groups)
+    .where(eq(schema.groups.roleplayCharacterId, character.id));
+  for (const g of roleplayGroups) groupIds.add(g.id);
+
+  return [...groupIds];
+}
+
+/**
  * キャラ削除時に存続するグループで、そのキャラ分として特定できる
  * 生成材料だけを消す。グループの過去発言自体は名前を残して保持する
  * 既存仕様のため消さないが、設定全文を含むスナップショットや
- * 再生成・破棄記録、そのキャラの音声は残さない。
+ * 再生成・破棄記録、そのキャラの音声は残さない。発言行のキャラ参照
+ * （character_id / guest_character_id）は切り離し、名前だけを残す。
  */
 export async function scrubCharacterFromSurvivingGroup(
   ctx: Ctx,
@@ -461,6 +562,18 @@ export async function scrubCharacterFromSurvivingGroup(
       );
   }
   await deleteVoiceAssets(ctx, db, [...voiceAssets.values()]);
+  // 発言行が既に無い音声仕事でも、話者名が一致するものは残さない。
+  if (names.size) {
+    await db
+      .delete(schema.voiceJobs)
+      .where(
+        and(
+          eq(schema.voiceJobs.targetType, "group"),
+          eq(schema.voiceJobs.targetId, group.id),
+          inArray(schema.voiceJobs.speakerLabel, [...names]),
+        ),
+      );
+  }
 
   const snapshots = await db
     .select()
@@ -500,13 +613,18 @@ export async function scrubCharacterFromSurvivingGroup(
       and(eq(schema.discardRecords.targetKind, "group"), eq(schema.discardRecords.targetId, group.id)),
     );
   const deletedRegenerationIdSet = new Set(deletedRegenerationIds);
-  const deletedDiscardIds = discards
-    .filter(
-      (d) =>
-        deletedRegenerationIdSet.has(d.regenerationId) ||
-        discardContainsCharacter(d.discardedJson, character.id, names),
-    )
-    .map((d) => d.id);
+  const deletedDiscardIds: number[] = [];
+  for (const d of discards) {
+    if (
+      deletedRegenerationIdSet.has(d.regenerationId) ||
+      discardContainsCharacter(d.discardedJson, character.id, names)
+    ) {
+      deletedDiscardIds.push(d.id);
+      // 破棄記録だけが残っていた回でも、生成ログから文脈を復元
+      // できないよう、その回のリクエストも対象に含める。
+      affectedRequestIds.add(d.requestId);
+    }
+  }
 
   for (const part of chunks(deletedDiscardIds)) {
     await db.delete(schema.discardRecords).where(inArray(schema.discardRecords.id, part));
@@ -571,6 +689,24 @@ export async function scrubCharacterFromSurvivingGroup(
         .where(eq(schema.groups.id, group.id));
     }
   }
+
+  // 過去発言は名前付きで保持するが、削除キャラへの参照は切り離す
+  // （アイコン・声・設定の参照先が残らないようにする）。
+  await db
+    .update(schema.groupMessages)
+    .set({ characterId: null })
+    .where(
+      and(eq(schema.groupMessages.groupId, group.id), eq(schema.groupMessages.characterId, character.id)),
+    );
+  await db
+    .update(schema.groupMessages)
+    .set({ guestCharacterId: null })
+    .where(
+      and(
+        eq(schema.groupMessages.groupId, group.id),
+        eq(schema.groupMessages.guestCharacterId, character.id),
+      ),
+    );
 }
 
 /** 再生成行と、それに紐付く破棄記録・全体ログを消す。 */

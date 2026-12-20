@@ -1,4 +1,5 @@
 import { defineAction, z } from "@hatch/space-sdk";
+import { privileged } from "@space/privileged";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import * as schema from "./schema";
 import { okResponse } from "./action-shared";
@@ -24,6 +25,8 @@ export const reviewActions = {
       feedback: z.string().trim().max(2000),
     }),
     response: z.object({ review_id: z.number() }),
+    // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
+    privileged: [privileged.resolveMediatorPaths],
     async handler(ctx, args) {
       const db = getDb(ctx);
       await sweepReviewTimeouts(db);
@@ -100,6 +103,8 @@ export const reviewActions = {
       feedback: z.string().trim().min(1).max(2000),
     }),
     response: z.object({ review_id: z.number() }),
+    // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
+    privileged: [privileged.resolveMediatorPaths],
     async handler(ctx, args) {
       const db = getDb(ctx);
       await sweepReviewTimeouts(db);
@@ -150,6 +155,8 @@ export const reviewActions = {
       character_id: z.number().int().positive(),
     }),
     response: z.object({ review_id: z.number() }),
+    // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
+    privileged: [privileged.resolveMediatorPaths],
     async handler(ctx, args) {
       const db = getDb(ctx);
       await sweepReviewTimeouts(db);
@@ -214,6 +221,8 @@ export const reviewActions = {
     description: "承認待ちのレビュー結果を承認して設定へ適用します（2026-12-16）。レビューによる設定変更は、手動レビュー・設定全体レビュー・再レビュー・小説からのレビュー・指示書に沿って整理のいずれでも、差分があれば承認待ちになり、この承認で初めて適用されます。レビューの後に設定が変わっていた場合は、古い結果で上書きしないよう適用を拒否します（その場合は却下してレビューをやり直してください）。適用後はレビュー履歴から取り消せます。同じキャラで承認待ちの間待たされていた次のレビューがあれば、承認後に見直しが始まります。",
     request: z.object({ review_id: z.number().int().positive() }),
     response: okResponse,
+    // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
+    privileged: [privileged.resolveMediatorPaths],
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       const db = getDb(ctx);
       const rows = await db.select().from(schema.reviews).where(eq(schema.reviews.id, args.review_id));
@@ -285,6 +294,8 @@ export const reviewActions = {
     description: "承認待ちのレビュー結果を却下します（2026-12-16）。設定は変更されず、差分と改訂の意図はレビュー履歴に却下として残ります。同じキャラで承認待ちの間待たされていた次のレビューがあれば、却下後に見直しが始まります。",
     request: z.object({ review_id: z.number().int().positive() }),
     response: okResponse,
+    // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
+    privileged: [privileged.resolveMediatorPaths],
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       const db = getDb(ctx);
       const rows = await db.select().from(schema.reviews).where(eq(schema.reviews.id, args.review_id));
@@ -350,6 +361,8 @@ export const reviewActions = {
       feedback: z.string().trim().min(1).max(2000),
     }),
     response: z.object({ review_id: z.number() }),
+    // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
+    privileged: [privileged.resolveMediatorPaths],
     async handler(ctx, args) {
       const db = getDb(ctx);
       await sweepReviewTimeouts(db);

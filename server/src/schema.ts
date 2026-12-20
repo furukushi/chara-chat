@@ -250,10 +250,11 @@ export const groups = sqliteTable("groups", {
   // 旧値の対応: 旧「会話を続ける」(1) → 「AIも演じる」、旧「入力を待つ」(0)
   // → 「自分だけが演じる」。値そのものは従来通りで、そのまま引き継がれる。
   roleplayContinue: integer("roleplay_continue").notNull().default(0),
-  // ゲスト・モブ（v1.24）: 1 の時、生成で参加者以外のキャラクター（ゲスト）や
-  // 名前のない一般の人々（モブ）が、場面に応じて会話に混じることがある。
-  // 混じらないこともある。既定はどちらも 0（従来通り参加者だけ）。
+  // 旧ゲスト許可（ゲスト機能は2026-12-20に削除）。列は過去データ保持と
+  // 旧DB互換のため残すが、読み書きはしない（常に0。移行で0へ戻す）。
   allowGuests: integer("allow_guests").notNull().default(0),
+  // モブ: 1 の時、生成で名前のない一般の人々が場面に応じて会話に
+  // 混じることがある。混じらないこともある。既定は 0。
   allowMobs: integer("allow_mobs").notNull().default(0),
   // 自動議題: characters 側と同じ意味。既定オフ、
   // 連続自動投稿は上限3回で停止し、利用者が発言すると0に戻る。
@@ -364,16 +365,10 @@ export const groupMessages = sqliteTable("group_messages", {
   // システムメッセージ形式。未読・新着の扱いは character と同じ。
   kind: text("kind", { enum: ["user", "character", "raw", "narration"] }).notNull(),
   characterId: integer("character_id"),
-  // ゲスト候補のアイコン表示（2026-12-03）: ゲスト発言の名前が、照合集合
-  // （その回に実際に送ったゲスト候補 ∪ 候補の母集団=参加者と完全に同じ
-  // カテゴリへ直接属する非参加キャラ全員）と一致した時に付く、登録キャラ
-  // のID。参加者の発言を示す character_id とは別に持ち、表示側はこのIDの
-  // キャラの画像・テーマカラーでアバターを出す（画像が無い・壊れている
-  // 場合は頭文字アバターへ落ちる）。母集団の外のゲストやモブには付かず
-  // null のまま。当初は「送った候補」だけが照合対象で、抽選で送られな
-  // かった同カテゴリの登録キャラにアイコンが
-  // 付かなかったため、同日に母集団まで広げ、保存済み発言へも
-  // ゲストアイコン付け直しの移行で同じ規則を付け直した。
+  // 過去のゲスト発言のアイコン表示用（ゲスト機能は2026-12-20に削除し、
+  // 新規発言では常に null）。過去発言では登録キャラのIDを持ち、表示側は
+  // そのキャラの画像・テーマカラーでアバターを出す。キャラ削除時は
+  // null へ切り離し、名前だけを残す。
   guestCharacterId: integer("guest_character_id"),
   speakerName: text("speaker_name").notNull().default(""),
   body: text("body").notNull(),
@@ -620,6 +615,7 @@ export const schedules = sqliteTable("schedules", {
   categoryIds: text("category_ids").notNull().default("[]"),
   minMembers: integer("min_members").notNull().default(2),
   maxMembers: integer("max_members").notNull().default(4),
+  // 旧ゲスト許可（機能削除済み）。列だけ残し読み書きしない（常に0）。
   allowGuests: integer("allow_guests").notNull().default(0),
   allowMobs: integer("allow_mobs").notNull().default(0),
   // ナレーション（設計書 v3.1）: 新規チャット型でのみ意味を持ち、作成される
@@ -740,8 +736,8 @@ export const imageUploads = sqliteTable("image_uploads", {
 // 捕捉した、文脈の凍結材料。snapshot_json はシステム／ユーザープロンプト全文、
 // 設定ブロック（キャラID・設定本文・関係本文）、履歴に使った発言（IDと本文）、
 // 今回の対象発言、フレーバー、参加キャラID一覧、生成モード情報（自参加・
-// なりきり・ゲスト／モブ／ナレーション許可・Web検索ON/OFF、その回に実際に送ったゲスト候補の
-// IDと表示名、自動生成かどうか）、使用AI、
+// なりきり・モブ／ナレーション許可・Web検索ON/OFF、自動生成かどうか。
+// 旧スナップショットにはゲスト許可・ゲスト候補も残る）、使用AI、
 // 基準時刻を JSON で保持する。再生成ではこの材料から、設定だけを現在のものへ
 // 差し替えたプロンプトを組み直す。request_id ごとに1件（組み立て直しのたびに
 // 最新へ上書きする）。
@@ -1352,7 +1348,7 @@ export const voiceAssets = sqliteTable("voice_assets", {
   uniqueIndex("voice_assets_message_idx").on(t.targetType, t.messageId),
 ]);
 
-// モブ・未照合ゲストの声の初回割当（グループ＋表示名で固定する。
+// モブ（過去の未照合ゲスト発言を含む）の声の初回割当（グループ＋表示名で固定する。
 // 役割の追加で声が変わらないようにするため。明示上書きは
 // groups.voice_overrides_json が優先する）。role_id は割り当てた
 // モブ役割で、役割の声を変えれば追随する。voice_id は割当時点の

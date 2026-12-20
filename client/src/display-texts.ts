@@ -886,7 +886,7 @@ export const TEXTS = {
     logsLink: "履歴（全体ログ）",
     deleteCharacterTitle: (name: string) => `${name}を削除しますか？`,
     deleteCharacterBody:
-      "1対1の会話、生成・再生成記録、関連する全体ログ、レビュー履歴、音声も削除されます。存続する参加グループからは除外され、過去の発言は名前を残して保持されます。参加者が2人未満になるグループは、会話も含めて削除されます。",
+      "1対1の会話、生成・再生成記録、関連する全体ログ、レビュー履歴、音声も削除されます。参加グループからは除外され、過去の発言は名前を残して保持されます。グループ自体は削除されず、参加者が0人になった場合だけ解散状態で履歴が残ります。",
   },
 
   // ------------------------------------------------------------ 生成AIの選択（全体設定・小説・再生成で共用）
@@ -929,7 +929,6 @@ export const TEXTS = {
     targetNew: "毎回新規チャット",
     drawFromCategories: (min: number, max: number) => `カテゴリから${min}〜${max}人を抽選`,
     drawFromAll: (min: number, max: number) => `全キャラから${min}〜${max}人を抽選`,
-    guestsOn: "ゲストあり",
     mobsOn: "モブあり",
     narrationOn: "ナレーションあり",
     searchOn: "Web検索あり",
@@ -993,8 +992,8 @@ export const TEXTS = {
     autoTopicStartNote:
       "オンにすると、発火したとき通常の冒頭生成の代わりに、会話の冒頭で自動ボタンが押されたときと同じ処理を行います。議題を生成して投稿します。",
     automationSettingsButton: "自動化の設定",
-    guestMobNarrationTitle: "ゲスト・モブ・ナレーション・Web検索",
-    guestMobNarrationNote: "作成されるグループに引き継がれます。",
+    mobNarrationTitle: "モブ・ナレーション・Web検索",
+    mobNarrationNote: "作成されるグループに引き継がれます。",
     flavorsTitle: "フレーバー",
     flavorsNote:
       "ここで指定したフレーバー一式が正で、作成されるグループへそのまま引き継がれます。",
@@ -1633,9 +1632,8 @@ export const TEXTS = {
     memberSettingsHeading: "メンバー別の設定",
   },
 
-  // ------------------------------------------------------------ ゲスト・モブ許可の共通ラベル
-  guestMob: {
-    allowGuestsAria: "ゲストを許可する",
+  // ------------------------------------------------------------ モブ・ナレーション許可の共通ラベル
+  mobNarration: {
     allowMobsAria: "モブを許可する",
     allowNarrationAria: "ナレーションを許可する",
     allowWebSearchAria: "Web検索を許可する",
@@ -1650,7 +1648,7 @@ export const TEXTS = {
     saveFailed: "Web検索の切り替えに失敗しました",
     // 説明文は利用者指定の文面そのまま（2026-12-13）。検索の言葉が
     // 外部へ送られる・結果が誤ることがある等の追記は入れない。
-    // 現在はスケジュール作成のゲスト・モブ・ナレーション・Web検索の
+    // 現在はスケジュール作成のモブ・ナレーション・Web検索の
     // 枠内でのみ表示する。
     desc: "分からない事があった時、生成するAIが必要に応じてWeb検索して調べます。返信が遅くなり、使用量枠も余分に消費します。",
     // 発言欄の表示（2026-12-13、利用者要望）: 検索が有効なチャット／
@@ -1789,8 +1787,8 @@ export const TEXTS = {
     friendlinessDesc: "グループの友好度を設定します",
     tone: "雰囲気設定",
     toneDesc: "グループのトーン(シリアス⇔コメディ)を設定します",
-    guestMob: "オプション設定",
-    guestMobDesc:
+    options: "オプション設定",
+    optionsDesc:
       "会話生成のルールを設定します。",
     autoTopic: AUTO_TOPIC_SETTINGS,
     autoTopicDesc:
@@ -1800,13 +1798,10 @@ export const TEXTS = {
     deleteGroupDesc: GROUP_DELETE_DESC,
   },
 
-  // ------------------------------------------------------------ 生成内容の設定シート（ゲスト・モブ・ナレーション）
-  groupGuestMob: {
+  // ------------------------------------------------------------ 生成内容の設定シート（モブ・ナレーション）
+  groupOptions: {
     title: "オプション設定",
     intro: "生成される会話に細かい設定を組み込む事が出来ます",
-    guestLabel: "ゲスト",
-    guestDesc:
-      "参加していないキャラクターが会話に入ることがあります。同じカテゴリのキャラクター達の設定も同時に送信します。",
     mobLabel: "モブ",
     mobDesc: "名前のない人々が会話に入ることがあります。",
     narrationLabel: "ナレーション",

@@ -6,15 +6,15 @@ import { deviceKey, errMsg, FIELDS } from "./shared";
 import { SheetHeader } from "./sheets";
 
 
-/** ゲスト・モブ・ナレーション・Web検索の許可チェック（スケジュール作成・
+/** モブ・ナレーション・Web検索の許可チェック（スケジュール作成・
  * グループ設定で共用）。variant は行の見た目:
  * "simple" はラベルだけの行、"described" は説明つきの行。
  * グループのオプション設定では Web検索を取り出して設定吹き出しの
  * 単体項目にしたため（2026-12-17、利用者要望）、showSearch=false で
  * Web検索の行を出さない（スケジュール作成では従来通り出す）。 */
-type GuestMobFlags = { guests: boolean; mobs: boolean; narration: boolean; search?: boolean };
+type MobNarrationFlags = { mobs: boolean; narration: boolean; search?: boolean };
 
-export function GuestMobToggles({
+export function MobNarrationToggles({
   value,
   onChange,
   labels,
@@ -22,14 +22,12 @@ export function GuestMobToggles({
   containerClassName,
   showSearch = true,
 }: {
-  value: GuestMobFlags;
-  onChange: (next: GuestMobFlags) => void;
+  value: MobNarrationFlags;
+  onChange: (next: MobNarrationFlags) => void;
   labels: {
-    guests: string;
     mobs: string;
     narration: string;
     search?: string;
-    guestsDesc?: string;
     mobsDesc?: string;
     narrationDesc?: string;
     searchDesc?: string;
@@ -39,10 +37,9 @@ export function GuestMobToggles({
   showSearch?: boolean;
 }) {
   const rows = [
-    { key: "guests" as const, checked: value.guests, aria: T.guestMob.allowGuestsAria, label: labels.guests, desc: labels.guestsDesc },
-    { key: "mobs" as const, checked: value.mobs, aria: T.guestMob.allowMobsAria, label: labels.mobs, desc: labels.mobsDesc },
-    { key: "narration" as const, checked: value.narration, aria: T.guestMob.allowNarrationAria, label: labels.narration, desc: labels.narrationDesc },
-    { key: "search" as const, checked: value.search ?? false, aria: T.guestMob.allowWebSearchAria, label: labels.search ?? "", desc: labels.searchDesc },
+    { key: "mobs" as const, checked: value.mobs, aria: T.mobNarration.allowMobsAria, label: labels.mobs, desc: labels.mobsDesc },
+    { key: "narration" as const, checked: value.narration, aria: T.mobNarration.allowNarrationAria, label: labels.narration, desc: labels.narrationDesc },
+    { key: "search" as const, checked: value.search ?? false, aria: T.mobNarration.allowWebSearchAria, label: labels.search ?? "", desc: labels.searchDesc },
   ].filter((r) => showSearch || r.key !== "search");
   return (
     <div className={containerClassName}>

@@ -22,6 +22,7 @@ import { isTopicPending } from "./topics";
 import {
   deleteAllCharacterReviews,
   deleteConversationData,
+  relatedGroupIdsForCharacter,
   scrubCharacterFromSurvivingGroup,
 } from "./conversation-deletion";
 
@@ -264,7 +265,7 @@ export const chatActions = {
   }),
 
   deleteCharacter: defineAction({
-    description: "キャラクターと1対1会話・生成記録・関連する全体ログ・レビュー履歴・音声を削除します。存続する参加グループからは除外し、過去発言は名前を残して保持します。参加者が2人未満になるグループは会話も含めて削除します。生成中は実行できません。",
+    description: "キャラクターと1対1会話・生成記録・関連する全体ログ・レビュー履歴・音声を削除します。現在参加しているグループだけでなく、過去に参加・発言したグループ（元参加者・過去のゲスト発言を含む）からも、そのキャラの設定・生成材料・音声を切り離します。過去の発言は名前を残して保持します。グループは完全削除しません: 残りの参加者が1人以上なら存続し、0人になったら解散状態にして履歴を保持します（解散済みグループも保持します）。グループの完全削除はグループ削除の明示操作だけです。生成中は実行できません。",
     request: z.object({ character_id: z.number().int().positive() }),
     response: okResponse,
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
@@ -272,16 +273,13 @@ export const chatActions = {
       await sweepTimeouts(db);
       const c = await getCharacterOrThrow(db, args.character_id);
       await guardDestructive(db, "chat", c.id);
-      const links = await db.select().from(schema.groupMembers).where(eq(schema.groupMembers.characterId, c.id));
-      const groupIds = [...new Set(links.map((l) => l.groupId))];
+      // 現在の参加グループだけでなく、過去に関係したグループも対象に
+      // する（元参加者・過去のゲスト発言・生成材料・音声材料から洗い出す）。
+      const groupIds = await relatedGroupIdsForCharacter(db, c);
       for (const gid of groupIds) {
         await guardDestructive(db, "group", gid);
       }
 
-      // 参加グループは、削除後に存続するかで処理を分ける。
-      // 存続するグループの過去発言は名前を残す既存仕様のため消さず、
-      // 当該キャラ分として特定できる生成材料だけを取り除く。
-      // 2人未満になる／既に解散済みのグループは会話ごと完全削除する。
       for (const gid of groupIds) {
         const groupRows = await db.select().from(schema.groups).where(eq(schema.groups.id, gid));
         const group = groupRows[0];
@@ -289,26 +287,28 @@ export const chatActions = {
           await db.delete(schema.groupMembers).where(eq(schema.groupMembers.groupId, gid));
           continue;
         }
-        const members = await db.select().from(schema.groupMembers).where(eq(schema.groupMembers.groupId, gid));
-        const otherIds = [...new Set(members.map((m) => m.characterId).filter((id) => id !== c.id))];
-        const others = otherIds.length
-          ? await db.select({ id: schema.characters.id }).from(schema.characters).where(inArray(schema.characters.id, otherIds))
-          : [];
-        if (group.status === "active" && others.length >= 2) {
-          await scrubCharacterFromSurvivingGroup(ctx, db, group, c);
-          await db
-            .delete(schema.groupMembers)
-            .where(and(eq(schema.groupMembers.groupId, gid), eq(schema.groupMembers.characterId, c.id)));
-          if (group.roleplayCharacterId === c.id) {
-            await db.update(schema.groups).set({ roleplayCharacterId: null }).where(eq(schema.groups.id, gid));
+        // グループ自体は完全削除しない。過去発言は名前を残して保持し、
+        // 当該キャラ分として特定できる生成材料・音声だけを取り除く。
+        await scrubCharacterFromSurvivingGroup(ctx, db, group, c);
+        await db
+          .delete(schema.groupMembers)
+          .where(and(eq(schema.groupMembers.groupId, gid), eq(schema.groupMembers.characterId, c.id)));
+        if (group.roleplayCharacterId === c.id) {
+          await db.update(schema.groups).set({ roleplayCharacterId: null }).where(eq(schema.groups.id, gid));
+        }
+        // 残りの参加者が1人以上なら存続、0人なら解散状態で履歴を
+        // 保持する。既に解散済みのグループはそのまま保持する。
+        if (group.status === "active") {
+          const members = await db.select().from(schema.groupMembers).where(eq(schema.groupMembers.groupId, gid));
+          const otherIds = [...new Set(members.map((m) => m.characterId).filter((id) => id !== c.id))];
+          const others = otherIds.length
+            ? await db.select({ id: schema.characters.id }).from(schema.characters).where(inArray(schema.characters.id, otherIds))
+            : [];
+          if (others.length === 0) {
+            await db.update(schema.groups).set({ status: "dissolved" }).where(eq(schema.groups.id, gid));
           }
-        } else {
-          await deleteConversationData(ctx, db, "group", gid);
-          await db.delete(schema.groupMembers).where(eq(schema.groupMembers.groupId, gid));
-          await db.delete(schema.groups).where(eq(schema.groups.id, gid));
         }
       }
-
       await deleteConversationData(ctx, db, "chat", c.id, { deleteCharacterLogs: true });
       await deleteAllCharacterReviews(db, c.id);
       await db.delete(schema.characterCategories).where(eq(schema.characterCategories.characterId, c.id));

@@ -26,7 +26,7 @@ return s
 .replace(/^[「『\]\)）]+$/, "");
 }
 
-type SplitLine = { kind: "character" | "raw" | "narration" | "user"; characterId: number | null; guestCharacterId: number | null; speakerName: string; body: string; loud: boolean; narrationMarked?: boolean};
+type SplitLine = { kind: "character" | "raw" | "narration" | "user"; characterId: number | null; speakerName: string; body: string; loud: boolean; narrationMarked?: boolean};
 
 /** ナレーション行のマーカー（設計書 v3.1）: 生成出力では、ナレーションは
  * 「【ナレーション】本文」の専用行形式で出す。キャラの発言（名前：セリフ）と
@@ -35,9 +35,9 @@ export const NARRATION_MARKER = "【ナレーション】";
 
 /** ナレーションの話者形式の見出し（2026-11-30）: 生成側がマーカーではなく
  * 「ナレーション：本文」の話者形式でナレーションを出すことがある（実例:
- * あるグループで、ゲスト受理により話者名「ナレーション」の吹き出しとして
+ * あるグループで、モブ受理により話者名「ナレーション」の吹き出しとして
  * 保存され、中央揃えの状況説明にならなかった）。「ナレーション」は
- * キャラクター・話者ではないため、分割では名簿照合・ゲスト受理より先に
+ * キャラクター・話者ではないため、分割では名簿照合・モブ受理より先に
  * この見出しを narration として分ける（extractChoiceBody の「選択肢：文」
  * 救済と同じ考え方）。 */
 const NARRATION_SPEAKER_NAME = "ナレーション";
@@ -52,7 +52,7 @@ export const CHOICE_MARKER = "【選択肢】";
  * 選択肢行から候補本文を取り出す（行頭の空白を取り除いた行が対象）。
  * 本来の形式は「【選択肢】文」だが、生成側が話者形式の「選択肢：文」で
  * 出すことがある（実例: 2026-11-30 のグループ生成で、末尾の候補2行が
- * 「選択肢：…」になり、ゲスト受理で話者名「選択肢」の発言として保存され、
+ * 「選択肢：…」になり、モブ受理で話者名「選択肢」の発言として保存され、
  * ボタンが出なかった）。「選択肢」はキャラクター・話者ではないため、
  * 自参加の分割では話者判定より先にこの形も候補として救済する
  * （ナレーションのマーカー無し救済 v3.1.1 と同じ考え方）。
@@ -110,18 +110,11 @@ function quotedOnlyInner(lineStart: string): string | null {
 
 /**
  * グループ出力の分割（設計書8章）: 名簿完全一致→新規発言 / 名前形だが名簿外→raw / それ以外→直前の続き。
- * ゲスト・モブ許可時（v1.24、opts.extraSpeakers）は名簿外の名前形も発言として受理する:
- * characterId=null・speakerName=見出しのまま（ゲスト／モブ）として保存する。
- * 異常（raw）にはしない。登録済みキャラ全員との名前照合はしない（2026-11-26
- * 再調整で廃止）が、ゲスト候補の照合集合（opts.guestCandidates）との名前
- * 照合だけは行う（2026-12-03）: 照合集合は「その回に実際に送った候補 ∪
- * 候補の母集団（参加者と同カテゴリの非参加キャラ全員）」で、呼び出し側が
- * guestIconMatchCandidates で組み立てる。集合の表示名と一致したゲスト発言
- * には guestCharacterId としてそのキャラIDを付け、画面ではそのキャラの
- * アイコン画像で表示する。集合に無いゲスト（母集団の外から推測で登場した
- * キャラ）やモブは guestCharacterId=null のままで、従来通り頭文字アバター
- * で表示される。characterId へは付けない（参加者・元参加者の発言と
- * 混同しないため。レビュー対象の判定も従来通りゲストは対象外）。
+ * モブ許可時（opts.extraSpeakers）は名簿外の名前形も発言として受理する:
+ * characterId=null・speakerName=見出しのまま（モブ）として保存する。
+ * 異常（raw）にはしない。ゲスト機能は削除済み（2026-12-20）で、
+ * 参加者以外の名前のあるキャラクターはプロンプトで登場させない。
+ * 登録済みキャラとの名前照合はせず、モブは頭文字アバターで表示される。
  * ナレーション許可時（v3.1、opts.allowNarration）は「【ナレーション】」で始まる行を
  * 発言者を持たない narration として分ける。許可されていないグループではマーカー行も
  * 通常の行として扱う（従来通り）。
@@ -134,7 +127,7 @@ function quotedOnlyInner(lineStart: string): string | null {
  * 行も候補として救済する（extractChoiceBody）。有効でないグループでは
  * マーカー行も通常の行として扱う（従来通り）。
  * ナレーションの話者形式の救済（2026-11-30）: 「ナレーション：本文」の行は、
- * ナレーション許可時は名簿照合・ゲスト受理より先に narration として分ける
+ * ナレーション許可時は名簿照合・モブ受理より先に narration として分ける
  * （NARRATION_SPEAKER_NAME 参照。話者形式のまま保存されると吹き出しになる）。
  * 鉤括弧だけの選択肢行の救済（2026-11-30）: 自参加で候補が取れていない時、
  * 末尾に連続する narration 行のうち本文の全行が鉤括弧で囲まれた文だけの
@@ -151,7 +144,7 @@ function quotedOnlyInner(lineStart: string): string | null {
  * 利用者本人の台詞行での打ち切り（2026-11-30）: 自参加の生成が崩れると、
  * 生成側が利用者本人の台詞を「参加名：…」や「（キャラ名）の参加名：…」
  * の話者行として書いてしまうことがある（実例: あるグループで
- * その形の行がゲスト発言として保存され、
+ * その形の行が名簿外の発言として保存され、
  * その続きや候補もどきがナレーションとして表示され、漏れた行が履歴に
  * 残って次の生成まで崩れた）。opts.selfName（参加名。空の時は呼び出し側が
  * 「あなた」を渡す）と一致する、または「○○の参加名」で終わる話者行が
@@ -177,7 +170,7 @@ function quotedOnlyInner(lineStart: string): string | null {
  * あれば、取り除いて loud=true で返す。ナレーション・
  * raw には適用しない。
  * 「」包みの出力側正規化（2026-12-08、Claude相談の書き換え案のうち問題1
- * 対応）: 分割後のキャラクター行（参加者・ゲスト・モブ）について、本文
+ * 対応）: 分割後のキャラクター行（参加者・モブ）について、本文
  * 全体が「」で包まれていれば外側の「」を取り除いてから返す。履歴組み立て
  * 時の正規化（state-builders の groupMessageLine が使う
  * stripDialogueQuoteWrap）と対になる処理で、包まれた行が保存データに
@@ -186,15 +179,10 @@ function quotedOnlyInner(lineStart: string): string | null {
 export function splitGroupOutput(
 output: string,
 members: { characterId: number; displayName: string}[],
-opts?: { extraSpeakers?: boolean; allowNarration?: boolean; selfJoin?: boolean; selfName?: string; guestCandidates?: { characterId: number; displayName: string}[]},
+opts?: { extraSpeakers?: boolean; allowNarration?: boolean; selfJoin?: boolean; selfName?: string},
 ): { lines: SplitLine[]; abnormal: boolean; choices: string[]} {
 const byNorm = new Map<string, { characterId: number; displayName: string}>();
 for (const m of members) byNorm.set(normalizeForNameMatch(m.displayName), m);
-// ゲスト候補の照合表（2026-12-03）: 呼び出し側が渡す照合集合（送った
-// 候補 ∪ 同カテゴリの母集団）だけが対象。参加者と重なることは無い
-// （集合は非参加キャラから選ばれる）ため、名簿照合の後に引く。
-const guestByNorm = new Map<string, { characterId: number; displayName: string}>();
-for (const c of opts?.guestCandidates ?? []) guestByNorm.set(normalizeForNameMatch(c.displayName), c);
 const lines: SplitLine[] = [];
 const choices: string[] = [];
 let abnormal = false;
@@ -214,7 +202,7 @@ const isBlank = line.trim() === "";
 const lineStart = line.replace(/^[\s　]+/, "");
 if (opts?.allowNarration && lineStart.startsWith(NARRATION_MARKER)) {
 const body = lineStart.slice(NARRATION_MARKER.length).replace(/^[：: 　]/, "");
-lines.push({ kind: "narration", characterId: null, guestCharacterId: null, speakerName: "", body, loud: false, narrationMarked: true});
+lines.push({ kind: "narration", characterId: null, speakerName: "", body, loud: false, narrationMarked: true});
 prevWasBlank = false;
 continue;
 }
@@ -229,7 +217,7 @@ continue;
 if (opts?.allowNarration && prevWasBlank) {
 const broken = /^(?:『』|「」|【】|『ナレーション』|\[ナレーション\]|（ナレーション）)[：: 　]?(.*)$/.exec(lineStart);
 if (broken && broken[1]!.trim() !== "") {
-lines.push({ kind: "narration", characterId: null, guestCharacterId: null, speakerName: "", body: broken[1]!.trim(), loud: false, narrationMarked: true});
+lines.push({ kind: "narration", characterId: null, speakerName: "", body: broken[1]!.trim(), loud: false, narrationMarked: true});
 prevWasBlank = false;
 continue;
 }
@@ -237,7 +225,7 @@ continue;
 // 「自分も会話に入る」（2026-11-30）: 選択肢のマーカー行はナレーションと
 // 同じくコロン判定より先に分け、発言にせず choices へ集める。話者形式の
 // 「選択肢：文」で出された場合も、extractChoiceBody が候補として救済する
-// （救済しないと、ゲスト・モブ許可時は話者名「選択肢」のゲスト発言として
+// （救済しないと、モブ許可時は話者名「選択肢」の発言として
 // 保存され、未許可時は raw になり、どちらでもボタンが出ない）。
 if (opts?.selfJoin) {
 const choiceBody = extractChoiceBody(lineStart);
@@ -278,8 +266,8 @@ const rest = line.slice(colonIdx + 1).replace(/^[ 　]/, "");
 // または「（キャラ名）の参加名」の形（例: 「（キャラ名）の
 // 参加名」）なら、生成が利用者の台詞を書いて崩れた回とみなし、
 // その行で読み取りを打ち切る。以降の行は一切取り込まない（末尾処理で
-// 選択肢も空にする）。名簿照合・ゲスト受理より先に判定する（受理すると
-// ゲスト発言として表示されてしまうため）。
+// 選択肢も空にする）。名簿照合・モブ受理より先に判定する（受理すると
+// 名簿外の発言として表示されてしまうため）。
 if (selfNorm) {
 const headNorm = normalizeForNameMatch(head);
 if (headNorm === selfNorm || headNorm.endsWith(`の${selfNorm}`)) {
@@ -288,11 +276,11 @@ break;
 }
 }
 // ナレーションの話者形式の救済（2026-11-30）: 「ナレーション：本文」の行は、
-// ナレーション許可時は名簿照合・ゲスト受理より先に narration として分ける
+// ナレーション許可時は名簿照合・モブ受理より先に narration として分ける
 // （NARRATION_SPEAKER_NAME のコメント参照）。許可されていないグループでは
 // 従来通り通常の行として扱う。
 if (opts?.allowNarration && normalizeForNameMatch(head) === NARRATION_SPEAKER_NAME) {
-lines.push({ kind: "narration", characterId: null, guestCharacterId: null, speakerName: "", body: rest, loud: false, narrationMarked: true});
+lines.push({ kind: "narration", characterId: null, speakerName: "", body: rest, loud: false, narrationMarked: true});
 handled = true;
 } else {
 const hit = byNorm.get(normalizeForNameMatch(head));
@@ -300,20 +288,14 @@ if (hit) {
 // 大声マーカー（2026-11-30）: キャラのセリフ先頭の「【大声】」は取り除き、
 // loud フラグとして持つ。同じキャラの行が連続しても行ごとに1発言にする。
 const loudSplit = stripLoudMarker(rest);
-lines.push({ kind: "character", characterId: hit.characterId, guestCharacterId: null, speakerName: hit.displayName, body: loudSplit.body, loud: loudSplit.loud});
+lines.push({ kind: "character", characterId: hit.characterId, speakerName: hit.displayName, body: loudSplit.body, loud: loudSplit.loud});
 handled = true;
 } else if (head.trim().length <= 20 &&!/\s/.test(head.trim())) {
 if (opts?.extraSpeakers) {
 const loudSplit = stripLoudMarker(rest);
-// ゲスト候補の照合（2026-12-03）: 見出しが、照合集合（送った候補 ∪
-// 同カテゴリの母集団）の表示名と一致すれば、そのキャラIDを
-// guestCharacterId として付ける（アイコン表示用。characterId は null の
-// まま）。集合に無い名前（母集団の外のキャラ・モブの一般名詞）は null
-// のまま頭文字アバターになる。
-const guestHit = guestByNorm.get(normalizeForNameMatch(head));
-lines.push({ kind: "character", characterId: null, guestCharacterId: guestHit?.characterId ?? null, speakerName: head.trim(), body: loudSplit.body, loud: loudSplit.loud});
+lines.push({ kind: "character", characterId: null, speakerName: head.trim(), body: loudSplit.body, loud: loudSplit.loud});
 } else {
-lines.push({ kind: "raw", characterId: null, guestCharacterId: null, speakerName: "", body: line, loud: false});
+lines.push({ kind: "raw", characterId: null, speakerName: "", body: line, loud: false});
 abnormal = true;
 }
 handled = true;
@@ -328,13 +310,13 @@ if (!handled) {
 // 独立した段落）を narration として受ける。空行を挟まない行は従来通り
 // 直前の発言の続きとして扱う（台詞の改行を誤判定しないため）。
 if (opts?.allowNarration && prevWasBlank && !isBlank) {
-lines.push({ kind: "narration", characterId: null, guestCharacterId: null, speakerName: "", body: line, loud: false});
+lines.push({ kind: "narration", characterId: null, speakerName: "", body: line, loud: false});
 } else {
 const prev = lines[lines.length - 1];
 if (prev) {
 prev.body = prev.body? `${prev.body}\n${line}`: line;
 } else {
-lines.push({ kind: "raw", characterId: null, guestCharacterId: null, speakerName: "", body: line, loud: false});
+lines.push({ kind: "raw", characterId: null, speakerName: "", body: line, loud: false});
 abnormal = true;
 }
 }
@@ -400,7 +382,7 @@ if (!hasValid) {
 if (hitSelfLine) return { lines: [], abnormal: false, choices: []};
 // 分割できなかった出力は原文をそのまま raw として返す。この場合は選択肢も
 // 切り分けられていないため、候補としては返さない。
-return { lines: [{ kind: "raw", characterId: null, guestCharacterId: null, speakerName: "", body: output.trim(), loud: false}], abnormal: true, choices: []};
+return { lines: [{ kind: "raw", characterId: null, speakerName: "", body: output.trim(), loud: false}], abnormal: true, choices: []};
 }
 // 鉤括弧だけの選択肢行の救済（2026-11-30）: 自参加の生成で、候補が
 // 【選択肢】マーカーも話者形式も無く「「文」」の行だけで出されることがある
