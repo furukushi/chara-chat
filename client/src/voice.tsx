@@ -2581,10 +2581,35 @@ function sortSoundEffects<
  * 声一覧の操作（登録・編集・削除）の失敗表示（2026-12-20、
  * レビュー指摘）。一覧ウィンドウではなく親（VoiceGlobalSettings）が
  * 持つため、処理中に一覧を閉じても音声設定ページで失敗が分かり、
- * 再度一覧を開いた時も残る。fromEditForm は編集フォーム内に出す
- * 失敗かどうか（登録・削除の失敗は一覧の下部に出す）。
+ * 再度一覧を開いた時も残る。voiceId は操作対象の声（登録は対象が
+ * 無いため null）、fromEditForm は編集フォームの保存失敗かどうか
+ * （登録・削除の失敗は一覧の下部に出す）。対象を持つのは、声Aの
+ * 保存中に声Bの編集を開いた場合に、Aの失敗をBのフォーム内へ
+ * 出さないため（2026-12-20、レビュー指摘）。エラーの対象と
+ * 編集中の声が一致する場合のみフォーム内に出し、一致しない場合は
+ * 一覧下部（閉じていれば音声設定ページ側）に出す。成功時の
+ * エラー消去も対象が一致する分だけに限る（別の操作の成功で
+ * 未確認の失敗表示を消さないため）。
  */
-type VoiceListError = { message: string; fromEditForm: boolean };
+type VoiceListError = {
+  message: string;
+  voiceId: string | null;
+  fromEditForm: boolean;
+};
+
+/**
+ * SE一覧の操作（追加・名前編集・削除）の失敗表示。声一覧と同じく
+ * 親が持ち、対象のSE（seId。追加は対象が無いため null）と
+ * 名前編集の失敗かどうか（fromEditForm）を持つ。SEの失敗は
+ * 編集欄内ではなく一覧下部に出すため表示位置の判定には使わないが、
+ * 別の操作の成功で未確認の失敗表示を消さないための対象判定に使う
+ * （2026-12-20、レビュー指摘への対応で声側と揃えた）。
+ */
+type SeListError = {
+  message: string;
+  seId: string | null;
+  fromEditForm: boolean;
+};
 
 /** 一覧を閉じた後に音声設定ページ側へ出す失敗表示。閉じて消せる。 */
 function VoiceListErrorRow({
@@ -3659,6 +3684,10 @@ function SeImportEditor({
  * SEを再生する。音声生成ツールが無い環境でも、全体OFFの間でも
  * 追加・試聴できる。失敗は親（VoiceGlobalSettings）が持ち、
  * 一覧を閉じた後でも音声設定ページに表示する（2026-12-20、レビュー指摘）。
+ * 名前編集の保存が返った時は、今も同じSEを編集中の場合のみ編集欄を
+ * 閉じる（保存中に別のSEの編集を開いていたら、そちらの未保存変更を
+ * 勝手に閉じない。2026-12-20、レビュー指摘。声側と同じ干渉が
+ * SE側にもあった）。
  */
 function SoundEffectsSection({
   effects,
@@ -3667,8 +3696,8 @@ function SoundEffectsSection({
 }: {
   effects: SoundEffectEntry[];
   /** 親（VoiceGlobalSettings）が持つ失敗表示。一覧を閉じても残る。 */
-  error: string;
-  onError: (message: string) => void;
+  error: SeListError;
+  onError: (message: string, seId?: string | null, fromEditForm?: boolean) => void;
 }) {
   const queryClient = useQueryClient();
   const player = useVoicePlayer();
@@ -3771,22 +3800,28 @@ function SoundEffectsSection({
   const update = useMutation({
     mutationFn: (args: { id: string; display_name: string }) =>
       api.updateSoundEffect(args),
-    onSuccess: () => {
-      onError("");
-      setEditingId("");
+    onSuccess: (_data, args) => {
+      onError("", args.id, true);
+      // 保存したSEを今も編集中の場合のみ閉じる。保存中に別のSEの
+      // 編集を開いていたら、その未保存変更を勝手に閉じない。
+      setEditingId((prev) => (prev === args.id ? "" : prev));
       invalidate();
     },
-    onError: (e) =>
-      onError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
+    onError: (e, args) =>
+      onError(
+        e instanceof Error && e.message ? e.message : T.voice.saveFailed,
+        args.id,
+        true,
+      ),
   });
   const remove = useMutation({
     mutationFn: (id: string) => api.deleteSoundEffect({ id }),
-    onSuccess: () => {
-      onError("");
+    onSuccess: (_data, id) => {
+      onError("", id);
       invalidate();
     },
-    onError: (e) =>
-      onError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
+    onError: (e, id) =>
+      onError(e instanceof Error && e.message ? e.message : T.voice.saveFailed, id),
   });
   const sortedEffects = sortSoundEffects(effects);
   return (
@@ -3957,9 +3992,9 @@ function SoundEffectsSection({
           </button>
         </div>
       </div>
-      {error && (
+      {error.message && (
         <p className="mt-2 text-sm" style={{ color: "var(--danger)" }} role="alert">
-          {error}
+          {error.message}
         </p>
       )}
     </div>
@@ -3985,7 +4020,7 @@ function VoicesSection({
   samples: ReturnType<typeof usePrepareVoiceSamples>;
   /** 親が持つ失敗表示。一覧を閉じても残り、再度開いた時も出る。 */
   listError: VoiceListError;
-  onError: (message: string, fromEditForm?: boolean) => void;
+  onError: (message: string, voiceId?: string | null, fromEditForm?: boolean) => void;
 }) {
   const queryClient = useQueryClient();
   const player = useVoicePlayer();
@@ -4015,12 +4050,12 @@ function VoicesSection({
   });
   const removeVoice = useMutation({
     mutationFn: (id: string) => api.deleteVoice({ id }),
-    onSuccess: () => {
-      onError("");
+    onSuccess: (_data, id) => {
+      onError("", id);
       void queryClient.invalidateQueries({ queryKey: ["voice-settings"] });
     },
-    onError: (e) =>
-      onError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
+    onError: (e, id) =>
+      onError(e instanceof Error && e.message ? e.message : T.voice.saveFailed, id),
   });
   const sortedVoices = sortByDisplayName(data.voices);
   return (
@@ -4121,9 +4156,20 @@ function VoicesSection({
               <VoiceEditForm
                 key={v.id}
                 voice={v}
-                error={listError.fromEditForm ? listError.message : ""}
-                onError={(message) => onError(message, true)}
-                onClose={() => setEditingVoiceId("")}
+                // 失敗は対象の声を編集中の場合のみフォーム内に出す。
+                // 別の声の保存失敗は一覧下部に出す（下の表示参照）。
+                error={
+                  listError.fromEditForm && listError.voiceId === v.id
+                    ? listError.message
+                    : ""
+                }
+                onError={(message) => onError(message, v.id, true)}
+                // 保存成功で閉じるのは、今も同じ声を編集中の場合のみ。
+                // 保存中に別の声の編集を開いていたら、その未保存変更を
+                // 勝手に閉じない（キャンセル時も同じ判定で問題ない）。
+                onClose={() =>
+                  setEditingVoiceId((prev) => (prev === v.id ? "" : prev))
+                }
               />
             )}
           </li>
@@ -4228,13 +4274,15 @@ function VoicesSection({
           {T.voice.registerVoice}
         </button>
       )}
-      {/* 編集フォームの失敗はフォーム内に出すため、編集中はここでは
-          重ねて出さない。フォームを閉じればここに出る。 */}
-      {listError.message && !(listError.fromEditForm && editingVoiceId) && (
-        <p className="mt-2 text-sm" style={{ color: "var(--danger)" }} role="alert">
-          {listError.message}
-        </p>
-      )}
+      {/* 編集フォームの失敗は、対象の声を編集中の場合のみフォーム内に
+          出すため、その間はここでは重ねて出さない。別の声を編集中
+          （対象と不一致）やフォームを閉じた後はここに出る。 */}
+      {listError.message &&
+        !(listError.fromEditForm && listError.voiceId === editingVoiceId) && (
+          <p className="mt-2 text-sm" style={{ color: "var(--danger)" }} role="alert">
+            {listError.message}
+          </p>
+        )}
     </>
   );
 }
@@ -4252,12 +4300,45 @@ export function VoiceGlobalSettings() {
   // 声・SE一覧の操作（声の登録・編集・削除、SEの追加・編集・削除）の
   // 失敗は一覧ウィンドウではなくここで持つ（2026-12-20、レビュー
   // 指摘）。処理中に一覧を閉じてもこのページの入口の下に表示され、
-  // 再度一覧を開いた時も一覧内に残る。成功するか、表示を閉じると消える。
+  // 再度一覧を開いた時も一覧内に残る。同じ操作が成功するか、表示を
+  // 閉じると消える。失敗には操作対象（声／SEのID）を持たせ、別の
+  // 声・SEを編集中に返ってきた結果が今の編集へ干渉しないようにする
+  // （2026-12-20、レビュー指摘。空メッセージは成功時の消去で、
+  // 対象が一致する失敗表示だけを消す）。
   const [voiceListError, setVoiceListError] = useState<VoiceListError>({
     message: "",
+    voiceId: null,
     fromEditForm: false,
   });
-  const [seListError, setSeListError] = useState("");
+  const [seListError, setSeListError] = useState<SeListError>({
+    message: "",
+    seId: null,
+    fromEditForm: false,
+  });
+  const reportVoiceListError = (
+    message: string,
+    voiceId: string | null = null,
+    fromEditForm = false,
+  ) =>
+    setVoiceListError((prev) =>
+      message
+        ? { message, voiceId, fromEditForm }
+        : prev.voiceId === voiceId && prev.fromEditForm === fromEditForm
+          ? { message: "", voiceId: null, fromEditForm: false }
+          : prev,
+    );
+  const reportSeListError = (
+    message: string,
+    seId: string | null = null,
+    fromEditForm = false,
+  ) =>
+    setSeListError((prev) =>
+      message
+        ? { message, seId, fromEditForm }
+        : prev.seId === seId && prev.fromEditForm === fromEditForm
+          ? { message: "", seId: null, fromEditForm: false }
+          : prev,
+    );
   const save = useMutation({
     mutationFn: (args: Parameters<typeof api.saveVoiceSettings>[0]) =>
       api.saveVoiceSettings({ device_key: deviceKey(), ...args }),
@@ -4369,7 +4450,7 @@ export function VoiceGlobalSettings() {
             <VoiceListErrorRow
               message={voiceListError.message}
               onDismiss={() =>
-                setVoiceListError({ message: "", fromEditForm: false })
+                setVoiceListError({ message: "", voiceId: null, fromEditForm: false })
               }
             />
           )}
@@ -4385,10 +4466,12 @@ export function VoiceGlobalSettings() {
         ariaLabel={T.voice.openSeListAria}
         onOpen={() => setOpenList("soundEffects")}
       />
-      {openList !== "soundEffects" && seListError && (
+      {openList !== "soundEffects" && seListError.message && (
         <VoiceListErrorRow
-          message={seListError}
-          onDismiss={() => setSeListError("")}
+          message={seListError.message}
+          onDismiss={() =>
+            setSeListError({ message: "", seId: null, fromEditForm: false })
+          }
         />
       )}
       {/* 声の入口が隠れている間（全体OFF・ツール無し）に失敗が返っても
@@ -4399,7 +4482,7 @@ export function VoiceGlobalSettings() {
           <VoiceListErrorRow
             message={voiceListError.message}
             onDismiss={() =>
-              setVoiceListError({ message: "", fromEditForm: false })
+              setVoiceListError({ message: "", voiceId: null, fromEditForm: false })
             }
           />
         )}
@@ -4432,9 +4515,7 @@ export function VoiceGlobalSettings() {
             data={data}
             samples={samples}
             listError={voiceListError}
-            onError={(message, fromEditForm = false) =>
-              setVoiceListError({ message, fromEditForm })
-            }
+            onError={reportVoiceListError}
           />
         </VoiceListSheet>
       )}
@@ -4443,7 +4524,7 @@ export function VoiceGlobalSettings() {
           <SoundEffectsSection
             effects={data.sound_effects}
             error={seListError}
-            onError={setSeListError}
+            onError={reportSeListError}
           />
         </VoiceListSheet>
       )}
