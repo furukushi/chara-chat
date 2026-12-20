@@ -16,7 +16,8 @@
 const GENERATION_FAILED = "生成に失敗しました";
 const IMPORT_DONE = "取り込みが完了しました。";
 const IMPORT_FAILED = "取り込みに失敗しました。";
-const GROUP_DELETE_DESC = "このグループを削除します。元には戻せません";
+const GROUP_DELETE_DESC =
+  "このグループを削除します。履歴に加え、生成・再生成記録、関連する全体ログ、レビュー履歴、関連する音声も消えます。元には戻せません。";
 const SCHEDULE_CREATE = "スケジュールを作成";
 // レビューまわりで名前空間をまたいで使う同一文言（通常レビュー・設定全体
 // レビュー・レビュー履歴・自動レビューの結果で共通）。
@@ -1334,7 +1335,7 @@ export const TEXTS = {
     polishChapter: (no: number) => `第${no}章`,
     // 再推敲（完成後に指示を添えて推敲をやり直す。章の指定もできる）
     rePolishHeading: "再推敲",
-    rePolishDesc: "直してほしい点を書いて送信すると、その指示を踏まえて全体チェックから推敲をやり直します。章を選ぶとその章だけが推敲の対象になります。。",
+    rePolishDesc: "直してほしい点を書いて送信すると、その指示を踏まえて全体チェックから推敲をやり直します。章を選ぶとその章だけが推敲の対象になります。",
     rePolishPlaceholder: "例: 終盤の会話が説明的になっているので、もっと自然なやり取りにしてほしい",
     rePolishSubmit: "この指示で再推敲する",
     rePolishSubmitChapterOnly: "この章だけ再推敲する",
@@ -1629,7 +1630,7 @@ export const TEXTS = {
     sheetAria: AUTO_TOPIC_SETTINGS,
     sheetTitle: AUTO_TOPIC_SETTINGS,
     sheetIntro: (hint: string) =>
-      `「自動」は、話題を自動で出してくれる機能です。${hint}出所は、時事ネタ）・キャラのプロフィールや興味・季節や今日は何の日・キャラ同士の対比などです。`,
+      `「自動」は、話題を自動で出してくれる機能です。${hint}出所は、時事ネタ・キャラのプロフィールや興味・季節や今日は何の日・キャラ同士の対比などです。`,
     sheetAutoPostDesc:
       "自動投稿をオンにすると、あなたの入力待ちのまま30分動きがなかった時に議題が自動で投稿されてキャラクターが反応します。あなたの発言がないままの自動投稿は連続3回までで止まります。",
     autoPostToggleAria: "自動の自動投稿をオンにする",
@@ -1682,7 +1683,8 @@ export const TEXTS = {
     waitingError: "返信が来るまで送信できません。",
     emptyMessageError: "メッセージを入力してください。",
     clearConfirmTitle: "履歴をクリアしますか？",
-    clearConfirmBody: "チャット内の履歴が全て消えます。元には戻せません。",
+    clearConfirmBody:
+      "チャット内の履歴に加え、生成・再生成記録、関連する全体ログ、レビュー履歴、関連する音声も消えます。元には戻せません。",
     clearConfirm: "クリアする",
   },
 
@@ -1949,7 +1951,8 @@ export const TEXTS = {
     emptySpeechError: "発言を入力してください。",
     emptyTopicError: "話題や指示を入力してください。",
     deleteConfirmTitle: "グループを削除しますか？",
-    deleteConfirmBody: "グループの全履歴が消えます。元には戻せません。",
+    deleteConfirmBody:
+      "グループの全履歴に加え、生成・再生成記録、関連する全体ログ、レビュー履歴、関連する音声も消えます。元には戻せません。",
   },
 
   // ------------------------------------------------------------ 音声読み上げ
@@ -1986,6 +1989,7 @@ export const TEXTS = {
     openVoiceList: "開く",
     openVoiceListAria: "声の一覧を開く",
     openSeListAria: "SEの一覧を開く",
+    listErrorDismissAria: "エラーの表示を閉じる",
     voiceAvailable: "使えます",
     voiceUnavailable: "声ファイルがありません",
     saveFailed: "音声設定を保存できませんでした",

@@ -2577,6 +2577,41 @@ function sortSoundEffects<
  * 声の一覧とSEの一覧はページ内に並べず、ここからそれぞれ別ウィンドウを
  * 開いて管理する。入口には名前と件数だけを出す。
  */
+/**
+ * 声一覧の操作（登録・編集・削除）の失敗表示（2026-12-20、
+ * レビュー指摘）。一覧ウィンドウではなく親（VoiceGlobalSettings）が
+ * 持つため、処理中に一覧を閉じても音声設定ページで失敗が分かり、
+ * 再度一覧を開いた時も残る。fromEditForm は編集フォーム内に出す
+ * 失敗かどうか（登録・削除の失敗は一覧の下部に出す）。
+ */
+type VoiceListError = { message: string; fromEditForm: boolean };
+
+/** 一覧を閉じた後に音声設定ページ側へ出す失敗表示。閉じて消せる。 */
+function VoiceListErrorRow({
+  message,
+  onDismiss,
+}: {
+  message: string;
+  onDismiss: () => void;
+}) {
+  return (
+    <div className="mt-1 flex items-start justify-between gap-2">
+      <p className="min-w-0 text-sm" style={{ color: "var(--danger)" }} role="alert">
+        {message}
+      </p>
+      <button
+        type="button"
+        className="shrink-0 rounded-full px-2 py-0.5 text-sm font-bold"
+        style={{ color: "var(--dim)" }}
+        aria-label={T.voice.listErrorDismissAria}
+        onClick={onDismiss}
+      >
+        ×
+      </button>
+    </div>
+  );
+}
+
 function VoiceListEntryRow({
   label,
   count,
@@ -2680,9 +2715,19 @@ function voiceOptionLabel(v: { display_name: string; available: boolean }): stri
  * 声の説明が特徴の正本。id は識別子として変更せず表示だけする
  * （表示名を変えても Muse は id で識別できる）。
  */
-function VoiceEditForm({ voice, onClose }: { voice: VoiceEntry; onClose: () => void }) {
+function VoiceEditForm({
+  voice,
+  error,
+  onError,
+  onClose,
+}: {
+  voice: VoiceEntry;
+  /** 親（VoiceGlobalSettings）が持つ失敗表示。一覧を閉じても残る。 */
+  error: string;
+  onError: (message: string) => void;
+  onClose: () => void;
+}) {
   const queryClient = useQueryClient();
-  const [error, setError] = useState("");
   const [name, setName] = useState(voice.display_name);
   const [file, setFile] = useState(voice.file_name);
   const [caption, setCaption] = useState(voice.caption);
@@ -2701,13 +2746,14 @@ function VoiceEditForm({ voice, onClose }: { voice: VoiceEntry; onClose: () => v
         period_pause_ms: periodPauseMs,
       }),
     onSuccess: () => {
+      onError("");
       void queryClient.invalidateQueries({ queryKey: ["voice-settings"] });
       void queryClient.invalidateQueries({ queryKey: ["character-voice"] });
       void queryClient.invalidateQueries({ queryKey: ["voice-state"] });
       onClose();
     },
     onError: (e) =>
-      setError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
+      onError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
   });
   const seedValid = seed.trim() === "" || /^\d+$/.test(seed.trim());
   const inputClass = "mt-1 w-full rounded-2xl px-3 py-2 text-sm";
@@ -3611,12 +3657,21 @@ function SeImportEditor({
  * （2026-12-20、利用者要望）。並びは表示名のあいうえお順。キャラの
  * 音声設定でSE再生モードを選ぶと、読み上げの代わりにここで追加した
  * SEを再生する。音声生成ツールが無い環境でも、全体OFFの間でも
- * 追加・試聴できる。失敗はこのウィンドウ内に表示する。
+ * 追加・試聴できる。失敗は親（VoiceGlobalSettings）が持ち、
+ * 一覧を閉じた後でも音声設定ページに表示する（2026-12-20、レビュー指摘）。
  */
-function SoundEffectsSection({ effects }: { effects: SoundEffectEntry[] }) {
+function SoundEffectsSection({
+  effects,
+  error,
+  onError,
+}: {
+  effects: SoundEffectEntry[];
+  /** 親（VoiceGlobalSettings）が持つ失敗表示。一覧を閉じても残る。 */
+  error: string;
+  onError: (message: string) => void;
+}) {
   const queryClient = useQueryClient();
   const player = useVoicePlayer();
-  const [error, setError] = useState("");
   const [name, setName] = useState("");
   const [file, setFile] = useState<File | null>(null);
   // 取り込み時のトリミング・ピッチ調整（2026-12-18、利用者要望）。
@@ -3650,10 +3705,10 @@ function SoundEffectsSection({ effects }: { effects: SoundEffectEntry[] }) {
     resetImport();
     if (!picked) return;
     if (picked.size > 30 * 1024 * 1024) {
-      setError(T.voice.seSourceTooLarge);
+      onError(T.voice.seSourceTooLarge);
       return;
     }
-    setError("");
+    onError("");
     setFile(picked);
     if (!name.trim()) {
       setName(picked.name.replace(/\.[^.]+$/, ""));
@@ -3705,33 +3760,33 @@ function SoundEffectsSection({ effects }: { effects: SoundEffectEntry[] }) {
       });
     },
     onSuccess: () => {
-      setError("");
+      onError("");
       setName("");
       resetImport();
       invalidate();
     },
     onError: (e) =>
-      setError(e instanceof Error && e.message ? e.message : T.voice.seAddFailed),
+      onError(e instanceof Error && e.message ? e.message : T.voice.seAddFailed),
   });
   const update = useMutation({
     mutationFn: (args: { id: string; display_name: string }) =>
       api.updateSoundEffect(args),
     onSuccess: () => {
-      setError("");
+      onError("");
       setEditingId("");
       invalidate();
     },
     onError: (e) =>
-      setError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
+      onError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
   });
   const remove = useMutation({
     mutationFn: (id: string) => api.deleteSoundEffect({ id }),
     onSuccess: () => {
-      setError("");
+      onError("");
       invalidate();
     },
     onError: (e) =>
-      setError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
+      onError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
   });
   const sortedEffects = sortSoundEffects(effects);
   return (
@@ -3915,20 +3970,25 @@ function SoundEffectsSection({ effects }: { effects: SoundEffectEntry[] }) {
  * 声の一覧と登録（2026-12-18、利用者要望）。全体設定の音声ページから
  * 開く声専用の別ウィンドウの中身で、SEの一覧とは分けて管理する
  * （2026-12-20、利用者要望）。並びは表示名のあいうえお順。編集・削除・
- * サンプル再生・未登録ファイルの登録・手動登録をここで行い、失敗は
- * このウィンドウ内に表示する。表示条件（全体ONでツールがある時だけ
- * 入口を出す）は従来通り。
+ * サンプル再生・未登録ファイルの登録・手動登録をここで行う。失敗は
+ * 親（VoiceGlobalSettings）が持ち、一覧を閉じた後でも音声設定ページに
+ * 表示する（2026-12-20、レビュー指摘）。表示条件（全体ONでツールが
+ * ある時だけ入口を出す）は従来通り。
  */
 function VoicesSection({
   data,
   samples,
+  listError,
+  onError,
 }: {
   data: VoiceSettings;
   samples: ReturnType<typeof usePrepareVoiceSamples>;
+  /** 親が持つ失敗表示。一覧を閉じても残り、再度開いた時も出る。 */
+  listError: VoiceListError;
+  onError: (message: string, fromEditForm?: boolean) => void;
 }) {
   const queryClient = useQueryClient();
   const player = useVoicePlayer();
-  const [error, setError] = useState("");
   const [editingVoiceId, setEditingVoiceId] = useState("");
   const [showRegister, setShowRegister] = useState(false);
   const [regName, setRegName] = useState("");
@@ -3943,7 +4003,7 @@ function VoicesSection({
         file_name: args.file.trim(),
       }),
     onSuccess: () => {
-      setError("");
+      onError("");
       setShowRegister(false);
       setRegName("");
       setRegFile("");
@@ -3951,16 +4011,16 @@ function VoicesSection({
       void queryClient.invalidateQueries({ queryKey: ["character-voice"] });
     },
     onError: (e) =>
-      setError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
+      onError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
   });
   const removeVoice = useMutation({
     mutationFn: (id: string) => api.deleteVoice({ id }),
     onSuccess: () => {
-      setError("");
+      onError("");
       void queryClient.invalidateQueries({ queryKey: ["voice-settings"] });
     },
     onError: (e) =>
-      setError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
+      onError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
   });
   const sortedVoices = sortByDisplayName(data.voices);
   return (
@@ -4061,6 +4121,8 @@ function VoicesSection({
               <VoiceEditForm
                 key={v.id}
                 voice={v}
+                error={listError.fromEditForm ? listError.message : ""}
+                onError={(message) => onError(message, true)}
                 onClose={() => setEditingVoiceId("")}
               />
             )}
@@ -4166,9 +4228,11 @@ function VoicesSection({
           {T.voice.registerVoice}
         </button>
       )}
-      {error && (
+      {/* 編集フォームの失敗はフォーム内に出すため、編集中はここでは
+          重ねて出さない。フォームを閉じればここに出る。 */}
+      {listError.message && !(listError.fromEditForm && editingVoiceId) && (
         <p className="mt-2 text-sm" style={{ color: "var(--danger)" }} role="alert">
-          {error}
+          {listError.message}
         </p>
       )}
     </>
@@ -4185,6 +4249,15 @@ export function VoiceGlobalSettings() {
   const settings = useVoiceSettings();
   const [error, setError] = useState("");
   const [openList, setOpenList] = useState<"voices" | "soundEffects" | null>(null);
+  // 声・SE一覧の操作（声の登録・編集・削除、SEの追加・編集・削除）の
+  // 失敗は一覧ウィンドウではなくここで持つ（2026-12-20、レビュー
+  // 指摘）。処理中に一覧を閉じてもこのページの入口の下に表示され、
+  // 再度一覧を開いた時も一覧内に残る。成功するか、表示を閉じると消える。
+  const [voiceListError, setVoiceListError] = useState<VoiceListError>({
+    message: "",
+    fromEditForm: false,
+  });
+  const [seListError, setSeListError] = useState("");
   const save = useMutation({
     mutationFn: (args: Parameters<typeof api.saveVoiceSettings>[0]) =>
       api.saveVoiceSettings({ device_key: deviceKey(), ...args }),
@@ -4292,6 +4365,14 @@ export function VoiceGlobalSettings() {
             ariaLabel={T.voice.openVoiceListAria}
             onOpen={() => setOpenList("voices")}
           />
+          {openList !== "voices" && voiceListError.message && (
+            <VoiceListErrorRow
+              message={voiceListError.message}
+              onDismiss={() =>
+                setVoiceListError({ message: "", fromEditForm: false })
+              }
+            />
+          )}
         </div>
       )}
       {/* SEの一覧は声の一覧とは別のウィンドウで管理する
@@ -4304,6 +4385,24 @@ export function VoiceGlobalSettings() {
         ariaLabel={T.voice.openSeListAria}
         onOpen={() => setOpenList("soundEffects")}
       />
+      {openList !== "soundEffects" && seListError && (
+        <VoiceListErrorRow
+          message={seListError}
+          onDismiss={() => setSeListError("")}
+        />
+      )}
+      {/* 声の入口が隠れている間（全体OFF・ツール無し）に失敗が返っても
+          見失わないよう、その場合はSEの入口の下に出す。 */}
+      {!(data.enabled && !toolMissing) &&
+        openList !== "voices" &&
+        voiceListError.message && (
+          <VoiceListErrorRow
+            message={voiceListError.message}
+            onDismiss={() =>
+              setVoiceListError({ message: "", fromEditForm: false })
+            }
+          />
+        )}
       {/* 自分の声はモブ・ナレーターの一つ上に置く（2026-12-20、
           利用者要望）。モブ・ナレーターの声はSEより下に置く
           （2026-12-19、利用者要望）。全体ONでツールがある時だけ
@@ -4329,12 +4428,23 @@ export function VoiceGlobalSettings() {
           title={T.voice.voicesHeading}
           onClose={() => setOpenList(null)}
         >
-          <VoicesSection data={data} samples={samples} />
+          <VoicesSection
+            data={data}
+            samples={samples}
+            listError={voiceListError}
+            onError={(message, fromEditForm = false) =>
+              setVoiceListError({ message, fromEditForm })
+            }
+          />
         </VoiceListSheet>
       )}
       {openList === "soundEffects" && (
         <VoiceListSheet title={T.voice.seHeading} onClose={() => setOpenList(null)}>
-          <SoundEffectsSection effects={data.sound_effects} />
+          <SoundEffectsSection
+            effects={data.sound_effects}
+            error={seListError}
+            onError={setSeListError}
+          />
         </VoiceListSheet>
       )}
     </section>
