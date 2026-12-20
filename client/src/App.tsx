@@ -10,7 +10,8 @@ import { HomeView } from "./home";
 import { LogsView } from "./logs";
 import { NovelCreateView, NovelReaderView, NovelTocView, NovelView } from "./novel";
 import { QueueView } from "./queue";
-import { cacheThemeColor, deviceKey, readCachedThemeColor, type View } from "./shared";
+import { cacheThemeColor, cacheView, deviceKey, readCachedThemeColor, readCachedView, type View } from "./shared";
+import { NowPlayingBar, VoicePlayerProvider } from "./voice";
 
 
 setFailureNoticeText((error) => {
@@ -81,7 +82,21 @@ class ViewErrorBoundary extends Component<
 // 不透明な帯は下の再描画を必要としないため、この発生条件が消える。
 export function App() {
   const queryClient = useQueryClient();
-  const [view, setView] = useState<View>({ kind: "home" });
+  // 再読み込み（再起動）直後だけ、控えてあった画面から開き直す
+  // （2026-12-19 利用者報告。控えが古ければ一覧から）。
+  const [view, setView] = useState<View>(readCachedView);
+  useEffect(() => {
+    cacheView(view);
+    // 同じ画面に長く留まったまま生成が終わって再読み込みされても
+    // 復元できるよう、表示中は控えの時刻を定期的に更新する。
+    const timer = window.setInterval(() => cacheView(view), 60000);
+    const onHide = () => cacheView(view);
+    window.addEventListener("pagehide", onHide);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("pagehide", onHide);
+    };
+  }, [view]);
   // テーマカラー（個人タブ「その他」で選択、デバイスごとにサーバ保存）は
   // アプリ全体に効くため、ここで取得して外枠 div の data-theme-color へ
   // 反映する（theme.css の変数定義も外枠スコープ）。
@@ -122,6 +137,7 @@ export function App() {
       }}
     >
       <SafeAreaTopScrim variant="solid" backgroundColor="var(--bg)" />
+      <VoicePlayerProvider>
       <ViewErrorBoundary key={view.kind} back={goHome}>
       {view.kind === "home" && (
           <HomeView go={setView} />
@@ -176,6 +192,10 @@ export function App() {
           <QueueView back={() => setView({ kind: "logs" })} />
       )}
       </ViewErrorBoundary>
+      {/* 再生中セル（2026-12-19、利用者要望）: 再生中はどの画面でも
+          画面下に出し、一覧では小説フッターの上に重ねる。 */}
+      <NowPlayingBar homeVisible={view.kind === "home"} />
+      </VoicePlayerProvider>
     </div>
   );
 }

@@ -7,11 +7,11 @@ import { addAppLog } from "./app-log";
 import { kickCategoryPush, readCategoryPushStatus, writeCategoryPushStatus } from "./category-push";
 import { getDb, strVal, getCharacterOrThrow } from "./core";
 import {
-  assertAvatarLinkEnabled,
-  avatarLinkDisabledResult,
-  avatarLinkStartedResult,
-  avatarToolUnavailableResult,
-  isAvatarLinkEnabled,
+assertAvatarLinkEnabled,
+avatarLinkDisabledResult,
+avatarLinkStartedResult,
+avatarToolUnavailableResult,
+isAvatarLinkEnabled,
 } from "./global-prefs";
 import type { AvatarLinkKickResult } from "./global-prefs";
 import type { CharacterRow } from "./core";

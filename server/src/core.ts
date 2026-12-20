@@ -137,6 +137,36 @@ export function stripDialogueQuoteWrap(body: string): string {
 export function getDb(ctx: Ctx) {
 return ctx.db<typeof schema>();
 }
+
+/**
+ * 開いている画面の再取得を、関係するクエリだけに絞る（2026-12-19 利用者報告）。
+ * 生成完了などの裏側の書き戻しで ctx.invalidateQueries()（全体無効化）を
+ * 呼ぶと、開いている全画面のクエリ（一覧・設定・小説・音声など）が一斉に
+ * 再取得され、iPhone の埋め込み表示では画面が再起動したように見えるほど
+ * 重くなっていた。生成まわりは対象の会話・一覧・生成待ちキューだけを
+ * 無効化し、関係ない画面は定期再取得に任せる。
+ */
+export function invalidateScopedQueries(
+  ctx: Ctx,
+  queryKeys: readonly (readonly (string | number)[])[],
+) {
+  ctx.invalidateQueries({ queryKeys });
+}
+
+/** 会話・音声の生成まわりで更新が要る画面だけを無効化する。 */
+export function invalidateGenerationQueries(
+  ctx: Ctx,
+  target?: { kind: "chat" | "group"; id: number },
+  extraKeys: readonly (readonly (string | number)[])[] = [],
+) {
+  const keys: (string | number)[][] = [["home"], ["queue"], ...extraKeys.map((k) => [...k])];
+  if (target) {
+    keys.push([target.kind, target.id], ["voice-state", target.kind, target.id]);
+  } else {
+    keys.push(["chat"], ["group"], ["voice-state"]);
+  }
+  invalidateScopedQueries(ctx, keys);
+}
 export type Db = ReturnType<typeof getDb>;
 
 export type CharacterRow = typeof schema.characters.$inferSelect;

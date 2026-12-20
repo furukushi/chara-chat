@@ -6,13 +6,24 @@ import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
 import { EngineWarning, ModelPicker, isValidModelName } from "./engine-picker";
 import { formatDateTime } from "./review";
-import { ConfirmSheet, SheetHeader, TopActionBar } from "./sheets";
+import { ConfirmSheet, SheetHeader, TopActionBar, useBackdropClose } from "./sheets";
 import { GearIcon } from "./character-menu";
 import { charMatchesFilter, CategoryFilterSelect } from "./categories";
 import type { CategoryFilter } from "./categories";
 import { deviceKey as readerDeviceKey, errMsg, FIELDS, saveFile, scrollToPageTop, sortCharactersBy, useScrollToTopOnMount, type View } from "./shared";
 import { CharacterCheckList, PageNav, SelectedCharacterIcons } from "./widgets";
 import { ImageCropEditor, type ImageCropHandle } from "./image-edit";
+import {
+NovelVoiceControls,
+NovelVoiceSheet,
+novelVoiceEnabled,
+setNovelChapterMoveHandler,
+setNovelNowPlayingSuppressed,
+useNovelVoiceState,
+useVoiceItemProgress,
+useVoicePlayer,
+type NovelVoiceState,
+} from "./voice";
 
 
 // ------------------------------------------------------------------ 小説（設計書 v0.5）
@@ -277,7 +288,7 @@ function CoverImage({
  *  背景は少し透明にして背面の一覧が透ける浮いた層として見せ、裏の
  *  画面に馴染みすぎないようにする（2026-12-12 利用者要望）。
  *  下端は端末のセーフエリア分だけ空け、ホスト側フッター
- *  （--hatch-space-bottom-padding に含まれる Muse のフッター分）は
+ *  （--host-footer-bottom に含まれる Muse のフッター分）は
  *  無視する。サイドチャットから開いた時にその分だけ位置が凄く高く
  *  なっていたため（2026-12-12 利用者要望。縦書き本文の下余白と同じ
  *  扱い）。セルが一覧の末尾を覆わないよう同じ高さの空きを流れの
@@ -419,6 +430,7 @@ function CoverLightbox({
   alt: string;
   onClose: () => void;
 }) {
+  const backdropClose = useBackdropClose(onClose);
   const [visible, setVisible] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -445,12 +457,12 @@ function CoverLightbox({
         background: "rgba(0, 0, 0, 0.78)",
         opacity: visible ? 1 : 0,
         paddingTop: "calc(1rem + var(--header-height, 0px))",
-        paddingBottom: "calc(1rem + var(--hatch-space-bottom-padding, 0px))",
+        paddingBottom: "calc(1rem + var(--host-footer-bottom, 0px))",
       }}
       role="dialog"
       aria-modal="true"
       aria-label={alt}
-      onClick={onClose}
+      {...backdropClose}
     >
       <button
         type="button"
@@ -619,6 +631,104 @@ export function IntervalEditor({
           />
         </div>
       )}
+    </div>
+  );
+}
+
+/** メインページのタブ下に出す、小説の完成通知セル（2026-12-17、
+ *  利用者要望）。完成した小説ごとに「小説「名前」が完成しました！」
+ *  と表示し、押すとその小説へ遷移する。押さなくても小説タブを一度
+ *  開くと表示済みになり、その後は再表示しない。小説タブを開いた
+ *  時点でサーバ側は消去するが、その滞在中は表示を続け（押して
+ *  遷移もできる）、タブを離れたら以後表示しない。完成通知が無ければ
+ *  何も表示しない。レビュー結果の確認待ちセルと同じ形で、右端に
+ *  「開く」ボタンも出す。 */
+export function NovelCompletionNotices({
+  go,
+  homeTab,
+}: {
+  go: (v: View) => void;
+  homeTab: "personal" | "group" | "novel";
+}) {
+  const queryClient = useQueryClient();
+  const noticesQuery = useQuery({
+    queryKey: ["novelCompletionNotices"],
+    queryFn: () => api.listNovelCompletionNotices({}),
+    refetchInterval: 10000,
+    refetchOnWindowFocus: false,
+  });
+  const notices = noticesQuery.data?.notices ?? [];
+  // 小説タブを開いて表示済みにした通知。その滞在中は表示を続け、
+  // タブを離れたら expiredIds へ移して以後表示しない。
+  const [visitedIds, setVisitedIds] = useState<ReadonlySet<number>>(new Set());
+  const [expiredIds, setExpiredIds] = useState<ReadonlySet<number>>(new Set());
+  const dismiss = useMutation({
+    mutationFn: async (ids: number[]) => await api.dismissNovelCompletionNotices({ novel_ids: ids }),
+    // 表示済み化の失敗で画面に通知を出さない（サーバ側に残るため、
+    // 次に開いた時に改めて表示され、小説タブ訪問やタップで消せる）。
+    onError: () => {},
+  });
+  const dismissMutate = dismiss.mutate;
+  // 小説タブ滞在中に届いた通知も含め、表示中の通知は表示済みにする。
+  useEffect(() => {
+    if (homeTab !== "novel") return;
+    const ids = notices
+      .map((n) => n.novel_id)
+      .filter((id) => !visitedIds.has(id) && !expiredIds.has(id));
+    if (!ids.length) return;
+    setVisitedIds((prev) => new Set([...prev, ...ids]));
+    dismissMutate(ids);
+  }, [homeTab, notices, visitedIds, expiredIds, dismissMutate]);
+  // 小説タブを離れたら、表示済みの通知は以後表示しない。
+  const prevTabRef = useRef(homeTab);
+  useEffect(() => {
+    const prev = prevTabRef.current;
+    prevTabRef.current = homeTab;
+    if (prev === "novel" && homeTab !== "novel" && visitedIds.size) {
+      setExpiredIds((prevExpired) => new Set([...prevExpired, ...visitedIds]));
+    }
+  }, [homeTab, visitedIds]);
+  const visible = notices.filter(
+    (n) => !expiredIds.has(n.novel_id) && (homeTab === "novel" || !visitedIds.has(n.novel_id)),
+  );
+  if (!visible.length) return null;
+  const openNovel = (novelId: number) => {
+    setExpiredIds((prev) => new Set([...prev, novelId]));
+    dismissMutate([novelId], {
+      onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["novelCompletionNotices"] }),
+    });
+    go({ kind: "novel", novelId });
+  };
+  return (
+    <div className="mt-3 flex flex-col gap-2">
+      {visible.map((n) => {
+        const title = n.title || T.novel.untitled;
+        return (
+          <div
+            key={n.novel_id}
+            className="flex w-full items-center gap-3 rounded-2xl px-4 py-3"
+            style={{ background: "var(--good-soft)", border: "1px solid var(--good)" }}
+          >
+            <button
+              type="button"
+              aria-label={T.novelCompletion.cellAria(title)}
+              onClick={() => openNovel(n.novel_id)}
+              className="min-w-0 flex-1 text-left text-sm font-bold"
+              style={{ color: "var(--good)" }}
+            >
+              {T.novelCompletion.cellText(title)}
+            </button>
+            <button
+              type="button"
+              onClick={() => openNovel(n.novel_id)}
+              className="shrink-0 rounded-full px-4 py-1.5 text-sm font-bold"
+              style={{ background: "var(--surface)", color: "var(--good)", border: "1px solid var(--good)" }}
+            >
+              {T.novelCompletion.cellButton}
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -1021,7 +1131,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
 
   const submit = () => {
     setError("");
-    if ((engine === "claude" || engine === "copilot" || engine === "codex") && (!modelValid || (model !== "" && !isValidModelName(model)))) {
+    if ((engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (!modelValid || (model !== "" && !isValidModelName(model)))) {
       return setError(T.enginePicker.customRequired);
     }
     if (!selected.length) { setStep(1); return setError(T.novel.errNoCharacter); }
@@ -1260,20 +1370,21 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
             <select
               aria-label={T.novel.aiSetting}
               value={engine}
-              onChange={(e) => { setEngine(e.target.value); setModel(e.target.value === "claude" ? "sonnet" : e.target.value === "copilot" || e.target.value === "codex" ? "auto" : ""); }}
+              onChange={(e) => { setEngine(e.target.value); setModel(e.target.value === "claude" ? "sonnet" : e.target.value === "copilot" || e.target.value === "codex" || e.target.value === "gemini" ? "auto" : ""); }}
               className="rounded-full px-3 py-2 text-sm font-bold"
               style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
             >
               <option value="">{T.novel.aiFollowGlobal}</option>
-              <option value="claude">{T.novel.aiClaude}</option>
               <option value="muse">{T.novel.aiMuse}</option>
-              <option value="copilot">{T.novel.aiCopilot}</option>
+              <option value="claude">{T.novel.aiClaude}</option>
               <option value="codex">{T.novel.aiCodex}</option>
+              <option value="gemini">{T.novel.aiGemini}</option>
+              <option value="copilot">{T.novel.aiCopilot}</option>
             </select>
-            {(engine === "claude" || engine === "copilot" || engine === "codex") && (
+            {(engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (
               <ModelPicker
-                engine={engine as "claude" | "copilot" | "codex"}
-                value={model || (engine === "copilot" || engine === "codex" ? "auto" : "sonnet")}
+                engine={engine as "claude" | "copilot" | "codex" | "gemini"}
+                value={model || (engine === "copilot" || engine === "codex" || engine === "gemini" ? "auto" : "sonnet")}
                 ariaLabel={T.enginePicker.modelLabel}
                 onChange={setModel}
                 onValidityChange={setModelValid}
@@ -3151,6 +3262,10 @@ export function NovelTocView({
       return next;
     });
   const units = useMemo(() => (data ? buildReadUnits(data) : []), [data]);
+  // 小説の読み上げ（2026-12-19、利用者要望）: 有効化している状態では
+  // 目次の上部に全章の音声生成ボタン、各章のセルにその章の生成・
+  // 再生ボタンを出す。
+  const novelVoice = useNovelVoiceState(novelId);
 
   if (detail.isError) {
     return (
@@ -3203,6 +3318,16 @@ export function NovelTocView({
       <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>
         {T.novel.tocHeading}／{T.novel.progress(doneTotal, data.scenes.length)}
       </p>
+      {novelVoiceEnabled(novelVoice.data) && (
+        <div className="mt-3">
+          <NovelVoiceControls
+            novelId={novelId}
+            novelTitle={novel.title || T.novel.untitled}
+            coverUrl={novel.cover_thumb_url ?? novel.cover_url}
+            data={novelVoice.data}
+          />
+        </div>
+      )}
 
       {continueUnit && (
         <button
@@ -3317,6 +3442,19 @@ export function NovelTocView({
               </button>
               {summaryRow}
               {progressRow}
+              {novelVoiceEnabled(novelVoice.data) && (
+                <span className="mt-2 block">
+                  <NovelVoiceControls
+                    novelId={novelId}
+                    novelTitle={novel.title || T.novel.untitled}
+                    coverUrl={novel.cover_thumb_url ?? novel.cover_url}
+                    data={novelVoice.data}
+                    chapter={novelVoice.data?.chapters.find(
+                      (c) => c.chapter_no === u.chapterNo,
+                    )}
+                  />
+                </span>
+              )}
             </div>
           ) : (
             <div key={key} className={cls} style={style} aria-disabled="true">
@@ -3708,6 +3846,29 @@ function measureVerticalLayout(
   return { key, starts, cols, totalCols: Math.max(cumulative, maxEnd) };
 }
 
+/** 縦書き本文の1項目分の描画。半角のアルファベット・数字は、既定
+ *  （text-orientation: mixed）では横倒しになるため、その並びだけを
+ *  span で包んで1文字ずつ正立させる（2026-12-18 利用者要望。章見出しの
+ *  数字と同じく縦中横にはしない）。英数字の間にある . , : ; ' - / & と
+ *  末尾の % は並びの一部として一緒に正立させ、「3.14」「12:30」
+ *  「50%」のような表記で記号だけ横倒しにならないようにする。
+ *  全角の英数字は既定でも正立するため対象にしない。本文全体へ
+ *  text-orientation: upright を掛ける方法は、ーや括弧など日本語の
+ *  約物の縦書き字形まで変わる恐れがあるため使わない。 */
+function renderVerticalText(text: string) {
+  const parts = text.split(/([A-Za-z0-9]+(?:[.,:;'\-/&][A-Za-z0-9]+)*%?)/g);
+  if (parts.length === 1) return text;
+  return parts.map((part, i) =>
+    i % 2 === 1 ? (
+      <span key={i} style={{ textOrientation: "upright" }}>
+        {part}
+      </span>
+    ) : (
+      part
+    ),
+  );
+}
+
 /** 縦書き項目列の描画（表示・実測・ページ数計測で共通）。
  *  firstBlank は、先頭項目の blankBefore（空ける列数）を余白として
  *  付けるかどうか。実測ではまとまりの先頭以外で付け、表示では先頭項目の
@@ -3740,7 +3901,7 @@ function renderVerticalItems(
           marginBlockStart: i > 0 || firstBlank ? item.blankBefore * pitch : 0,
         }}
       >
-        {item.text}
+        {renderVerticalText(item.text)}
       </h3>
     ) : (
       <p
@@ -3753,7 +3914,7 @@ function renderVerticalItems(
           marginBlockStart: i > 0 || firstBlank ? item.blankBefore * pitch : 0,
         }}
       >
-        {item.text}
+        {renderVerticalText(item.text)}
       </p>
     ),
   );
@@ -4017,6 +4178,7 @@ function VerticalReader({
   onToggleChrome,
   onPageInfoChange,
   jumpToPageRef,
+  jumpToAnchorRef,
   emptyText,
   onNextChapter,
   onPrevChapter,
@@ -4056,6 +4218,9 @@ function VerticalReader({
   onPageInfoChange?: (info: { page: number; totalPages: number }) => void;
   /** フッターのスライダーから指定ページへ跳ぶための受け渡し。 */
   jumpToPageRef?: RefObject<((target: number) => void) | null>;
+  /** 読み上げの再生位置へ追随するための受け渡し（目印のあるページへ
+   *  即座に移る。2026-12-19、利用者要望）。 */
+  jumpToAnchorRef?: RefObject<((anchor: ReaderAnchor) => void) | null>;
   emptyText?: string;
   onNextChapter?: () => void;
   onPrevChapter?: () => void;
@@ -4429,6 +4594,25 @@ function VerticalReader({
     setPos(layout ? Math.min(Math.max(target, 0), totalPages - 1) : Math.max(target, 0));
   };
   if (jumpToPageRef) jumpToPageRef.current = jumpToPage;
+  // 読み上げの再生位置の目印があるページへ即座に移る（スライドは
+  // 付けない。再生が進むたびに呼ばれるため、同じページなら何もしない）。
+  const jumpToAnchor = (anchor: ReaderAnchor) => {
+    if (!layout) return;
+    const resolved = resolveReaderAnchor(items, anchor);
+    if (!resolved) return;
+    const item = items[resolved.itemIndex];
+    const ratio =
+      item && item.text.length > 0 ? resolved.charOffset / item.text.length : 0;
+    const anchorCol =
+      (layout.starts[resolved.itemIndex] ?? 0) +
+      ratio * (layout.cols[resolved.itemIndex] ?? 1);
+    const target = Math.min(
+      Math.max(Math.floor(anchorCol / colsPerPage), 0),
+      totalPages - 1,
+    );
+    if (target !== page) jumpToPage(target);
+  };
+  if (jumpToAnchorRef) jumpToAnchorRef.current = jumpToAnchor;
 
   // PCでは左右の矢印キーでもページ送りする（左=次、右=前。縦書きの
   // 読み進め方向に合わせる）。入力欄や設定ダイアログを開いている時は
@@ -4919,6 +5103,187 @@ function ReaderSettingSlider({
   );
 }
 
+/**
+ * 読み上げの再生位置へ本文表示を追随させる（2026-12-19、利用者要望）。
+ * 再生中の塊の先頭文の目印（start_snippet）を本文中から探して塊の
+ * 開始位置を求め、塊の中の再生割合で現在位置を補間する（文単位の
+ * 正確な対応は音声側に無いため、塊の区切りを基準にした近似）。
+ * 横書きはその段落が見える位置へスクロールし、縦書きはその文の
+ * あるページへ移る。再生が別の章へ進んだら章も追随する。
+ * 位置の更新で本文全体が描き直されないよう、再生位置の購読は
+ * この小さいコンポーネントだけに閉じる。
+ */
+function NovelPlaybackFollower({
+  novelId,
+  chapterNo,
+  orientation,
+  displayMode,
+  items,
+  voiceData,
+  articleRef,
+  headerRef,
+  jumpToAnchorRef,
+  onFollowChapter,
+}: {
+  novelId: number;
+  chapterNo: number | null;
+  orientation: ReaderOrientation;
+  displayMode: ReaderDisplayMode;
+  items: VerticalItem[];
+  voiceData: NovelVoiceState | undefined;
+  articleRef: RefObject<HTMLElement | null>;
+  headerRef: RefObject<HTMLDivElement | null>;
+  jumpToAnchorRef: RefObject<((anchor: ReaderAnchor) => void) | null>;
+  onFollowChapter: (chapterNo: number | null) => void;
+}) {
+  const player = useVoicePlayer();
+  const progress = useVoiceItemProgress();
+  const lastBucketRef = useRef("");
+  const followedChapterKeyRef = useRef("");
+  useEffect(() => {
+    if (displayMode === "json") return;
+    const key = player.currentKey;
+    if (!key) {
+      lastBucketRef.current = "";
+      return;
+    }
+    const match = /^novel:(\d+):(\d+):(\d+)$/.exec(key);
+    if (!match) return;
+    if (Number(match[1]) !== novelId) return;
+    const playChapter = Number(match[2]);
+    const chunkIndex = Number(match[3]);
+    if (playChapter !== (chapterNo ?? 0)) {
+      if (followedChapterKeyRef.current !== key) {
+        followedChapterKeyRef.current = key;
+        onFollowChapter(playChapter === 0 ? null : playChapter);
+      }
+      return;
+    }
+    const chapterState = voiceData?.chapters.find(
+      (c) => (c.chapter_no ?? 0) === playChapter,
+    );
+    const chunk = chapterState?.chunks[chunkIndex];
+    if (!chapterState || !chunk || items.length === 0) return;
+    const joinedLen = items.reduce((sum, i) => sum + i.text.length + 1, 0);
+    const totalChars = Math.max(1, chapterState.total_chars);
+    const cumBefore = chapterState.chunks
+      .slice(0, chunkIndex)
+      .reduce((sum, c) => sum + c.chars, 0);
+    const resolveGlobal = (snippet: string, approx: number): number => {
+      const resolved = resolveReaderAnchor(items, {
+        itemIndex: 0,
+        charOffset: 0,
+        globalOffset: approx,
+        snippet,
+      });
+      if (!resolved) return approx;
+      let global = resolved.charOffset;
+      for (let i = 0; i < resolved.itemIndex; i++) {
+        global += (items[i]?.text.length ?? 0) + 1;
+      }
+      return global;
+    };
+    const approxStart = (cumBefore / totalChars) * joinedLen;
+    const startGlobal = chunk.start_snippet
+      ? resolveGlobal(chunk.start_snippet, approxStart)
+      : approxStart;
+    const nextChunk = chapterState.chunks[chunkIndex + 1];
+    const approxEnd = ((cumBefore + chunk.chars) / totalChars) * joinedLen;
+    const endGlobal = nextChunk?.start_snippet
+      ? resolveGlobal(nextChunk.start_snippet, approxEnd)
+      : Math.min(joinedLen, approxEnd);
+    const ratio =
+      progress && progress.key === key && progress.durationSec > 0
+        ? Math.min(1, Math.max(0, progress.positionSec / progress.durationSec))
+        : 0;
+    const targetGlobal =
+      startGlobal + ratio * Math.max(0, endGlobal - startGlobal);
+    // 約120字ごとにだけ表示を動かす（再生位置の更新のたびに
+    // スクロール・ページ移動を繰り返さないため）。
+    const bucket = `${key}:${orientation}:${Math.floor(targetGlobal / 120)}`;
+    if (lastBucketRef.current === bucket) return;
+    lastBucketRef.current = bucket;
+    let rest = targetGlobal;
+    let itemIndex = items.length - 1;
+    let charOffset = items[itemIndex]?.text.length ?? 0;
+    for (let i = 0; i < items.length; i++) {
+      const len = items[i]?.text.length ?? 0;
+      if (rest <= len) {
+        itemIndex = i;
+        charOffset = rest;
+        break;
+      }
+      rest -= len + 1;
+    }
+    const anchor = readerAnchorFromItems(items, itemIndex, Math.floor(charOffset));
+    if (orientation === "vertical") {
+      jumpToAnchorRef.current?.(anchor);
+      return;
+    }
+    const article = articleRef.current;
+    if (!article) return;
+    const els = Array.from(
+      article.querySelectorAll<HTMLElement>("[data-reader-item]"),
+    );
+    let target: HTMLElement | null = null;
+    let ratioInItem = 0;
+    for (const el of els) {
+      const idx = Number(el.dataset.readerItem ?? -1);
+      if (idx === itemIndex) {
+        target = el;
+        const len = items[idx]?.text.length ?? 0;
+        ratioInItem = len > 0 ? charOffset / len : 0;
+        break;
+      }
+      if (idx > itemIndex) {
+        target = el;
+        ratioInItem = 0;
+        break;
+      }
+    }
+    if (!target && els.length > 0) {
+      target = els[els.length - 1] ?? null;
+      ratioInItem = 1;
+    }
+    if (!target) return;
+    const rect = target.getBoundingClientRect();
+    const headerBottom = headerRef.current?.getBoundingClientRect().bottom ?? 0;
+    const pointY = rect.top + ratioInItem * rect.height;
+    // 再生中の文が既に見えている間は動かさない（下部は再生中セル分を空ける）。
+    if (pointY >= headerBottom + 8 && pointY <= window.innerHeight - 110) return;
+    const lineHeightPx =
+      parseFloat(getComputedStyle(target).lineHeight) || rect.height;
+    const offsetInItem =
+      lineHeightPx > 0
+        ? Math.floor((ratioInItem * rect.height) / lineHeightPx) * lineHeightPx
+        : ratioInItem * rect.height;
+    const delta = rect.top + offsetInItem - (headerBottom + 8);
+    const root = document.querySelector<HTMLElement>("[data-generated-space-root]");
+    const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? ("auto" as const)
+      : ("smooth" as const);
+    if (root && root.scrollHeight > root.clientHeight) {
+      root.scrollTo({ top: root.scrollTop + delta, behavior });
+    } else {
+      window.scrollBy({ top: delta, behavior });
+    }
+  }, [
+    player.currentKey,
+    progress,
+    novelId,
+    chapterNo,
+    orientation,
+    displayMode,
+    items,
+    voiceData,
+    articleRef,
+    headerRef,
+    jumpToAnchorRef,
+    onFollowChapter,
+  ]);
+  return null;
+}
+
 export function NovelReaderView({
   novelId,
   chapterNo,
@@ -4963,6 +5328,10 @@ export function NovelReaderView({
   // （data.reader_display_mode）で、変更した直後だけ手元の上書きで即座に
   // 反映する。保存に失敗したら上書きを外して保存済みの表示へ戻す。
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // 小説の読み上げ（2026-12-19、利用者要望）: 設定欄の「音声設定」から
+  // 開く設定ウィンドウと、ヘッダーの章の音声生成・再生ボタン。
+  const [voiceSettingsOpen, setVoiceSettingsOpen] = useState(false);
+  const novelVoice = useNovelVoiceState(novelId);
   const [displayOverride, setDisplayOverride] = useState<ReaderDisplayMode | null>(null);
   const [displayError, setDisplayError] = useState("");
   const setDisplayM = useMutation({
@@ -5253,6 +5622,7 @@ export function NovelReaderView({
   // 来る位置からスクロールできる。章を選ぶとその章の最初へ移動する。
   const [chapterListOpen, setChapterListOpen] = useState(false);
   const chapterListRef = useRef<HTMLDivElement | null>(null);
+  const chapterListPanelRef = useRef<HTMLDivElement | null>(null);
   // メニューを閉じたら章一覧も残さない。Esc でも閉じる。
   useEffect(() => {
     if (!chromeVisible) setChapterListOpen(false);
@@ -5362,6 +5732,7 @@ export function NovelReaderView({
     };
   }, []);
   const jumpToPageRef = useRef<((target: number) => void) | null>(null);
+  const jumpToAnchorRef = useRef<((anchor: ReaderAnchor) => void) | null>(null);
   // ページ移動スライダーを押している間だけ、スライダーの上に今の
   // ページ数の吹き出しを出す（2026-12-12 利用者要望）。離したら消す。
   // スライダーの外で離した場合も消えるよう、押している間は窓全体の
@@ -5435,6 +5806,40 @@ export function NovelReaderView({
   // （スライダーを引いて余白で離した時に閉じてしまわないように）。
   const sliderFooterTapRef = useRef(false);
   const immersiveVertical = !!data && orientation === "vertical" && displayMode !== "json";
+  // 小説の読み上げの再生中セルは、本文にフォーカスしている間
+  // （縦書きでヘッダー等が出ていない間）は出さず、ヘッダーなどが
+  // 出ている状態なら出す（2026-12-19、利用者要望）。横書きは
+  // ヘッダーが常時出ているため常に出す。
+  useEffect(() => {
+    setNovelNowPlayingSuppressed(immersiveVertical && !chromeVisible);
+    return () => setNovelNowPlayingSuppressed(false);
+  }, [immersiveVertical, chromeVisible]);
+  // 章単位再生の章の終わりでフッターの「次へ」を押し、次の章に
+  // 音声が無い時は、再生を止めて本文表示だけ次の章へ移す
+  // （2026-12-19、利用者要望）。移動の受け口は本文ページ表示中
+  // だけ登録し、別の画面では再生を止めるだけにする。移動先では
+  // 章の先頭から表示し、メニューの開閉は今のまま保つ。
+  useEffect(() => {
+    setNovelChapterMoveHandler((targetNovelId, targetChapterNo) => {
+      if (targetNovelId !== novelId || targetChapterNo === chapterNo) return;
+      keepChromeRef.current = chromeVisible ? "show" : "keep";
+      setEntryAtLast(false);
+      setEntryAnchor(null);
+      cancelSliderJump();
+      setPendingJump(null);
+      setChapterLoading(true);
+      if (chapterLoadingTimerRef.current) clearTimeout(chapterLoadingTimerRef.current);
+      chapterLoadingTimerRef.current = setTimeout(() => {
+        chapterLoadingTimerRef.current = null;
+        setChapterLoading(false);
+      }, 550);
+      go({ kind: "novel-read", novelId, chapterNo: targetChapterNo, from, atLast: false });
+    });
+    return () => setNovelChapterMoveHandler(null);
+    // cancelSliderJump は毎回作り直されるが中身は ref 操作だけのため、
+    // 依存に入れず登録し直しを避ける。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [novelId, chapterNo, from, go, chromeVisible]);
   useLayoutEffect(() => {
     if (!immersiveVertical) return;
     const overlay = chromeOverlayRef.current;
@@ -6021,6 +6426,18 @@ export function NovelReaderView({
           {heading}
         </h2>
       )}
+      {/* 有効化している状態では、ヘッダーにその章の音声生成・再生
+          ボタンが出る（2026-12-19、利用者要望）。 */}
+      {novelVoiceEnabled(novelVoice.data) && (
+        <NovelVoiceControls
+          novelId={novelId}
+          novelTitle={novel.title || T.novel.untitled}
+          coverUrl={novel.cover_thumb_url ?? novel.cover_url}
+          data={novelVoice.data}
+          chapter={novelVoice.data?.chapters.find((c) => c.chapter_no === unit.chapterNo)}
+          compact
+        />
+      )}
       <button
         type="button"
         onClick={() => setSettingsOpen(true)}
@@ -6108,9 +6525,50 @@ export function NovelReaderView({
           valueLabel={T.novel.readerLineHeightValue(readerLineHeight)}
           onChange={changeLineHeight}
         />
+        {/* 音声設定（2026-12-19、利用者要望）: 押すと読み上げの
+            ボイスを選択するウィンドウへ移動する。 */}
+        <div className="mt-3 border-t pt-3" style={{ borderColor: "var(--border)" }}>
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsOpen(false);
+              setVoiceSettingsOpen(true);
+            }}
+            className="flex w-full items-center justify-between rounded-2xl px-4 py-3 text-left font-bold"
+            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+          >
+            <span>{T.voice.novelVoiceSettings}</span>
+            <span aria-hidden="true" style={{ color: "var(--dim)" }}>›</span>
+          </button>
+        </div>
       </div>
     </div>
   ) : null;
+  const voiceSettingsSheet = voiceSettingsOpen ? (
+    <NovelVoiceSheet
+      novelId={novelId}
+      novelTitle={novel.title || T.novel.untitled}
+      onClose={() => setVoiceSettingsOpen(false)}
+    />
+  ) : null;
+  // 読み上げの再生位置へ本文を追随させる（2026-12-19、利用者要望）。
+  // 縦書き・横書きのどちらの表示でも同じ部品を置く。
+  const playbackFollower = (
+    <NovelPlaybackFollower
+      novelId={novelId}
+      chapterNo={chapterNo}
+      orientation={orientation}
+      displayMode={displayMode}
+      items={verticalItems}
+      voiceData={novelVoice.data}
+      articleRef={articleRef}
+      headerRef={headerRef}
+      jumpToAnchorRef={jumpToAnchorRef}
+      onFollowChapter={(targetChapterNo) =>
+        go({ kind: "novel-read", novelId, chapterNo: targetChapterNo, from })
+      }
+    />
+  );
 
   // 縦書きの時は、戻る・タイトル・設定も既定では
   // 出さず、本文だけを画面いっぱい（横幅・高さとも）に表示する
@@ -6321,7 +6779,7 @@ export function NovelReaderView({
           className="h-full px-2 motion-safe:transition-transform motion-safe:duration-[250ms] motion-safe:ease-out sm:px-3"
           style={{
             // 下余白は端末のセーフエリア（ホームインジケータ分）だけにし、
-            // ホスト側フッター分（--hatch-space-bottom-padding に含まれる
+            // ホスト側フッター分（--host-footer-bottom に含まれる
             // --bottom-padding）は無視する（2026-12-12 利用者要望）。
             // サブチャットから開いた時に下へ出る Muse のフッター分まで
             // 空けると、その分だけ本文下に余白が表示されていたため。
@@ -6393,6 +6851,7 @@ export function NovelReaderView({
               if (entryAtLast) setEntryAtLast(false);
             }}
             jumpToPageRef={jumpToPageRef}
+            jumpToAnchorRef={jumpToAnchorRef}
             emptyText={doneScenes.length === 0 ? T.novel.bodyEmpty : undefined}
             onNextChapter={
               nextReadable && next
@@ -6459,9 +6918,22 @@ export function NovelReaderView({
             <div
               aria-hidden="true"
               className="absolute inset-0 z-[35]"
-              onClick={() => setChapterListOpen(false)}
+              onClick={(e) => {
+                // 外側で押して吹き出しの内側で離した場合は閉じない
+                // （2026-12-19、利用者要望。タッチでは離した時の
+                // click が押し始めのこの面へ届くため座標で判定する。
+                // 内側で押して外側で離した場合は click がこの面へ
+                // 届かないため元々閉じない）。
+                const panel = chapterListPanelRef.current;
+                if (panel) {
+                  const r = panel.getBoundingClientRect();
+                  if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) return;
+                }
+                setChapterListOpen(false);
+              }}
             />
             <div
+              ref={chapterListPanelRef}
               role="dialog"
               aria-label={T.novel.readerChapterListTitle}
               className="popover-menu absolute inset-x-3 z-[36] mx-auto max-w-md rounded-2xl shadow-xl"
@@ -6662,13 +7134,16 @@ export function NovelReaderView({
           )}
         </div>
         {settingsSheet}
+        {voiceSettingsSheet}
         {chapterLoadingOverlay}
+        {playbackFollower}
       </main>
     );
   }
 
   return (
     <main className="mx-auto w-full max-w-2xl px-4 pb-10">
+      {playbackFollower}
       {/* 戻るボタン＋章タイトルは固定ヘッダー（2026-12-08、利用者要望）。
           右上に設定ボタン（2026-12-11、利用者要望）。 */}
       <div ref={headerRef} className="sticky top-0 z-30 -mx-4 px-4 pt-4 pb-2" style={{ background: "var(--bg)" }}>
@@ -6720,6 +7195,7 @@ export function NovelReaderView({
       {chapterNavBottom}
 
       {settingsSheet}
+        {voiceSettingsSheet}
       {chapterLoadingOverlay}
     </main>
   );
@@ -6911,7 +7387,7 @@ function NovelSettingsSheet({
             onLeft={structuralEditable ? () => setStep(1) : onClose}
             rightLabel={T.novel.saveSettings}
             onRight={() => {
-              if ((engine === "claude" || engine === "copilot" || engine === "codex") && (!modelValid || (model !== "" && !isValidModelName(model)))) {
+              if ((engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (!modelValid || (model !== "" && !isValidModelName(model)))) {
                 setError(T.enginePicker.customRequired);
                 return;
               }
@@ -6985,20 +7461,21 @@ function NovelSettingsSheet({
                 aria-label={T.novel.aiSetting}
                 value={engine}
                 disabled={completed}
-                onChange={(e) => { setEngine(e.target.value); setModel(e.target.value === "claude" ? "sonnet" : e.target.value === "copilot" || e.target.value === "codex" ? "auto" : ""); }}
+                onChange={(e) => { setEngine(e.target.value); setModel(e.target.value === "claude" ? "sonnet" : e.target.value === "copilot" || e.target.value === "codex" || e.target.value === "gemini" ? "auto" : ""); }}
                 className="rounded-full px-3 py-2 text-sm font-bold disabled:opacity-50"
                 style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
               >
                 <option value="">{T.novel.aiFollowGlobal}</option>
-                <option value="claude">{T.novel.aiClaude}</option>
                 <option value="muse">{T.novel.aiMuse}</option>
+                <option value="claude">{T.novel.aiClaude}</option>
+                <option value="codex">{T.novel.aiCodex}</option>
+                <option value="gemini">{T.novel.aiGemini}</option>
                 <option value="copilot">{T.novel.aiCopilot}</option>
-              <option value="codex">{T.novel.aiCodex}</option>
               </select>
-              {(engine === "claude" || engine === "copilot" || engine === "codex") && (
+              {(engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (
                 <ModelPicker
-                  engine={engine as "claude" | "copilot" | "codex"}
-                  value={model || (engine === "copilot" || engine === "codex" ? "auto" : "sonnet")}
+                  engine={engine as "claude" | "copilot" | "codex" | "gemini"}
+                  value={model || (engine === "copilot" || engine === "codex" || engine === "gemini" ? "auto" : "sonnet")}
                   disabled={completed}
                   ariaLabel={T.enginePicker.modelLabel}
                   onChange={setModel}
@@ -7126,7 +7603,7 @@ function NovelGenSettingsSheet({
     onError: (e) => setError(errMsg(e, T.novel.actionFailed)),
   });
   const submit = () => {
-    if ((engine === "claude" || engine === "copilot" || engine === "codex") && (!modelValid || (model !== "" && !isValidModelName(model)))) {
+    if ((engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (!modelValid || (model !== "" && !isValidModelName(model)))) {
       setError(T.enginePicker.customRequired);
       return;
     }
@@ -7161,20 +7638,21 @@ function NovelGenSettingsSheet({
                 aria-label={T.novel.aiSetting}
                 value={engine}
                 disabled={completed}
-                onChange={(e) => { setEngine(e.target.value); setModel(e.target.value === "claude" ? "sonnet" : e.target.value === "copilot" || e.target.value === "codex" ? "auto" : ""); }}
+                onChange={(e) => { setEngine(e.target.value); setModel(e.target.value === "claude" ? "sonnet" : e.target.value === "copilot" || e.target.value === "codex" || e.target.value === "gemini" ? "auto" : ""); }}
                 className="rounded-full px-3 py-2 text-sm font-bold disabled:opacity-50"
                 style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
               >
                 <option value="">{T.novel.aiFollowGlobal}</option>
-                <option value="claude">{T.novel.aiClaude}</option>
                 <option value="muse">{T.novel.aiMuse}</option>
+                <option value="claude">{T.novel.aiClaude}</option>
+                <option value="codex">{T.novel.aiCodex}</option>
+                <option value="gemini">{T.novel.aiGemini}</option>
                 <option value="copilot">{T.novel.aiCopilot}</option>
-              <option value="codex">{T.novel.aiCodex}</option>
               </select>
-              {(engine === "claude" || engine === "copilot" || engine === "codex") && (
+              {(engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (
                 <ModelPicker
-                  engine={engine as "claude" | "copilot" | "codex"}
-                  value={model || (engine === "copilot" || engine === "codex" ? "auto" : "sonnet")}
+                  engine={engine as "claude" | "copilot" | "codex" | "gemini"}
+                  value={model || (engine === "copilot" || engine === "codex" || engine === "gemini" ? "auto" : "sonnet")}
                   disabled={completed}
                   ariaLabel={T.enginePicker.modelLabel}
                   onChange={setModel}

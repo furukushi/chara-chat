@@ -127,9 +127,11 @@ async function buildCharacterItems(
   });
 }
 
-/** 保存済みの一覧表示設定（並び替え・向き・簡易表示）を meta から読む。 */
-async function readListPrefs(db: Db): Promise<{ sort: CharSort; dir: CharSortDir; compact: boolean }> {
-  const prefs = await getMetaMany(db, ["pref_char_sort", "pref_char_sort_dir", "pref_char_compact"]);
+/** 保存済みの一覧表示設定（並び替え・向き）を meta から読む。
+ * 表示形式は一覧表示のみで、グリッド表示の保存値（pref_char_compact）は
+ * 2026-12-20に廃止した（残っていても読まない）。 */
+async function readListPrefs(db: Db): Promise<{ sort: CharSort; dir: CharSortDir }> {
+  const prefs = await getMetaMany(db, ["pref_char_sort", "pref_char_sort_dir"]);
   const savedSortRaw = prefs.get("pref_char_sort") ?? "";
   return {
     sort:
@@ -141,7 +143,6 @@ async function readListPrefs(db: Db): Promise<{ sort: CharSort; dir: CharSortDir
             ? "category"
             : "added",
     dir: prefs.get("pref_char_sort_dir") === "desc" ? "desc" : "asc",
-    compact: prefs.get("pref_char_compact") === "1",
   };
 }
 
@@ -155,7 +156,6 @@ export const homeActions = {
     response: z.object({
       char_sort: z.enum(["added", "gojuon", "recent", "category"]),
       char_sort_dir: z.enum(["asc", "desc"]),
-      char_compact: z.boolean(),
       categories: categoriesOut,
       characters: z.array(characterOut),
       groups: z.array(
@@ -291,7 +291,6 @@ export const homeActions = {
       return {
         char_sort: prefs.sort,
         char_sort_dir: prefs.dir,
-        char_compact: prefs.compact,
         categories: categoryRows.map((c) => ({ id: c.id, name: c.name, parent_id: c.parentId ?? null })),
         characters: charList,
         groups: groupList,
@@ -332,7 +331,6 @@ export const homeActions = {
       offset: z.number(),
       char_sort: z.enum(["added", "gojuon", "recent", "category"]),
       char_sort_dir: z.enum(["asc", "desc"]),
-      char_compact: z.boolean(),
       categories: categoriesOut,
     }),
     async handler(ctx, args) {
@@ -436,7 +434,6 @@ export const homeActions = {
         offset: args.offset,
         char_sort: sort,
         char_sort_dir: dir,
-        char_compact: prefs.compact,
         categories: categoryRows.map((c) => ({ id: c.id, name: c.name, parent_id: c.parentId ?? null })),
       };
     },
@@ -473,18 +470,16 @@ export const homeActions = {
   }),
 
   saveListPrefs: defineAction({
-    description: "キャラ一覧の並び替え（種類と昇順／降順）・表示形式（グリッド／一覧）の選択をサーバ側に保存し、次回開いた時も保持します。",
+    description: "キャラ一覧の並び替え（種類と昇順／降順）の選択をサーバ側に保存し、次回開いた時も保持します。表示形式は一覧表示のみです。",
     request: z.object({
       char_sort: z.enum(["added", "gojuon", "recent", "category"]),
       char_sort_dir: z.enum(["asc", "desc"]),
-      char_compact: z.boolean(),
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
       const db = getDb(ctx);
       await setMeta(db, "pref_char_sort", args.char_sort);
       await setMeta(db, "pref_char_sort_dir", args.char_sort_dir);
-      await setMeta(db, "pref_char_compact", args.char_compact ? "1" : "0");
       return { ok: true };
     },
   }),

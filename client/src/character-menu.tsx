@@ -6,8 +6,9 @@ import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
 import { ReviewHistorySheet, ReviewStatusBadge, ReviewOutcome, DiffList, ReviewPromptResponse } from "./review";
 import { errMsg, FIELDS } from "./shared";
-import type { CharacterItem } from "./shared";
-import { SheetHeader } from "./sheets";
+import type { CharacterItem, CharacterSettingsTarget } from "./shared";
+import { SheetHeader, useBackdropClose } from "./sheets";
+import { useVoiceSettings } from "./voice";
 
 
 // ------------------------------------------------------------------ character settings menu (v1.8)
@@ -26,8 +27,8 @@ type MenuSheetItem = { label: string; description: string; onSelect: () => void;
 /** メニューシート共通の土台（タイトル＋右上の×＋項目ボタン列＋閉じるボタン）。
  * その他などの設定メニューはこの土台を使う（チャット／グループ画面の
  * 設定は2026-12-17に吹き出しへ移した）。ウィンドウの外（背景）を押しても閉じる
- * （2026-12-17、利用者要望。内側のシートの背景を押した時は
- * target がこの背景自身でないため閉じない）。
+ * （2026-12-17、利用者要望。閉じる判定は useBackdropClose で、押し始めも
+ * 離した場所も背景自身の時だけ閉じる）。
  * leading はタイトル左に置く要素（キャラのアバターなど）。titleTruncate は
  * 長いタイトルを1行で省略表示するかどうか。 */
 export function MenuSheet({
@@ -45,15 +46,14 @@ export function MenuSheet({
   items: MenuSheetItem[];
   onClose: () => void;
 }) {
+  const backdropClose = useBackdropClose(onClose);
   return (
     <div
       className="sheet-overlay"
       role="dialog"
       aria-modal="true"
       aria-label={ariaLabel}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      {...backdropClose}
     >
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={title} closeAria={T.common.close} onClose={onClose} leading={leading} titleTruncate={leading ? true : titleTruncate} />
@@ -142,6 +142,12 @@ export const popoverIcons = {
       <path d="M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10 11v6M14 11v6" />
     </PopoverIcon>
   ),
+  voice: (
+    <PopoverIcon>
+      <path d="M4 10v4h3l5 4V6l-5 4H4Z" />
+      <path d="M15.5 9.5a4 4 0 0 1 0 5M18 7a7.5 7.5 0 0 1 0 10" />
+    </PopoverIcon>
+  ),
   // 以下はチャット／グループ画面の設定吹き出し用（2026-12-17）。
   autoTopic: (
     <PopoverIcon>
@@ -224,6 +230,8 @@ export const popoverIcons = {
  * からその項目のウィンドウを開き（トグル項目はその場で切り替わり）、
  * 外側を押す・Esc・スクロール・画面回転で閉じる。位置はボタンの真下
  * （下に収まらなければ真上）に、ボタンのある側へ寄せて画面内に収める。
+ * 下端は他のウィンドウと同じく Muse のフッター分
+ * （--host-footer-bottom）を避ける（2026-12-20、利用者要望）。
  * 項目数が多く画面に収まらない時は吹き出し内をスクロールさせる。
  * anchorId はボタン側の data-cell-menu-anchor と対応させ、ボタン自身の
  * 押下（開閉の切り替え）を外側押下として扱わないために使う。
@@ -255,7 +263,17 @@ export function CellMenuPopover({
     const w = panel.offsetWidth;
     const h = panel.offsetHeight;
     const vw = window.innerWidth;
-    const vh = window.innerHeight;
+    // フッター分を除いた高さまでを置ける範囲にする（シートの
+    // sheet-overlay と同じ --host-footer-bottom）。CSS 変数の値は
+    // max(...) の式のまま返るため、数値として読まず、実際にその
+    // 高さの要素を置いて測る。
+    const probe = document.createElement("div");
+    probe.style.cssText =
+      "position:fixed;left:0;bottom:0;width:1px;height:var(--host-footer-bottom,0px);visibility:hidden;pointer-events:none";
+    document.documentElement.appendChild(probe);
+    const bottomPadding = probe.getBoundingClientRect().height;
+    probe.remove();
+    const vh = window.innerHeight - bottomPadding;
     const alignLeft = anchor.left < vw / 2;
     const left = Math.min(
       Math.max(8, alignLeft ? anchor.left : anchor.right - w),
@@ -275,12 +293,34 @@ export function CellMenuPopover({
 
   useEffect(() => {
     const close = () => onCloseRef.current();
-    const onPointerDown = (e: PointerEvent) => {
+    // 外側を押して閉じるのは、押し始めも離した場所も外側の時だけ
+    // （2026-12-19、利用者要望。シートの useBackdropClose と同じ扱い。
+    // 外側で押して内側で離した場合と、内側で押して外側で離した場合は
+    // 閉じない）。タッチでは離した時の target が押し始めの要素に固定
+    // されるため、離した座標が吹き出しの内側かどうかでも判定する。
+    let pressOutside = false;
+    const isOutside = (e: PointerEvent) => {
       const target = e.target as Element | null;
-      if (!target) return;
-      if (panelRef.current?.contains(target)) return;
-      if (target.closest(`[data-cell-menu-anchor="${anchorId}"]`)) return;
-      close();
+      if (!target) return false;
+      if (panelRef.current?.contains(target)) return false;
+      if (target.closest(`[data-cell-menu-anchor="${anchorId}"]`)) return false;
+      const panel = panelRef.current;
+      if (panel) {
+        const r = panel.getBoundingClientRect();
+        if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) return false;
+      }
+      return true;
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      pressOutside = isOutside(e);
+    };
+    const onPointerUp = (e: PointerEvent) => {
+      const pressedOutside = pressOutside;
+      pressOutside = false;
+      if (pressedOutside && isOutside(e)) close();
+    };
+    const onPointerCancel = () => {
+      pressOutside = false;
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") close();
@@ -292,11 +332,15 @@ export function CellMenuPopover({
       close();
     };
     document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("pointerup", onPointerUp, true);
+    document.addEventListener("pointercancel", onPointerCancel, true);
     document.addEventListener("keydown", onKeyDown);
     window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", close);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("pointerup", onPointerUp, true);
+      document.removeEventListener("pointercancel", onPointerCancel, true);
       document.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", close);
@@ -329,7 +373,7 @@ export function CellMenuPopover({
       aria-label={ariaLabel}
       tabIndex={-1}
       onKeyDown={onPanelKeyDown}
-      className="popover-menu fixed z-[60] max-h-[calc(100dvh-16px)] w-[min(260px,calc(100vw-16px))] overflow-y-auto rounded-2xl p-1.5 shadow-xl outline-none"
+      className="popover-menu fixed z-[60] max-h-[calc(100dvh-16px-var(--host-footer-bottom,0px))] w-[min(260px,calc(100vw-16px))] overflow-y-auto rounded-2xl p-1.5 shadow-xl outline-none"
       style={{
         top: pos?.top ?? anchor.bottom + 6,
         left: pos?.left ?? anchor.left,
@@ -406,6 +450,7 @@ export function CharacterCellMenuPopover({
   onEditImage,
   onRename,
   onSetCategory,
+  onVoiceSettings,
   onDelete,
 }: {
   character: CharacterItem;
@@ -416,13 +461,21 @@ export function CharacterCellMenuPopover({
   onEditImage: () => void;
   onRename: () => void;
   onSetCategory: () => void;
+  onVoiceSettings: () => void;
   onDelete: () => void;
 }) {
+  // 音声読み上げ（2026-12-18）: 全体ONの時だけ「音声設定」を出す。
+  // シート自体は呼び出し側が持つ（吹き出しを閉じるとこの部品ごと
+  // アンマウントされるため、内部状態では開けない）。
+  const voiceSettings = useVoiceSettings();
   const items: PopoverMenuItem[] = [
     { label: T.characterMenu.editSettings, icon: popoverIcons.editSettings, onSelect: onEditSettings },
     { label: T.characterMenu.editImage, icon: popoverIcons.editImage, onSelect: onEditImage },
     { label: T.characterMenu.rename, icon: popoverIcons.rename, onSelect: onRename },
     { label: T.characterMenu.setCategory, icon: popoverIcons.setCategory, onSelect: onSetCategory },
+    ...(voiceSettings.data?.enabled
+      ? [{ label: T.voice.characterSettings, icon: popoverIcons.voice, onSelect: onVoiceSettings }]
+      : []),
     { label: T.characterMenu.deleteCharacter, icon: popoverIcons.delete, onSelect: onDelete, danger: true },
   ];
   return (
@@ -628,17 +681,17 @@ function SettingsReviewSection({ characterId, characterName }: { characterId: nu
  * ×で設定画面まで閉じていた）。
  * 自動レビューの ON/OFF はここには無い: 自動レビューはキャラ設定ではなく、
  * チャット画面のレビューモードを ON にして送信した時に実行される。
- * 下余白は設定画面と同じく Muse のフッター分を無視し、セーフエリア分
- * だけにする（2026-12-16 利用者要望。theme.css 参照）。 */
+ * 下余白は設定画面と同じく Muse のフッター分を避ける
+ * （2026-12-20 利用者要望。theme.css 参照）。 */
 export function CharacterReviewSheet({
   character,
   onBack,
 }: {
-  character: CharacterItem;
+  character: CharacterSettingsTarget;
   onBack: () => void;
 }) {
   return (
-    <div className="sheet-overlay sheet-overlay-ignore-host-footer" role="dialog" aria-modal="true" aria-label={T.settingsEdit.reviewAria(character.display_name)}>
+    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.settingsEdit.reviewAria(character.display_name)}>
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.settingsEdit.reviewTitle} closeAria={T.settingsEdit.reviewBack} onClose={onBack} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>

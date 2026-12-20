@@ -54,6 +54,20 @@
      従来通り配色だけを切り替える）。 */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  /* Muse 側フッター（サイドチャットから開いた時の下部バー等）が
+     画面下端を覆う高さ。以前は SDK が --hatch-space-bottom-padding を
+     定義していたが、現在の SDK にはその変数が無く、参照側の
+     フォールバック 0px になってウィンドウがフッターに被っていた
+     （2026-12-20 利用者報告）。ホストは同じバーを --bottom-padding と
+     下部セーフエリアの両方で知らせるため、合計ではなく大きい方を
+     採る（SDK の .hatch-space-root / OneScreen と同じ基準）。
+     ウィンドウ系（シート・表紙拡大・設定吹き出し）はこの分を避け、
+     小説縦書き本文・最後に読んだ小説フッター・チャット入力欄など
+     ウィンドウでない表示は従来通りセーフエリア分だけにする。 */
+  --host-footer-bottom: max(
+    var(--bottom-padding, 0px),
+    var(--twsa-safe-area-inset-bottom, 0px)
+  );
   /* レビュー中バッジ用の青。一覧の状態表示でのみ使う。
      グループ一覧の枠色（--auto-frame / --schedule-frame）は、
      自動設定が有効な行とスケジュール対象の行に付ける青で、
@@ -226,21 +240,17 @@
 /* シート（モーダル）の土台。シートは position:fixed でビューポート全体に
    広がるため、.hatch-space-root の padding ではホスト側ヘッダー／フッターの
    被さりを避けられない。土台自身の上下 padding にホスト側オフセット
-   （--header-height / --hatch-space-bottom-padding）を上乗せし、パネルは
+   （--header-height / --host-footer-bottom）を上乗せし、パネルは
    この内側に max-h-full で収める。これによりシート下部のボタンが
    フッターに隠れてタップできなくなることがなくなる。
    Tailwind の p-4（レイヤー内）より優先させるためレイヤー外で定義する。
    配置・背景もここへ一本化し、画面側は className="sheet-overlay" だけで使う。
-   例外はキャラ設定画面とその中のレビューウィンドウ、レビュー結果確認
-   ダイアログ（承認待ちの差分ウィンドウ）、画像トリミングダイアログ
-   （キャラ画像の変更シート）、キャラ作成シート（設定編集と同じ
-   フォーム）（2026-12-16 利用者要望）: サイドチャット
-   から開くと下に出る Muse のフッター分まで空ける形が下部に被って
-   見えたため、小説縦書き本文・最後に読んだ小説フッター・チャット
-   入力欄と同じ「Muse フッター無視」にし、下余白はシート自身の
-   1rem＋端末のセーフエリア（ホームインジケータ）分だけにする
-   （.sheet-overlay-ignore-host-footer を併記する）。他のシートは従来通り
-   フッター分を避ける。 */
+   上に出てくるウィンドウ系は例外なく Muse のフッター分を避ける
+   （2026-12-20 利用者要望。以前はキャラ設定・レビュー・画像
+   トリミング・キャラ作成・音声設定の各ウィンドウと全体設定の
+   音声ページだけ下余白をセーフエリア分だけにしていたが、全て
+   この土台の扱いに統一した）。小説縦書き本文・最後に読んだ小説
+   フッター・チャット入力欄などウィンドウでない表示は従来通り。 */
 .sheet-overlay {
   position: fixed;
   inset: 0;
@@ -252,10 +262,7 @@
   padding-left: 1rem;
   padding-right: 1rem;
   padding-top: calc(1rem + var(--header-height, 0px));
-  padding-bottom: calc(1rem + var(--hatch-space-bottom-padding, 0px));
-}
-.sheet-overlay.sheet-overlay-ignore-host-footer {
-  padding-bottom: calc(1rem + var(--twsa-safe-area-inset-bottom, 0px));
+  padding-bottom: calc(1rem + var(--host-footer-bottom, 0px));
 }
 
 /* シートの入場（2026-12-17、利用者要望）: 背景（オーバーレイ全体の
@@ -313,6 +320,20 @@
 .popover-menu-item:focus-visible {
   background: var(--surface-alt);
   outline: none;
+}
+
+/* 全ての画面の入力欄（2026-12-20、利用者要望。当初はキャラ設定
+   ウィンドウと一から作成するウィンドウだけだったが、全画面へ広げた）。
+   欄を選択した時にフォーカス輪郭で枠の外の色が変わらないよう、
+   入力欄と、それを包むラベル（土台がラベル全体へ輪郭を付ける）の
+   輪郭と影を消す。 */
+:is(input, textarea, select):focus,
+:is(input, textarea, select):focus-visible,
+label:has(:is(input, textarea, select):focus),
+label[data-hatch-focus-visible="1"],
+:is(input, textarea, select)[data-hatch-focus-visible="1"] {
+  outline: none;
+  box-shadow: none;
 }
 
 /* 一覧セル（個人の行／カード・グループの行）のホバー色。

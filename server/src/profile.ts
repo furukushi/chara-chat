@@ -1,8 +1,8 @@
 import * as schema from "./schema";
 import { objVal, strVal, parseJsonRecord } from "./core";
+import type { CharacterRow, Db } from "./core";
 
 export { parseJsonRecord };
-import type { CharacterRow, Db } from "./core";
 
 
 // ------------------------------------------------------- profile conversion

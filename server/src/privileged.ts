@@ -18,23 +18,45 @@
 // 動作は変わらない。
 //
 // checkEngineAvailability（2026-12-12、利用者要望）: 生成AI（Claude Code /
-// GitHub Copilot / Codex CLI）がこの環境で実行できるかの判定口。解決済み
+// GitHub Copilot / Codex CLI / Gemini API）がこの環境で実行できるかの判定口。解決済み
 // バイナリが見つかるか（パスなら実在確認、コマンド名だけなら PATH 上を
 // 探す）と、認証情報ファイル（~/.claude/.credentials.json /
 // ~/.copilot/config.json / ~/.codex/auth.json。環境変数で上書きされた
 // 場合はそのパス）が在るかを真偽値で返す。認証情報の中身は読まない。
 // 設定画面を開いた時点で getGlobalSettings が一緒に返し、未導入・
-// 未ログインのエンジンに赤色警告を出すために使う（選択自体は禁止しない）。
+// 未ログインのエンジンが選択されている時に赤色警告を出すために使う
+// （選択していないAIの警告は出さない。選択自体は禁止しない）。
 // Muse は常時実行可能として扱うため対象外。
+//
+// synthesizeVoiceSample / synthesizeVoiceSpeedSamples（2026-12-18、
+// 利用者要望）: キャラ音声設定で選んだ声のサンプル（固定文
+// 「ボイスのサンプルです」と、速度別の「速度nの読み上げです」）を
+// アダプタ契約で直接合成する口。速度別は選べる全速度分を1回の
+// アダプタ起動でまとめて合成する。成果物はアクション側が blobs へ
+// 固定保存し、以降は即時再生する。吹き出し音声の仲介経路とは別で、
+// LLM の文脈に音声データを通すことはない。
 //
 // checkAvatarManagerAvailability（2026-12-17、利用者要望）: 連携先の
 // アバター管理ツール（アバター総合管理アプリ）がこの実行環境にあるかの
 // 判定口。連携先スペース（slug は環境変数 CHARA_CHAT_AVATAR_MANAGER_SLUG
-// で上書き可能、未設定時は既定値）のフォルダが
+// で指定する。未指定時は空＝連携先なしで、判定は false）のフォルダが
 // ~/workspace/ts-spaces/<slug>（旧形式の ~/workspace/spaces/<slug> も
 // 含む）にあるかで判定する。無い環境では「アバター管理との連携」と
 // 「アバター管理から一括取り込み」を選択できない形（グレーアウト）で
 // 出し、説明は「アバター管理ツールが必要です」だけにする。
+//
+// checkVoiceAvailability（2026-12-18、音声読み上げ）: 音声生成ツール
+// （第一版は irodori-cpu＋同梱アダプタ tools/tts-adapter-irodori.py）
+// がこの環境で使えるかと、登録済み声ファイルが声フォルダに在るかの
+// 判定口。声フォルダに在る .voice.gguf の一覧も返し、未登録の声
+// （その環境で既に読み上げに使っている声など）を各環境で任意に
+// 登録できるようにする（2026-12-18、利用者要望。声そのものは
+// コードに埋め込まない）。環境差はホスト側アダプタの入出力契約で吸収し、別ツール
+// 環境は環境変数 CHARA_CHAT_TTS_CMD で同じ契約のアダプタへ差し替える
+// （その場合はアダプタ自体の実在で利用可能と判定する）。声フォルダは
+// CHARA_CHAT_VOICE_DIR → 既存パス（~/workspace/irodori-voice）→
+// 汎用デフォルト。ツール無し環境では画面でグレーアウト＋「音声生成
+// ツールが必要です」とし、サーバ側でも生成を拒否する。
 //
 // Claude の長期トークン（2026-12-14、利用者要望）: 生成用設定フォルダへ
 // ~/.claude/.credentials.json を毎回上書きコピーする運用は、更新用
@@ -51,10 +73,12 @@
 // を担う。トークンの値そのものは読まない・返さない。
 
 import { definePrivilegedContracts, definePrivilegedHandlers, z } from "@hatch/space-sdk";
-import { existsSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { lookup } from "node:dns/promises";
-import { homedir } from "node:os";
-import { delimiter, join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { delimiter, join, resolve, sep } from "node:path";
 import { DEFAULT_AVATAR_MANAGER_SLUG } from "./env-defaults";
 
 export const privileged = definePrivilegedContracts({
@@ -72,7 +96,10 @@ export const privileged = definePrivilegedContracts({
   },
 
   resolveMediatorPaths: {
-    request: z.object({}),
+    request: z.object({
+      // 自アプリの slug（同梱アダプタの場所解決用。省略可）。
+      slug: z.string().max(128).optional(),
+    }),
     response: z.object({
       // Claude Code バイナリ（環境変数 CHARA_CHAT_CLAUDE_BIN）。
       claude_bin: z.string().min(1).max(1024),
@@ -101,9 +128,117 @@ export const privileged = definePrivilegedContracts({
       codex_home: z.string().min(1).max(1024),
       // Codex 認証情報のコピー元（CHARA_CHAT_CODEX_CREDENTIALS_PATH）。
       codex_credentials_path: z.string().min(1).max(1024),
+      // Gemini 生成アダプタの起動コマンド（同梱 tools/gemini-generate.py
+      // を python3 で起動する形。見つからなければ空文字）。
+      gemini_cmd: z.string().max(1024),
+      // Gemini APIキーファイル（CHARA_CHAT_GEMINI_API_KEY_PATH。既定は
+      // ~/.config/chara-chat/gemini-api-key）。値そのものは返さず、
+      // パスのみを仲介手順へ渡す。
+      gemini_api_key_path: z.string().min(1).max(1024),
+      // Gemini 接続ヘルパー（CHARA_CHAT_GEMINI_HELPER_PATH で指定。
+      // 既定パスは無く、未指定時は空文字＝直接API経路）。指定が
+      // 在る環境ではアダプタがそれを優先し、無い環境では環境変数
+      // キー等で直接APIを呼ぶ。パスのみを仲介手順へ渡す。
+      gemini_helper_path: z.string().max(1024),
       // 連携先（アバター総合管理）のスペース slug
-      // （CHARA_CHAT_AVATAR_MANAGER_SLUG。未設定時は従来の値）。
-      avatar_manager_slug: z.string().min(1).max(128),
+      // （CHARA_CHAT_AVATAR_MANAGER_SLUG で指定。未指定時は空文字＝
+      // 連携先なし）。
+      avatar_manager_slug: z.string().max(128),
+      // 音声アダプタの起動コマンド（CHARA_CHAT_TTS_CMD。未設定時は
+      // 同梱アダプタを python3 で起動する形。アダプタが見つからな
+      // ければ空文字）。
+      tts_cmd: z.string().max(1024),
+      // 声ファイルのフォルダ（CHARA_CHAT_VOICE_DIR）。
+      voice_dir: z.string().min(1).max(1024),
+    }),
+  },
+
+  checkVoiceAvailability: {
+    request: z.object({
+      slug: z.string().max(128).optional(),
+      // 声フォルダからの相対名の一覧（登録済み声の実在確認用）。
+      voice_files: z.array(z.string().max(256)).max(64),
+    }),
+    response: z.object({
+      // アダプタが使える形で揃っているか（同梱アダプタの場合は
+      // irodori-cpu バイナリの実在も含む）。
+      tool_available: z.boolean(),
+      adapter_available: z.boolean(),
+      irodori_available: z.boolean(),
+      ffmpeg_available: z.boolean(),
+      tts_cmd: z.string().max(1024),
+      voice_dir: z.string().min(1).max(1024),
+      files: z.array(z.object({ file_name: z.string().max(256), exists: z.boolean() })).max(64),
+      // 声フォルダ直下に在る .voice.gguf の一覧（未登録の声の発見用。
+      // 登録済みかどうかはアクション側で照合する）。
+      present_files: z.array(z.string().max(256)).max(64),
+    }),
+  },
+
+  // synthesizeVoiceSample（2026-12-18、利用者要望）: 声ごとの固定
+  // サンプル文をアダプタ契約で1件だけ合成し、成果物を base64 で
+  // 返す口。吹き出し音声と違い仲介（LLM）を経由しないため、短い
+  // 固定文の成果物（数KB〜数百KB）を直接受け渡す。合成は声ごとに
+  // 1回だけ行い、結果はアクション側が blobs へ固定保存する。
+  synthesizeVoiceSample: {
+    request: z.object({
+      slug: z.string().max(128).optional(),
+      voice_id: z.string().min(1).max(64),
+      // 声フォルダからの相対名（../ や絶対パスは拒否する）。
+      voice_file: z.string().min(1).max(256),
+      text: z.string().min(1).max(100),
+      seed: z.number().int().min(0).max(2147483647),
+      bitrate_kbps: z.number().int().min(8).max(320),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      error: z.string().max(500),
+      mime: z.string().max(64),
+      duration_ms: z.number().int().min(0),
+      audio_base64: z.string().max(4000000),
+    }),
+  },
+
+  // synthesizeVoiceSpeedSamples（2026-12-18、利用者要望）: 速度別
+  // サンプル（「速度nの読み上げです」）を選べる速度の不足分だけ
+  // まとめて合成し、速度ごとに成果物を base64 で返す口。アダプタを
+  // 速度ごとに起動し直さず、1回の起動で全件を処理する。
+  synthesizeVoiceSpeedSamples: {
+    request: z.object({
+      slug: z.string().max(128).optional(),
+      voice_id: z.string().min(1).max(64),
+      voice_file: z.string().min(1).max(256),
+      seed: z.number().int().min(0).max(2147483647),
+      bitrate_kbps: z.number().int().min(8).max(320),
+      items: z
+        .array(
+          z.object({
+            // 速度を100倍した整数（70〜140、5刻み）。
+            speed_x100: z
+              .number()
+              .int()
+              .min(70)
+              .max(140)
+              .refine((v) => v % 5 === 0),
+            text: z.string().min(1).max(100),
+          }),
+        )
+        .min(1)
+        .max(15),
+    }),
+    response: z.object({
+      results: z
+        .array(
+          z.object({
+            speed_x100: z.number().int().min(70).max(140),
+            ok: z.boolean(),
+            error: z.string().max(500),
+            mime: z.string().max(64),
+            duration_ms: z.number().int().min(0),
+            audio_base64: z.string().max(4000000),
+          }),
+        )
+        .max(15),
     }),
   },
 
@@ -123,6 +258,10 @@ export const privileged = definePrivilegedContracts({
       claude: z.object({ binary: z.boolean(), credentials: z.boolean() }),
       copilot: z.object({ binary: z.boolean(), credentials: z.boolean() }),
       codex: z.object({ binary: z.boolean(), credentials: z.boolean() }),
+      // Gemini: binary は同梱アダプタの有無、credentials はAPIキー
+      // （環境変数 GEMINI_API_KEY / GOOGLE_API_KEY かキーファイル）
+      // か接続ヘルパーの有無。中身は読まない。
+      gemini: z.object({ binary: z.boolean(), credentials: z.boolean() }),
     }),
   },
 });
@@ -147,15 +286,93 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
     }
   },
 
-  async resolveMediatorPaths() {
-    return resolvePaths();
+  async resolveMediatorPaths(args) {
+    return { ...resolvePaths(), ...resolveVoicePaths(args.slug), ...resolveGeminiPaths(args.slug) };
+  },
+
+  async checkVoiceAvailability(args) {
+    const v = resolveVoicePaths(args.slug);
+    return {
+      tool_available: v.tool_available,
+      adapter_available: v.adapter_available,
+      irodori_available: v.irodori_available,
+      ffmpeg_available: binaryExists("ffmpeg"),
+      tts_cmd: v.tts_cmd,
+      voice_dir: v.voice_dir,
+      files: args.voice_files.map((file_name) => ({
+        file_name,
+        // 声フォルダの外を指す相対名（../ 等）は実在しない扱いにする。
+        exists:
+          file_name !== "" &&
+          !file_name.includes("..") &&
+          !file_name.startsWith("/") &&
+          existsSync(join(v.voice_dir, file_name)),
+      })),
+      present_files: (() => {
+        try {
+          return readdirSync(v.voice_dir, { withFileTypes: true })
+            .filter((e) => e.isFile() && e.name.endsWith(".voice.gguf") && e.name.length <= 256)
+            .map((e) => e.name)
+            .sort()
+            .slice(0, 64);
+        } catch {
+          return [];
+        }
+      })(),
+    };
+  },
+
+  async synthesizeVoiceSample(args) {
+    const [result] = await synthesizeVoiceSampleItems({
+      slug: args.slug,
+      voiceId: args.voice_id,
+      voiceFile: args.voice_file,
+      seed: args.seed,
+      bitrateKbps: args.bitrate_kbps,
+      items: [{ jobId: 1, text: args.text, speed: 1 }],
+    });
+    return result ?? {
+      ok: false,
+      error: "サンプル合成に失敗しました",
+      mime: "",
+      duration_ms: 0,
+      audio_base64: "",
+    };
+  },
+
+  async synthesizeVoiceSpeedSamples(args) {
+    const results = await synthesizeVoiceSampleItems({
+      slug: args.slug,
+      voiceId: args.voice_id,
+      voiceFile: args.voice_file,
+      seed: args.seed,
+      bitrateKbps: args.bitrate_kbps,
+      items: args.items.map((item) => ({
+        jobId: item.speed_x100,
+        text: item.text,
+        speed: item.speed_x100 / 100,
+      })),
+    });
+    return {
+      results: args.items.map((item, index) => ({
+        speed_x100: item.speed_x100,
+        ...(results[index] ?? {
+          ok: false,
+          error: "サンプル合成に失敗しました",
+          mime: "",
+          duration_ms: 0,
+          audio_base64: "",
+        }),
+      })),
+    };
   },
 
   async checkAvatarManagerAvailability() {
     const home = process.env.HOME?.trim() || homedir();
     const slug = resolvePaths().avatar_manager_slug;
-    // slug は環境変数で差し替えられるため、フォルダ名として安全な形の
-    // 時だけパスを組み立てる（区切り文字等を含む値は「無い」扱い）。
+    // slug は環境変数で指定されるため、フォルダ名として安全な形の
+    // 時だけパスを組み立てる（未指定の空文字や、区切り文字等を含む
+    // 値は「無い」扱い＝連携先なし）。
     if (!/^[a-z0-9][a-z0-9-]*$/.test(slug)) return { available: false };
     const available =
       existsSync(join(home, "workspace", "ts-spaces", slug, "space.json")) ||
@@ -181,9 +398,154 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       },
       copilot: check(paths.copilot_bin, paths.copilot_credentials_path),
       codex: check(paths.codex_bin, paths.codex_credentials_path),
+      gemini: {
+        binary: resolveGeminiPaths(undefined).gemini_cmd !== "",
+        credentials:
+          Boolean(process.env.GEMINI_API_KEY?.trim()) ||
+          Boolean(process.env.GOOGLE_API_KEY?.trim()) ||
+          existsSync(paths.gemini_api_key_path) ||
+          (paths.gemini_helper_path !== "" && existsSync(paths.gemini_helper_path)),
+      },
     };
   },
 });
+
+interface VoiceSampleSynthesisItem {
+  jobId: number;
+  text: string;
+  speed: number;
+}
+
+interface VoiceSampleSynthesisResult {
+  ok: boolean;
+  error: string;
+  mime: string;
+  duration_ms: number;
+  audio_base64: string;
+}
+
+/**
+ * サンプル文（固定サンプル1件、または速度別サンプル複数件）を
+ * アダプタ契約でまとめて合成する。結果は入力と同じ順で返し、
+ * 一部だけ失敗した場合はその件だけ ok=false になる。
+ */
+async function synthesizeVoiceSampleItems(args: {
+  slug?: string;
+  voiceId: string;
+  voiceFile: string;
+  seed: number;
+  bitrateKbps: number;
+  items: VoiceSampleSynthesisItem[];
+}): Promise<VoiceSampleSynthesisResult[]> {
+  const fail = (error: string): VoiceSampleSynthesisResult => ({
+    ok: false,
+    error: error.slice(0, 500),
+    mime: "",
+    duration_ms: 0,
+    audio_base64: "",
+  });
+  const failAll = (error: string) => args.items.map(() => fail(error));
+  const v = resolveVoicePaths(args.slug);
+  if (!v.tool_available || !v.tts_cmd) return failAll("音声生成ツールが必要です");
+  if (
+    args.voiceFile.includes("..") ||
+    args.voiceFile.startsWith("/") ||
+    !existsSync(join(v.voice_dir, args.voiceFile))
+  ) {
+    return failAll("声ファイルがありません");
+  }
+  const outputDir = await mkdtemp(join(tmpdir(), "chara-voice-sample-"));
+  try {
+    const input = JSON.stringify({
+      schema_version: 1,
+      output_dir: outputDir,
+      voice_dir: v.voice_dir,
+      bitrate_kbps: args.bitrateKbps,
+      items: args.items.map((item) => ({
+        job_id: item.jobId,
+        sentences: [item.text],
+        pause_ms: 500,
+        voice_id: args.voiceId,
+        voice_file: args.voiceFile,
+        instructions: "",
+        speed: item.speed,
+        seed: args.seed,
+      })),
+    });
+    // tts_cmd は同梱アダプタ（python3 <path>）か、環境変数で差し替え
+    // られた利用者自身のアダプタコマンド。仲介がシェルで実行するのと
+    // 同じ形で起動し、入力は標準入力のJSONだけを渡す（本文を
+    // シェル引数にしない）。
+    const stdout = await new Promise<string>((resolvePromise, reject) => {
+      const child = spawn(v.tts_cmd, { shell: true });
+      let out = "";
+      let err = "";
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        reject(new Error("サンプル合成がタイムアウトしました"));
+      }, 300_000);
+      child.stdout.on("data", (d: Buffer) => {
+        out += d.toString();
+        if (out.length > 1_000_000) child.kill("SIGKILL");
+      });
+      child.stderr.on("data", (d: Buffer) => {
+        err = (err + d.toString()).slice(-2000);
+      });
+      child.on("error", (e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        if (code === 0) resolvePromise(out);
+        else reject(new Error(err.trim() || `アダプタが終了コード ${code} で失敗しました`));
+      });
+      child.stdin.end(input);
+    });
+    const parsed = JSON.parse(stdout) as {
+      results?: {
+        job_id?: number;
+        ok?: boolean;
+        file?: string;
+        mime?: string;
+        duration_ms?: number;
+        error?: string;
+      }[];
+    };
+    const byJobId = new Map((parsed.results ?? []).map((r) => [r.job_id, r]));
+    const results: VoiceSampleSynthesisResult[] = [];
+    for (const [index, item] of args.items.entries()) {
+      const result = byJobId.get(item.jobId) ?? parsed.results?.[index];
+      if (!result?.ok || !result.file) {
+        results.push(fail(result?.error || "サンプル合成に失敗しました"));
+        continue;
+      }
+      // 成果物は出力フォルダの中のものだけを受け取る。
+      const filePath = resolve(result.file);
+      if (!filePath.startsWith(resolve(outputDir) + sep)) {
+        results.push(fail("サンプル合成に失敗しました"));
+        continue;
+      }
+      const bytes = await readFile(filePath);
+      if (bytes.length === 0 || bytes.length > 3_000_000) {
+        results.push(fail("サンプル合成に失敗しました"));
+        continue;
+      }
+      results.push({
+        ok: true,
+        error: "",
+        mime: result.mime === "audio/wav" ? "audio/wav" : "audio/mpeg",
+        duration_ms: Math.max(0, Math.floor(result.duration_ms ?? 0)),
+        audio_base64: bytes.toString("base64"),
+      });
+    }
+    return results;
+  } catch (e) {
+    return failAll(e instanceof Error ? e.message : "サンプル合成に失敗しました");
+  } finally {
+    await rm(outputDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
 
 // 仲介パスの解決本体（resolveMediatorPaths と checkEngineAvailability で共用）。
 function resolvePaths() {
@@ -255,9 +617,119 @@ function resolvePaths() {
       join(home, ".codex", "auth.json"),
       join(home, ".codex", "auth.json"),
     ),
+    // Gemini（2026-12-20 追加）: APIキーファイルの既定は
+    // ~/.config/chara-chat/gemini-api-key（Claude の長期トークンと
+    // 同じ置き場所）。ファイルが無い環境でもパス自体はこの既定値を
+    // 返す。キーの値は読まない・返さない。
+    gemini_api_key_path: pick(
+      "CHARA_CHAT_GEMINI_API_KEY_PATH",
+      join(home, ".config", "chara-chat", "gemini-api-key"),
+      join(home, ".config", "chara-chat", "gemini-api-key"),
+    ),
+    // Gemini 接続ヘルパー（2026-12-20）: キーを代理交換する接続
+    // ヘルパーが在る環境ではアダプタがそれを優先し、無い環境では
+    // 環境変数キー等で直接APIを呼ぶ。既定パスは持たず、環境変数
+    // CHARA_CHAT_GEMINI_HELPER_PATH で指定した時だけ使う（未指定は
+    // 空文字＝直接API経路。ヘルパーを使う環境では環境変数の指定が
+    // 要る。環境固有のパスや個人情報は埋め込まない）。
+    gemini_helper_path: (() => {
+      const v = process.env.CHARA_CHAT_GEMINI_HELPER_PATH?.trim();
+      return v ? expandHome(v) : "";
+    })(),
     avatar_manager_slug:
       process.env.CHARA_CHAT_AVATAR_MANAGER_SLUG?.trim() || DEFAULT_AVATAR_MANAGER_SLUG,
   };
+}
+
+// 音声まわりのパス解決（2026-12-18）。優先順位は他と同じく
+// 「環境変数 → 既存パス（存在すれば）→ 汎用デフォルト」。
+function resolveVoicePaths(slug?: string) {
+  const home = process.env.HOME?.trim() || homedir();
+  const expandHome = (v: string): string => {
+    if (v.startsWith("~/")) return join(home, v.slice(2));
+    if (v.startsWith("$HOME/")) return join(home, v.slice(6));
+    return v;
+  };
+  const legacyBase = join(home, "workspace", "your_files", "chara-chat");
+  const genericBase = join(home, ".local", "share", "chara-chat");
+  // 声フォルダ: 環境変数 → 既存の irodori 用フォルダ → 汎用。
+  const voiceDirEnv = process.env.CHARA_CHAT_VOICE_DIR?.trim();
+  const legacyVoiceDir = join(home, "workspace", "irodori-voice");
+  const voice_dir = voiceDirEnv
+    ? expandHome(voiceDirEnv)
+    : existsSync(legacyVoiceDir)
+      ? legacyVoiceDir
+      : join(genericBase, "voices");
+  // irodori-cpu バイナリ: 環境変数 → ~/.local/bin → PATH。
+  const irodoriEnv = process.env.CHARA_CHAT_IRODORI_BIN?.trim();
+  const irodoriBin = irodoriEnv
+    ? expandHome(irodoriEnv)
+    : existsSync(join(home, ".local", "bin", "irodori-cpu"))
+      ? join(home, ".local", "bin", "irodori-cpu")
+      : "irodori-cpu";
+  const irodori_available = binaryExists(irodoriBin);
+  // アダプタ: 環境変数 CHARA_CHAT_TTS_CMD があればそれが正（別ツール
+  // 環境の差し替え口。コマンド文字列をそのまま使う）。無ければ同梱
+  // アダプタ（アプリフォルダの tools/、作業フォルダ群、汎用フォルダ
+  // の順に探す）を python3 で起動する形にする。
+  const ttsEnv = process.env.CHARA_CHAT_TTS_CMD?.trim();
+  if (ttsEnv) {
+    return {
+      tts_cmd: expandHome(ttsEnv),
+      voice_dir,
+      adapter_available: true,
+      irodori_available,
+      tool_available: true,
+    };
+  }
+  const adapterCandidates = [
+    ...(slug && /^[a-z0-9][a-z0-9-]*$/.test(slug)
+      ? [join(home, "workspace", "ts-spaces", slug, "tools", "tts-adapter-irodori.py")]
+      : []),
+    join(legacyBase, "tools", "tts-adapter-irodori.py"),
+    join(genericBase, "tools", "tts-adapter-irodori.py"),
+  ];
+  const adapter = adapterCandidates.find((p) => existsSync(p));
+  return {
+    tts_cmd: adapter ? `python3 ${adapter}` : "",
+    voice_dir,
+    adapter_available: adapter !== undefined,
+    irodori_available,
+    tool_available: adapter !== undefined && irodori_available,
+  };
+}
+
+// Gemini 生成アダプタの解決（2026-12-20）。同梱アダプタ
+// （アプリフォルダの tools/、作業フォルダ群、汎用フォルダの順）を
+// python3 で起動する形にする。slug が無い呼び出し（実行可否判定）では
+// slug 無しでも見つけられるよう、ts-spaces 配下も探す。
+function resolveGeminiPaths(slug?: string) {
+  const home = process.env.HOME?.trim() || homedir();
+  const legacyBase = join(home, "workspace", "your_files", "chara-chat");
+  const genericBase = join(home, ".local", "share", "chara-chat");
+  const candidates = [
+    ...(slug && /^[a-z0-9][a-z0-9-]*$/.test(slug)
+      ? [join(home, "workspace", "ts-spaces", slug, "tools", "gemini-generate.py")]
+      : []),
+    join(legacyBase, "tools", "gemini-generate.py"),
+    join(genericBase, "tools", "gemini-generate.py"),
+  ];
+  let adapter = candidates.find((p) => existsSync(p));
+  if (!adapter) {
+    try {
+      const spacesDir = join(home, "workspace", "ts-spaces");
+      for (const name of readdirSync(spacesDir)) {
+        const p = join(spacesDir, name, "tools", "gemini-generate.py");
+        if (existsSync(p)) {
+          adapter = p;
+          break;
+        }
+      }
+    } catch {
+      // ts-spaces が無い環境では未導入として扱う。
+    }
+  }
+  return { gemini_cmd: adapter ? `python3 ${adapter}` : "" };
 }
 
 // 解決済みバイナリが見つかるか。パス（/ を含む）なら実在確認、

@@ -262,24 +262,28 @@ type ImageFetchDetailed =
   | { ok: true; bytes: Uint8Array; mime: string }
   | { ok: false; reason: ImageFetchFailReason; detail: string };
 
+type ExternalFetchDetailed =
+  | { ok: true; bytes: Uint8Array }
+  | { ok: false; reason: ImageFetchFailReason; detail: string };
+
 /**
- * 画像URLからサーバ側で直接画像を取得する（理由コードと詳細を返す版）。
- * 仲介エージェントのテキスト経由（base64）だと大きな画像が途中で切れて
- * 壊れるため、バイト列はこの経路だけで運ぶ。取得先は http/https のみ。
- * ホストの許可リストは無く、公開ホストであれば取得対象にするが、
- * isBlockedImageTarget で内部アドレス（プライベート／ループバック／
- * リンクローカル／予約済み、ホスト名は名前解決の結果を含む）への取得を
- * 遮断する。リダイレクトも最大5ホップまで手動で追って各ホップで再判定
- * する。安全策（内部アドレス遮断・リダイレクトごとの再検証・25秒
- * タイムアウト・6MB上限・画像MIME検証）は従来通り。
+ * 公開URLからサーバ側でバイト列を取得する共通経路。内部アドレス遮断
+ * （isBlockedImageTarget、リダイレクトのホップごと再判定）・手動
+ * リダイレクト最大5ホップ・タイムアウト・サイズ上限は画像取得と
+ * 同じ安全策。
  */
-export async function fetchImageBytesDetailed(ctx: Ctx, url: string): Promise<ImageFetchDetailed> {
+export async function fetchExternalBytesDetailed(
+  ctx: Ctx,
+  url: string,
+  options: { maxBytes: number; accept: string; timeoutMs: number },
+): Promise<ExternalFetchDetailed> {
   let current: URL;
   try {
     current = new URL(url);
   } catch {
     return { ok: false, reason: "no_fetchable_url", detail: "URLとして読み取れませんでした" };
   }
+  const timeoutSec = Math.round(options.timeoutMs / 1000);
   try {
     let res: Response | null = null;
     for (let hop = 0; hop <= 5; hop++) {
@@ -293,14 +297,14 @@ export async function fetchImageBytesDetailed(ctx: Ctx, url: string): Promise<Im
         res = await fetch(current, {
           headers: {
             "User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36",
-            Accept: "image/*",
+            Accept: options.accept,
           },
-          signal: AbortSignal.timeout(25_000),
+          signal: AbortSignal.timeout(options.timeoutMs),
           redirect: "manual",
         });
       } catch (e) {
         if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError")) {
-          return { ok: false, reason: "timeout", detail: "25秒以内に応答がありませんでした" };
+          return { ok: false, reason: "timeout", detail: `${timeoutSec}秒以内に応答がありませんでした` };
         }
         return { ok: false, reason: "http_status", detail: `取得に失敗しました: ${e instanceof Error ? e.message : String(e)}` };
       }
@@ -326,17 +330,15 @@ export async function fetchImageBytesDetailed(ctx: Ctx, url: string): Promise<Im
       return { ok: false, reason: "http_status", detail: `HTTP ${res.status}` };
     }
     const declared = Number(res.headers.get("content-length") || "0");
-    if (declared > IMAGE_FETCH_MAX_BYTES) {
+    if (declared > options.maxBytes) {
       return { ok: false, reason: "too_large", detail: `サイズ上限を超えています (Content-Length: ${declared})` };
     }
     const bytes = new Uint8Array(await res.arrayBuffer());
-    if (bytes.length > IMAGE_FETCH_MAX_BYTES) {
+    if (bytes.length > options.maxBytes) {
       return { ok: false, reason: "too_large", detail: `サイズ上限を超えています (${bytes.length} bytes)` };
     }
     if (!bytes.length) return { ok: false, reason: "invalid_image", detail: "空の応答でした" };
-    const mime = validImageMime(bytes);
-    if (!mime) return { ok: false, reason: "invalid_image", detail: "画像として検証できませんでした（形式不明または途中で切れています）" };
-    return { ok: true, bytes, mime };
+    return { ok: true, bytes };
   } catch (e) {
     if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError")) {
       return { ok: false, reason: "timeout", detail: "応答の読み取りが時間切れになりました" };
@@ -345,3 +347,25 @@ export async function fetchImageBytesDetailed(ctx: Ctx, url: string): Promise<Im
   }
 }
 
+/**
+ * 画像URLからサーバ側で直接画像を取得する（理由コードと詳細を返す版）。
+ * 仲介エージェントのテキスト経由（base64）だと大きな画像が途中で切れて
+ * 壊れるため、バイト列はこの経路だけで運ぶ。取得先は http/https のみ。
+ * ホストの許可リストは無く、公開ホストであれば取得対象にするが、
+ * isBlockedImageTarget で内部アドレス（プライベート／ループバック／
+ * リンクローカル／予約済み、ホスト名は名前解決の結果を含む）への取得を
+ * 遮断する。リダイレクトも最大5ホップまで手動で追って各ホップで再判定
+ * する。安全策（内部アドレス遮断・リダイレクトごとの再検証・25秒
+ * タイムアウト・6MB上限・画像MIME検証）は従来通り。
+ */
+export async function fetchImageBytesDetailed(ctx: Ctx, url: string): Promise<ImageFetchDetailed> {
+  const r = await fetchExternalBytesDetailed(ctx, url, {
+    maxBytes: IMAGE_FETCH_MAX_BYTES,
+    accept: "image/*",
+    timeoutMs: 25_000,
+  });
+  if (!r.ok) return r;
+  const mime = validImageMime(r.bytes);
+  if (!mime) return { ok: false, reason: "invalid_image", detail: "画像として検証できませんでした（形式不明または途中で切れています）" };
+  return { ok: true, bytes: r.bytes, mime };
+}

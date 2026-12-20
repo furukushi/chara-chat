@@ -1,0 +1,1 @@
+ALTER TABLE novels ADD COLUMN completion_notice INTEGER NOT NULL DEFAULT 0;

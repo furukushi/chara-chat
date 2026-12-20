@@ -13,7 +13,8 @@ import { sweepExpiredGroups } from "./group-retention";
 import { chatUnreplied, groupUnreplied } from "./state-builders";
 import { sweepStaleTopics, scanAutoTopics, releaseAuthHeldTopics, releaseRateHeldTopics } from "./topics";
 import { handleWorkFailure, kickWriting, unfinishedWork, releaseDueRateHeldNovelWork, appendNovelWorkLog } from "./novel";
-import { NOVEL_TIMEOUT_MS, PENDING_STALE_MS, PENDING_MAX_KICKS } from "./core";
+import { NOVEL_TIMEOUT_MS, PENDING_STALE_MS, PENDING_MAX_KICKS, getMeta, setMeta, invalidateGenerationQueries, invalidateScopedQueries } from "./core";
+import { hasPendingVoiceJobs, reclaimStaleVoiceJobs, sweepVoiceAssets } from "./voice";
 
 
 /**
@@ -66,7 +67,7 @@ export async function finishPost(
   await clearDraft(db, kind, targetId);
   if (log) await addAppLog(db, "user_send", log.title, log.body, log.relatedType, log.relatedId);
   const requestId = await ensureAutoRequest(db, kind, targetId);
-  ctx.invalidateQueries();
+  invalidateGenerationQueries(ctx, { kind, id: targetId });
   // 生成の開始は signalAll と同一の共通経路（runSignalAll）を通す（v1.4.1）。
   // 投稿対象については ensureAutoRequest が直前に pending を確保済みなので、
   // その情報を渡して runSignalAll 内での再判定（未返信判定＋有効リクエスト
@@ -264,7 +265,7 @@ export async function runSignalAll(
   // 除外判定へ正しく反映されるようにする。削除したグループはこの後の
   // 走査対象から自然に外れる。
   const autoDeletedGroups = await sweepExpiredGroups(db);
-  if (autoDeletedGroups > 0) ctx.invalidateQueries();
+  if (autoDeletedGroups > 0) invalidateScopedQueries(ctx, [["home"], ["group"]]);
   const targets: string[] = [];
   let firstRequestId = 0;
   const chars = await db.select().from(schema.characters).orderBy(asc(schema.characters.id));
@@ -367,10 +368,22 @@ export async function runSignalAll(
     .from(schema.regenerations)
     .where(eq(schema.regenerations.status, "pending"))
     .limit(1);
+  // 音声読み上げ（2026-12-18）: 取得期限を過ぎた running を pending へ
+  // 戻し、期限切れ・総量上限・対象消滅の音声を掃除する（掃除は最大
+  // 1時間に1回へ間引く）。pending の音声仕事があれば仲介の起動対象に
+  // 含める（優先度は仲介手順で手動＝返信の直後、自動＝再生成の後・
+  // 小説の前。小説の空返し判定は音声を見ない）。
+  await reclaimStaleVoiceJobs(db);
+  const lastVoiceSweep = Number((await getMeta(db, "voice_last_sweep_at")) || "0");
+  if (Date.now() - lastVoiceSweep > 60 * 60 * 1000) {
+    await setMeta(db, "voice_last_sweep_at", String(Date.now()));
+    await sweepVoiceAssets(ctx, db);
+  }
+  const pendingVoice = await hasPendingVoiceJobs(db);
   // 通知（notify_outbox）の配送は v2.3 から専用の配送cronが担い、仲介は
   // 通知に触れないため、未送信の通知だけが残っている場合は仲介を起動しない。
-  if (targets.length || reviewTargets.length || pendingRegens.length || novelPending || releasedHeld > 0) {
-    ctx.invalidateQueries();
+  if (targets.length || reviewTargets.length || pendingRegens.length || novelPending || pendingVoice || releasedHeld > 0) {
+    invalidateGenerationQueries(ctx);
     if (releasedHeld > 0) {
       // 保留（auth_wait／rate_wait）を解除した合図では、見張りと同じ
       // 強制キックで即起動する（2026-12-13 実測: 再ログイン後の解除が

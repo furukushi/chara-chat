@@ -228,7 +228,7 @@ export async function categoryIdsByCharacter(db: Db, characterIds?: readonly num
     map.set(r.characterId, arr);
   }
   // 旧カラム（characters.category_id）にだけ残っている割り当てを拾うフォールバックは
-  // 廃止した。正は character_categories のみ（移行は drizzle/0010 で完了済み）。
+  // 廃止した。正は character_categories のみ（カテゴリ複数割り当てへの移行で完了済み）。
   // フォールバック除去の前後で全キャラの割り当てが一致することも実データで
   // 確認済み（2026-11-25、除去前後の listHome 比較で37キャラ全件一致）。
   return map;

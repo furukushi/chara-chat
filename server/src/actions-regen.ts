@@ -3,7 +3,7 @@ import { and, asc, eq, gt, inArray } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import { targetLabel, ensureRegenerationPromptLog, appendRegenerationLog } from "./app-log";
-import { getDb, getCharacterOrThrow, getGroupOrThrow, parseJsonStringArray, findCharacter } from "./core";
+import { getDb, getCharacterOrThrow, getGroupOrThrow, parseJsonStringArray, findCharacter, invalidateGenerationQueries } from "./core";
 import { sweepTimeouts } from "./failures";
 import { kickMediator } from "./mediator";
 import { notifyAuthFailure } from "./notify";
@@ -18,7 +18,7 @@ export const regenActions = {
   // ----------------------------------------------------- regeneration (設計書 v0.2)
 
   startRegeneration: defineAction({
-    description: "再生成を開始します: レビューモード中の会話で、対象の生成バッチ（request_id）について、現在のキャラ設定と凍結した元の文脈で、指定した段数（1〜10）・段ごとのAI種別（claude / muse / copilot / codex）とそのエンジンのモデル（選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで）で再生成を登録します。結果はチャットへ反映されず、再生成履歴にだけ保存されます（反映は adoptRegeneration）。自動生成・スケジュール生成のバッチも対象です。Web検索のON/OFFは元の生成のスナップショットから引き継ぎます（現在のチャット／グループ設定では決めません）。",
+    description: "再生成を開始します: レビューモード中の会話で、対象の生成バッチ（request_id）について、現在のキャラ設定と凍結した元の文脈で、指定した段数（1〜10）・段ごとのAI種別（claude / muse / copilot / codex / gemini）とそのエンジンのモデル（選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで）で再生成を登録します。結果はチャットへ反映されず、再生成履歴にだけ保存されます（反映は adoptRegeneration）。自動生成・スケジュール生成のバッチも対象です。Web検索のON/OFFは元の生成のスナップショットから引き継ぎます（現在のチャット／グループ設定では決めません）。",
     request: z.object({
       target_kind: z.enum(["chat", "group"]),
       target_id: z.number().int().positive(),
@@ -132,7 +132,7 @@ export const regenActions = {
           });
         }
       }
-      ctx.invalidateQueries();
+      invalidateGenerationQueries(ctx, undefined, [["regenHistory"]]);
       // 仲介の起動は通常生成と同じ kickMediator 経路（再生成専用の dedupeKey で、
       // 実行中の通常仲介に潰されないようにする。beginRegeneration の原子的
       // 遷移があるため、二重に処理されることはない）。
@@ -142,7 +142,7 @@ export const regenActions = {
   }),
 
   getRegenerationWorkItems: defineAction({
-    description: "仲介用: pending の再生成を最古の1件だけ返します（実行は逐次）。各 item の engine / model はその段で選ばれたAI種別とそのエンジンのモデルで、返信生成と同じ規則で処理してください（claude = 分離Claude Codeで生成し model を --model に渡す / copilot = 分離GitHub Copilot CLIで生成し、システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し model を --model に渡す / codex = 分離Codex CLIで生成し、システムプロンプトを model_instructions_file で分離して渡し model を -m に渡す（auto の時は -m を付けない） / muse = 仲介エージェント自身が材料に従って文を考えて completeRegeneration へ代入する）。web_search は元の生成のスナップショットから引き継いだWeb検索ON/OFFで、返信生成と同じ規則で検索の有効化／無効化を生成コマンドへ反映してください（true の時は Claude Code は WebSearch / WebFetch だけを許可、Codex CLI は web_search=\"live\"、Muse は仲介自身が検索してよい。GitHub Copilot は検索なし。false の時は検索を有効化せず、Codex CLI では web_search=\"disabled\" を明示）。結果は completeRegeneration / failRegeneration で書き戻し、通常の completeRequest / failRequest は使わないでください。",
+    description: "仲介用: pending の再生成を最古の1件だけ返します（実行は逐次）。各 item の engine / model はその段で選ばれたAI種別とそのエンジンのモデルで、返信生成と同じ規則で処理してください（claude = 分離Claude Codeで生成し model を --model に渡す / copilot = 分離GitHub Copilot CLIで生成し、システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し model を --model に渡す / codex = 分離Codex CLIで生成し、システムプロンプトを model_instructions_file で分離して渡し model を -m に渡す（auto の時は -m を付けない） / gemini = Gemini APIアダプタで生成し、システムプロンプトを systemInstruction で分離して渡し model を --model に渡す（auto も --model auto と明示してよい） / muse = 仲介エージェント自身が材料に従って文を考えて completeRegeneration へ代入する）。web_search は元の生成のスナップショットから引き継いだWeb検索ON/OFFで、返信生成と同じ規則で検索の有効化／無効化を生成コマンドへ反映してください（true の時は Claude Code は WebSearch / WebFetch だけを許可、Codex CLI は web_search=\"live\"、Gemini は --web-search、Muse は仲介自身が検索してよい。GitHub Copilot は検索なし。false の時は検索を有効化せず、Codex CLI では web_search=\"disabled\" を明示し、Gemini では --web-search を付けない）。結果は completeRegeneration / failRegeneration で書き戻し、通常の completeRequest / failRequest は使わないでください。",
     request: z.object({}),
     response: z.object({
       items: z.array(
@@ -223,7 +223,7 @@ export const regenActions = {
           .set({ status: "failed", error: detail ? `${reason}: ${detail}` : reason, finishedAt: new Date() })
           .where(eq(schema.regenerations.id, regen.id));
         await appendRegenerationLog(db, regen, "失敗", detail ? `${reason}: ${detail}` : reason);
-        ctx.invalidateQueries();
+        invalidateGenerationQueries(ctx, undefined, [["regenHistory"]]);
         return { accepted: true, saved_messages: 0 };
       };
       if (!output) return failMark("generation_error", "生成コマンドの出力が空でした。");
@@ -245,7 +245,7 @@ export const regenActions = {
         .where(eq(schema.regenerations.id, regen.id));
       // 全体ログへ生レスポンスを追記する（プロンプトと同じログへ）。
       await appendRegenerationLog(db, regen, "生レスポンス", output);
-      ctx.invalidateQueries();
+      invalidateGenerationQueries(ctx, undefined, [["regenHistory"]]);
       return { accepted: true, saved_messages: parsed.lines.length };
     },
   }),
@@ -306,7 +306,7 @@ export const regenActions = {
         const name = await targetLabel(db, regen.targetKind, regen.targetId, "request");
         await notifyAuthFailure(db, `${name}の再生成`, args.engine ?? regen.engine);
       }
-      ctx.invalidateQueries();
+      invalidateGenerationQueries(ctx, undefined, [["regenHistory"]]);
       return { ok: true };
     },
   }),
@@ -661,7 +661,7 @@ export const regenActions = {
         );
         const [first, ...rest] = stmts;
         if (first) await db.batch([first, ...rest]);
-        ctx.invalidateQueries();
+        invalidateGenerationQueries(ctx, undefined, [["regenHistory"]]);
         return { ok: true, discarded_messages: followingIds.length, discarded_batches: discardedBatches };
       } finally {
         await clearRegenLock(db, kind, targetId);
@@ -875,7 +875,7 @@ export const regenActions = {
         }
         const [first, ...rest] = stmts;
         if (first) await db.batch([first, ...rest]);
-        ctx.invalidateQueries();
+        invalidateGenerationQueries(ctx, undefined, [["regenHistory"]]);
         return { ok: true, deleted_messages: deleteIds.length, deleted_batches: deleteReqIds.length };
       } finally {
         await clearRegenLock(db, kind, targetId);

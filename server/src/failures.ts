@@ -3,7 +3,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { appendGenerationLog, addAppLog } from "./app-log";
 import { deletePendingAutoReviews } from "./auto-review";
-import { TEN_MIN_MS, PENDING_STALE_MS, PENDING_MAX_KICKS, findCharacter } from "./core";
+import { TEN_MIN_MS, PENDING_STALE_MS, PENDING_MAX_KICKS, findCharacter, invalidateGenerationQueries } from "./core";
 import type { Db, RequestRow, ReviewRow } from "./core";
 import { kickMediator } from "./mediator";
 import { engineLabel } from "./reply-ai";
@@ -26,6 +26,26 @@ export async function sweepTimeouts(db: Db) {
       ),
     );
   for (const req of stale) {
+    // 推敲中（polish_draft あり）のタイムアウトは推敲自体の失敗として扱い、
+    // 生成全体は失敗させない（2026-12-20）。原文を預かったまま pending へ
+    // 戻して polish_skipped を立て、次の getWorkItems で原文のまま
+    // 完了させる（保存・通知・音声自動生成はその確定時に行われる）。
+    if (req.polishDraft != null) {
+      await db
+        .update(schema.replyRequests)
+        .set({
+          status: "pending",
+          startedAt: null,
+          kickCount: 0,
+          lastKickAt: null,
+          polishSkipped: 1,
+          polishSkipReason: "推敲が10分以内に終わらなかったため、原文のまま保存しました。",
+        })
+        .where(and(eq(schema.replyRequests.id, req.id), eq(schema.replyRequests.status, "processing")));
+      // 全体ログへの記録は、原文確定時（getWorkItems の polish_skipped
+      // 確定）が推敲ログとして1件だけ残す。ここで先に書くと二重になる。
+      continue;
+    }
     await failRequestRow(
       db,
       req,
@@ -83,6 +103,24 @@ export async function sweepStalePending(ctx: Ctx, db: Db) {
         kickHint = req.id;
         kickKey = `chara-mediator-watchdog-req-${req.id}-${req.kickCount + 1}`;
       }
+    } else if (req.polishDraft != null) {
+      // 推敲待ちのまま拾われない場合も生成全体は失敗させない（2026-12-20）。
+      // polish_skipped を立てて仲介を叩き直し、次の getWorkItems で
+      // 原文のまま完了させる。叩き直しの回数は数え直す。
+      const res = await db
+        .update(schema.replyRequests)
+        .set({
+          kickCount: 0,
+          lastKickAt: new Date(now),
+          polishSkipped: 1,
+          polishSkipReason: "推敲が開始されなかったため、原文のまま保存しました。",
+        })
+        .where(and(eq(schema.replyRequests.id, req.id), eq(schema.replyRequests.status, "pending")))
+        .returning({ id: schema.replyRequests.id });
+      if (res.length && !kickHint) {
+        kickHint = req.id;
+        kickKey = `chara-mediator-watchdog-req-${req.id}-polish-skip`;
+      }
     } else {
       const ageMin = Math.max(1, Math.round((now - req.createdAt.getTime()) / 60000));
       await failRequestRow(
@@ -139,7 +177,7 @@ export async function sweepStalePending(ctx: Ctx, db: Db) {
   }
 
   if (kickKey) {
-    ctx.invalidateQueries();
+    invalidateGenerationQueries(ctx, undefined, [["pendingReviewApprovals"], ["reviewHistory"]]);
     await kickMediator(ctx, db, kickHint, { force: true, dedupeKey: kickKey });
   }
 }
@@ -221,7 +259,7 @@ export async function failReviewRow(
 
 // ------------------------------------------------------- ログイン切れ保留（auth_wait、2026-12-02）
 //
-// 生成AI（Claude / GitHub Copilot / Codex CLI）のログイン切れ（auth_error）で失敗した仕事は、失敗として確定
+// 生成AI（Claude / GitHub Copilot / Codex CLI / Gemini）のログイン切れ（auth_error）で失敗した仕事は、失敗として確定
 // させず状態 auth_wait でキューに残し、再ログインを待つ。保留中は各見張り
 // （processing タイムアウト・pending 放置・議題）の対象外になり、仕事は
 // 消費されない。保留の開始時刻は finished_at へ記録する（記録用で、再開の

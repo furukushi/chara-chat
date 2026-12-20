@@ -36,6 +36,9 @@ updateNovel,
 } from "./novel";
 import type { MemoItem, NovelRow } from "./novel";
 import { MODEL_NAME_MAX, MODEL_NAME_PATTERN, normalizeReplyAi, replyAiLabel, sanitizeNovelAi } from "./reply-ai";
+import { runSignalAll } from "./signal";
+import { rateLimitResumeAt } from "./rate-limit";
+import { validImageMime } from "./images-fetch";
 // 作品ごとのAI指定のモデル。空文字は「全体設定のそのエンジン用モデル」。
 // 自由入力のモデル名も受ける（2026-12-12。検証の正は reply-ai.ts の
 // isValidModelName と同じ形）。
@@ -43,9 +46,6 @@ const novelModelSchema = z.union([
   z.literal(""),
   z.string().trim().min(1).max(MODEL_NAME_MAX).regex(MODEL_NAME_PATTERN),
 ]);
-import { runSignalAll } from "./signal";
-import { rateLimitResumeAt } from "./rate-limit";
-import { validImageMime } from "./images-fetch";
 
 
 // ------------------------------------------------------- 小説の利用者向けアクション
@@ -861,6 +861,42 @@ dismissLastReadNovel: defineAction({
   },
 }),
 
+listNovelCompletionNotices: defineAction({
+description:
+"完成通知が未表示の小説（completion_notice=1）を完成した順に返します（2026-12-17）。メインページの一覧上部に「小説「名前」が完成しました！」の通知セルを出すための一覧で、セルを押して作品へ遷移した時、または小説タブを一度開いた時に dismissNovelCompletionNotices で消し、その後は再表示しません。取り込みで完成済みとして入った作品は含まれません。",
+request: z.object({}),
+response: z.object({
+notices: z.array(z.object({ novel_id: z.number(), title: z.string() })),
+}),
+async handler(ctx) {
+const db = getDb(ctx);
+const rows = await db
+.select({ id: schema.novels.id, title: schema.novels.title })
+.from(schema.novels)
+.where(eq(schema.novels.completionNotice, 1))
+.orderBy(asc(schema.novels.finishedAt), asc(schema.novels.id));
+return { notices: rows.map((r) => ({ novel_id: r.id, title: r.title })) };
+},
+}),
+
+dismissNovelCompletionNotices: defineAction({
+description:
+"指定した小説の完成通知を表示済みにして消します（2026-12-17）。通知セルを押して作品へ遷移した時と、小説タブを一度開いた時に画面側が呼びます。消した通知は再表示されません（再推敲で再完成した時は改めて表示されます）。",
+request: z.object({ novel_ids: z.array(novelIdArg).max(100) }),
+response: okResponse,
+async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+const db = getDb(ctx);
+if (args.novel_ids.length) {
+await db
+.update(schema.novels)
+.set({ completionNotice: 0 })
+.where(inArray(schema.novels.id, args.novel_ids));
+}
+ctx.invalidateQueries();
+return { ok: true };
+},
+}),
+
 listNovels: defineAction({
 description:
 "小説の作品一覧を、一覧表示に必要な項目だけ返します（本文・構想・メモ・紹介文などは含みません。作品の詳細は getNovel で取ります）。各作品に状態・進捗（生成済みシーン数／全シーン数）・次回生成予定・お気に入り・要対応や再試行待ちの印が付きます。構想が出来上がって利用者の確認待ちの作品（status=reviewing で未完了の仕事が無く要対応でもない）には awaiting_confirmation が付きます。cover_url は一覧表示用の表紙URLで、縮小版があれば縮小版（cover_has_thumb=true）、無ければ原寸を指します。並び替えは作成順（created）／閲覧順（viewed）／名前順（name、タイトルの五十音順）で、sort_dir=desc の時は選んだ並び替えを逆順にします。お気に入りは向きによらず常に前に並びます。",
@@ -1038,7 +1074,7 @@ return { novels: ordered.map(({ _fav, _created, _viewed, ...rest }) => rest) };
 
 createNovel: defineAction({
 description:
-"小説を新規作成し、構想生成を開始します。メインキャラは登録キャラクターから最大16人。ゲスト・モブの設定項目はありません。engine / model で作品ごとのAI指定ができます（engine = claude / muse / copilot / codex、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。",
+"小説を新規作成し、構想生成を開始します。メインキャラは登録キャラクターから最大16人。ゲスト・モブの設定項目はありません。engine / model で作品ごとのAI指定ができます（engine = claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。",
 request: z.object({
 character_ids: z.array(z.number().int().positive()).min(1).max(16),
 length_tier: z.enum(["scene", "short", "medium", "long"]),
@@ -2295,7 +2331,7 @@ return { ok: true};
 
 updateNovelSettings: defineAction({
 description:
-"小説の作品設定を変更します。生成間隔と文体と文体見本と作品ごとのAI指定（engine = claude / muse / copilot / codex、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）は変更できます（間隔は次回予定を変更時刻から数え直し、文体と文体見本は次のシーン生成から反映）。文体見本は完成した作品でも変更できます。長さ・テーマ・物語の種・メインキャラの変更はレビュー中のみで、構想を作り直します。確定前にキャラが削除されて要対応になった作品では、状態によらずメインキャラを外す／差し替えることができ、その場合も構想を作り直します。",
+"小説の作品設定を変更します。生成間隔と文体と文体見本と作品ごとのAI指定（engine = claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）は変更できます（間隔は次回予定を変更時刻から数え直し、文体と文体見本は次のシーン生成から反映）。文体見本は完成した作品でも変更できます。長さ・テーマ・物語の種・メインキャラの変更はレビュー中のみで、構想を作り直します。確定前にキャラが削除されて要対応になった作品では、状態によらずメインキャラを外す／差し替えることができ、その場合も構想を作り直します。",
 request: z.object({
 novel_id: novelIdArg,
 interval_kind: z.enum(["immediate", "minutes", "weekly"]).optional(),
@@ -2574,7 +2610,7 @@ return { ok: true};
 
 retryNovel: defineAction({
 description:
-"失敗して手動待ち（要対応）になった小説の工程を再試行します。試行回数は0に戻します。確定前のキャラ削除による停止は、作品の設定からキャラを外す／差し替えることで復帰します（この再試行では直りません）。",
+"失敗して手動待ち（要対応）になった小説の工程を再試行します。生成の失敗は最大5回まで自動で再生成され、それでも失敗した時だけ要対応になります。試行回数と自動再生成の回数は0に戻します。確定前のキャラ削除による停止は、作品の設定からキャラを外す／差し替えることで復帰します（この再試行では直りません）。",
 request: z.object({ novel_id: novelIdArg}),
 response: okResponse,
 async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
@@ -2603,7 +2639,12 @@ eq(schema.novelWorkItems.status, "failed"),
 .orderBy(asc(schema.novelWorkItems.id));
 const last = failed[failed.length - 1];
 if (last) {
+// 失敗した仕事の指摘内容は引き継ぐが、JSON形式の修正状態と自動
+// 再生成の回数は引き継がない（手動の再試行は新規生成からで、
+// 自動再生成の上限も改めて数え直す。2026-12-17）。
 const payload = JSON.parse(last.payloadJson || "{}") as Record<string, unknown>;
+delete payload.json_fix;
+delete payload.auto_retry;
 await enqueueNovelWork(db, novel.id, "plan_review", payload);
 }
 } else if (stage === "scene" || stage === "material" || stage === "summary") {
@@ -2634,6 +2675,8 @@ eq(schema.novelWorkItems.status, "failed"),
 .orderBy(asc(schema.novelWorkItems.id));
 const last = failed[failed.length - 1];
 const payload = last? (JSON.parse(last.payloadJson || "{}") as Record<string, unknown>): {};
+delete payload.json_fix;
+delete payload.auto_retry;
 await enqueueNovelWork(db, novel.id, "cover", payload);
 // 表紙の入れ直しも、投入しただけでは仲介が拾うのは定期 sweep 任せに
 // なるため、共通経路で即時に合図する（requestNovelCover と同じ対策。
@@ -2764,6 +2807,11 @@ const db = getDb(ctx);
 const novel = await getNovelOrThrow(db, args.novel_id);
 if (novel.coverBlobKey) await ctx.blobs.delete(novel.coverBlobKey).catch(() => {});
 if (novel.coverThumbBlobKey) await ctx.blobs.delete(novel.coverThumbBlobKey).catch(() => {});
+// 小説の読み上げ音声（2026-12-19）も作品と一緒に消す。
+const novelVoiceAssets = await db.select().from(schema.voiceAssets).where(and(eq(schema.voiceAssets.targetType, "novel"), eq(schema.voiceAssets.targetId, novel.id)));
+for (const a of novelVoiceAssets) await ctx.blobs.delete(a.blobKey).catch(() => {});
+await db.delete(schema.voiceAssets).where(and(eq(schema.voiceAssets.targetType, "novel"), eq(schema.voiceAssets.targetId, novel.id)));
+await db.delete(schema.voiceJobs).where(and(eq(schema.voiceJobs.targetType, "novel"), eq(schema.voiceJobs.targetId, novel.id)));
 if (novel.coverBlobKey || novel.coverThumbBlobKey) {
 await updateNovel(db, novel.id, { coverBlobKey: null, coverThumbBlobKey: null});
 }
@@ -3889,6 +3937,11 @@ const db = getDb(ctx);
 const novel = await getNovelOrThrow(db, args.novel_id);
 if (novel.coverBlobKey) await ctx.blobs.delete(novel.coverBlobKey).catch(() => {});
 if (novel.coverThumbBlobKey) await ctx.blobs.delete(novel.coverThumbBlobKey).catch(() => {});
+// 小説の読み上げ音声（2026-12-19）も作品と一緒に消す。
+const novelVoiceAssets = await db.select().from(schema.voiceAssets).where(and(eq(schema.voiceAssets.targetType, "novel"), eq(schema.voiceAssets.targetId, novel.id)));
+for (const a of novelVoiceAssets) await ctx.blobs.delete(a.blobKey).catch(() => {});
+await db.delete(schema.voiceAssets).where(and(eq(schema.voiceAssets.targetType, "novel"), eq(schema.voiceAssets.targetId, novel.id)));
+await db.delete(schema.voiceJobs).where(and(eq(schema.voiceJobs.targetType, "novel"), eq(schema.voiceJobs.targetId, novel.id)));
 await cancelUnfinishedWork(db, novel.id);
 const plans = await db.select({ id: schema.novelPlans.id}).from(schema.novelPlans).where(eq(schema.novelPlans.novelId, novel.id));
 for (const p of plans) {

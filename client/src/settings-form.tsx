@@ -7,8 +7,8 @@ import { TEXTS as T } from "./display-texts";
 import { CharacterReviewSheet } from "./character-menu";
 import { CollapsibleFrame } from "./widgets";
 import { FIELDS, errMsg } from "./shared";
-import type { CharacterItem } from "./shared";
-import { SheetHeader } from "./sheets";
+import type { CharacterSettingsTarget } from "./shared";
+import { SheetHeader, useBackdropClose } from "./sheets";
 
 
 type SettingsFormData = ApiResponse<typeof api, "getCharacterSettingsForm">;
@@ -270,7 +270,7 @@ function CharacterSettingsEditForm({
   onClose,
   onOpenReview,
 }: {
-  character: CharacterItem | null;
+  character: CharacterSettingsTarget | null;
   initial: SettingsFormData;
   onClose: () => void;
   onOpenReview?: () => void;
@@ -848,14 +848,17 @@ function CharacterSettingsEditForm({
  * 押した時だけ広げる。レビュー関連の項目（設定全体へのレビュー）は本体
  * フォームには置かず、保存ボタンの上の「レビュー」ボタンからレビューの
  * 画面（CharacterReviewSheet）へ移動して扱う。
- * 下余白は Muse のフッター分を無視し、セーフエリア分だけにする
- * （2026-12-16 利用者要望。theme.css の sheet-overlay-ignore-host-footer
- * 参照。レビュー画面も同じ）。
+ * 下余白は他のウィンドウと同じく Muse のフッター分を避ける
+ * （2026-12-20 利用者要望。theme.css の sheet-overlay 参照。
+ * レビュー画面も同じ）。
+ * 入口は一覧セルの設定メニューのほか、チャット画面のキャラ
+ * アイコンのタップ（2026-12-20、利用者要望。1対1・グループ共通）。
  * ウィンドウの外（背景）を押しても閉じる（2026-12-17、利用者要望。
- * ×と同じく未保存の入力は破棄される）。レビュー画面を開いている間は
- * レビュー側の背景が上に重なるため、外側を押してもこのシートは
- * 閉じない（target がこの背景自身の時だけ閉じる）。 */
-export function CharacterSettingsEditSheet({ character, onClose }: { character: CharacterItem; onClose: () => void }) {
+ * ×と同じく未保存の入力は破棄される。閉じる判定は useBackdropClose）。
+ * レビュー画面を開いている間はレビュー側の背景が上に重なるため、
+ * 外側を押してもこのシートは閉じない。 */
+export function CharacterSettingsEditSheet({ character, onClose }: { character: CharacterSettingsTarget; onClose: () => void }) {
+  const backdropClose = useBackdropClose(onClose);
   const [showOutput, setShowOutput] = useState(false);
   const [showReview, setShowReview] = useState(false);
   const q = useQuery({
@@ -869,13 +872,11 @@ export function CharacterSettingsEditSheet({ character, onClose }: { character: 
   const o = overview.data;
   return (
     <div
-      className="sheet-overlay sheet-overlay-ignore-host-footer"
+      className="sheet-overlay"
       role="dialog"
       aria-modal="true"
       aria-label={T.settingsEdit.sheetAria(character.display_name)}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      {...backdropClose}
     >
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.settingsEdit.title} closeAria={T.common.close} onClose={onClose} />
@@ -976,12 +977,13 @@ export function CharacterSettingsEditSheet({ character, onClose }: { character: 
 /** キャラクターを一から作成するシート（キャラ追加の導線から開く）。
  * 「設定を編集する」と同じ項目フォーマットのフォームを使い、名前だけ
  * 必須で作成できる。作成したキャラは取り込みで追加したキャラと同じ扱い。
- * 下余白は設定編集シートと同じく Muse のフッター分を無視し、
- * セーフエリア分だけにする（2026-12-16 利用者要望。theme.css の
- * sheet-overlay-ignore-host-footer 参照）。 */
+ * 下余白は設定編集シートと同じく Muse のフッター分を避ける
+ * （2026-12-20 利用者要望。theme.css の sheet-overlay 参照）。
+ * 欄を選択した時の色変えは全画面共通で無くしてある
+ * （2026-12-20 利用者要望。theme.css 参照）。 */
 export function CharacterCreateSheet({ onClose }: { onClose: () => void }) {
   return (
-    <div className="sheet-overlay sheet-overlay-ignore-host-footer" role="dialog" aria-modal="true" aria-label={T.createCharacter.sheetAria}>
+    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.createCharacter.sheetAria}>
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.createCharacter.title} closeAria={T.common.close} onClose={onClose} />
         <div className="mt-3">
@@ -1085,7 +1087,7 @@ export function RenameSheet({
   );
 }
 
-export function RenameCharacterSheet({ character, onClose }: { character: CharacterItem; onClose: () => void }) {
+export function RenameCharacterSheet({ character, onClose }: { character: CharacterSettingsTarget; onClose: () => void }) {
   return (
     <RenameSheet
       texts={T.renameCharacter}

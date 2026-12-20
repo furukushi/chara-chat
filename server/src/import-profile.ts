@@ -239,6 +239,22 @@ export function withProfileSourceImageUrl(
   return { ...profile, images: imgs };
 }
 
+
+/**
+ * 取り込みJSONの voice_profile（声設定、2026-12-18、設計書 §12.7）を
+ * キャラへ反映する。voice_profile が無いJSONでは既存の声設定を変更
+ * しない（アバター管理側の書き出しには含まれないため、一括取り込みで
+ * 声設定が消えないようにする）。
+ */
+async function applyVoiceProfile(db: Db, profile: Record<string, unknown>, characterId: number) {
+  const vp = profile["voice_profile"];
+  if (!vp || typeof vp !== "object" || Array.isArray(vp)) return;
+  await db
+    .update(schema.characters)
+    .set({ voiceProfileJson: JSON.stringify(vp) })
+    .where(eq(schema.characters.id, characterId));
+}
+
 /**
  * avatar-profile v1.0 の書き出しJSONを1件取り込む（importCharacter の実体）。
  * 既存キャラの照合: まず source_profile_id で探し、見つからない場合は
@@ -356,6 +372,7 @@ export async function importOneProfile(
     // カテゴリ（共通JSON形式）: JSONに categories があれば解決して割り当て
     // 直す。無ければ既存の割り当てを変更しない。
     await applyProfileCategories(db, profile, row.id);
+    await applyVoiceProfile(db, profile, row.id);
     await logImportSettingsChange(db, opts.batchId, row.displayName);
     const imageStatus = await settleImageStatus(row, false);
     return {
@@ -368,6 +385,7 @@ export async function importOneProfile(
   const row = await insertCharacterFromParts(db, parts, opts.json, { displayName, imageBlobKey, imageSha256 });
   // カテゴリ（共通JSON形式）: 更新時と同じく、categories があれば割り当てる。
   await applyProfileCategories(db, profile, row.id);
+  await applyVoiceProfile(db, profile, row.id);
   await logImportSettingsChange(db, opts.batchId, displayName);
   const imageStatus = await settleImageStatus(row, true);
   return {

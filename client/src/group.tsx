@@ -12,11 +12,12 @@ import { useDraftRestore } from "./image-edit";
 import { RegenBatchBar, RegenSheet, RegenHistorySheet, DeleteBatchSheet } from "./regen";
 import type { RegenBatch } from "./regen";
 import { ReviewPanel, ReviewHistorySheet, ConversationReviewHistorySheet } from "./review";
-import { RenameSheet } from "./settings-form";
+import { CharacterSettingsEditSheet, RenameSheet } from "./settings-form";
 import { errMsg, FIELDS, sortCharactersBy, useLockBodyScroll, formatClock, loudBubbleClass, isTouchPrimary, CHAT_BOTTOM_PADDING } from "./shared";
-import type { GroupState, CharacterItem } from "./shared";
+import type { CharacterSettingsTarget, GroupState, CharacterItem } from "./shared";
 import { groupIntoSegments, SegmentBand, NewMessageDivider, ExportSheet, ConfirmSheet, SheetHeader, TopActionBar } from "./sheets";
 import { Avatar, CharacterCheckList, SelectedCharacterIcons, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice } from "./widgets";
+import { ChatVoiceSettingsSheet, SeTypewriterText, VoiceAllPlayBar, VoiceAllPlayButtons, VoiceBatchBar, VoiceBubbleButton, useVoiceState } from "./voice";
 
 
 // ------------------------------------------------------------------ group chat
@@ -965,11 +966,18 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   const [showGuestMob, setShowGuestMob] = useState(false);
   const [showFlavors, setShowFlavors] = useState(false);
   const [showGroupAutoTopic, setShowGroupAutoTopic] = useState(false);
+  const [showVoiceSettings, setShowVoiceSettings] = useState(false);
+  const voice = useVoiceState("group", groupId);
   const [reviewMode, setReviewMode] = useState(false);
   const [selectedReviewId, setSelectedReviewId] = useState<number | null>(null);
   const [reviewError, setReviewError] = useState("");
   const [reviewNotice, setReviewNotice] = useState("");
   const [historyChar, setHistoryChar] = useState<{ id: number; name: string } | null>(null);
+  // キャラのアイコン（参加者チップ・発言）のタップで開くキャラ設定
+  // ウィンドウの対象（2026-12-20、利用者要望。一覧セルの設定
+  // メニューから開く既存のウィンドウと同じもの）。削除済みキャラと
+  // 登録の無いゲスト・モブは設定が無いため開かない。
+  const [settingsChar, setSettingsChar] = useState<CharacterSettingsTarget | null>(null);
   // 吹き出し下のボタンから開く、発言ごとのレビュー履歴シートの対象発言。
   const [reviewMessageId, setReviewMessageId] = useState<number | null>(null);
   // 再生成シート（作成／履歴）の対象バッチ（設計書 v0.2）。
@@ -1143,6 +1151,8 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   const data: GroupState | undefined = state.data;
   const req = data?.request;
   const groupSegments = groupIntoSegments(data?.messages ?? []);
+  // SE再生の刻み（区切り記号の後はSE間隔の3倍・文字送り表示）と読み上げ再生の文字送り（70ms間隔）用に本文を引く。
+  const voiceBodies = new Map((data?.messages ?? []).map((m) => [m.id, m.body]));
   // 自動レビュー: 1対1と同じく、その回の生成バッチの最後の発言の後ろに
   // 「レビュー結果」ボタンを置く（表示はその回に自動レビューが走ったか
   // どうかだけで決まり、現在の ON/OFF には連動しない）。
@@ -1201,6 +1211,21 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   };
   const dissolved = data?.group.status === "dissolved";
   const memberById = new Map((data?.members ?? []).map((m) => [m.character_id, m]));
+  // 再生中セル（画面下。2026-12-19、利用者要望）へ出す対象チャット。
+  // アイコンは現在の参加キャラを一覧と同じく最大3人分重ねる。
+  const voiceChatInfo = data
+    ? {
+        name: data.group.name || T.group.fallbackName,
+        icons: data.members
+          .filter((m) => m.in_group)
+          .slice(0, 3)
+          .map((m) => ({
+            imageUrl: m.image_url,
+            name: m.display_name,
+            themeColor: m.theme_color,
+          })),
+      }
+    : undefined;
   // なりきり中のキャラ（未設定・削除済みの場合は null）。
   const roleplayMember =
     data && data.roleplay_character_id != null ? memberById.get(data.roleplay_character_id) ?? null : null;
@@ -1288,7 +1313,17 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                   className={`flex items-center gap-1.5 rounded-full py-1 pl-1 text-xs font-bold ${iconOnly ? "pr-1.5" : "pr-3"}`}
                   style={{ background: "var(--surface)", color: m.present ? "var(--text)" : "var(--dim)" }}
                 >
-                  <Avatar imageUrl={m.image_url} name={m.display_name} themeColor={m.theme_color} size={22} />
+                  <Avatar
+                    imageUrl={m.image_url}
+                    name={m.display_name}
+                    themeColor={m.theme_color}
+                    size={22}
+                    onTapSettings={
+                      m.present
+                        ? () => setSettingsChar({ id: m.character_id, display_name: m.display_name })
+                        : undefined
+                    }
+                  />
                   {!iconOnly && <>{m.display_name}{!m.present ? T.group.deletedSuffix : ""}</>}
                   {/* メンバー別の上書きがあるキャラは、アイコンの横に実効レベルを
                       [友:3 ト:3] の簡潔表示で出す（2026-12-07 変更要望）。以前は
@@ -1398,7 +1433,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                 className={`relative z-10 flex flex-col gap-3 px-4 py-3 ${segIndex > 0 ? "rounded-t-3xl" : ""} ${segIndex < groupSegments.length - 1 ? "rounded-b-3xl" : ""}`}
                 style={{ background: "var(--segment)" }}
               >
-              {seg.messages.map((m) => {
+              {seg.messages.map((m, mi) => {
             const divider = unreadFromSeq != null && m.seq === unreadFromSeq ? (
               <div ref={(el) => { dividerRef.current = el; }}>
                 <NewMessageDivider />
@@ -1408,6 +1443,25 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
             const autoReviewBtn = autoReviewBatchEndIds.has(m.id) ? (
               <AutoReviewResultButton onOpen={() => setAutoReviewRequestId(m.request_id)} />
             ) : null;
+            // 音声の連続再生バーは生成分の最後の発言の後ろに置く。
+            const voiceBatchBar =
+              m.request_id != null && seg.messages[mi + 1]?.request_id !== m.request_id ? (
+                <VoiceBatchBar
+                  targetKind="group"
+                  targetId={groupId}
+                  state={voice.data}
+                  requestId={m.request_id}
+                  bodies={voiceBodies}
+                  chat={voiceChatInfo}
+                  // チャット欄の一番下の連続再生ボタンの右側に
+                  // 「最初から全て連続再生」を置く（2026-12-19、利用者要望）。
+                  trailing={
+                    m.id === data?.messages[data.messages.length - 1]?.id ? (
+                      <VoiceAllPlayButtons targetKind="group" targetId={groupId} state={voice.data} bodies={voiceBodies} chat={voiceChatInfo} />
+                    ) : undefined
+                  }
+                />
+              ) : null;
             // 再生成ボタン（設計書 v0.2）: レビューモードの時だけ、バッチの
             // 先頭発言の上に置く。
             const regenBar = reviewMode && groupRegenBarByMsgId.get(m.id) ? (
@@ -1473,10 +1527,15 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                     {selfNameTag && (
                       <span className="font-display mb-0.5 text-xs font-bold" style={{ color: "var(--dim)" }}>{selfNameTag}</span>
                     )}
+                    {/* 自分のテキストの再生でも1文字ずつ表示するため、本文は
+                        文字送り表示にする（なりきり発言と同じ漏れ。
+                        2026-12-20）。 */}
                     <div className="max-w-[82%] rounded-3xl rounded-br-md px-4 py-2.5 text-base whitespace-pre-wrap text-white" style={{ background: "var(--accent)" }}>
-                      {m.body}
+                      <SeTypewriterText playKey={`group:${groupId}:${m.id}`} body={m.body} />
                     </div>
                     <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{T.group.topicTime(formatClock(m.created_at))}</span>
+                    {/* 自分の声（2026-12-20）: 全体ONの時だけ item が付く。 */}
+                    <VoiceBubbleButton targetKind="group" targetId={groupId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} align="right" voiceOff={voice.data?.resolved_mode === "off"} chat={voiceChatInfo} />
                     {m.id === cancelTargetId && (
                       <CancelSendButton onCancel={() => cancelSend.mutate()} pending={cancelSend.isPending} />
                     )}
@@ -1493,10 +1552,12 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                   {regenBar}
                   <div className="flex justify-center px-2 py-1">
                     <p className="max-w-[88%] text-center text-sm leading-relaxed whitespace-pre-wrap" style={{ color: "var(--dim)" }}>
-                      {m.body}
+                      <SeTypewriterText playKey={`group:${groupId}:${m.id}`} body={m.body} />
                     </p>
                   </div>
+                  <VoiceBubbleButton targetKind="group" targetId={groupId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} align="center" voiceOff={voice.data?.resolved_mode === "off"} chat={voiceChatInfo} />
                   {autoReviewBtn}
+                  {voiceBatchBar}
                 </Fragment>
               );
             }
@@ -1526,12 +1587,27 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
             // 利用者本人が書いた物だと分かるよう通常の送信と同じ色にする。
             // 自分で書いた発言はレビュー対象にしない。
             const isRoleplayLine = m.user_authored;
+            // アイコンタップで開くキャラ設定の対象。参加者・元参加者は
+            // キャラ本体が残っている時だけ、ゲストは登録キャラと
+            // 一致した時だけ開く（モブ・未登録ゲストは開かない）。
+            const settingsTarget: CharacterSettingsTarget | null =
+              member && member.present
+                ? { id: member.character_id, display_name: member.display_name }
+                : !member && m.guest_character_id != null
+                  ? { id: m.guest_character_id, display_name: m.speaker_name }
+                  : null;
             return (
               <Fragment key={m.id}>
                 {divider}
                 {regenBar}
                 <div className="flex items-start gap-2">
-                <Avatar imageUrl={avatarImageUrl} name={m.speaker_name} themeColor={avatarThemeColor} size={32} />
+                <Avatar
+                  imageUrl={avatarImageUrl}
+                  name={m.speaker_name}
+                  themeColor={avatarThemeColor}
+                  size={32}
+                  onTapSettings={settingsTarget ? () => setSettingsChar(settingsTarget) : undefined}
+                />
                 <div className="flex max-w-[82%] flex-col">
                   <span className="font-display mb-0.5 text-xs font-bold" style={{ color: "var(--dim)" }}>{m.speaker_name}</span>
                   {reviewMode && m.character_id != null && !isRoleplayLine ? (
@@ -1548,18 +1624,27 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                         outlineOffset: 2,
                       }}
                     >
-                      {m.body}
+                      <SeTypewriterText playKey={`group:${groupId}:${m.id}`} body={m.body} />
                     </button>
                   ) : isRoleplayLine ? (
+                    // なりきり発言もキャラの発言として再生するため、本文は
+                    // 他のキャラ吹き出しと同じ文字送り表示にする（SE再生の
+                    // 1文字ずつの表示と、連続再生時のスクロール目印。
+                    // 素のテキストだと再生しても全文が出たままだった。
+                    // 2026-12-20、利用者報告）。
                     <div className="rounded-3xl rounded-bl-md px-4 py-2.5 text-base whitespace-pre-wrap text-white" style={{ background: "var(--accent)" }}>
-                      {m.body}
+                      <SeTypewriterText playKey={`group:${groupId}:${m.id}`} body={m.body} />
                     </div>
                   ) : (
                     <div className={`rounded-3xl rounded-bl-md px-4 py-2.5 whitespace-pre-wrap ${loudBubbleClass(m.is_loud, m.body)}`} style={{ background: "var(--surface)", color: "var(--text)" }}>
-                      {m.body}
+                      <SeTypewriterText playKey={`group:${groupId}:${m.id}`} body={m.body} />
                     </div>
                   )}
                   <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{formatClock(m.created_at)}</span>
+                  {/* なりきり発言はキャラの発言として、なりきったキャラの
+                      音声設定で生成・再生できる（2026-12-20）。自分の声の
+                      ON/OFFにはよらない。 */}
+                  <VoiceBubbleButton targetKind="group" targetId={groupId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} voiceOff={voice.data?.resolved_mode === "off"} chat={voiceChatInfo} />
                   {reviewedMessageIds.has(m.id) && (
                     <MessageReviewHistoryButton onOpen={() => setReviewMessageId(m.id)} />
                   )}
@@ -1569,12 +1654,17 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                 </div>
                 </div>
                 {autoReviewBtn}
+                {voiceBatchBar}
               </Fragment>
             );
               })}
               </div>
             </Fragment>
           ))}
+          {/* 連続再生ボタンが一番下に無い時は、全連続再生を一番下の行に置く。 */}
+          {data && data.messages[data.messages.length - 1]?.request_id == null && (
+            <VoiceAllPlayBar targetKind="group" targetId={groupId} state={voice.data} bodies={voiceBodies} chat={voiceChatInfo} />
+          )}
           {/* 返事の選択肢（2026-11-30）: 「自分も会話に入る」が有効なグループで、
               直近の生成が提示した候補を、発言一覧の末尾（最新の生成バッチの
               直後）に流れの一部として埋め込む。入力欄の上に常時固定表示すると
@@ -1679,6 +1769,10 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
         </div>
       )}
 
+      {settingsChar && (
+        <CharacterSettingsEditSheet character={settingsChar} onClose={() => setSettingsChar(null)} />
+      )}
+
       {historyChar && (
         <ReviewHistorySheet
           characterId={historyChar.id}
@@ -1756,6 +1850,14 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                 onSelect: () => webSearchToggle.mutate(!data.web_search_enabled),
               },
               reviewItem,
+              ...(voice.data?.enabled
+                ? [{
+                    label: T.voice.settingsButton,
+                    icon: popoverIcons.voice,
+                    trailing: voice.data.resolved_mode === "auto" ? T.voice.modeAuto : voice.data.resolved_mode === "off" ? T.voice.modeOff : T.voice.modeManual,
+                    onSelect: () => setShowVoiceSettings(true),
+                  }]
+                : []),
               {
                 label: T.chat.history,
                 icon: popoverIcons.history,
@@ -1785,6 +1887,18 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
             ];
           })()}
           onClose={() => setGroupMenuAnchor(null)}
+        />
+      )}
+
+      {showVoiceSettings && (
+        <ChatVoiceSettingsSheet
+          targetKind="group"
+          targetId={groupId}
+          state={voice.data}
+          characters={(data?.members ?? [])
+            .filter((m) => m.present && m.in_group)
+            .map((m) => ({ id: m.character_id, name: m.display_name }))}
+          onClose={() => setShowVoiceSettings(false)}
         />
       )}
 

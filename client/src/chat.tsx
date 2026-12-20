@@ -10,10 +10,12 @@ import { useDraftRestore } from "./image-edit";
 import { RegenBatchBar, RegenSheet, RegenHistorySheet, DeleteBatchSheet } from "./regen";
 import type { RegenBatch } from "./regen";
 import { ReviewPanel, ReviewHistorySheet, ConversationReviewHistorySheet } from "./review";
+import { CharacterSettingsEditSheet } from "./settings-form";
 import { useLockBodyScroll, errMsg, formatClock, loudBubbleClass, FIELDS, isTouchPrimary, CHAT_BOTTOM_PADDING } from "./shared";
-import type { ChatState } from "./shared";
+import type { CharacterSettingsTarget, ChatState } from "./shared";
 import { groupIntoSegments, SegmentBand, NewMessageDivider, ExportSheet, ConfirmSheet } from "./sheets";
 import { Avatar, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice } from "./widgets";
+import { ChatVoiceSettingsSheet, SeTypewriterText, VoiceAllPlayBar, VoiceAllPlayButtons, VoiceBatchBar, VoiceBubbleButton, useVoiceState } from "./voice";
 
 
 export function ChatView({ characterId, unreadFromSeq, back }: { characterId: number; unreadFromSeq: number | null; back: () => void }) {
@@ -34,6 +36,8 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   // 設定吹き出し（2026-12-17）: 開いている間だけ「設定」ボタンの位置を持つ。
   const [chatMenuAnchor, setChatMenuAnchor] = useState<PopoverAnchor | null>(null);
   const [showChatAutoTopic, setShowChatAutoTopic] = useState(false);
+  const [showVoiceSettings, setShowVoiceSettings] = useState(false);
+  const voice = useVoiceState("chat", characterId);
   const [showExport, setShowExport] = useState(false);
   const [showFlavors, setShowFlavors] = useState(false);
   const [reviewMode, setReviewMode] = useState(false);
@@ -41,6 +45,10 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   const [reviewError, setReviewError] = useState("");
   const [reviewNotice, setReviewNotice] = useState("");
   const [showReviewHistory, setShowReviewHistory] = useState(false);
+  // キャラのアイコン（ヘッダー・発言）のタップで開くキャラ設定
+  // ウィンドウの対象（2026-12-20、利用者要望。一覧セルの設定
+  // メニューから開く既存のウィンドウと同じもの）。
+  const [settingsChar, setSettingsChar] = useState<CharacterSettingsTarget | null>(null);
   // 吹き出し下のボタンから開く、発言ごとのレビュー履歴シートの対象発言。
   const [reviewMessageId, setReviewMessageId] = useState<number | null>(null);
   // 再生成シート（作成／履歴）の対象バッチ（設計書 v0.2）。
@@ -218,8 +226,23 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   const data: ChatState | undefined = state.data;
   const req = data?.request;
   const chatSegments = groupIntoSegments(data?.messages ?? []);
+  // SE再生の刻み（区切り記号の後はSE間隔の3倍・文字送り表示）と読み上げ再生の文字送り（70ms間隔）用に本文を引く。
+  const voiceBodies = new Map((data?.messages ?? []).map((m) => [m.id, m.body]));
   // 区間フレーム内の発言描画で使うキャラ情報。発言がある時点で data は必ずある。
   const chatCharacter = data?.character;
+  // 再生中セル（画面下。2026-12-19、利用者要望）へ出す対象チャット。
+  const voiceChatInfo = chatCharacter
+    ? {
+        name: chatCharacter.display_name,
+        icons: [
+          {
+            imageUrl: chatCharacter.image_url,
+            name: chatCharacter.display_name,
+            themeColor: chatCharacter.theme_color,
+          },
+        ],
+      }
+    : undefined;
   // 自動レビュー: その回の生成バッチ（request_id が同じ生成発言の並び）の
   // 最後の発言の後ろに「レビュー結果」ボタンを置く。表示の有無は、その回に
   // 自動レビューが走ったかどうかだけで決まる（現在の ON/OFF には連動しない）。
@@ -279,7 +302,13 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
           </button>
           {data && (
             <>
-              <Avatar imageUrl={data.character.image_url} name={data.character.display_name} themeColor={data.character.theme_color} size={40} />
+              <Avatar
+                imageUrl={data.character.image_url}
+                name={data.character.display_name}
+                themeColor={data.character.theme_color}
+                size={40}
+                onTapSettings={() => setSettingsChar({ id: data.character.id, display_name: data.character.display_name })}
+              />
               <h2 className="font-display min-w-0 flex-1 truncate text-lg font-black" style={{ color: "var(--text)" }}>{data.character.display_name}</h2>
               <button
                 type="button"
@@ -358,7 +387,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
                 className={`relative z-10 flex flex-col gap-3 px-4 py-3 ${segIndex > 0 ? "rounded-t-3xl" : ""} ${segIndex < chatSegments.length - 1 ? "rounded-b-3xl" : ""}`}
                 style={{ background: "var(--segment)" }}
               >
-              {seg.messages.map((m) => (
+              {seg.messages.map((m, mi) => (
             <Fragment key={m.id}>
               {unreadFromSeq != null && m.seq === unreadFromSeq && (
                 <div ref={(el) => { dividerRef.current = el; }}>
@@ -409,17 +438,32 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
               </div>
             ) : m.speaker === "user" ? (
               <div className="flex flex-col items-end">
+                {/* 自分のテキストの再生でも1文字ずつ表示するため、本文は
+                    文字送り表示にする（2026-12-20）。 */}
                 <div className="max-w-[82%] rounded-3xl rounded-br-md px-4 py-2.5 text-base whitespace-pre-wrap text-white" style={{ background: "var(--accent)" }}>
-                  {m.body}
+                  <SeTypewriterText playKey={`chat:${characterId}:${m.id}`} body={m.body} />
                 </div>
                 <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{formatClock(m.created_at)}</span>
+                {/* 自分の声（2026-12-20）: 全体ONの時だけ item が付き、
+                    自分で打ったテキストも生成・再生できる。 */}
+                <VoiceBubbleButton targetKind="chat" targetId={characterId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} align="right" voiceOff={voice.data?.resolved_mode === "off"} chat={voiceChatInfo} />
                 {m.id === cancelTargetId && (
                   <CancelSendButton onCancel={() => cancelSend.mutate()} pending={cancelSend.isPending} />
                 )}
               </div>
             ) : (
               <div className="flex items-start gap-2">
-                <Avatar imageUrl={chatCharacter?.image_url ?? null} name={chatCharacter?.display_name ?? ""} themeColor={chatCharacter?.theme_color ?? ""} size={32} />
+                <Avatar
+                  imageUrl={chatCharacter?.image_url ?? null}
+                  name={chatCharacter?.display_name ?? ""}
+                  themeColor={chatCharacter?.theme_color ?? ""}
+                  size={32}
+                  onTapSettings={
+                    chatCharacter
+                      ? () => setSettingsChar({ id: chatCharacter.id, display_name: chatCharacter.display_name })
+                      : undefined
+                  }
+                />
                 <div className="flex max-w-[82%] flex-col">
                   {reviewMode ? (
                     <button
@@ -435,14 +479,15 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
                         outlineOffset: 2,
                       }}
                     >
-                      {m.body}
+                      <SeTypewriterText playKey={`chat:${characterId}:${m.id}`} body={m.body} />
                     </button>
                   ) : (
                     <div className={`rounded-3xl rounded-bl-md px-4 py-2.5 whitespace-pre-wrap ${loudBubbleClass(m.is_loud, m.body)}`} style={{ background: "var(--surface)", color: "var(--text)" }}>
-                      {m.body}
+                      <SeTypewriterText playKey={`chat:${characterId}:${m.id}`} body={m.body} />
                     </div>
                   )}
                   <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{formatClock(m.created_at)}</span>
+                  <VoiceBubbleButton targetKind="chat" targetId={characterId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} voiceOff={voice.data?.resolved_mode === "off"} chat={voiceChatInfo} />
                   {reviewedMessageIds.has(m.id) && (
                     <MessageReviewHistoryButton onOpen={() => setReviewMessageId(m.id)} />
                   )}
@@ -452,12 +497,33 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
               {autoReviewBatchEndIds.has(m.id) && (
                 <AutoReviewResultButton onOpen={() => setAutoReviewRequestId(m.request_id)} />
               )}
+              {m.request_id != null && seg.messages[mi + 1]?.request_id !== m.request_id && (
+                <VoiceBatchBar
+                  targetKind="chat"
+                  targetId={characterId}
+                  state={voice.data}
+                  requestId={m.request_id}
+                  bodies={voiceBodies}
+                  chat={voiceChatInfo}
+                  // チャット欄の一番下の連続再生ボタンの右側に
+                  // 「最初から全て連続再生」を置く（2026-12-19、利用者要望）。
+                  trailing={
+                    m.id === data?.messages[data.messages.length - 1]?.id ? (
+                      <VoiceAllPlayButtons targetKind="chat" targetId={characterId} state={voice.data} bodies={voiceBodies} chat={voiceChatInfo} />
+                    ) : undefined
+                  }
+                />
+              )}
             </Fragment>
               ))}
               </div>
             </Fragment>
           ))}
         </div>
+        {/* 連続再生ボタンが一番下に無い時は、全連続再生を一番下の行に置く。 */}
+        {data && data.messages[data.messages.length - 1]?.request_id == null && (
+          <VoiceAllPlayBar targetKind="chat" targetId={characterId} state={voice.data} bodies={voiceBodies} chat={voiceChatInfo} />
+        )}
       </div>
 
       <div className="shrink-0 px-3" style={{ background: "var(--bg)", paddingBottom: CHAT_BOTTOM_PADDING }}>
@@ -609,6 +675,14 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
               disabled: historyToggle.isPending,
               onSelect: () => historyToggle.mutate(!data.use_history),
             },
+            ...(voice.data?.enabled
+              ? [{
+                  label: T.voice.settingsButton,
+                  icon: popoverIcons.voice,
+                  trailing: voice.data.resolved_mode === "auto" ? T.voice.modeAuto : voice.data.resolved_mode === "off" ? T.voice.modeOff : T.voice.modeManual,
+                  onSelect: () => setShowVoiceSettings(true),
+                }]
+              : []),
             {
               label: data.is_favorite ? T.favorite.remove : T.favorite.add,
               icon: popoverIcons.favorite,
@@ -632,6 +706,18 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
         />
       )}
 
+      {showVoiceSettings && (
+        <ChatVoiceSettingsSheet
+          targetKind="chat"
+          targetId={characterId}
+          state={voice.data}
+          characters={
+            data ? [{ id: characterId, name: data.character.display_name }] : []
+          }
+          onClose={() => setShowVoiceSettings(false)}
+        />
+      )}
+
       {showChatAutoTopic && data && (
         <AutoTopicSheet
           targetKind="chat"
@@ -642,6 +728,10 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
           currentRequest={data.auto_topic_request}
           onClose={() => setShowChatAutoTopic(false)}
         />
+      )}
+
+      {settingsChar && (
+        <CharacterSettingsEditSheet character={settingsChar} onClose={() => setSettingsChar(null)} />
       )}
 
       {confirmClear && (

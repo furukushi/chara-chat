@@ -28,6 +28,11 @@ function avatarUrlKey(url: string): string {
  * 外枠は size×size 固定＋overflow-hidden、画像は絶対配置で枠と同寸に
  * 明示し、自然サイズがレイアウトへ効く余地を無くす。プレースホルダの
  * 明滅も、セルごとにずれて光って見えるため付けない。
+ *
+ * onTapSettings を渡すとアイコン自体がボタンになり、タップでその
+ * キャラのキャラ設定ウィンドウを開く入口になる（2026-12-20、
+ * 利用者要望。チャット画面のヘッダー・発言・参加者チップで使う）。
+ * ボタンの大きさはアイコンと同寸にし、周りのレイアウトは変えない。
  */
 export function Avatar({
   imageUrl,
@@ -35,12 +40,14 @@ export function Avatar({
   themeColor,
   size,
   eager = false,
+  onTapSettings,
 }: {
   imageUrl: string | null;
   name: string;
   themeColor: string;
   size: number;
   eager?: boolean;
+  onTapSettings?: () => void;
 }) {
   const ring = themeColor || "var(--accent)";
   const [errorUrl, setErrorUrl] = useState<string | null>(null);
@@ -61,21 +68,38 @@ export function Avatar({
     minHeight: size,
     boxShadow: `0 0 0 2px var(--surface), 0 0 0 4px ${ring}`,
   } as const;
+  const wrap = (frame: ReactNode) =>
+    onTapSettings ? (
+      <button
+        type="button"
+        onClick={onTapSettings}
+        aria-label={T.settingsEdit.sheetAria(name)}
+        aria-haspopup="dialog"
+        className="block min-h-0 shrink-0 rounded-full p-0 leading-none"
+        style={{ width: size, height: size, background: "transparent" }}
+      >
+        {frame}
+      </button>
+    ) : (
+      frame
+    );
   if (!imageUrl || errorUrl === imageUrl) {
-    return (
+    return wrap(
       <span
-        aria-label={name}
-        role="img"
+        aria-label={onTapSettings ? undefined : name}
+        role={onTapSettings ? undefined : "img"}
+        aria-hidden={onTapSettings ? true : undefined}
         className="relative block shrink-0 overflow-hidden rounded-full"
         style={frameStyle}
       >
         {initial}
-      </span>
+      </span>,
     );
   }
   const loaded = loadedUrl === imageUrl || loadedAvatarUrls.has(avatarUrlKey(imageUrl));
-  return (
+  return wrap(
     <span
+      aria-hidden={onTapSettings ? true : undefined}
       className="relative block shrink-0 overflow-hidden rounded-full"
       style={frameStyle}
     >
@@ -113,7 +137,7 @@ export function Avatar({
           opacity: loaded ? 1 : 0,
         }}
       />
-    </span>
+    </span>,
   );
 }
 
@@ -128,27 +152,19 @@ export function StatusBadge({ status }: { status: string }) {
 }
 
 /**
- * カテゴリチップ列（個人一覧の行／カードで共用。align で寄せ方向だけ変える）。
+ * カテゴリチップ列（個人一覧の行用。グリッド表示は2026-12-20に廃止）。
  * セルの高さを最初から固定するため（2026-12-11、チカつき対策）、カテゴリが
  * 無い時も高さ20pxの空き枠を残し、チップは1行に収める（先頭2件まで表示し、
  * 残りは「+N」。幅が足りなければチップ名を切り詰める）。折り返しでセルの
- * 高さが変わることはない。fit はカードで状態バッジと同じ行に並べる時用で、
- * 行いっぱいに広がらず中身の幅に収まる（呼び出し側が空の行自体を出さない
- * 場合は、空き枠も残らない）。
+ * 高さが変わることはない。
  */
-export function CategoryChips({ ids, nameById, align, fit }: { ids: number[]; nameById: Map<number, string>; align: "end" | "center"; fit?: boolean }) {
+export function CategoryChips({ ids, nameById }: { ids: number[]; nameById: Map<number, string> }) {
   const names = ids.map((cid) => nameById.get(cid)).filter((n): n is string => !!n);
   const shown = names.slice(0, 2);
   const rest = names.length - shown.length;
   return (
     <span
-      className={`flex h-5 shrink-0 flex-nowrap items-center gap-1 overflow-hidden ${
-        align === "end"
-          ? "max-w-[40%] shrink-0 justify-end"
-          : fit
-            ? "min-w-0 max-w-full justify-center"
-            : "w-full justify-center"
-      }`}
+      className="flex h-5 max-w-[40%] shrink-0 flex-nowrap items-center justify-end gap-1 overflow-hidden"
       aria-hidden={names.length === 0 || undefined}
     >
       {shown.map((name, i) => (
@@ -172,12 +188,12 @@ export function CategoryChips({ ids, nameById, align, fit }: { ids: number[]; na
   );
 }
 
-/** 未読件数バッジ（アバター右上の赤丸）。size で行用（小）／カード用（大）を切り替える。 */
-export function UnreadBadge({ count, size }: { count: number; size: "sm" | "lg" }) {
+/** 未読件数バッジ（アバター右上の赤丸）。 */
+export function UnreadBadge({ count }: { count: number }) {
   if (count <= 0) return null;
   return (
     <span
-      className={`absolute -top-1 -right-1 flex items-center justify-center rounded-full px-1 font-black text-white ${size === "sm" ? "h-5 min-w-5 text-[11px]" : "h-6 min-w-6 text-xs"}`}
+      className="absolute -top-1 -right-1 flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-[11px] font-black text-white"
       style={{ background: "var(--danger)" }}
     >
       {count}
@@ -196,7 +212,7 @@ export function UnrepliedBadge({ count, status }: { count: number; status: strin
 }
 
 /**
- * 「自動：N」バッジ（一覧の個人行／カード・グループ行で共用）。
+ * 「自動：N」バッジ（一覧の個人行・グループ行で共用）。
  * 自動投稿が実際に発火し得る状態（サーバ側の auto_topic_active: 自動が
  * オンで、最後の発言がキャラ側で、最後のリクエストが失敗しておらず、
  * 残り回数が残っている）の時だけ表示する。発言がまだ無い会話など、

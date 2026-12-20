@@ -32,6 +32,11 @@ export type SplitLogBody = {
 const REQUEST_TITLES = new Set(["システムプロンプト", "ユーザープロンプト"]);
 const RESPONSE_TITLES = new Set([
   "生レスポンス",
+  // 推敲（2026-12-20）: 生成ログ内の「推敲前の原文」節と、推敲ログの
+  // 「推敲結果」節。以前は推敲前の原文がユーザープロンプト節の末尾へ
+  // 埋まって表示されていた。
+  "推敲前の原文",
+  "推敲結果",
   "失敗",
   "保留",
   "ログイン待ち",
@@ -62,7 +67,12 @@ export function splitPromptResponseLog(body: string): SplitLogBody | null {
   // 生成記録とみなせる節（プロンプト／生レスポンス／違反した出力）が
   // 無い本文は分けない。
   const hasRecord = sections.some(
-    (s) => REQUEST_TITLES.has(s.title) || s.title === "生レスポンス" || s.title === "違反した出力",
+    (s) =>
+      REQUEST_TITLES.has(s.title) ||
+      s.title === "生レスポンス" ||
+      s.title === "違反した出力" ||
+      s.title === "推敲結果" ||
+      s.title === "推敲前の原文",
   );
   if (!hasRecord) return null;
 

@@ -171,6 +171,28 @@ export async function appendRegenerationLog(db: Db, regen: RegenLogSource, secti
 }
 
 /**
+ * 推敲の履歴を全体ログへ独立した1件として記録する（2026-12-20、利用者報告）。
+ * 以前は推敲前の原文だけが生成ログの末尾へ節として埋まり、推敲が実行された
+ * か・結果がどうだったか（変更あり／なし／失敗で原文のまま）が全体ログの
+ * 一覧からは分からなかった。related_type は生成ログ（"request"）と分けて
+ * "polish_request" にし、appendGenerationLog の追記先（生成ログ）を
+ * 奪わないようにする。ai は推敲に使ったエンジン・モデル（スナップショット
+ * 由来。渡されなければ現在の全体設定で代用する）。
+ */
+export async function addPolishLog(db: Db, req: RequestRow, body: string, ai?: ReplyAiChoice) {
+  const name = await requestTargetName(db, req);
+  const label = replyAiLabel(ai ?? (await readReplyAiSettings(db)));
+  await addAppLog(
+    db,
+    "generation",
+    `推敲: ${name}${req.origin === "auto" ? "（自動生成）" : ""}【${label}】`,
+    body,
+    "polish_request",
+    req.id,
+  );
+}
+
+/**
  * 生成ログへ追記する（生レスポンス／失敗理由）。beginRequest でプロンプトの
  * ログが作られていれば同じログへ足し、無ければその内容だけのログを作る。
  */

@@ -16,7 +16,7 @@ export type RegenBatch = ChatState["regen_batches"][number];
 type RegenHistoryData = ApiResponse<typeof api, "getRegenerationHistory">;
 type RegenTarget = { kind: "chat" | "group"; id: number; requestId: number };
 type RegenSlot = {
-  engine: "claude" | "muse" | "copilot" | "codex";
+  engine: "claude" | "muse" | "copilot" | "codex" | "gemini";
   // モデルは選択肢の値に加え自由入力の文字列も入る（2026-12-12）。
   model: string;
 };
@@ -140,7 +140,9 @@ export function RegenSheet({ target, onClose }: { target: RegenTarget; onClose: 
               ? settings.data.copilot_model
               : settings.data.reply_engine === "codex"
                 ? settings.data.codex_model
-                : settings.data.claude_model,
+                : settings.data.reply_engine === "gemini"
+                  ? settings.data.gemini_model
+                  : settings.data.claude_model,
         },
       ]);
     }
@@ -153,7 +155,9 @@ export function RegenSheet({ target, onClose }: { target: RegenTarget; onClose: 
         ? (settings.data?.copilot_model ?? "auto")
         : engine === "codex"
           ? (settings.data?.codex_model ?? "auto")
-          : (settings.data?.claude_model ?? "sonnet");
+          : engine === "gemini"
+            ? (settings.data?.gemini_model ?? "auto")
+            : (settings.data?.claude_model ?? "sonnet");
     setSlot(i, { engine, model });
   };
   const slotAt = (i: number): RegenSlot =>
@@ -217,10 +221,11 @@ export function RegenSheet({ target, onClose }: { target: RegenTarget; onClose: 
                       className="mt-1 w-full rounded-xl px-3 py-2 text-base"
                       style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
                     >
-                      <option value="claude">{T.regen.engineClaude}</option>
                       <option value="muse">{T.regen.engineMuse}</option>
-                      <option value="copilot">{T.regen.engineCopilot}</option>
+                      <option value="claude">{T.regen.engineClaude}</option>
                       <option value="codex">{T.regen.engineCodex}</option>
+                      <option value="gemini">{T.regen.engineGemini}</option>
+                      <option value="copilot">{T.regen.engineCopilot}</option>
                     </select>
                   </div>
                   {slot.engine !== "muse" && (

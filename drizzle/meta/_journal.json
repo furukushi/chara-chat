@@ -426,7 +426,7 @@
       "idx": 60,
       "version": "6",
       "when": 1796772954233,
-      "tag": "0061_strip_paragraph_indents_for_novel_12",
+      "tag": "0061_strip_paragraph_indents",
       "breakpoints": true
     },
     {
@@ -476,6 +476,111 @@
       "version": "6",
       "when": 1796772961233,
       "tag": "0068_add_tidy_review_kind_and_approval_statuses",
+      "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "6",
+      "when": 1796772962233,
+      "tag": "0069_add_completion_notice_to_novels",
+      "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "6",
+      "when": 1796772963233,
+      "tag": "0070_add_voice_reading",
+      "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "6",
+      "when": 1796772964233,
+      "tag": "0071_add_voice_samples",
+      "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "6",
+      "when": 1796772965233,
+      "tag": "0072_remove_voice_source_and_default_voices",
+      "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "6",
+      "when": 1796772966233,
+      "tag": "0073_voice_roles_separate_from_voices",
+      "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "6",
+      "when": 1796772967233,
+      "tag": "0074_add_voice_speed_samples",
+      "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "6",
+      "when": 1796772968233,
+      "tag": "0075_remove_voice_none_and_unset_voice_generation",
+      "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "6",
+      "when": 1796772969233,
+      "tag": "0076_add_sound_effects_for_se_playback",
+      "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "6",
+      "when": 1796772970233,
+      "tag": "0077_add_voice_asset_preprocess_version",
+      "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "6",
+      "when": 1796772971233,
+      "tag": "0078_add_style_speed_emotion_to_voice_roles",
+      "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "6",
+      "when": 1796772972233,
+      "tag": "0079_add_novel_voice_profile",
+      "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "6",
+      "when": 1796772973233,
+      "tag": "0080_add_self_voice_per_chat",
+      "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "6",
+      "when": 1796772974233,
+      "tag": "0081_add_pause_settings_to_voices",
+      "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "6",
+      "when": 1796772975233,
+      "tag": "0082_add_polish_draft_to_reply_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "6",
+      "when": 1796772976233,
+      "tag": "0083_repair_broken_narration_markers",
       "breakpoints": true
     }
   ]

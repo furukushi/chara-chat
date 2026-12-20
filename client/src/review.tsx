@@ -773,8 +773,7 @@ type PendingApprovalEntry = PendingApprovalData["reviews"][number];
  * 終えた位置と開いた直後のどちらからでも押せるように。却下も同じ
  * 並びで上下に置く）。承認すると設定へ適用されてセルごと消える。
  * 下余白はキャラ設定・レビュー画面と同じく Muse のフッター分を
- * 無視し、セーフエリア分だけにする（2026-12-16 利用者要望。
- * theme.css の sheet-overlay-ignore-host-footer 参照）。 */
+ * 避ける（2026-12-20 利用者要望。theme.css の sheet-overlay 参照）。 */
 function ReviewApprovalSheet({ entry, onClose }: { entry: PendingApprovalEntry; onClose: () => void }) {
   const queryClient = useQueryClient();
   const [error, setError] = useState("");
@@ -823,7 +822,7 @@ function ReviewApprovalSheet({ entry, onClose }: { entry: PendingApprovalEntry; 
   );
   const isTidy = entry.review_kind === "tidy";
   return (
-    <div className="sheet-overlay sheet-overlay-ignore-host-footer" role="dialog" aria-modal="true" aria-label={T.reviewApproval.sheetAria(entry.character_name)}>
+    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.reviewApproval.sheetAria(entry.character_name)}>
       <div ref={panelRef} className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.reviewApproval.sheetTitle(entry.character_name)} closeAria={T.reviewApproval.closeAria} onClose={onClose} size="sm" />
         <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>

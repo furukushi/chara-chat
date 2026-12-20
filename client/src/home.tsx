@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
 import { EngineWarning, ModelPicker } from "./engine-picker";
-import { LastReadNovelFooter, NovelListSection } from "./novel";
+import { LastReadNovelFooter, NovelCompletionNotices, NovelListSection } from "./novel";
 import { charMatchesFilter, CategoryFilterSelect, CategoryManageSheet, CategoryAssignSheet } from "./categories";
 import type { CategoryItem, CategoryFilter } from "./categories";
 import { MenuSheet, CharacterCellMenuPopover, CellMenuPopover, popoverIcons } from "./character-menu";
@@ -16,12 +16,13 @@ import { SchedulingSection, ScheduleEditSheet } from "./scheduling";
 import { CharacterCreateSheet, CharacterSettingsEditSheet, RenameCharacterSheet } from "./settings-form";
 import { deviceKey, sortCharactersBy, categoryOccurrencesBy, saveFile, exportFolderName, imageExtFromMime, buildZipBlob, errMsg, useImportStatus, normalizeKanaForSearch, formatElapsed, elapsedSecondsSince, scrollToPageTop, FIELDS } from "./shared";
 import type { CharSort, CharSortDir, GroupItem, CharacterItem, SaveFileResult, View, ScheduleItem, GlobalSettings, Home } from "./shared";
-import { ConfirmSheet, SheetHeader, TopActionBar } from "./sheets";
+import { ConfirmSheet, SheetHeader, TopActionBar, useBackdropClose } from "./sheets";
 import { ReviewApprovalCells } from "./review";
 import { CharacterCheckList, SelectedCharacterIcons, autoFrameActive, Avatar, UnreadBadge, AutoRemainingBadge, CategoryChips, StatusBadge, UnrepliedBadge, PageNav } from "./widgets";
+import { CharacterVoiceSheet, VoiceGlobalSettings } from "./voice";
 
 
-// 並び替え・簡易表示の選択の保持は「サーバ保存値（meta）＋セッション内
+// 並び替えの選択の保持は「サーバ保存値（meta）＋セッション内
 // （モジュールスコープ）ストア」に一本化した（冗長性レビュー B-7: 以前は
 // useState／モジュール変数／localStorage／サーバ値／React Query キャッシュ
 // への setQueryData の5系統で保持していた）。localStorage は埋め込み表示で
@@ -32,7 +33,6 @@ import { CharacterCheckList, SelectedCharacterIcons, autoFrameActive, Avatar, Un
 // 一覧データ取得後に（この画面で変更していなければ）反映される。
 let sessionSort: CharSort | null = null;
 let sessionSortDir: CharSortDir | null = null;
-let sessionCompact: boolean | null = null;
 
 // グループ一覧のページ位置（10件/ページ、設計書 v2.0 / A）。画面遷移で失われないようセッション内に保持する。
 let sessionGroupPage = 0;
@@ -93,7 +93,7 @@ type ChunkLoad = {
   total: number | null;
   totalCharacters: number | null;
   categories: CategoryItem[];
-  prefs: { sort: CharSort; dir: CharSortDir; compact: boolean } | null;
+  prefs: { sort: CharSort; dir: CharSortDir } | null;
   done: boolean;
   failed: boolean;
 };
@@ -128,27 +128,19 @@ function GroupListMenuPopover({
  * テーマカラーはここから開く（2026-12-12 利用者要望: 個人タブの
  * 「その他」の中に入れる想定だったため、全体設定の下部から移した）。
  * アバター管理からの一括取り込みもここにある（2026-12-16 利用者要望で
- * 「キャラを追加」メニューから移設）。連携が OFF の時は項目自体を出さない。
- * ただしアバター管理ツールが無い環境では、連携の ON/OFF によらず
- * 選択できない形（グレーアウト）で出し、説明は
- * 「アバター管理ツールが必要です」だけにする（2026-12-17 利用者要望）。 */
+ * 「キャラを追加」メニューから移設）。連携していない時（連携 OFF、
+ * またはアバター管理ツールが無い環境）は項目自体を出さない
+ * （2026-12-20 利用者要望。全体設定の表示は従来通り）。 */
 function OtherMenuSheet({ onClose, onExportCharacters, onCategoryManage, onThemeColor, avatarLinkEnabled, avatarToolAvailable, importRunning, onBulkImport }: { onClose: () => void; onExportCharacters: () => void; onCategoryManage: () => void; onThemeColor: () => void; avatarLinkEnabled: boolean; avatarToolAvailable: boolean; importRunning: boolean; onBulkImport: () => void }) {
   const items: { label: string; description: string; onSelect: () => void; disabled?: boolean }[] = [
-    ...(!avatarToolAvailable
+    ...(avatarToolAvailable && avatarLinkEnabled
       ? [{
-          label: T.home.bulkImport,
-          description: T.home.avatarToolRequired,
+          label: importRunning ? T.importStatus.running : T.home.bulkImport,
+          description: T.home.bulkImportDesc,
           onSelect: onBulkImport,
-          disabled: true,
+          disabled: importRunning,
         }]
-      : avatarLinkEnabled
-        ? [{
-            label: importRunning ? T.importStatus.running : T.home.bulkImport,
-            description: T.home.bulkImportDesc,
-            onSelect: onBulkImport,
-            disabled: importRunning,
-          }]
-        : []),
+      : []),
     { label: T.home.themeColor, description: T.home.themeColorDesc, onSelect: onThemeColor },
     { label: T.home.exportCharacters, description: T.home.exportCharactersDesc, onSelect: onExportCharacters },
     { label: T.categoryManage.title, description: T.home.categoryManageDesc, onSelect: onCategoryManage },
@@ -165,15 +157,14 @@ function OtherMenuSheet({ onClose, onExportCharacters, onCategoryManage, onTheme
  * 全体設定（saveGlobalSettings）の group_auto_delete_enabled /
  * group_retention_days で、削除の判定・除外（お気に入り等）も従来通り。 */
 function GroupOtherSheet({ autoDelete, retentionDays, disabled, saveFailed, onChangeAutoDelete, onChangeRetention, onClose }: { autoDelete: boolean; retentionDays: GlobalSettings["group_retention_days"]; disabled: boolean; saveFailed: boolean; onChangeAutoDelete: (v: boolean) => void; onChangeRetention: (v: GlobalSettings["group_retention_days"]) => void; onClose: () => void }) {
+  const backdropClose = useBackdropClose(onClose);
   return (
     <div
       className="sheet-overlay"
       role="dialog"
       aria-modal="true"
       aria-label={T.home.otherMenuAria}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      {...backdropClose}
     >
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.home.otherMenuTitle} closeAria={T.common.close} onClose={onClose} />
@@ -554,7 +545,6 @@ export function HomeView({ go }: { go: (v: View) => void }) {
   const [searchQuery, setSearchQuery] = useState("");
   const [sort, setSort] = useState<CharSort>(() => sessionSort ?? "added");
   const [sortDir, setSortDir] = useState<CharSortDir>(() => sessionSortDir ?? "asc");
-  const [compact, setCompact] = useState<boolean>(() => sessionCompact ?? false);
   // 逐次取得の条件と途中状態（初回表示のみ。全件取得が済んだ後は使わない）。
   // 条件の sort / sortDir は、セッション内に選択が無ければ undefined にして
   // 保存済みの表示設定をサーバ側で使わせる。
@@ -603,9 +593,20 @@ export function HomeView({ go }: { go: (v: View) => void }) {
   const [menuChar, setMenuChar] = useState<{ character: CharacterItem; anchor: PopoverAnchor; anchorId: string } | null>(null);
   const [editSettingsChar, setEditSettingsChar] = useState<CharacterItem | null>(null);
   const [renameChar, setRenameChar] = useState<CharacterItem | null>(null);
+  const [voiceChar, setVoiceChar] = useState<CharacterItem | null>(null);
   const [categoryAssignChar, setCategoryAssignChar] = useState<CharacterItem | null>(null);
   const [showCategoryManage, setShowCategoryManage] = useState(false);
   const [showThemeColor, setShowThemeColor] = useState(false);
+  const [showGlobalSettings, setShowGlobalSettings] = useState(false);
+  // 全体設定ウィンドウ内のページ（2026-12-18、利用者要望）: 音声読み上げは
+  // 別ページにし、「音声設定」ボタンで切り替える。開くたびに全体設定の
+  // ページから始める。ページを切り替えたらシートのスクロールを先頭へ戻す。
+  const [globalSettingsPage, setGlobalSettingsPage] = useState<"main" | "voice">("main");
+  const globalSettingsScrollRef = useRef<HTMLDivElement | null>(null);
+  const globalSettingsBackdrop = useBackdropClose(() => setShowGlobalSettings(false));
+  useEffect(() => {
+    globalSettingsScrollRef.current?.scrollTo({ top: 0 });
+  }, [globalSettingsPage, showGlobalSettings]);
   // グループ一覧のページ（10件/ページ、設計書 v2.0 / A）。
   const [groupPage, setGroupPage] = useState(sessionGroupPage);
   const changeGroupPage = (p: number) => {
@@ -712,7 +713,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
             total,
             totalCharacters: res.total_characters,
             categories: res.categories,
-            prefs: { sort: res.char_sort, dir: res.char_sort_dir, compact: res.char_compact },
+            prefs: { sort: res.char_sort, dir: res.char_sort_dir },
             done,
             failed: false,
           });
@@ -768,7 +769,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
   const schedulesQuery = useQuery({ queryKey: ["schedules"], queryFn: () => api.listSchedules({}), refetchInterval: 30000, refetchOnWindowFocus: false, enabled: homeTab === "group" });
   const [scheduleSheet, setScheduleSheet] = useState<{ mode: "create" } | { mode: "edit"; schedule: ScheduleItem } | null>(null);
   // 全体設定（v2.1）: 返信が届いたらClaudeへ通知する ON/OFF。サーバ側（meta）に保存する。
-  // 返信を考えるAI（v3.5）: reply_engine（claude / muse / copilot / codex）と、
+  // 返信を考えるAI（v3.5）: reply_engine（claude / muse / copilot / codex / gemini）と、
   // エンジンごとのモデル claude_model / copilot_model / codex_model も同じ全体設定に
   // 含まれる。保存は変更した項目だけを送る（saveSettings）。
   const globalSettings = useQuery({ queryKey: ["global-settings"], queryFn: () => api.getGlobalSettings({ device_key: deviceKey() }), staleTime: 60000, refetchOnWindowFocus: false });
@@ -783,6 +784,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
   const settingsModel = globalSettings.data?.claude_model ?? "sonnet";
   const settingsCopilotModel = globalSettings.data?.copilot_model ?? "auto";
   const settingsCodexModel = globalSettings.data?.codex_model ?? "auto";
+  const settingsGeminiModel = globalSettings.data?.gemini_model ?? "auto";
   const settingsTheme = globalSettings.data?.theme_color ?? "default";
   // 自動削除（既定 OFF・保持期間90日）とアバター管理連携（既定 OFF。
   // 既存データのある環境ではサーバ側で ON が維持される）は、未取得の間も
@@ -790,6 +792,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
   const settingsAutoDelete = globalSettings.data?.group_auto_delete_enabled ?? false;
   const settingsRetentionDays = globalSettings.data?.group_retention_days ?? 90;
   const settingsAvatarLink = globalSettings.data?.avatar_link_enabled ?? false;
+  const settingsPolish = globalSettings.data?.polish_after_generation ?? false;
   // アバター管理ツールが無い環境では連携トグルと一括取り込みを選択
   // できない形で出す（2026-12-17 利用者要望）。未取得の間は有る側に
   // 倒し、取得後にグレーアウトへ切り替わるちらつきを避ける。
@@ -811,34 +814,42 @@ export function HomeView({ go }: { go: (v: View) => void }) {
     );
     saveSettings({ theme_color: v });
   };
+  // 返信を考えるAIも選んだ瞬間に反映する。未設定警告は選択中のAIに
+  // ついてだけ出すため、保存・再取得を待たずに警告の対象を切り替える
+  // （2026-12-20 利用者要望）。保存に失敗したら再取得で戻る。
+  const changeReplyEngine = (v: GlobalSettings["reply_engine"]) => {
+    queryClient.setQueryData<GlobalSettings>(["global-settings"], (old) =>
+      old ? { ...old, reply_engine: v } : old,
+    );
+    saveSettings({ reply_engine: v });
+  };
 
-  // 並び替え・簡易表示の選択はサーバ側（meta）に保存し、次回開いた時に復元する
+  // 並び替えの選択はサーバ側（meta）に保存し、次回開いた時に復元する
+  // （表示形式は一覧表示のみ。グリッド表示と切り替えボタンは
+  // 2026-12-20 利用者要望で廃止した）。
   // （永続化の正はサーバ値。B-7 で localStorage の読み書きは撤去した）。
   // 利用者がこの画面で変更した後は、サーバ値で上書きしない（prefsTouchedRef）。
   // 変更時はセッション内ストアと一覧キャッシュにも即時反映し、チャット画面へ
   // 遷移して戻った時も手動更新なしで選択中の並び順で表示されるようにする
   // （設計書 v1.8 / 4.8章）。
-  const prefsTouchedRef = useRef(sessionSort !== null || sessionSortDir !== null || sessionCompact !== null);
+  const prefsTouchedRef = useRef(sessionSort !== null || sessionSortDir !== null);
   const savePrefs = useMutation({
-    mutationFn: async (p: { char_sort: CharSort; char_sort_dir: CharSortDir; char_compact: boolean }) =>
+    mutationFn: async (p: { char_sort: CharSort; char_sort_dir: CharSortDir }) =>
       await api.saveListPrefs(p),
   });
   // 表示設定のサーバ値は、全件取得より先に逐次取得の最初の単位でも届く。
   const serverSort = home.data?.char_sort ?? chunkLoad?.prefs?.sort;
   const serverSortDir = home.data?.char_sort_dir ?? chunkLoad?.prefs?.dir;
-  const serverCompact = home.data?.char_compact ?? chunkLoad?.prefs?.compact;
-  // サーバ保存の並び替え・簡易表示は描画前に反映する（useLayoutEffect）。
-  // 描画後だと、初期値（カード表示）のセルが一瞬大きく出てから簡易表示の
-  // 行へ縮むチカつきになる（2026-12-11、利用者報告）。
+  // サーバ保存の並び替えは描画前に反映する（useLayoutEffect）。
+  // 描画後だと、初期値の並びで一瞬出てから並び替わるチカつきになる
+  // （2026-12-11、利用者報告）。
   useLayoutEffect(() => {
-    if (prefsTouchedRef.current || serverSort === undefined || serverSortDir === undefined || serverCompact === undefined) return;
+    if (prefsTouchedRef.current || serverSort === undefined || serverSortDir === undefined) return;
     sessionSort = serverSort;
     sessionSortDir = serverSortDir;
-    sessionCompact = serverCompact;
     setSort(serverSort);
     setSortDir(serverSortDir);
-    setCompact(serverCompact);
-  }, [serverSort, serverSortDir, serverCompact]);
+  }, [serverSort, serverSortDir]);
 
   const changeSort = (v: CharSort) => {
     prefsTouchedRef.current = true;
@@ -848,7 +859,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
     queryClient.setQueryData<Home>(["home"], (old) => (old ? { ...old, char_sort: v } : old));
     resetCharPage();
     restartChunkLoad({ sort: v, page: 0 });
-    savePrefs.mutate({ char_sort: v, char_sort_dir: sortDir, char_compact: compact });
+    savePrefs.mutate({ char_sort: v, char_sort_dir: sortDir });
   };
   const changeSortDir = (v: CharSortDir) => {
     prefsTouchedRef.current = true;
@@ -857,14 +868,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
     queryClient.setQueryData<Home>(["home"], (old) => (old ? { ...old, char_sort_dir: v } : old));
     resetCharPage();
     restartChunkLoad({ sortDir: v, page: 0 });
-    savePrefs.mutate({ char_sort: sort, char_sort_dir: v, char_compact: compact });
-  };
-  const changeCompact = (v: boolean) => {
-    prefsTouchedRef.current = true;
-    sessionCompact = v;
-    setCompact(v);
-    queryClient.setQueryData<Home>(["home"], (old) => (old ? { ...old, char_compact: v } : old));
-    savePrefs.mutate({ char_sort: sort, char_sort_dir: sortDir, char_compact: v });
+    savePrefs.mutate({ char_sort: sort, char_sort_dir: v });
   };
 
   // 検索・カテゴリ絞り込みの変更。逐次取得中は新しい条件で取り直す
@@ -958,8 +962,8 @@ export function HomeView({ go }: { go: (v: View) => void }) {
   // キャラ一覧の読み込みを待たず先に表示する（2026-12-11、利用者要望）。
   // 読み込み中は同じ大きさのまま無効化して出し、データが届いた時に
   // 位置や大きさが変わらないようにする。仮のセル（骨格）は出さない:
-  // 簡易表示かどうかが分かる前に仮セルを出すと、実セルへ切り替わる瞬間に
-  // 大きさが変わってチカつくため、一覧の場所には読み込み表示だけを置く。
+  // 実セルへ切り替わる瞬間に大きさが変わってチカつくため、一覧の
+  // 場所には読み込み表示だけを置く。
   // タブの選択表示は、ボタン列の裏の1枚の面を transform で滑らせる
   // （2026-12-17、利用者要望。theme.css の .home-tab-indicator）。
   // 面の幅は内側の幅の1/3で、選択位置へその幅分ずつ移動する。
@@ -1112,20 +1116,6 @@ export function HomeView({ go }: { go: (v: View) => void }) {
             <option value="asc">{T.home.sortAsc}</option>
             <option value="desc">{T.home.sortDesc}</option>
           </select>
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => changeCompact(!compact)}
-            aria-pressed={compact}
-            className="rounded-full px-3 py-1.5 text-sm font-bold disabled:opacity-50"
-            style={{
-              background: "var(--surface)",
-              color: "var(--text)",
-              border: "1px solid var(--border)",
-            }}
-          >
-            {T.home.compactToggle(compact)}
-          </button>
           <CategoryFilterSelect id="char-category-filter" categories={cats} value={categoryFilter} onChange={changeCategoryFilter} fixedWidth disabled={disabled} />
         </div>
       )}
@@ -1157,11 +1147,6 @@ export function HomeView({ go }: { go: (v: View) => void }) {
           </button>
         </div>
       )}
-      {importStatus.data && importStatus.data.image_failures.length > 0 && (
-        <div className="mt-3 rounded-2xl px-4 py-3 text-sm font-bold" style={{ background: "var(--accent-soft)", color: "var(--danger)" }} role="alert">
-          {T.importStatus.imageFailedNotice(importStatus.data.image_failures.length)}
-        </div>
-      )}
     </>
   );
   // お気に入りの印（2026-12-04）: セルの右上に★を重ねて表示する。
@@ -1176,13 +1161,9 @@ export function HomeView({ go }: { go: (v: View) => void }) {
     </span>
   );
 
-  // キャラ1件の描画（簡易表示の行／カード表示）。
-  // セルの高さは最初から固定する（2026-12-11、チカつき対策）: 行は60px、
-  // カードは180px（2026-12-12、下側の余白を詰めて220pxから縮めた。
-  // 全カード同じ高さで、キャラごとにばらつかない）。カードでは状態
-  // バッジをカテゴリチップと同じ行に置き、本文プレビューが無いキャラは
-  // プレビューの空き枠を残さずタグをその位置まで繰り上げる。画像の
-  // 読み込み完了や順次表示の追加で大きさが変わることはない。
+  // キャラ1件の描画（一覧表示の行のみ。グリッド表示は2026-12-20に廃止）。
+  // セルの高さは最初から60pxに固定する（2026-12-11、チカつき対策）。
+  // 画像の読み込み完了や順次表示の追加で大きさが変わることはない。
   const renderCharRow = (c: CharacterItem, categoryNameById: Map<number, string>, eager: boolean = false, anchorId: string = `char-${c.id}`) => (
     <div
       key={anchorId}
@@ -1206,7 +1187,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
       >
         <span className="relative block h-10 w-10 shrink-0">
           <Avatar imageUrl={c.image_url} name={c.display_name} themeColor={c.theme_color} size={40} eager={eager} />
-          <UnreadBadge count={c.unread_count} size="sm" />
+          <UnreadBadge count={c.unread_count} />
         </span>
         <span className="flex h-10 min-w-0 flex-1 flex-col justify-center">
           <span className="flex h-6 min-w-0 shrink-0 items-center gap-2">
@@ -1215,7 +1196,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
           </span>
           <span className="block h-4 shrink-0 truncate text-xs leading-4" style={{ color: "var(--dim)" }}>{c.last_message_preview}</span>
         </span>
-        {<CategoryChips ids={c.category_ids} nameById={categoryNameById} align="end" />}
+        {<CategoryChips ids={c.category_ids} nameById={categoryNameById} />}
         <StatusBadge status={c.request_status} />
         <UnrepliedBadge count={c.unreplied_count} status={c.request_status} />
       </button>
@@ -1242,83 +1223,6 @@ export function HomeView({ go }: { go: (v: View) => void }) {
       </button>
     </div>
   );
-
-  const renderCharCard = (c: CharacterItem, categoryNameById: Map<number, string>, eager: boolean = false, anchorId: string = `char-${c.id}`) => {
-    const hasPreview = c.last_message_preview.trim() !== "";
-    const hasTags = c.category_ids.some((id) => categoryNameById.has(id));
-    const hasStatus =
-      c.request_status === "pending" ||
-      c.request_status === "processing" ||
-      c.request_status === "failed" ||
-      (c.unreplied_count > 0 && c.request_status === "none");
-    return (
-    <div
-      key={anchorId}
-      className="list-cell relative h-[180px] overflow-hidden rounded-3xl px-3 py-3"
-      style={{
-        background: "var(--surface)",
-        // 簡易表示の行と同じく、自動の残り回数が残っている間だけ枠を付ける。
-        border: autoFrameActive(c.auto_topic_active, c.auto_topic_remaining)
-          ? "2px solid var(--auto-frame)"
-          : "2px solid transparent",
-      }}
-    >
-      {c.is_favorite && renderFavoriteStar()}
-      <button
-        type="button"
-        onClick={() => openView({ kind: "chat", characterId: c.id, unreadFromSeq: c.first_unread_seq })}
-        className="list-cell-main flex h-full w-full flex-col items-center gap-1.5 text-center"
-        aria-label={T.home.openChatAria(c.display_name, c.unread_count)}
-      >
-        <span className="relative block h-[72px] w-[72px] shrink-0">
-          <Avatar imageUrl={c.image_url} name={c.display_name} themeColor={c.theme_color} size={72} eager={eager} />
-          <UnreadBadge count={c.unread_count} size="lg" />
-        </span>
-        <span className="flex h-6 w-full min-w-0 shrink-0 items-center justify-center gap-2">
-          <span className="font-display min-w-0 truncate text-base leading-6 font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
-          <AutoRemainingBadge active={c.auto_topic_active} remaining={c.auto_topic_remaining} />
-        </span>
-        {/* 本文が無いキャラは空き枠を残さず、下のタグ行をここまで
-            繰り上げる。 */}
-        {hasPreview && (
-          <span className="block h-4 w-full shrink-0 truncate text-xs leading-4" style={{ color: "var(--dim)" }}>{c.last_message_preview}</span>
-        )}
-        {/* タグと状態バッジは同じ行に置く。タグが多い・名前が長い時は
-            チップを切り詰め、残りは「+N」で示す。どちらも無い時は行
-            自体を出さない（最後の行なので、後から状態が付いても上の
-            要素の位置は動かない）。 */}
-        {(hasTags || hasStatus) && (
-          <span className="flex h-5 w-full shrink-0 items-center justify-center gap-1 overflow-hidden">
-            {hasTags && <CategoryChips ids={c.category_ids} nameById={categoryNameById} align="center" fit />}
-            <StatusBadge status={c.request_status} />
-            <UnrepliedBadge count={c.unreplied_count} status={c.request_status} />
-          </span>
-        )}
-      </button>
-      {/* カード表示の設定ボタンも行・グループ一覧と同じ「⋯」に統一
-          （2026-12-17、利用者要望。位置と大きさはカード用に据え置き）。 */}
-      <button
-        type="button"
-        onClick={(e) => {
-          if (menuChar?.anchorId === anchorId) {
-            setMenuChar(null);
-          } else {
-            const r = e.currentTarget.getBoundingClientRect();
-            setMenuChar({ character: c, anchor: { top: r.top, bottom: r.bottom, left: r.left, right: r.right }, anchorId });
-          }
-        }}
-        data-cell-menu-anchor={anchorId}
-        aria-haspopup="menu"
-        aria-expanded={menuChar?.anchorId === anchorId}
-        className="absolute top-2 left-2 flex h-9 w-9 items-center justify-center rounded-full text-base leading-none"
-        style={{ background: "var(--surface-alt)", color: "var(--dim)" }}
-        aria-label={T.home.settingsAria(c.display_name)}
-      >
-        ⋯
-      </button>
-    </div>
-    );
-  };
 
   // カテゴリ順の区画見出しと一覧描画（2026-12-17、利用者要望）。
   // 区画は直接割り当てられた一番子のカテゴリごとで、親が共通でも
@@ -1374,7 +1278,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
     );
   };
 
-  // 個人一覧の描画（簡易表示の行／カード表示）。occurrences は表示順の
+  // 個人一覧の描画（一覧表示の行）。occurrences は表示順の
   // 出現列で、grouped（カテゴリ順）の時は区画見出しを挟む。
   const renderCharacterList = (
     occurrences: { item: CharacterItem; sectionId: number | null }[],
@@ -1387,26 +1291,14 @@ export function HomeView({ go }: { go: (v: View) => void }) {
       const anchorId = grouped ? `char-${occ.sectionId ?? "none"}-${occ.item.id}` : `char-${occ.item.id}`;
       if (grouped && (i === 0 || occurrences[i - 1]?.sectionId !== occ.sectionId)) {
         nodes.push(
-          renderCategoryHeading(
-            occ.sectionId,
-            cats,
-            compact ? "mt-3 first:mt-0" : "col-span-2 mt-2 first:mt-0 sm:col-span-3",
-          ),
+          renderCategoryHeading(occ.sectionId, cats, "mt-3 first:mt-0"),
         );
       }
       // 閉じた区画のキャラは表示しない（見出しだけ残す）。
       if (grouped && isCategorySectionCollapsed(occ.sectionId)) return;
-      nodes.push(
-        compact
-          ? renderCharRow(occ.item, categoryNameById, i < 10, anchorId)
-          : renderCharCard(occ.item, categoryNameById, i < 10, anchorId),
-      );
+      nodes.push(renderCharRow(occ.item, categoryNameById, i < 10, anchorId));
     });
-    return compact ? (
-      <div className="mt-4 flex flex-col gap-2">{nodes}</div>
-    ) : (
-      <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">{nodes}</div>
-    );
+    return <div className="mt-4 flex flex-col gap-2">{nodes}</div>;
   };
 
   // シート類は逐次表示中（全件取得前）でも開けるよう、両方の描画で共用する。
@@ -1482,6 +1374,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
           onEditImage={() => setImageEditChar(menuChar.character)}
           onRename={() => setRenameChar(menuChar.character)}
           onSetCategory={() => setCategoryAssignChar(menuChar.character)}
+          onVoiceSettings={() => setVoiceChar(menuChar.character)}
           onDelete={() => setConfirmDeleteChar(menuChar.character)}
         />
       )}
@@ -1494,6 +1387,9 @@ export function HomeView({ go }: { go: (v: View) => void }) {
       )}
       {editSettingsChar && (
         <CharacterSettingsEditSheet character={editSettingsChar} onClose={() => setEditSettingsChar(null)} />
+      )}
+      {voiceChar && (
+        <CharacterVoiceSheet characterId={voiceChar.id} characterName={voiceChar.display_name} onClose={() => setVoiceChar(null)} />
       )}
       {renameChar && (
         <RenameCharacterSheet character={renameChar} onClose={() => setRenameChar(null)} />
@@ -1585,6 +1481,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
       <main className="mx-auto w-full max-w-2xl px-4 pb-10">
         {tabBar}
         {importBanners}
+        <NovelCompletionNotices go={go} homeTab={homeTab} />
         <ReviewApprovalCells />
         {homeTab === "personal" && (
           <section aria-label={T.home.charactersSectionAria}>
@@ -1716,6 +1613,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
     <main className="mx-auto w-full max-w-2xl px-4 pb-10">
       {tabBar}
       {importBanners}
+      <NovelCompletionNotices go={go} homeTab={homeTab} />
       <ReviewApprovalCells />
       {homeTab === "personal" && (
       <section aria-label={T.home.charactersSectionAria}>
@@ -1749,9 +1647,6 @@ export function HomeView({ go }: { go: (v: View) => void }) {
               )}
               {importStatus.data?.state === "failed" && (
                 <p className="text-xs" style={{ color: "var(--danger)" }}>{T.importStatus.failedNote(importStatus.data.note)}</p>
-              )}
-              {importStatus.data && importStatus.data.image_failures.length > 0 && (
-                <p className="text-xs font-bold" style={{ color: "var(--danger)" }} role="alert">{T.importStatus.imageFailedNotice(importStatus.data.image_failures.length)}</p>
               )}
               {importKick.isSuccess && importStatus.data?.state !== "running" && !importStatus.data?.note && (
                 <p className="text-xs" style={{ color: "var(--dim)" }}>{T.home.importStarted}</p>
@@ -1932,10 +1827,39 @@ export function HomeView({ go }: { go: (v: View) => void }) {
 
       {homeTab === "novel" && <NovelListSection go={go} />}
 
-      {/* 全体設定（v2.1）: 返信到着時のClaudeへの通知 ON/OFF。 */}
-      <section aria-label={T.home.globalSettingsAria} className="mt-10">
-        <h2 className="font-display text-base font-black" style={{ color: "var(--text)" }}>{T.home.globalSettingsHeading}</h2>
-        <label className="mt-3 flex items-start gap-3">
+      {/* 全体設定: 項目が増えたため、ボタンから別ウィンドウ（シート）を
+          開いて設定する形にした（2026-12-18、利用者要望）。項目群と
+          保存先は従来通り。 */}
+      <div className="mt-10">
+        <button
+          type="button"
+          onClick={() => {
+            setGlobalSettingsPage("main");
+            setShowGlobalSettings(true);
+          }}
+          aria-haspopup="dialog"
+          className="w-full rounded-full px-5 py-2.5 font-bold"
+          style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+        >
+          {T.home.globalSettingsHeading}
+        </button>
+      </div>
+      {showGlobalSettings && (
+        <div
+          // 全体設定も音声設定ページも、他のウィンドウと同じく
+          // Muse のフッター分を避ける（2026-12-20 利用者要望。
+          // 以前は音声設定ページだけフッター分を無視していた）。
+          className="sheet-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label={globalSettingsPage === "voice" ? T.voice.heading : T.home.globalSettingsAria}
+          {...globalSettingsBackdrop}
+        >
+          <div ref={globalSettingsScrollRef} className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+            <SheetHeader title={globalSettingsPage === "voice" ? T.voice.heading : T.home.globalSettingsHeading} closeAria={T.common.close} onClose={() => setShowGlobalSettings(false)} />
+            {globalSettingsPage === "main" && (
+            <>
+        <label className="mt-4 flex items-start gap-3">
           <input
             type="checkbox"
             checked={settingsNotify}
@@ -1953,8 +1877,71 @@ export function HomeView({ go }: { go: (v: View) => void }) {
           </span>
         </label>
 
-        {/* 返信を考えるAI（v3.5）: 通知設定の下に置く全体適用の選択。
-            Claude / GitHub Copilot / Codex CLI の時だけそのエンジンの
+        {/* 生成後に推敲する（2026-12-20、利用者要望）: 既定 OFF。
+            位置は「返信が届いたらMuseに通知する」の一個下（同日要望）。
+            ON の時は返信生成後に同じ生成エンジンで推敲して補正した
+            最終文を保存するため、生成に時間がかかる旨を説明文に書く。 */}
+        <label className="mt-5 flex items-start gap-3">
+          <input
+            type="checkbox"
+            checked={settingsPolish}
+            disabled={globalSettings.isPending || saveGlobalSettings.isPending}
+            onChange={(e) => saveSettings({ polish_after_generation: e.target.checked })}
+            aria-label={T.home.polishAfterGeneration}
+            className="mt-0.5 h-5 w-5 shrink-0"
+            style={{ accentColor: "var(--accent)" }}
+          />
+          <span>
+            <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>{T.home.polishAfterGeneration}</span>
+            <span className="mt-1 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+              {T.home.polishAfterGenerationDesc}
+            </span>
+          </span>
+        </label>
+
+        {/* アバター管理との連携（2026-12-16）: 既定 OFF（既存データの
+            ある環境では ON が維持される）。OFF では一括
+            取り込み・カテゴリ反映の導線を出さず、受け口も閉じる。
+            手動のJSON取り込みは OFF でも使える。
+            アバター管理ツールが無い環境では選択できない形
+            （グレーアウト）で出し、説明は「アバター管理ツールが
+            必要です」だけにする（2026-12-17 利用者要望）。保存値は
+            そのまま保持し、ツールがある環境へ戻れば従来通り使える。 */}
+        <label className={`mt-5 flex items-start gap-3 ${settingsAvatarToolAvailable ? "" : "opacity-50"}`}>
+          <input
+            type="checkbox"
+            checked={settingsAvatarLink}
+            disabled={!settingsAvatarToolAvailable || globalSettings.isPending || saveGlobalSettings.isPending}
+            onChange={(e) => saveSettings({ avatar_link_enabled: e.target.checked })}
+            aria-label={T.home.avatarLink}
+            className="mt-0.5 h-5 w-5 shrink-0"
+            style={{ accentColor: "var(--accent)" }}
+          />
+          <span>
+            <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>{T.home.avatarLink}</span>
+            <span className="mt-1 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+              {settingsAvatarToolAvailable ? T.home.avatarLinkDesc : T.home.avatarToolRequired}
+            </span>
+          </span>
+        </label>
+
+        {/* 音声読み上げ（2026-12-18）: アバター管理の項目より下に置き、
+            設定自体はこのウィンドウ内の別ページで開く。「音声設定」
+            ボタンでページを切り替える。 */}
+        <div className="mt-5 flex items-center justify-between gap-3">
+          <span className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.voice.heading}</span>
+          <button
+            type="button"
+            onClick={() => setGlobalSettingsPage("voice")}
+            className="shrink-0 rounded-full px-4 py-1.5 text-sm font-bold"
+            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+          >
+            {T.voice.settingsPageButton}
+          </button>
+        </div>
+
+        {/* 返信を考えるAI（v3.5）: 音声読み上げの下に置く全体適用の選択（2026-12-18、利用者要望で入れ替え）。
+            Claude / GitHub Copilot / Codex CLI / Gemini の時だけそのエンジンの
             モデルのプルダウンを出し、選択中のAIの注意点（Copilot /
             Codex はメリット・デメリット）をその下に表示する。Muse の
             時はモデル欄自体を
@@ -1967,14 +1954,17 @@ export function HomeView({ go }: { go: (v: View) => void }) {
               {...FIELDS.saveGlobalSettings.reply_engine}
               value={settingsEngine}
               disabled={globalSettings.isPending || saveGlobalSettings.isPending}
-              onChange={(e) => saveSettings({ reply_engine: e.target.value as "claude" | "muse" | "copilot" | "codex" })}
+              onChange={(e) => changeReplyEngine(e.target.value as "claude" | "muse" | "copilot" | "codex" | "gemini")}
               className="rounded-full px-3 py-1.5 text-sm font-bold"
               style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
             >
-              <option value="claude">{T.home.engineClaude}</option>
+              {/* 並びは Muse が一番上（未設定時のデフォルト）、他は
+                  表示名のアルファベット順（2026-12-20、利用者要望）。 */}
               <option value="muse">{T.home.engineMuse}</option>
-              <option value="copilot">{T.home.engineCopilot}</option>
+              <option value="claude">{T.home.engineClaude}</option>
               <option value="codex">{T.home.engineCodex}</option>
+              <option value="gemini">{T.home.engineGemini}</option>
+              <option value="copilot">{T.home.engineCopilot}</option>
             </select>
             {settingsEngine === "claude" && (
               <>
@@ -2027,50 +2017,67 @@ export function HomeView({ go }: { go: (v: View) => void }) {
                 />
               </>
             )}
+            {settingsEngine === "gemini" && (
+              <>
+                <label className="text-xs font-bold" style={{ color: "var(--dim)" }} htmlFor="gemini-model">{T.home.geminiModel}</label>
+                <ModelPicker
+                  engine="gemini"
+                  value={settingsGeminiModel}
+                  commitOn="blur"
+                  selectId="gemini-model"
+                  ariaLabel={T.home.geminiModel}
+                  disabled={globalSettings.isPending || saveGlobalSettings.isPending}
+                  fieldProps={FIELDS.saveGlobalSettings.gemini_model}
+                  onChange={(model) => saveSettings({ gemini_model: model })}
+                  selectClassName="rounded-full px-3 py-1.5 text-sm font-bold"
+                  selectStyle={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+                />
+              </>
+            )}
           </div>
           <p className="mt-2 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
             {T.home.replyEngineDesc}
           </p>
-          {/* 未導入・未ログイン・ログイン切れのエンジンは、選ぶ前から
-              分かるよう全て赤色で警告する（2026-12-12。選択自体は
-              禁止しない。選択中のエンジンが未設定なら常時表示される）。 */}
-          <EngineWarning status={globalSettings.data?.engine_status} engine="claude" />
-          <EngineWarning status={globalSettings.data?.engine_status} engine="copilot" />
-          <EngineWarning status={globalSettings.data?.engine_status} engine="codex" />
+          {/* 未導入・未ログイン・ログイン切れの警告は、選択中のAIに
+              ついてだけ赤色で出す（2026-12-20 利用者要望。全てのAIを
+              連動させる人は想定しないため、選択していないAIの未設定
+              警告は出さない。選択自体は禁止しない）。 */}
+          <EngineWarning status={globalSettings.data?.engine_status} engine={settingsEngine} />
           <p className="mt-2 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
-            {settingsEngine === "muse" ? T.home.engineMuseCaution : settingsEngine === "copilot" ? T.home.engineCopilotCaution : settingsEngine === "codex" ? T.home.engineCodexCaution : T.home.engineClaudeCaution}
+            {settingsEngine === "muse" ? T.home.engineMuseCaution : settingsEngine === "copilot" ? T.home.engineCopilotCaution : settingsEngine === "codex" ? T.home.engineCodexCaution : settingsEngine === "gemini" ? T.home.engineGeminiCaution : T.home.engineClaudeCaution}
           </p>
         </div>
-        {/* アバター管理との連携（2026-12-16）: 既定 OFF（既存データの
-            ある環境では ON が維持される）。OFF では一括
-            取り込み・カテゴリ反映の導線を出さず、受け口も閉じる。
-            手動のJSON取り込みは OFF でも使える。
-            アバター管理ツールが無い環境では選択できない形
-            （グレーアウト）で出し、説明は「アバター管理ツールが
-            必要です」だけにする（2026-12-17 利用者要望）。保存値は
-            そのまま保持し、ツールがある環境へ戻れば従来通り使える。 */}
-        <label className={`mt-5 flex items-start gap-3 ${settingsAvatarToolAvailable ? "" : "opacity-50"}`}>
-          <input
-            type="checkbox"
-            checked={settingsAvatarLink}
-            disabled={!settingsAvatarToolAvailable || globalSettings.isPending || saveGlobalSettings.isPending}
-            onChange={(e) => saveSettings({ avatar_link_enabled: e.target.checked })}
-            aria-label={T.home.avatarLink}
-            className="mt-0.5 h-5 w-5 shrink-0"
-            style={{ accentColor: "var(--accent)" }}
-          />
-          <span>
-            <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>{T.home.avatarLink}</span>
-            <span className="mt-1 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
-              {settingsAvatarToolAvailable ? T.home.avatarLinkDesc : T.home.avatarToolRequired}
-            </span>
-          </span>
-        </label>
-
         {saveGlobalSettings.isError && (
           <p className="mt-2 text-xs font-bold" style={{ color: "var(--danger)" }}>{T.home.globalSettingsSaveFailed}</p>
         )}
-      </section>
+            </>
+            )}
+            {globalSettingsPage === "voice" && (
+            <div className="mt-2">
+              <button
+                type="button"
+                onClick={() => setGlobalSettingsPage("main")}
+                className="rounded-full px-3 py-1.5 text-sm font-bold"
+                style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+              >
+                ← {T.voice.backToGlobalSettings}
+              </button>
+              <div className="mt-3">
+                <VoiceGlobalSettings />
+              </div>
+            </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowGlobalSettings(false)}
+              className="mt-5 w-full rounded-full px-4 py-2.5 font-bold"
+              style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+            >
+              {T.common.close}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 全体ログ（履歴ページ）への入口。目立たない形でページ下部に置く（設計書 v2.0 / D）。 */}
       <div className="mt-8 text-center">

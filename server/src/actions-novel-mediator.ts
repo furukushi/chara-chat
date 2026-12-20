@@ -2,7 +2,7 @@ import { defineAction, z } from "@hatch/space-sdk";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import * as schema from "./schema";
 import { okResponse } from "./action-shared";
-import { getDb } from "./core";
+import { getDb, invalidateScopedQueries } from "./core";
 import type { Db } from "./core";
 import {
 WORK_KIND_LABELS,
@@ -595,7 +595,7 @@ async function applyWorkResult(db: Db, novel: NovelRow, work: NovelWorkRow, outp
 export const novelMediatorActions = {
   getNovelWorkItems: defineAction({
     description:
-      "小説の仲介用: 未処理の小説生成の仕事を最古の1件だけ返します（チャット返信・レビュー・再生成より低優先度で、それらの待ちがある間は空を返します）。item の engine が claude の場合は分離Claude Codeの出力を、copilot の場合は分離GitHub Copilot CLIの出力（システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し、model を --model に渡す）を、codex の場合は分離Codex CLIの出力（システムプロンプトを model_instructions_file で分離して渡し、model を -m に渡す。auto の時は -m を付けない）を、muse の場合は仲介エージェント自身が材料に従って生成した結果を、completeNovelWork へ原文のまま渡してください。kind が research の item は、仲介エージェント自身がWeb検索で調べて、指定形式のJSONを結果として渡します（分離生成では検索できないため、research は常に engine=muse で渡されます）。kind が cover の item は、仲介エージェント自身が画像生成ツールで表紙イラスト（縦横比2:3、タイトル等の文字なし）を生成し、completeNovelCover へ画像ファイルを渡します（cover も常に engine=muse で渡されます）。json_fix=true の item は、前回の生成結果がJSON形式違反だったため自動で入った修正指示です。新規生成や再検索はせず、プロンプトの材料（違反した出力）の形式だけを直した結果を completeNovelWork へ渡してください（research の json_fix でもWeb検索は不要です）。",
+      "小説の仲介用: 未処理の小説生成の仕事を最古の1件だけ返します（チャット返信・レビュー・再生成より低優先度で、それらの待ちがある間は空を返します）。item の engine が claude の場合は分離Claude Codeの出力を、copilot の場合は分離GitHub Copilot CLIの出力（システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し、model を --model に渡す）を、codex の場合は分離Codex CLIの出力（システムプロンプトを model_instructions_file で分離して渡し、model を -m に渡す。auto の時は -m を付けない）を、gemini の場合はGemini APIアダプタの出力（システムプロンプトを systemInstruction で分離して渡し、model を --model に渡す。auto も --model auto と明示してよい）を、muse の場合は仲介エージェント自身が材料に従って生成した結果を、completeNovelWork へ原文のまま渡してください。kind が research の item は、仲介エージェント自身がWeb検索で調べて、指定形式のJSONを結果として渡します（分離生成では検索できないため、research は常に engine=muse で渡されます）。kind が cover の item は、仲介エージェント自身が画像生成ツールで表紙イラスト（縦横比2:3、タイトル等の文字なし）を生成し、completeNovelCover へ画像ファイルを渡します（cover も常に engine=muse で渡されます）。json_fix=true の item は、前回の生成結果がJSON形式違反だったため自動で入った修正指示です。新規生成や再検索はせず、プロンプトの材料（違反した出力）の形式だけを直した結果を completeNovelWork へ渡してください（research の json_fix でもWeb検索は不要です）。",
     request: z.object({}),
     response: z.object({ items: z.array(workItemShape) }),
     async handler(ctx) {
@@ -605,6 +605,10 @@ export const novelMediatorActions = {
       // 仲介の仕事取得でも行う）。
       await releaseDueRateHeldNovelWork(db);
       // 低優先度: 返信・レビュー・再生成の待ちがある間は小説を取り出さない。
+      // 音声仕事（voice_jobs）はこの判定から必ず除外する（2026-12-18、
+      // 設計書 §4。除外しないと自動音声が常に pending の環境で小説が
+      // 永久に止まる。自動音声は仲介手順で再生成の後・小説の前に処理
+      // されるため、優先順位は手順側で保たれる）。
       const busyReplies = await db
         .select({ id: schema.replyRequests.id })
         .from(schema.replyRequests)
@@ -695,7 +699,7 @@ export const novelMediatorActions = {
 
   completeNovelWork: defineAction({
     description:
-      "小説の仲介用: 生成結果を書き戻します。processing の時だけ受理します。結果の解釈（構想JSONの検証・シーン保存・推敲の記録など）はサーバ側で行います。JSON形式の出力を要求する工程（構想・章別シーン割り・構想の練り直し・リサーチ・推敲の全体／文体チェック）で結果が形式違反（解釈できない・必須項目の欠落など）だった場合は、失敗として確定せず、その出力を材料に形式だけを直す修正指示（json_fix=true の item）を自動で1回だけ追加実行します。修正後も形式違反なら、従来通りの失敗処理（再試行待ち／要対応）になります。",
+      "小説の仲介用: 生成結果を書き戻します。processing の時だけ受理します。結果の解釈（構想JSONの検証・シーン保存・推敲の記録など）はサーバ側で行います。JSON形式の出力を要求する工程（構想・章別シーン割り・構想の練り直し・リサーチ・推敲の全体／文体チェック）で結果が形式違反（解釈できない・必須項目の欠落など）だった場合は、失敗として確定せず、その出力を材料に形式だけを直す修正指示（json_fix=true の item）を自動で1回だけ追加実行します。修正後も形式違反だった場合や、それ以外の生成失敗の場合は、停止せずに最大5回まで自動で再生成します（再生成のたびに、形式違反への修正指示も改めて1回入ります。間隔指定のシーン生成は従来通り次回予定での再試行です）。上限まで再生成しても失敗したら要対応として止まります。",
     request: z.object({ work_id: z.number().int().positive(), output: z.string().max(400000) }),
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
@@ -723,10 +727,11 @@ export const novelMediatorActions = {
         // JSON形式の自動修正（2026-12-11）: JSON形式の工程で形式違反だった
         // 場合、失敗として確定せず、違反した出力と理由を payload へ保持して
         // 同じ仕事を pending へ戻し、修正指示を1回だけ自動実行する。工程ごと
-        // の失敗処理（handleWorkFailure: 自動再試行の回数・要対応化）は通ら
-        // ないため、修正の失敗で回数を余分に消費しない。修正後も形式違反
-        // なら、payload に修正状態があるためここへは入らず、下の従来通りの
-        // 失敗処理へ進む。
+        // の失敗処理（handleWorkFailure: 自動再生成の回数・要対応化）は通ら
+        // ないため、修正指示は自動再生成の回数を消費しない。修正後も形式
+        // 違反なら、payload に修正状態があるためここへは入らず、下の失敗
+        // 処理で自動再生成（最大5回、再生成ごとに修正指示も改めて1回入る）
+        // へ進む（2026-12-17）。
         if (e instanceof JsonFormatError && JSON_WORK_KINDS.has(work.kind) && !jsonFixStateOf(work)) {
           const payload = parseJsonObjectSafe(work.payloadJson);
           await db
@@ -748,7 +753,7 @@ export const novelMediatorActions = {
             "JSON形式違反（修正指示を自動実行）",
             `理由: ${detail}\n--- 違反した出力 ---\n${args.output}`,
           );
-          ctx.invalidateQueries();
+          invalidateScopedQueries(ctx, [["home"], ["novels"], ["novel"], ["novel-header"], ["novel-detail"], ["novel-plan"], ["novelCompletionNotices"], ["last-read-novel"], ["queue"]]);
           await kickMediator(ctx, db, 0, { force: true, dedupeKey: `chara-mediator-jsonfix-novel-${work.id}` });
           return { ok: true };
         }
@@ -758,12 +763,18 @@ export const novelMediatorActions = {
           .where(eq(schema.novelWorkItems.id, work.id));
         await appendNovelWorkLog(db, work, "失敗", `理由: generation_error\n${detail}`);
         const fresh = await getNovelOrThrow(db, novel.id);
-        await handleWorkFailure(db, fresh, work, "generation_error", detail);
-        ctx.invalidateQueries();
+        // 失敗しても停止せず、最大5回まで自動で再生成する（2026-12-17）。
+        // 再生成が投入されたら、仲介の取得し直し任せにせず即時に蹴る
+        // （JSON形式の修正指示と同じ扱い）。
+        const autoRetry = await handleWorkFailure(db, fresh, work, "generation_error", detail);
+        invalidateScopedQueries(ctx, [["home"], ["novels"], ["novel"], ["novel-header"], ["novel-detail"], ["novel-plan"], ["novelCompletionNotices"], ["last-read-novel"], ["queue"]]);
+        if (autoRetry != null) {
+          await kickMediator(ctx, db, 0, { force: true, dedupeKey: `chara-mediator-autoretry-novel-${work.id}-${autoRetry}` });
+        }
         return { ok: true };
       }
       await appendNovelWorkLog(db, work, "生レスポンス", args.output);
-      ctx.invalidateQueries();
+      invalidateScopedQueries(ctx, [["home"], ["novels"], ["novel"], ["novel-header"], ["novel-detail"], ["novel-plan"], ["novelCompletionNotices"], ["last-read-novel"], ["queue"]]);
       return { ok: true };
     },
   }),
@@ -802,14 +813,14 @@ export const novelMediatorActions = {
         .where(eq(schema.novelWorkItems.id, work.id));
       if (novel.failStage === "cover") await clearNovelFail(db, novel.id);
       await appendNovelWorkLog(db, work, "表紙画像", "表紙画像を生成して設定しました");
-      ctx.invalidateQueries();
+      invalidateScopedQueries(ctx, [["home"], ["novels"], ["novel"], ["novel-header"], ["novel-detail"], ["novel-plan"], ["novelCompletionNotices"], ["last-read-novel"], ["queue"]]);
       return { ok: true };
     },
   }),
 
   failNovelWork: defineAction({
     description:
-      "小説の仲介用: 生成の失敗を書き戻します。engine にはその item の engine を渡してください（通知・ログにエンジン名を出すため）。reason が auth_error の場合は失敗として確定せず、ログイン待ちとしてキューに残し、再ログイン後に自動で再開します。reason が rate_limited（生成AIの使用量上限。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）の場合も失敗として確定せず、制限待ちとしてキューに残し、detail に含まれるリセット時刻（解釈できなければ1時間後、クレジット枯渇らしい場合は24時間後）に自動で再開します（工程ごとの自動再試行の回数には数えません）。それ以外は工程ごとの失敗規則（自動再試行は上限3回など）で処理します。全工程（構想・構想レビュー・リサーチ・執筆用資料・シーン・要約・推敲・紹介文・表紙）共通です。",
+      "小説の仲介用: 生成の失敗を書き戻します。engine にはその item の engine を渡してください（通知・ログにエンジン名を出すため）。reason が auth_error の場合は失敗として確定せず、ログイン待ちとしてキューに残し、再ログイン後に自動で再開します。reason が rate_limited（生成AIの使用量上限。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）の場合も失敗として確定せず、制限待ちとしてキューに残し、detail に含まれるリセット時刻（解釈できなければ1時間後、クレジット枯渇らしい場合は24時間後）に自動で再開します（自動再生成の回数には数えません）。それ以外は工程ごとの失敗規則で処理し、停止せずに最大5回まで自動で再生成します（JSON形式の工程では再生成ごとに形式だけを直す修正指示も改めて1回入ります。間隔指定のシーン生成は従来通り次回予定での再試行です）。上限まで再生成しても失敗したら要対応として止まります。全工程（構想・構想レビュー・リサーチ・執筆用資料・シーン・要約・推敲・紹介文・表紙）共通です。",
     request: z.object({
       work_id: z.number().int().positive(),
       reason: z.string().trim().min(1).max(100),
@@ -831,7 +842,7 @@ export const novelMediatorActions = {
           .where(eq(schema.novelWorkItems.id, work.id));
         await appendNovelWorkLog(db, work, "ログイン待ち", detail || `${engineLabel(args.engine ?? "claude")}のログイン切れのため保留`);
         await notifyAuthFailure(db, `小説「${novel?.title || "（タイトル未定）"}」の${WORK_KIND_LABELS[work.kind] ?? work.kind}`, args.engine);
-        ctx.invalidateQueries();
+        invalidateScopedQueries(ctx, [["home"], ["novels"], ["novel"], ["novel-header"], ["novel-detail"], ["novel-plan"], ["novelCompletionNotices"], ["last-read-novel"], ["queue"]]);
         return { ok: true };
       }
       if (args.reason === "rate_limited") {
@@ -847,7 +858,7 @@ export const novelMediatorActions = {
           .set({ status: "rate_wait", failReason: "rate_limited", failDetail: detail, finishedAt: new Date(now) })
           .where(eq(schema.novelWorkItems.id, work.id));
         await appendNovelWorkLog(db, work, "制限待ち", `理由: rate_limited（${engineLabel(args.engine ?? "claude")}の使用量上限）。${formatResumeAt(resumeAt)}（日本時間）に自動で再開します。${detail ? `\n詳細: ${detail}` : ""}`);
-        ctx.invalidateQueries();
+        invalidateScopedQueries(ctx, [["home"], ["novels"], ["novel"], ["novel-header"], ["novel-detail"], ["novel-plan"], ["novelCompletionNotices"], ["last-read-novel"], ["queue"]]);
         return { ok: true };
       }
       await db
@@ -855,10 +866,15 @@ export const novelMediatorActions = {
         .set({ status: "failed", failReason: args.reason, failDetail: detail, finishedAt: new Date() })
         .where(eq(schema.novelWorkItems.id, work.id));
       await appendNovelWorkLog(db, work, "失敗", `理由: ${args.reason}${detail ? `\n${detail}` : ""}`);
+      let autoRetry: number | null = null;
       if (novel) {
-        await handleWorkFailure(db, novel, work, args.reason, detail);
+        // 失敗しても停止せず、最大5回まで自動で再生成する（2026-12-17）。
+        autoRetry = await handleWorkFailure(db, novel, work, args.reason, detail);
       }
-      ctx.invalidateQueries();
+      invalidateScopedQueries(ctx, [["home"], ["novels"], ["novel"], ["novel-header"], ["novel-detail"], ["novel-plan"], ["novelCompletionNotices"], ["last-read-novel"], ["queue"]]);
+      if (autoRetry != null) {
+        await kickMediator(ctx, db, 0, { force: true, dedupeKey: `chara-mediator-autoretry-novel-${work.id}-${autoRetry}` });
+      }
       return { ok: true };
     },
   }),

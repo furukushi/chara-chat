@@ -465,6 +465,11 @@ export const chatActions = {
           if (parsed) {
             // 保持JSONに古い categories があっても、現在の割り当てで上書きする。
             parsed["categories"] = paths;
+            // 声設定（2026-12-18、設計書 §12.7）: 設定JSONには入れず、
+            // 書き出しJSONの voice_profile として同梱し、取り込みで戻す。
+            const vp = parseJsonRecord(c.voiceProfileJson ?? "");
+            if (vp) parsed["voice_profile"] = vp;
+            else delete parsed["voice_profile"];
             json = JSON.stringify(parsed, null, 2);
           } else {
             json = raw;
@@ -476,6 +481,8 @@ export const chatActions = {
           const built = parseJsonRecord(buildExportProfileJson(c));
           if (built) {
             built["categories"] = paths;
+            const vp = parseJsonRecord(c.voiceProfileJson ?? "");
+            if (vp) built["voice_profile"] = vp;
             json = JSON.stringify(built, null, 2);
           } else {
             json = buildExportProfileJson(c);

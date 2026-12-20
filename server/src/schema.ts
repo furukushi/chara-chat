@@ -9,7 +9,7 @@
 // meta: 仲介キックの抑制など単一行の設定。
 
 import { sql } from "drizzle-orm";
-import { index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 // ------------------------------------------------------- 共通カラム定義
 //
@@ -39,6 +39,18 @@ const currentSegmentNoCol = () => integer("current_segment_no").notNull().defaul
 // チャット／グループごとに利用者が明示的にオンにする。characters /
 // groups / schedules（新規チャット型のみ意味を持つ）で共用する。
 const webSearchEnabledCol = () => integer("web_search_enabled").notNull().default(0);
+// 音声読み上げ（2026-12-18、設計書 voice-reading-design.md §13）:
+// voice_mode はチャット／グループ毎の音声モード。inherit = 全体に従う
+// （既定。全体の「自動生成をオンにする」が ON なら自動（返信が生成された時に生成）、
+// OFF なら手動）/ off / manual / auto。characters / groups で共用する。
+const voiceModeCol = () =>
+  text("voice_mode", { enum: ["inherit", "off", "manual", "auto"] })
+    .notNull()
+    .default("inherit");
+// 括弧内の動作描写の読み上げ上書き（同上）: null = 全体に従う
+// （既定は読まない）/ read = 読む / skip = 読まない。
+const voiceActionDescCol = () =>
+  text("voice_action_desc", { enum: ["read", "skip"] });
 const autoTopicEnabledCol = () => integer("auto_topic_enabled").notNull().default(0);
 const autoTopicCountCol = () => integer("auto_topic_count").notNull().default(0);
 // 関係ない話題の頻度（2026-11-29）: 「自動」の議題生成で、会話の流れと
@@ -148,6 +160,20 @@ export const characters = sqliteTable("characters", {
   // Web検索（2026-12-13）: このキャラとの1対1チャットの返信生成で
   // Web検索を許可するか。既定オフ。
   webSearchEnabled: webSearchEnabledCol(),
+  // 音声読み上げ（2026-12-18）: このキャラとの1対1チャットの音声
+  // モード（既定 inherit）と、括弧内の動作描写の読み上げ上書き。
+  voiceMode: voiceModeCol(),
+  voiceActionDesc: voiceActionDescCol(),
+  // 自分の声（2026-12-20、利用者要望）: このチャットで自分で打った
+  // テキストを読み上げる声の個別指定。null = 全体設定の自分の声に
+  // 従う、"" = 個別設定だが声未設定（読まない）、それ以外は声のID。
+  // 全体設定で自分の声がONの時だけ効く。groups にも同じカラムがある。
+  selfVoiceId: text("self_voice_id"),
+  // キャラの声設定（同上）: JSON文字列。設定JSON（source_json）には
+  // 入れない（レビュー全文置換・再取り込みで消えず、共有JSONに環境
+  // 依存の声参照を混ぜないため）。形は voice.ts の VoiceProfile。
+  // 空文字は未設定。
+  voiceProfileJson: text("voice_profile_json").notNull().default(""),
   createdAt: createdAtCol(),
 });
 
@@ -287,8 +313,8 @@ export const groups = sqliteTable("groups", {
   selfProfile: text("self_profile").notNull().default(""),
   selfContinuation: integer("self_continuation").notNull().default(0),
   pendingChoices: text("pending_choices").notNull().default("[]"),
-  // 旧「背景情報」（設計書 v2.0 / C）: フレーバー化に伴い、値は migration
-  // 0021 で flavors の1件目へ移行済み。このカラムは移行時点の値を保持する
+  // 旧「背景情報」（設計書 v2.0 / C）: フレーバー化に伴い、値は
+  // フレーバー化の移行で flavors の1件目へ移行済み。このカラムは移行時点の値を保持する
   // だけで、読み書きは一切されない（characters.category_id と同じ扱い）。
   backgroundText: text("background_text").notNull().default(""),
   // フレーバー: このグループで指定されたフレーバー一式（JSON配列文字列）。
@@ -298,6 +324,21 @@ export const groups = sqliteTable("groups", {
   useHistory: useHistoryCol(),
   historyBoundarySeq: historyBoundarySeqCol(),
   currentSegmentNo: currentSegmentNoCol(),
+  // 音声読み上げ（2026-12-18、設計書 §13.2・§13.3）: 音声モード
+  // （既定 inherit）と、モブ・ナレーション・動作描写の読み上げ上書き
+  // （null = 全体に従う / read / skip。「読まない」では手動ボタンも
+  // 出さない）。voice_overrides_json はモブの声割当の明示上書き
+  // （表示名 → voice_id のJSONオブジェクト）、voice_reading_json は
+  // グループ単位の読み辞書（表記 → よみ）。
+  voiceMode: voiceModeCol(),
+  mobVoice: text("mob_voice", { enum: ["read", "skip"] }),
+  narrationVoice: text("narration_voice", { enum: ["read", "skip"] }),
+  voiceActionDesc: voiceActionDescCol(),
+  // 自分の声の個別指定（2026-12-20、利用者要望）。意味は characters の
+  // self_voice_id と同じ（null = 全体に従う、"" = 個別だが未設定）。
+  selfVoiceId: text("self_voice_id"),
+  voiceOverridesJson: text("voice_overrides_json").notNull().default("{}"),
+  voiceReadingJson: text("voice_reading_json").notNull().default("{}"),
   createdAt: createdAtCol(),
 });
 
@@ -331,8 +372,8 @@ export const groupMessages = sqliteTable("group_messages", {
   // 場合は頭文字アバターへ落ちる）。母集団の外のゲストやモブには付かず
   // null のまま。当初は「送った候補」だけが照合対象で、抽選で送られな
   // かった同カテゴリの登録キャラにアイコンが
-  // 付かなかったため、同日に母集団まで広げ、保存済み発言にも migration
-  // 0042 で同じ規則を付け直した。
+  // 付かなかったため、同日に母集団まで広げ、保存済み発言へも
+  // ゲストアイコン付け直しの移行で同じ規則を付け直した。
   guestCharacterId: integer("guest_character_id"),
   speakerName: text("speaker_name").notNull().default(""),
   body: text("body").notNull(),
@@ -409,6 +450,20 @@ export const replyRequests = sqliteTable("reply_requests", {
   // ここに記録し、上限まで叩き直しても始まらなければ failed に確定する。
   kickCount: kickCountCol(),
   lastKickAt: lastKickAtCol(),
+  // 生成後の推敲（2026-12-20、利用者要望）: 全体設定「生成後に推敲する」が
+  // ON の時、生成結果はまず polish_draft へ預かり、リクエストは pending へ
+  // 戻る。getWorkItems が推敲用の item（polish=true）を出し、同じ生成
+  // エンジンで推敲した最終文が completeRequest で書き戻されて初めて
+  // 保存・通知・音声自動生成へ進む。polish_draft が null でない間は
+  // 「推敲待ち／推敲中」。polish_title は生成時に仲介が渡した
+  // 「名前おまかせ」のタイトルで、推敲後の保存でも使うため一緒に預かる。
+  // polish_skipped は推敲自体が失敗・タイムアウトした時に立ち、次の
+  // getWorkItems で原文（polish_draft）のまま完了させる印（生成全体は
+  // 失敗させない）。polish_skip_reason はその理由（全体ログ用）。
+  polishDraft: text("polish_draft"),
+  polishTitle: text("polish_title").notNull().default(""),
+  polishSkipped: integer("polish_skipped").notNull().default(0),
+  polishSkipReason: text("polish_skip_reason").notNull().default(""),
   createdAt: createdAtCol(),
   startedAt: startedAtCol(),
   finishedAt: finishedAtCol(),
@@ -609,12 +664,12 @@ export const schedules = sqliteTable("schedules", {
   // 旧「履歴を使う」設定（v2.0）: 設計書 v3.2 でスケジュール側の選択肢は廃止され、
   // 履歴の使用設定はチャット／グループ側へ移った（新規チャット型は毎回まっさら、
   // 既存グループ型はグループ自身の設定に従う）。use_history カラムは DB
-  // （migration 0013 で作成）に存在し、移行時点の値を保持するだけで読み書きは
+  // （スケジュール・全体ログ追加の移行で作成）に存在し、移行時点の値を保持するだけで読み書きは
   // 一切されない。旧カラムの扱いは characters.category_id と統一し、どちらも
   // 「スキーマ定義に残して保持のみ」とする（冗長性レビュー B-13: 以前は
   // use_history だけ定義が欠落し、DB と定義のどちらを信じるべきか曖昧だった）。
   useHistory: integer("use_history").notNull().default(0),
-  // 旧「背景情報」: フレーバー化に伴い migration 0021 で flavors へ移行済み。
+  // 旧「背景情報」: フレーバー化に伴いフレーバー化の移行で flavors へ移行済み。
   // groups.background_text と同じく、保持するだけで読み書きはされない。
   backgroundText: text("background_text").notNull().default(""),
   // フレーバー一式（JSON配列文字列）: 新規チャット型でのみ意味を持ち、
@@ -893,6 +948,17 @@ export const novels = sqliteTable("novels", {
     .notNull()
     .$defaultFn(() => new Date()),
   finishedAt: finishedAtCol(),
+  // 完成通知の未表示の印（2026-12-17、利用者要望）。finishNovel で完成
+  // した時に 1 にし、メインページの一覧上部に「小説「名前」が完成
+  // しました！」の通知セルを出す。セルを押して作品へ遷移した時、または
+  // 小説タブを一度開いた時に 0 へ戻し、その後は再表示しない。取り込みで
+  // 完成済みとして入った作品は 0 のまま（通知しない）。
+  completionNotice: integer("completion_notice").notNull().default(0),
+  // 小説の読み上げ設定（2026-12-19、利用者要望）: 本文ページの設定から
+  // 選ぶ声・話し方・速さ・seed・読み辞書・感情付けのJSON
+  // （voice.ts の NovelVoiceProfile）。空・声未設定なら読み上げは
+  // 無効で、生成・再生ボタンは出ない。SEは指定できない。
+  voiceProfileJson: text("voice_profile_json").notNull().default(""),
 });
 
 // 作品のメインキャラ（利用者が指定した登録キャラ。並び順つき）。
@@ -1152,3 +1218,206 @@ export const drafts = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.targetKind, t.targetId] })],
 );
+
+// ------------------------------------------------------- 音声読み上げ（2026-12-18）
+//
+// 設計書 ~/workspace/your_files/chara-chat/voice-reading-design.md
+// （§13 が最優先）に基づく。吹き出し1個＝1仕事（voice_jobs）＝1 MP3
+// （voice_assets）。全体設定は meta（voice_* キー、voice.ts 参照）、
+// チャット／グループ毎は characters / groups の voice_mode 等、
+// キャラの声設定は characters.voice_profile_json。
+// 声の実体ファイルはアプリ外（環境側の声フォルダ）に置き、voices は
+// 登録簿だけを持つ。存在確認は privileged（checkVoiceAvailability）。
+
+// 声の登録簿。デフォルトの項目は用意せず、各環境で任意に登録した
+// 声だけを持つ。声自体に種類（汎用／専用／ナレーター）や性別感は
+// 持たせない（2026-12-18、利用者要望）。どの場面でどの声を使うかは
+// 別枠の役割（voice_roles）で決める。file_name は声フォルダからの
+// 相対名。caption は声の説明で、声の特徴の正本（使い分けはこれを
+// 読んで判断する）。出所は掲載しない
+// （同意を取っていることは前提のため）。
+// comma_pause_ms / period_pause_ms はチャット読み上げで読点・句点の
+// 後に空ける間（ms、0〜2000、既定どちらも500）。声ごとに設定し、
+// キャラ毎には設定できない（2026-12-20、利用者要望。当初全体設定
+// だったものを声別へ移し、声別ポーズ設定への移行時に全体設定の
+// 値を全ての声へ引き継いだ）。生成時は使用する声の値を
+// 使い、生成済み音声は作り直さない。小説側の間には効かない。
+export const voices = sqliteTable("voices", {
+  id: text("id").primaryKey(),
+  displayName: text("display_name").notNull(),
+  // 声ファイル（.voice.gguf。声フォルダからの相対名）。
+  fileName: text("file_name").notNull().default(""),
+  caption: text("caption").notNull().default(""),
+  seed: integer("seed"),
+  commaPauseMs: integer("comma_pause_ms").notNull().default(500),
+  periodPauseMs: integer("period_pause_ms").notNull().default(500),
+  createdAt: createdAtCol(),
+});
+
+// 声の役割（2026-12-18、利用者要望）: モブ（mob）／ナレーター
+// （narrator）／自分の声（self。2026-12-20、利用者要望。自分で打った
+// テキストの読み上げ用で、全体設定のON/OFFは meta の
+// voice_self_enabled、チャット毎の個別指定は characters / groups の
+// self_voice_id）といった場面ごとに、使う声（voice_id）を選ぶ枠。
+// 特徴の選択肢は別に作らず、声の説明文（voices.caption）が特徴の
+// 正本で、使い分けはそれを読んで判断する。モブは複数用意でき、
+// 話者に合う声の説明を持つ枠が選ばれる。ナレーターは1つだけ
+// （サーバ側で強制する）。voice_id が空の枠は声未設定として
+// 使い分けの対象にならない。未設定キャラ用の枠は無い（未設定の
+// キャラは読み上げを生成しない。未設定キャラ用役割の廃止移行）。
+// style・speed_x100・emotion はキャラの音声設定と同じく枠ごとに
+// 指定できる（2026-12-19、利用者要望。編集は別画面）。
+// speed_x100 は速さ×100（既定130=1.30。読み上げの速さの既定は
+// 1.00だと遅いため1.30へ変更）。emotion は感情付けで、inherit は
+// 全体設定に従う。
+export const voiceRoles = sqliteTable("voice_roles", {
+  id: text("id").primaryKey(),
+  purpose: text("purpose", { enum: ["mob", "narrator", "self"] }).notNull().default("mob"),
+  voiceId: text("voice_id").notNull().default(""),
+  style: text("style").notNull().default(""),
+  speedX100: integer("speed_x100").notNull().default(130),
+  emotion: text("emotion", { enum: ["inherit", "off", "weak", "standard"] })
+    .notNull()
+    .default("inherit"),
+  sortOrder: integer("sort_order").notNull().default(0),
+  createdAt: createdAtCol(),
+});
+
+// 音声仕事: 優先度は manual（利用者が押して待っている。返信の直後）
+// と auto（自動生成。再生成の後・小説の前）の2分割。状態は
+// pending / running / succeeded / failed / cancelled。取得権
+// （claim_token）と取得期限（claimed_at）を持ち、期限切れの running
+// は見張りが pending へ戻す（試行上限あり）。payload_json には投入
+// 時点で固定した合成入力（正規化済み文・style・speed・seed・感情
+// 設定等）を入れ、本文・声設定が後から変わっても仕事の中身は
+// 変わらない。body_hash は投入時点の本文ハッシュで、完了書き戻し
+// 時に現在の本文と照合し、古い結果を拒否するために使う。
+export const voiceJobs = sqliteTable("voice_jobs", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // dm = 1対1（messages）、group = グループ（group_messages）、
+  // novel = 小説の読み上げ（章本文を小分けした塊。message_id は
+  // 作品ID・章番号・塊番号を畳んだ識別子で、voice.ts 参照）。
+  targetType: text("target_type", { enum: ["dm", "group", "novel"] }).notNull(),
+  targetId: integer("target_id").notNull(),
+  messageId: integer("message_id").notNull(),
+  requestId: integer("request_id"),
+  priority: text("priority", { enum: ["manual", "auto"] }).notNull().default("manual"),
+  status: text("status", { enum: ["pending", "running", "succeeded", "failed", "cancelled"] })
+    .notNull()
+    .default("pending"),
+  attempts: integer("attempts").notNull().default(0),
+  claimToken: text("claim_token").notNull().default(""),
+  claimedAt: integer("claimed_at", { mode: "timestamp_ms" }),
+  bodyHash: text("body_hash").notNull().default(""),
+  voiceId: text("voice_id").notNull().default(""),
+  speakerLabel: text("speaker_label").notNull().default(""),
+  payloadJson: text("payload_json").notNull().default("{}"),
+  // 失敗の種類: tool_missing / voice_missing / synth_error /
+  // transfer_error / timeout 等（表示の出し分け用）。
+  errorKind: text("error_kind").notNull().default(""),
+  errorDetail: text("error_detail").notNull().default(""),
+  createdAt: createdAtCol(),
+  finishedAt: finishedAtCol(),
+}, (t) => [
+  index("voice_jobs_status_priority_idx").on(t.status, t.priority, t.id),
+  index("voice_jobs_target_message_idx").on(t.targetType, t.targetId, t.messageId, t.id),
+]);
+
+// 生成済み音声: 吹き出しごとに現在の1件だけを持つ（再生成で置換）。
+// 実体は blobs（blob_key は voice/<target_type>/<message_id>/
+// <cache_hash>.mp3 の形で冪等）。保持は生成日時から14日（全体設定）
+// ＋総量上限で、期限切れ・対象消滅分は見張りが blob ごと掃除する。
+export const voiceAssets = sqliteTable("voice_assets", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  targetType: text("target_type", { enum: ["dm", "group", "novel"] }).notNull(),
+  targetId: integer("target_id").notNull(),
+  messageId: integer("message_id").notNull(),
+  blobKey: text("blob_key").notNull(),
+  cacheHash: text("cache_hash").notNull().default(""),
+  bodyHash: text("body_hash").notNull().default(""),
+  // 生成時の前処理の版（voice.ts の VOICE_PREPROCESS_VERSION）。
+  // 版が古い音声は stale として手動で再生成できる（自動では作り直さない）。
+  preprocessVersion: integer("preprocess_version").notNull().default(1),
+  voiceId: text("voice_id").notNull().default(""),
+  durationMs: integer("duration_ms").notNull().default(0),
+  byteSize: integer("byte_size").notNull().default(0),
+  mime: text("mime").notNull().default("audio/mpeg"),
+  engine: text("engine").notNull().default(""),
+  engineVersion: text("engine_version").notNull().default(""),
+  // 生成時の感情付け設定と、効いたルールの記録（再現・表示用）。
+  emotionLevel: text("emotion_level").notNull().default("weak"),
+  styleLabel: text("style_label").notNull().default(""),
+  createdAt: createdAtCol(),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+}, (t) => [
+  uniqueIndex("voice_assets_message_idx").on(t.targetType, t.messageId),
+]);
+
+// モブ・未照合ゲストの声の初回割当（グループ＋表示名で固定する。
+// 役割の追加で声が変わらないようにするため。明示上書きは
+// groups.voice_overrides_json が優先する）。role_id は割り当てた
+// モブ役割で、役割の声を変えれば追随する。voice_id は割当時点の
+// 声（役割が無い旧割当ではこちらをそのまま使う）。
+export const mobVoiceAssignments = sqliteTable(
+  "mob_voice_assignments",
+  {
+    groupId: integer("group_id").notNull(),
+    speakerName: text("speaker_name").notNull(),
+    voiceId: text("voice_id").notNull(),
+    roleId: text("role_id").notNull().default(""),
+    createdAt: createdAtCol(),
+  },
+  (t) => [primaryKey({ columns: [t.groupId, t.speakerName] })],
+);
+
+// 声ごとのサンプル音源（2026-12-18、利用者要望）: キャラ音声設定で
+// 選んだ声をその場で聴けるよう、固定文「ボイスのサンプルです」を
+// 声ごとに1回だけ合成して blobs に固定保存する（保持期限なし。
+// voice_assets の14日掃除の対象にしない）。voice_file は合成時の
+// 声ファイル名で、登録簿の file_name と食い違ったら作り直す。
+export const voiceSamples = sqliteTable("voice_samples", {
+  voiceId: text("voice_id").primaryKey(),
+  blobKey: text("blob_key").notNull(),
+  voiceFile: text("voice_file").notNull().default(""),
+  mime: text("mime").notNull().default("audio/mpeg"),
+  durationMs: integer("duration_ms").notNull().default(0),
+  byteSize: integer("byte_size").notNull().default(0),
+  createdAt: createdAtCol(),
+});
+
+// 声ごとの速度別サンプル音源（2026-12-18、利用者要望）: キャラ音声
+// 設定の速さ（0.70〜1.40、0.05刻み）で選べる全速度について、
+// 「速度nの読み上げです」をその速度で合成して blobs に固定保存する
+// （保持期限なし）。speed_x100 は浮動小数の誤差を避けるため速度を
+// 100倍した整数。voice_file と seed は合成時の声設定で、現在の登録
+// 内容と食い違うサンプルは使わず、不足分として作り直す。
+export const voiceSpeedSamples = sqliteTable(
+  "voice_speed_samples",
+  {
+    voiceId: text("voice_id").notNull(),
+    speedX100: integer("speed_x100").notNull(),
+    blobKey: text("blob_key").notNull(),
+    voiceFile: text("voice_file").notNull().default(""),
+    seed: integer("seed").notNull(),
+    mime: text("mime").notNull().default("audio/mpeg"),
+    durationMs: integer("duration_ms").notNull().default(0),
+    byteSize: integer("byte_size").notNull().default(0),
+    createdAt: createdAtCol(),
+  },
+  (t) => [primaryKey({ columns: [t.voiceId, t.speedX100] })],
+);
+
+// SE（効果音）の登録簿（2026-12-18、利用者要望）: キャラの音声設定で
+// 読み上げの代わりにSE再生モードを選べるようにするためのもの。SEの
+// 追加は全体設定の音声で読み上げとは別枠で行い、実体ファイルは
+// blobs（sound-effect/<id>.<ext>）に置く（保持期限なし）。キャラ毎の
+// 指定（どのSEか・一回だけか台詞の文字数分か・SE同士の再生間隔）は
+// characters.voice_profile_json の mode / se に入る。
+export const soundEffects = sqliteTable("sound_effects", {
+  id: text("id").primaryKey(),
+  displayName: text("display_name").notNull(),
+  blobKey: text("blob_key").notNull(),
+  mime: text("mime").notNull().default("audio/mpeg"),
+  byteSize: integer("byte_size").notNull().default(0),
+  createdAt: createdAtCol(),
+});

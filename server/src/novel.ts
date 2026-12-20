@@ -452,7 +452,7 @@ const t = inner.trim();
 if (t.length > 200) return false;
 if (/^出典\s*[:：]/.test(t)) return true;
 if (/^\d{4}-\d{2}-\d{2}\s*調査$/.test(t)) return true;
-if (!t.includes("。") && /(情報源サイト|ピクシブ百科事典|Wikipedia|netkeiba|Game8|Gamerch|攻略Wiki|大百科)/.test(t)) return true;
+if (!t.includes("。") && /(ニコニコ大百科|ピクシブ百科事典|Wikipedia|netkeiba|Game8|Gamerch|攻略Wiki|大百科)/.test(t)) return true;
 return false;
 };
 {
@@ -520,8 +520,10 @@ const model = isValidModelName(novel.model)
 ? global.copilotModel
 : engine === "codex"
 ? global.codexModel
+: engine === "gemini"
+? global.geminiModel
 : global.claudeModel;
-return { engine, model, claudeModel: global.claudeModel, copilotModel: global.copilotModel, codexModel: global.codexModel };
+return { engine, model, claudeModel: global.claudeModel, copilotModel: global.copilotModel, codexModel: global.codexModel, geminiModel: global.geminiModel };
 }
 
 /** 確定済み作品ではスナップショットのAIを使う（設計書 10.7）。 */
@@ -1329,7 +1331,12 @@ await db.update(schema.novelScenes).set({ body: stripped }).where(eq(schema.nove
 }
 
 export async function finishNovel(db: Db, novel: NovelRow) {
-await updateNovel(db, novel.id, { status: "done", polishStage: "done", finishedAt: new Date(), nextRunAt: null});
+// 完成通知（2026-12-17、利用者要望）: メインページの一覧上部に
+// 「小説「名前」が完成しました！」を出すための未表示の印を立てる。
+// 消すのは、通知セルを押して作品へ遷移した時と、小説タブを一度
+// 開いた時（dismissNovelCompletionNotices）。再推敲で再完成した
+// 時も改めて立てる。
+await updateNovel(db, novel.id, { status: "done", polishStage: "done", finishedAt: new Date(), nextRunAt: null, completionNotice: 1});
 await clearNovelFail(db, novel.id);
 await notifyNovelCompleted(db, novel.id, novel.title || "（タイトル未定）");
 // 完成したら、本の帯・裏表紙のような紹介文を生成する（作品は done のまま、
@@ -1363,8 +1370,66 @@ await updateNovel(db, fresh.id, { status: "waiting", nextRunAt: nextAt? new Date
 // ------------------------------------------------------- 失敗処理（設計書 6章）
 
 /**
-* 仕事の失敗を工程ごとの規則で処理する（auth_error は呼び出し側で保留にする）。
-* 戻り値は「手動待ち（要対応）になったか」。
+* 失敗した工程を自動で再生成する上限（2026-12-17、利用者要望）。
+* 初回の生成が失敗したら、停止（要対応）にする前に最大でこの回数まで
+* 自動で再生成する。JSON形式の工程では、再生成のたびに形式違反への
+* 修正指示（json_fix）が改めて1回入る（修正指示自体はこの回数に
+* 数えない）。ログイン待ち・制限待ちも数えない（呼び出し側で保留に
+* なり、ここへは来ない）。上限まで再生成しても失敗したら、従来通り
+* 要対応として止まり、手動の再試行（retryNovel）で作り直せる。
+*/
+export const NOVEL_AUTO_RETRY_MAX = 5;
+
+/** 仕事の payload に保持した自動再生成の回数（未再生成なら 0）。 */
+function autoRetryCountOf(payload: Record<string, unknown>): number {
+const n = payload.auto_retry;
+return typeof n === "number" && Number.isInteger(n) && n > 0 ? n : 0;
+}
+
+/**
+* 失敗した仕事を自動再生成として pending へ戻す。payload の json_fix
+* （前回出力の修正状態）は落として新規生成からやり直し、再生成の回数を
+* payload へ保持する。プロンプトは取得時（getNovelWorkItems）に組み
+* 直されるため、材料は最新の状態で生成される。戻り値は再生成の回数。
+*/
+async function requeueForAutoRetry(
+db: Db,
+work: NovelWorkRow,
+payload: Record<string, unknown>,
+retryCount: number,
+): Promise<number> {
+const rest: Record<string, unknown> = { ...payload };
+delete rest.json_fix;
+rest.auto_retry = retryCount;
+await db
+.update(schema.novelWorkItems)
+.set({
+status: "pending",
+payloadJson: JSON.stringify(rest),
+failReason: "",
+failDetail: "",
+kickCount: 0,
+lastKickAt: new Date(),
+startedAt: null,
+finishedAt: null,
+})
+.where(eq(schema.novelWorkItems.id, work.id));
+await appendNovelWorkLog(
+db,
+work,
+`自動再生成（${retryCount}/${NOVEL_AUTO_RETRY_MAX}回目）`,
+"失敗したため、停止せずに自動で再生成します。JSON形式の工程では、再生成の結果が形式違反だった場合に、形式だけを直す修正指示も改めて1回入ります。",
+);
+return retryCount;
+}
+
+/**
+* 仕事の失敗を工程ごとの規則で処理する（auth_error / rate_limited は
+* 呼び出し側で保留にする）。失敗してもすぐには停止せず、最大
+* NOVEL_AUTO_RETRY_MAX 回まで自動で再生成する（2026-12-17）。
+* 戻り値は、即時の自動再生成を投入した時のその回数（呼び出し側が
+* 仲介を即時に蹴るための合図）。間隔指定の遅延再試行・リサーチの
+* 先行・上限到達による要対応では null。
 */
 export async function handleWorkFailure(
 db: Db,
@@ -1372,32 +1437,45 @@ novel: NovelRow,
 work: NovelWorkRow,
 reason: string,
 detail: string,
-): Promise<void> {
+): Promise<number | null> {
 const payload = parseJsonObjectSafe(work.payloadJson);
 const stageLabel = WORK_KIND_LABELS[work.kind]?? work.kind;
+// payload の回数で数える工程（構想・推敲・紹介文）共通の判定。
+// 上限未満なら失敗を再試行待ちとして記録して同じ仕事を再生成へ戻し、
+// 上限に達していたら要対応として止める。
+const retryOrStop = async (failStage: string, target: string): Promise<number | null> => {
+const count = autoRetryCountOf(payload);
+if (count >= NOVEL_AUTO_RETRY_MAX) {
+await setNovelFail(db, novel.id, failStage, target, reason, detail, true);
+return null;
+}
+await setNovelFail(db, novel.id, failStage, target, reason, detail, false);
+return requeueForAutoRetry(db, work, payload, count + 1);
+};
 switch (work.kind) {
 case "plan":
 case "plan_chapter": {
-await setNovelFail(db, novel.id, "plan", stageLabel, reason, detail, true);
-return;
+return retryOrStop("plan", stageLabel);
 }
 case "plan_review": {
-await setNovelFail(db, novel.id, "plan_review", stageLabel, reason, detail, true);
-return;
+return retryOrStop("plan_review", stageLabel);
 }
 case "research": {
 // リサーチの失敗は不足のまま先へ進める（止まらない）。失敗の記録は
 // finishResearch が全体ログにだけ残し、作品メモへは項目を追加しない
 // （failureDetail に理由を渡す）。
 await finishResearch(db, novel, work, null, "", "", [reason, detail].filter(Boolean).join(": "));
-return;
+return null;
 }
 case "material":
 case "scene":
 case "summary": {
 // シーン生成はまとまり全体を1件の仕事として扱う（改善案2）:
 // 試行回数はまとまりの全シーンへ同じく加算し、上限判定もまとまり
-// 単位で行う。資料・要約の失敗は従来通り対象シーン1件分。
+// 単位で行う。資料・要約の失敗は従来通り対象シーン1件分。回数は
+// payload ではなくシーンの attempts で数える（間隔指定の遅延再試行
+// では仕事が作り直され、payload の回数が引き継がれないため）。
+// attempts は失敗の回数で、再生成は attempts 回目に当たる。
 const batchIds = Array.isArray(payload.scene_ids)
 ? payload.scene_ids.filter((x): x is number => typeof x === "number")
 : [];
@@ -1422,38 +1500,45 @@ await db
 }
 }
 const target = sceneNos.length? sceneRangeLabel(sceneNos): stageLabel;
-if (attempts >= 3 || novel.lengthTier === "scene" || novel.intervalKind === "immediate") {
+if (attempts > NOVEL_AUTO_RETRY_MAX) {
+// 初回＋自動再生成 NOVEL_AUTO_RETRY_MAX 回まで失敗したので止める。
 await setNovelFail(db, novel.id, work.kind, target, reason, detail, true);
 if (novel.status!== "paused") await updateNovel(db, novel.id, { status: "writing", nextRunAt: null});
-return;
+return null;
 }
-// 間隔指定: 次回予定を「失敗時刻＋再試行間隔」に更新して自動再試行する。
+if (novel.lengthTier !== "scene" && novel.intervalKind !== "immediate") {
+// 間隔指定: 次回予定を「失敗時刻＋再試行間隔」に更新して自動再試行
+// する（従来通り。間隔の pacing を保つため即時には再生成しない）。
 await setNovelFail(db, novel.id, work.kind, target, reason, detail, false);
 await updateNovel(db, novel.id, {
 status: "waiting",
 nextRunAt: new Date(Date.now() + retryDelayMs(novel)),
 });
-return;
+return null;
+}
+// 都度生成・シーン級: 停止せず、同じ仕事を即時に自動再生成へ戻す。
+await setNovelFail(db, novel.id, work.kind, target, reason, detail, false);
+return requeueForAutoRetry(db, work, payload, attempts);
 }
 case "polish_overall":
 case "polish_style":
 case "polish_fix": {
-await setNovelFail(db, novel.id, work.kind, stageLabel, reason, detail, true);
-return;
+return retryOrStop(work.kind, stageLabel);
 }
 case "blurb": {
-// 紹介文の失敗は作品の完成そのものには影響しない。作品は done のまま、
-// 失敗を要対応として残し、再試行（retryNovel）で作り直せるようにする。
-await setNovelFail(db, novel.id, "blurb", stageLabel, reason, detail, true);
-return;
+// 紹介文の失敗は作品の完成そのものには影響しない。作品は done の
+// まま、自動再生成を上限まで試し、それでも失敗したら要対応として
+// 残して再試行（retryNovel）で作り直せるようにする。
+return retryOrStop("blurb", stageLabel);
 }
 case "cover": {
-// 表紙の失敗は本文の生成には影響しない。失敗を要対応として残し、
-// 再試行（retryNovel）で同じ要望のまま作り直せるようにする。
-await setNovelFail(db, novel.id, "cover", stageLabel, reason, detail, true);
-return;
+// 表紙の失敗は本文の生成には影響しないが、他の工程と同じく停止
+// せず、同じ要望のまま最大5回まで自動で再生成する。それでも
+// 失敗したら要対応として残し、再試行（retryNovel）で作り直せる。
+return retryOrStop("cover", stageLabel);
 }
 }
+return null;
 }
 
 /** リサーチの完了（成功・失敗共通の後処理）。

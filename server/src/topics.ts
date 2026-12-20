@@ -2,7 +2,7 @@ import type { Ctx } from "@hatch/space-sdk";
 import { asc, desc, eq, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { targetLabel, addAppLog } from "./app-log";
-import { getMeta, setMeta, getMetaMany } from "./core";
+import { getMeta, setMeta, getMetaMany, invalidateGenerationQueries } from "./core";
 import type { Db } from "./core";
 import { activeRequest, latestRequest } from "./requests";
 import { rateLimitResumeAt, formatResumeAt } from "./rate-limit";
@@ -500,7 +500,7 @@ export async function sweepStaleTopics(ctx: Ctx, db: Db) {
       );
     }
   }
-  if (kicked) ctx.invalidateQueries();
+  if (kicked) invalidateGenerationQueries(ctx);
 }
 
 /**

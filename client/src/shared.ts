@@ -13,6 +13,11 @@ export const FIELDS = actionFields<typeof Actions>();
 
 export type Home = ApiResponse<typeof api, "listHome">;
 export type CharacterItem = Home["characters"][number];
+/** キャラ設定ウィンドウを開くのに必要な最小限のキャラ情報。
+ * 一覧のセル（CharacterItem）だけでなく、チャット画面のアイコン
+ * （IDと表示名だけ分かる）からも同じウィンドウを開けるようにする
+ * （2026-12-20、利用者要望）。 */
+export type CharacterSettingsTarget = { id: number; display_name: string };
 export type GroupItem = Home["groups"][number];
 export type ChatState = ApiResponse<typeof api, "getChatState">;
 export type GroupState = ApiResponse<typeof api, "getGroupState">;
@@ -114,6 +119,65 @@ export function cacheThemeColor(v: ThemeColor): void {
     window.localStorage.setItem(THEME_COLOR_CACHE_KEY, v);
   } catch {
     // 控えられなくても表示には影響しない。
+  }
+}
+
+// 画面の控え（2026-12-19 利用者報告: 生成のたびにアプリが再起動して
+// 一覧へ戻ってしまう）。生成完了時の全体再取得はサーバ側で対象画面だけへ
+// 絞ったが、埋め込み表示が再読み込みされた場合にも元の画面へ戻れるよう、
+// 現在の画面を sessionStorage へ控える。控えが5分より古い場合は通常の
+// 起動として一覧から開く（開き直した時に勝手に前回の会話へ入らないため）。
+const VIEW_CACHE_KEY = "chara-chat.view";
+const VIEW_CACHE_MAX_AGE_MS = 5 * 60 * 1000;
+
+export function cacheView(view: View): void {
+  try {
+    window.sessionStorage.setItem(VIEW_CACHE_KEY, JSON.stringify({ view, at: Date.now() }));
+  } catch {
+    // 控えられなくても表示には影響しない。
+  }
+}
+
+export function readCachedView(): View {
+  try {
+    const raw = window.sessionStorage.getItem(VIEW_CACHE_KEY);
+    if (!raw) return { kind: "home" };
+    const parsed = JSON.parse(raw) as { view?: unknown; at?: unknown };
+    if (typeof parsed.at !== "number" || Date.now() - parsed.at > VIEW_CACHE_MAX_AGE_MS) {
+      return { kind: "home" };
+    }
+    const v = parsed.view as Partial<View> & Record<string, unknown>;
+    const id = (x: unknown): x is number => typeof x === "number" && Number.isInteger(x) && x > 0;
+    switch (v.kind) {
+      case "chat":
+        // 再起動直後は最新発言が見えるよう、新着区切りは付けずに開く。
+        return id(v.characterId) ? { kind: "chat", characterId: v.characterId, unreadFromSeq: null } : { kind: "home" };
+      case "group":
+        return id(v.groupId) ? { kind: "group", groupId: v.groupId, unreadFromSeq: null } : { kind: "home" };
+      case "novel":
+        return id(v.novelId) ? { kind: "novel", novelId: v.novelId } : { kind: "home" };
+      case "novel-toc":
+        return id(v.novelId) && (v.from === "list" || v.from === "novel")
+          ? { kind: "novel-toc", novelId: v.novelId, from: v.from }
+          : { kind: "home" };
+      case "novel-read":
+        return id(v.novelId) &&
+          (v.chapterNo === null || id(v.chapterNo)) &&
+          (v.from === "list" || v.from === "novel" || v.from === "footer")
+          ? {
+              kind: "novel-read",
+              novelId: v.novelId,
+              chapterNo: v.chapterNo as number | null,
+              from: v.from,
+              resume: v.resume === true,
+              atLast: v.atLast === true,
+            }
+          : { kind: "home" };
+      default:
+        return { kind: "home" };
+    }
+  } catch {
+    return { kind: "home" };
   }
 }
 
@@ -276,7 +340,7 @@ export function useCategoryPushStatus() {
 //     ブラウザのツールバー出入りで変わり、そのたびに固定画面全体の
 //     再配置が走るため）。入力欄は最下段に置き、下余白は端末の
 //     セーフエリア分だけにする。ホスト側フッター分
-//     （--hatch-space-bottom-padding）は無視する（2026-12-12 利用者
+//     （--host-footer-bottom）は無視する（2026-12-12 利用者
 //     要望。縦書き本文・一覧フッターと同じ扱い。サイドチャットから
 //     開いた時にその分だけ入力欄の下に空きができていたため）。
 // キーボード表示時の追従は JS では一切補正せず、index.html の viewport

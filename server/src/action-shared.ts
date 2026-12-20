@@ -6,10 +6,10 @@ import * as schema from "./schema";
 import { getDb } from "./core";
 import type { Db } from "./core";
 import {
-  avatarLinkDisabledResult,
-  avatarLinkStartedResult,
-  avatarToolUnavailableResult,
-  isAvatarLinkEnabled,
+avatarLinkDisabledResult,
+avatarLinkStartedResult,
+avatarToolUnavailableResult,
+isAvatarLinkEnabled,
 } from "./global-prefs";
 import type { AvatarLinkKickResult } from "./global-prefs";
 import { kickImport } from "./import-status";

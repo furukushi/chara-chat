@@ -1,8 +1,41 @@
-import { useState } from "react";
-import type { ReactNode } from "react";
+import { useRef, useState } from "react";
+import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { TEXTS as T } from "./display-texts";
 
+
+/** ウィンドウ外（背景オーバーレイ）を押して閉じる処理の共通部品
+ * （2026-12-19、利用者要望）。背景の div へ {...useBackdropClose(onClose)}
+ * の形で付ける。閉じるのは「押し始めも離した場所も背景自身」の時だけ。
+ * click イベントは押し始めと離した場所の共通祖先へ届くため、従来の
+ * 「click の target が背景自身なら閉じる」判定では、外側で押して内側で
+ * 離しても、内側で押して外側で離しても click の target が背景になり
+ * 閉じてしまっていた（テキスト選択のドラッグ等で誤って閉じる）。
+ * 押し始めが背景自身だったかを pointerdown で控え、click では離した
+ * 座標がウィンドウ本体（背景の直下の要素）の内側なら閉じない。
+ * 内側に重なるシートの背景を押した時は押し始めの target がこの背景
+ * 自身でないため閉じない（従来通り）。 */
+export function useBackdropClose(onClose: () => void) {
+  const pressOnBackdropRef = useRef(false);
+  return {
+    onPointerDown: (e: ReactPointerEvent<HTMLDivElement>) => {
+      pressOnBackdropRef.current = e.target === e.currentTarget;
+    },
+    onClick: (e: ReactMouseEvent<HTMLDivElement>) => {
+      const pressedOnBackdrop = pressOnBackdropRef.current;
+      pressOnBackdropRef.current = false;
+      if (!pressedOnBackdrop || e.target !== e.currentTarget) return;
+      // 離した場所がウィンドウ本体の内側なら閉じない（外側で押して
+      // 内側で離した形）。本体は背景の直下の要素で判定する（表紙拡大
+      // 表示のように×ボタンと画像が並ぶ形でも効くよう全ての子を見る）。
+      for (const child of Array.from(e.currentTarget.children)) {
+        const r = child.getBoundingClientRect();
+        if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) return;
+      }
+      onClose();
+    },
+  };
+}
 
 /** チャット画面内の「新着」区切り（LINE風、設計書 v1.8 / 4.9章）。未読の先頭発言の直前に置く。 */
 export function NewMessageDivider() {

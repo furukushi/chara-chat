@@ -12,7 +12,7 @@ import type { DiffEntry } from "./diff";
 // 返信生成の前に自動レビューが実行される仕組みは廃止した。送信はレビュー
 // モードの ON/OFF に関係なく通常のメッセージ送信と完全に同じ扱いで、
 // 自動レビューは新規に登録されない。未実行のまま残っていた自動レビュー
-// （pending / processing / auth_wait）は migration 0043 で cancelled に
+// （pending / processing / auth_wait）は自動レビュー廃止の移行で cancelled に
 // して取りやめた。
 // このファイルに残るのは、過去の自動レビューの記録を履歴として表示する
 // ための読み取り（autoReviewsForTarget）と、リクエストの終了時に紐付く

@@ -1,13 +1,14 @@
 import { defineAction, z } from "@hatch/space-sdk";
+import type { Ctx } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
 import { and, asc, desc, eq, gt, inArray, lt, lte, or } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import { okResponse, beginTopicResponse } from "./action-shared";
-import { ensureGenerationPromptLog, findGenerationLog, requestTargetName, addAppLog, appendGenerationLog } from "./app-log";
+import { ensureGenerationPromptLog, findGenerationLog, requestTargetName, addAppLog, appendGenerationLog, addPolishLog } from "./app-log";
 import { AUTO_REVIEW_ROLEPLAY_FEEDBACK, AUTO_REVIEW_ROLEPLAY_POLICY_LINES, AUTO_REVIEW_POLICY_LINES, REVIEW_LINE_FORMAT, REVIEW_LINE_NO_RECENCY } from "./auto-review";
-import { getDb, getTargetOrThrow, getMeta, findCharacter, getMetaMany, RULE_CONSECUTIVE_SPEECH, RULE_LOUD_SPEECH, RULE_NO_FABRICATION, RULE_ACCEPT_USER_MEMORY, RULE_NO_DISCLOSURE, RULE_WEB_SEARCH, stripLoudMarker, stripDialogueQuoteWrap, setMeta } from "./core";
-import type { CharacterRow } from "./core";
+import { getDb, getTargetOrThrow, getMeta, findCharacter, getMetaMany, RULE_CONSECUTIVE_SPEECH, RULE_LOUD_SPEECH, RULE_NO_FABRICATION, RULE_ACCEPT_USER_MEMORY, RULE_NO_DISCLOSURE, RULE_WEB_SEARCH, stripLoudMarker, stripDialogueQuoteWrap, setMeta, invalidateGenerationQueries } from "./core";
+import type { CharacterRow, Db, RequestRow } from "./core";
 import { briefDiff, parseRevisionDiff, collectDiff } from "./diff";
 import type { DiffEntry } from "./diff";
 import { sweepTimeouts, failRequestRow, failReviewRow, markReviewNoChange, holdRequestForAuth, holdReviewForAuth, holdRequestForRateLimit, holdReviewForRateLimit } from "./failures";
@@ -15,14 +16,17 @@ import { parseFlavors, flavorPromptSection } from "./flavor-history";
 import { maybeNotifyReply, notifyAuthFailure, readNotifyOutbox, NOTIFY_OUTBOX_KEY } from "./notify";
 import { NARRATION_MARKER, CHOICE_MARKER, looksLikeRefusal, splitGroupOutput } from "./output-split";
 import { parseJsonRecord, profileToParts } from "./profile";
-import { saveContextSnapshot, recordOriginalRegeneration, guestCandidatesForRequest, guestIconMatchCandidates } from "./regen";
-import { readReplyAiSettings, REPLY_ENGINES, recordEngineAuthError, clearEngineAuthError, clearGlobalEngineAuthError } from "./reply-ai";
+import { saveContextSnapshot, recordOriginalRegeneration, guestCandidatesForRequest, guestIconMatchCandidates, snapshotPromptsForRequest } from "./regen";
+import { isPolishAfterGenerationEnabled } from "./global-prefs";
+import { buildPolishPrompts } from "./polish";
+import { readReplyAiSettings, REPLY_ENGINES, recordEngineAuthError, clearEngineAuthError, clearGlobalEngineAuthError, normalizeReplyAi } from "./reply-ai";
 import { activeRequest, closeOutAutoRequest } from "./requests";
 import { sweepReviewTimeouts, INTENT_MARKER, NO_CHANGE_MARKER, reviewKindLabelPrefix } from "./reviews";
 import { SETTINGS_GUIDE } from "./settings-guide";
 import { runSignalAll, finishPost } from "./signal";
 import { buildJsonFixPrompt, parseJsonFixState } from "./json-fix";
 import { kickMediator } from "./mediator";
+import { createAutoVoiceJobsForReply } from "./voice";
 import { groupMemberRows, groupMessageLine, lastDoneUpto, chatRequestTargets, historyRange, groupRequestTargets, guestPromptCandidateRows, guestSummaryCard } from "./state-builders";
 import { effectiveFriendliness, friendlinessPromptSection } from "./friendliness";
 import { effectiveTone, tonePromptSection } from "./tone";
@@ -72,6 +76,327 @@ function reviewJsonSpec(c: CharacterRow): string {
   ].join("\n");
 }
 
+/**
+ * 生成結果（推敲ONの場合は推敲後の最終文、推敲失敗時は原文）を保存して
+ * リクエストを完了させる共通処理。completeRequest の通常完了・推敲後の
+ * 完了・推敲失敗時の原文完了（failPolishRequest / failRequest の推敲
+ * ガード / getWorkItems の polish_skipped 確定）が共通で通る。
+ * 通知（maybeNotifyReply）と音声自動生成（createAutoVoiceJobsForReply）は
+ * ここでだけ行うため、推敲が終わるまではどちらも発生しない。
+ * req は processing（getWorkItems の polish_skipped 確定では pending）の
+ * 行で、output は空でない最終文（trim 済み）。
+ */
+async function finalizeReplyOutput(
+  ctx: Ctx,
+  db: Db,
+  req: RequestRow,
+  output: string,
+  title: string | undefined,
+): Promise<{ accepted: boolean; saved_messages: number }> {
+  const failWith = async (reason: string, detail = "") => {
+    await failRequestRow(db, req, reason, detail, { logText: `理由: ${reason}`, closeOut: true });
+    invalidateGenerationQueries(ctx, { kind: req.targetKind, id: req.targetId });
+    return { accepted: true, saved_messages: 0 };
+  };
+  if (!output) return failWith("generation_error", "生成コマンドの出力が空でした。");
+  // 生成結果が返ってきた＝そのエンジンのログインは生きているため、
+  // 赤色表示用のログイン切れ記録を消す（2026-12-12）。
+  await clearGlobalEngineAuthError(db);
+  if (req.targetKind === "chat") {
+    if (looksLikeRefusal(output)) return failWith("generation_error", "生成結果が拒否応答と判定されたため、返信として保存しませんでした。");
+    const c = await findCharacter(db, req.targetId);
+    if (!c) return failWith("generation_error", "対象のキャラクターが見つかりませんでした。");
+    // 連続発言（2026-11-30）: 返答本文は空行で段落に分け、段落ごとに
+    // 別の発言（吹き出し）として保存する。プロンプト側のルールが
+    // 「区切る時は空行を1行入れる」と指示しているための取り込みで、
+    // 空行の無い返答は従来通り1発言のまま。
+    // 大声（2026-11-30）: 段落の先頭の「【大声】」マーカーは取り除き、
+    // is_loud フラグとして保存する。
+    // 「」包みの出力側正規化（2026-12-08、Claude相談の書き換え案のうち
+    // 問題1対応）: 段落（＝発言）の本文全体が「」で包まれている場合は
+    // 外側の「」を取り除いてから保存する。履歴組み立て時の正規化
+    // （stripDialogueQuoteWrap）と対になる処理。大声マーカーが包みの
+    // 内側に来た形（「【大声】…」）でも、マーカー除去が効くよう、
+    // 包みを外した後にもう一度マーカー除去を試す。
+    // 包み判定の順序（2026-12-08、監査指摘への対応）: 段落ごとに判定
+    // するだけでは、返答全体が複数段落にまたがって「」で包まれている
+    // 場合に外側の「」を外せない（先頭段落は「で始まるが」で終わらず、
+    // 末尾段落はその逆になるため）。そのため段落分割の前に、まず返答
+    // 全体を対象に包み判定・除去を行い、その後に段落ごとの判定を行う。
+    const wholeUnwrapped = stripDialogueQuoteWrap(output);
+    const bubbles = wholeUnwrapped
+      .split(/\r?\n(?:[ \t　]*\r?\n)+/)
+      .map((p) => {
+        const loudSplit = stripLoudMarker(p.trim());
+        const unwrapped = stripDialogueQuoteWrap(loudSplit.body);
+        if (unwrapped === loudSplit.body) return loudSplit;
+        const inner = stripLoudMarker(unwrapped);
+        return { body: inner.body, loud: loudSplit.loud || inner.loud };
+      })
+      .filter((p) => p.body !== "");
+    if (!bubbles.length) return failWith("generation_error", "生成結果が空でした。");
+    let seq = c.nextSeq;
+    const stmts: BatchItem<"sqlite">[] = bubbles.map((b, i) =>
+      // 区切り線と区間（設計書 v3.2）: 履歴なし生成の返信には区切り線の印を付け
+      // （複数発言に分かれた場合は先頭の発言だけ）、所属区間は保存時点の
+      // 現在の区間にする。
+      db.insert(schema.messages).values({
+        characterId: c.id,
+        speaker: "character",
+        body: b.body,
+        isLoud: b.loud ? 1 : 0,
+        seq: seq + i,
+        requestId: req.id,
+        noHistory: req.noHistory === 1 && i === 0 ? 1 : 0,
+        segmentNo: c.currentSegmentNo,
+      }),
+    );
+    seq += bubbles.length;
+    stmts.push(
+      db.update(schema.characters).set({ nextSeq: seq }).where(eq(schema.characters.id, c.id)),
+      db
+        .update(schema.replyRequests)
+        .set({ status: "done", finishedAt: new Date(), polishDraft: null, polishTitle: "", polishSkipped: 0, polishSkipReason: "" })
+        .where(eq(schema.replyRequests.id, req.id)),
+    );
+    // 履歴なし生成の区間付け替え: きっかけになった利用者発言も、生成された
+    // 返信と同じ区間（保存時点の現在の区間）へ付け替える。区間番号は
+    // 「使わない」への切り替え時点で進むため、投稿時点の区間のままだと
+    // 発言だけが前の区間に残り、画面では発言が上下の区間から切り離されて
+    // 見える。区切りの帯は、この発言の前に置かれる形になる。
+    if (req.noHistory === 1 && req.origin === "manual") {
+      const doneUpto = await lastDoneUpto(db, "chat", c.id);
+      stmts.push(
+        db
+          .update(schema.messages)
+          .set({ segmentNo: c.currentSegmentNo })
+          .where(
+            and(
+              eq(schema.messages.characterId, c.id),
+              eq(schema.messages.speaker, "user"),
+              gt(schema.messages.seq, doneUpto),
+              lte(schema.messages.seq, req.uptoSeq),
+            ),
+          ),
+      );
+    }
+    const [firstStmt, ...restStmts] = stmts;
+    if (firstStmt) await db.batch([firstStmt, ...restStmts]);
+    await appendGenerationLog(db, req, "生レスポンス", output);
+    // 連番0（元の生成）の記録（再生成機能 設計書 v0.2）。記録の失敗で
+    // 生成自体を失敗にはしない。
+    try {
+      await recordOriginalRegeneration(
+        db,
+        req,
+        output,
+        bubbles.map((b) => ({ kind: "character", character_id: c.id, speaker_name: c.displayName, body: b.body, is_loud: b.loud })),
+        [],
+      );
+    } catch { /* 記録だけの処理のため握りつぶす */ }
+    // 音声の自動生成は返信が生成されたタイミングで行う
+    // （2026-12-20、利用者要望。開いた時ではない）。
+    await createAutoVoiceJobsForReply(ctx, db, "chat", c.id, req.id);
+    await maybeNotifyReply(db, req);
+    invalidateGenerationQueries(ctx, { kind: req.targetKind, id: req.targetId });
+    return { accepted: true, saved_messages: bubbles.length };
+  }
+  // group
+  const grows = await db.select().from(schema.groups).where(eq(schema.groups.id, req.targetId));
+  const g = grows[0];
+  if (!g) return failWith("generation_error", "対象のグループが見つかりませんでした。");
+  if (looksLikeRefusal(output)) return failWith("generation_error", "生成結果が拒否応答と判定されたため、返信として保存しませんでした。");
+  const memberRows = await groupMemberRows(db, g.id);
+  const present = memberRows.filter((m) => m.character);
+  // ゲスト・モブ（v1.24）: 許可されているグループでは、名簿外の名前形の行も
+  // ゲスト／モブの発言として受理する。登録済みキャラ全員との名前照合は
+  // しない（2026-11-26 再調整で廃止）が、ゲスト候補との名前照合だけは
+  // 行う（2026-12-03）: 一致したゲスト発言には guestCharacterId として
+  // そのキャラIDを付けて保存し、画面ではそのキャラのアイコン画像で
+  // 表示する。characterId は null のまま（参加者・元参加者の発言とは
+  // 混同しない）。照合集合は当初「その回に実際に送った候補（抽選の
+  // 最大6人）」だけだったが、母集団（参加者と同カテゴリの非参加
+  // キャラ全員）に入りながら抽選で送られなかった登録キャラが登場した
+  // 場合にアイコンが付かなかったため、
+  // 「送った候補 ∪ 母集団」へ広げた（guestIconMatchCandidates）。
+  // 母集団の外のゲストやモブは従来通り頭文字アバターで表示される。
+  const extraSpeakers = g.allowGuests === 1 || g.allowMobs === 1;
+  let guestCandidates: { characterId: number; displayName: string }[] = [];
+  if (extraSpeakers && g.allowGuests === 1) {
+    const sentCandidates = await guestCandidatesForRequest(db, req.id);
+    guestCandidates = await guestIconMatchCandidates(db, sentCandidates, new Set(present.map((m) => m.characterId)));
+  }
+  // ナレーション（v3.1）: 許可されているグループでは「【ナレーション】」行を
+  // 発言者を持たない narration として分けて保存する。
+  const allowNarration = g.allowNarration === 1;
+  // 「自分も会話に入る」（2026-11-30）: 手動生成でのみ、「【選択肢】」行を
+  // 次の返事の候補として切り分ける。プロンプト側の有効判定
+  // （getWorkItems）と揃え、自動生成（origin=auto）と なりきり中は切り分けない。
+  const selfJoinSave = req.origin === "manual" && g.selfJoin === 1 && g.roleplayCharacterId == null;
+  const { lines, abnormal, choices } = splitGroupOutput(
+    output,
+    present.map((m) => ({ characterId: m.characterId, displayName: m.character!.displayName })),
+    extraSpeakers || allowNarration || selfJoinSave
+      ? {
+          extraSpeakers,
+          allowNarration,
+          selfJoin: selfJoinSave,
+          // 利用者本人の台詞行での打ち切り（2026-11-30）に使う参加名。
+          // 名前が空の時はプロンプト側の表示名（selfLabel）と揃えて
+          // 「あなた」を渡す。selfJoinSave でない時は分割側で無視される。
+          selfName: g.selfName.trim() || "あなた",
+          guestCandidates,
+        }
+      : undefined,
+  );
+  let seq = g.nextSeq;
+  const stmts: BatchItem<"sqlite">[] = [];
+  let lineIndex = 0;
+  for (const line of lines) {
+    stmts.push(
+      db.insert(schema.groupMessages).values({
+        groupId: g.id,
+        kind: line.kind,
+        characterId: line.characterId,
+        // ゲスト候補のアイコン表示（2026-12-03）: 照合集合（送った
+        // 候補 ∪ 同カテゴリの母集団）と名前が一致したゲスト発言だけ、
+        // そのキャラIDを保持する。
+        guestCharacterId: line.guestCharacterId,
+        speakerName: line.speakerName,
+        body: line.body,
+        // 大声（2026-11-30）: splitGroupOutput がマーカーを取り除いて
+        // 付けたフラグをそのまま保存する（キャラ行以外は常に false）。
+        isLoud: line.loud ? 1 : 0,
+        seq: seq++,
+        requestId: req.id,
+        // ai_authored は旧「続き発言」機能（2026-11-30 廃止）の名残:
+        // 分割が kind="user" の行を返すことはもう無いため常に 0 になる。
+        // 過去に保存された ai_authored=1 の行は、未返信判定と返信対象の
+        // 収集から除外され続ける（各判定側のコメント参照）。
+        aiAuthored: line.kind === "user" ? 1 : 0,
+        splitStatus: line.kind === "raw" || abnormal ? "abnormal" : "normal",
+        // 区切り線と区間（設計書 v3.2）: 履歴なし生成ではバッチの先頭の
+        // 発言だけに区切り線の印を付け、所属区間は保存時点の現在の区間にする。
+        noHistory: req.noHistory === 1 && lineIndex === 0 ? 1 : 0,
+        segmentNo: g.currentSegmentNo,
+      }),
+    );
+    lineIndex++;
+  }
+  // 履歴なし生成の区間付け替え（チャット側と同じ）: きっかけになった
+  // 利用者発言（話題・指示と、なりきり発言）も、生成された掛け合いと
+  // 同じ区間（保存時点の現在の区間）へ付け替える。
+  if (req.noHistory === 1 && req.origin === "manual") {
+    const doneUpto = await lastDoneUpto(db, "group", g.id);
+    stmts.push(
+      db
+        .update(schema.groupMessages)
+        .set({ segmentNo: g.currentSegmentNo })
+        .where(
+          and(
+            eq(schema.groupMessages.groupId, g.id),
+            gt(schema.groupMessages.seq, doneUpto),
+            lte(schema.groupMessages.seq, req.uptoSeq),
+            or(
+              eq(schema.groupMessages.kind, "user"),
+              and(eq(schema.groupMessages.kind, "character"), eq(schema.groupMessages.userAuthored, 1)),
+            ),
+          ),
+        ),
+    );
+  }
+  // 名前おまかせ: 有効なグループでは、仲介が渡した要約タイトル（title）を
+  // グループ名として代入し直す。タイトルが無い・空の場合は名前を変えない。
+  const autoTitle =
+    g.autoTitle === 1 && title
+      ? title.split(/\r?\n/)[0]!.trim().slice(0, 60)
+      : "";
+  // 選択肢（2026-11-30）: 自参加の手動生成では、その回の候補（最大2件）で
+  // 保持を置き換える。候補が出なかった回は空になる（次に生成されるまで
+  // 候補は出ない）。自参加でない生成では保持に触れない。
+  const choiceJson = selfJoinSave ? JSON.stringify(choices.slice(0, 2)) : null;
+  stmts.push(
+    db
+      .update(schema.groups)
+      .set({
+        nextSeq: seq,
+        ...(autoTitle ? { name: autoTitle } : {}),
+        ...(choiceJson !== null ? { pendingChoices: choiceJson } : {}),
+      })
+      .where(eq(schema.groups.id, g.id)),
+  );
+  stmts.push(
+    db.update(schema.replyRequests).set({ status: "done", finishedAt: new Date(), polishDraft: null, polishTitle: "", polishSkipped: 0, polishSkipReason: "" }).where(eq(schema.replyRequests.id, req.id)),
+  );
+  const [first, ...rest] = stmts;
+  if (first) await db.batch([first, ...rest]);
+  await appendGenerationLog(db, req, "生レスポンス", output);
+  // 連番0（元の生成）の記録（再生成機能 設計書 v0.2、1対1と同じ）。
+  try {
+    await recordOriginalRegeneration(
+      db,
+      req,
+      output,
+      lines.map((l) => ({ kind: l.kind, character_id: l.characterId, guest_character_id: l.guestCharacterId, speaker_name: l.speakerName, body: l.body, is_loud: l.loud })),
+      choices,
+    );
+  } catch { /* 記録だけの処理のため握りつぶす */ }
+  await closeOutAutoRequest(db, req, true);
+  // 音声の自動生成は返信が生成されたタイミングで行う
+  // （2026-12-20、利用者要望。開いた時ではない）。
+  await createAutoVoiceJobsForReply(ctx, db, "group", g.id, req.id);
+  await maybeNotifyReply(db, req);
+  invalidateGenerationQueries(ctx, { kind: req.targetKind, id: req.targetId });
+  return { accepted: true, saved_messages: lines.length };
+}
+
+
+/**
+ * 推敲自体の失敗を精算する（2026-12-20、利用者要望）。auth_error /
+ * rate_limited は既存生成と同様にログイン待ち・制限待ちとして保留し
+ * （原文は預かったまま。再開時は推敲用 item が再び出る）、それ以外の
+ * 失敗では原文のまま保存して生成を完了させる（生成全体は失敗させない）。
+ * failPolishRequest と、推敲中リクエストへの failRequest（仲介の
+ * 読み替え漏れへの安全弁）が共通で通る。
+ */
+async function settlePolishFailure(
+  ctx: Ctx,
+  db: Db,
+  req: RequestRow,
+  reason: string,
+  detail: string,
+  engine: string | undefined,
+): Promise<boolean> {
+  if (req.polishDraft == null) return false;
+  if (reason === "auth_error" || reason === "rate_limited") {
+    const ok =
+      reason === "auth_error"
+        ? await holdRequestForAuth(db, req, detail, engine)
+        : await holdRequestForRateLimit(db, req, detail, engine);
+    if (ok && reason === "auth_error") {
+      const name = await requestTargetName(db, req);
+      await notifyAuthFailure(db, `${name}への返信`, engine);
+    }
+    invalidateGenerationQueries(ctx, { kind: req.targetKind, id: req.targetId });
+    return ok;
+  }
+  if (req.status === "pending") {
+    const claim = await db
+      .update(schema.replyRequests)
+      .set({ status: "processing", startedAt: new Date() })
+      .where(and(eq(schema.replyRequests.id, req.id), eq(schema.replyRequests.status, "pending")))
+      .returning({ id: schema.replyRequests.id });
+    if (!claim.length) return false;
+  }
+  await addPolishLog(
+    db,
+    req,
+    `結果: 推敲に失敗したため、原文のまま保存しました。理由: ${reason}${detail ? `\n詳細: ${detail}` : ""}\n\n--- 推敲前の原文 ---\n${req.polishDraft}`,
+  );
+  await finalizeReplyOutput(ctx, db, req, req.polishDraft, req.polishTitle || undefined);
+  return true;
+}
+
 export const mediatorActions = {
 
   signalAll: defineAction({
@@ -107,7 +432,7 @@ export const mediatorActions = {
         throw new Error("議題を準備中です。少し待ってからお試しください。");
       }
       await kickTopic(ctx, db, args.target_kind, args.target_id, false);
-      ctx.invalidateQueries();
+      invalidateGenerationQueries(ctx, { kind: args.target_kind, id: args.target_id });
       return { ok: true };
     },
   }),
@@ -133,7 +458,7 @@ export const mediatorActions = {
           autoTopicRequest: args.auto_topic_request,
         })
         .where(eq(t.idCol, t.row.id));
-      ctx.invalidateQueries();
+      invalidateGenerationQueries(ctx, { kind: args.target_kind, id: args.target_id });
       return { ok: true };
     },
   }),
@@ -435,7 +760,7 @@ export const mediatorActions = {
       } else {
         await clearTopicState(db, args.target_kind, args.target_id);
       }
-      ctx.invalidateQueries();
+      invalidateGenerationQueries(ctx, { kind: args.target_kind, id: args.target_id });
       return { ok: true };
     },
   }),
@@ -443,7 +768,7 @@ export const mediatorActions = {
   // ----------------------------------------------------- mediation API
 
   getWorkItems: defineAction({
-    description: "仲介用: pending の返信リクエストと、生成に必要な材料（システムプロンプト・ユーザープロンプト）を組み立てて返します。各 item の engine は全体設定「返信を考えるAI」（claude = 分離Claude Codeで生成し model を --model に渡す / copilot = 分離GitHub Copilot CLIで生成し、システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し model を --model に渡す / codex = 分離Codex CLIで生成し、システムプロンプトを model_instructions_file で分離して渡し model を -m に渡す / muse = 仲介エージェント自身が材料に従って返信文を考えて completeRequest へ代入する）で、model は engine が claude の時は Claude のモデル（sonnet / opus / haiku / auto。auto の時は --model を付けず Claude Code 側の既定のモデル選択に任せる）、copilot の時は Copilot のモデル（auto / claude-sonnet-5.5 / gpt-6-luna 等。auto も --model auto と明示してよい）、codex の時は Codex のモデル（auto / gpt-6.1-terra / gpt-6-astra / gpt-6.1-sol。auto の時は -m を付けず Codex 側の既定モデルに任せる）です。web_search=true の item は、そのチャット／グループでWeb検索がオンになっています。生成するAIが必要に応じてWeb検索できるよう、エンジンごとの検索有効化（Claude Code は WebSearch / WebFetch だけを許可、Codex CLI は web_search=\"live\"、Muse は仲介自身が検索してよい。GitHub Copilot は検索ツールが無いため検索なしで生成）を仲介手順に従って行ってください。web_search=false の item では検索を有効化せず、Codex CLI では web_search=\"disabled\" を明示してください。auto_title=true のグループ item では、掛け合いの要約タイトルを completeRequest の title へ渡してください。「自分も会話に入る」が有効なグループの手動生成では、プロンプトに参加者としての提示・選択肢（【選択肢】行）の指示が含まれますが、仲介側の特別な処理は不要で、生成した原文をそのまま completeRequest へ渡してください（行の切り分けと選択肢の保存はサーバ側で行います）。",
+    description: "仲介用: pending の返信リクエストと、生成に必要な材料（システムプロンプト・ユーザープロンプト）を組み立てて返します。各 item の engine は全体設定「返信を考えるAI」（claude = 分離Claude Codeで生成し model を --model に渡す / copilot = 分離GitHub Copilot CLIで生成し、システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し model を --model に渡す / codex = 分離Codex CLIで生成し、システムプロンプトを model_instructions_file で分離して渡し model を -m に渡す / gemini = Gemini APIアダプタで生成し、システムプロンプトを systemInstruction で分離して渡し model を --model に渡す（auto は既定モデル gemini-3.8-flash） / muse = 仲介エージェント自身が材料に従って返信文を考えて completeRequest へ代入する）で、model は engine が claude の時は Claude のモデル（sonnet / opus / haiku / auto。auto の時は --model を付けず Claude Code 側の既定のモデル選択に任せる）、copilot の時は Copilot のモデル（auto / claude-sonnet-5.5 / gpt-6-luna 等。auto も --model auto と明示してよい）、codex の時は Codex のモデル（auto / gpt-6.1-terra / gpt-6-astra / gpt-6.1-sol。auto の時は -m を付けず Codex 側の既定モデルに任せる）、gemini の時は Gemini のモデル（auto / gemini-4-hydrogen / gemini-3.8-flash 等。auto も --model auto と明示してよい）です。web_search=true の item は、そのチャット／グループでWeb検索がオンになっています。生成するAIが必要に応じてWeb検索できるよう、エンジンごとの検索有効化（Claude Code は WebSearch / WebFetch だけを許可、Codex CLI は web_search=\"live\"、Gemini は --web-search、Muse は仲介自身が検索してよい。GitHub Copilot は検索ツールが無いため検索なしで生成）を仲介手順に従って行ってください。web_search=false の item では検索を有効化せず、Codex CLI では web_search=\"disabled\" を明示し、Gemini では --web-search を付けないでください。auto_title=true のグループ item では、掛け合いの要約タイトルを completeRequest の title へ渡してください。「自分も会話に入る」が有効なグループの手動生成では、プロンプトに参加者としての提示・選択肢（【選択肢】行）の指示が含まれますが、仲介側の特別な処理は不要で、生成した原文をそのまま completeRequest へ渡してください（行の切り分けと選択肢の保存はサーバ側で行います）。全体設定「生成後に推敲する」がONの時は、生成済みの原文を推敲する item（polish=true、同じ request_id）も返ります。推敲用 item の system_prompt / user_prompt は推敲用の材料（元の生成指示・会話材料・推敲対象の原文）で、engine / model は生成時と同じもの、web_search は常に false、auto_title も false です。推敲した最終文は completeRequest へ渡し、推敲自体が失敗した場合は failRequest ではなく failPolishRequest へ理由を渡してください（auth_error / rate_limited はログイン待ち・制限待ちとして保留され、それ以外は原文のまま保存されて生成は完了します）。",
     request: z.object({}),
     response: z.object({
       items: z.array(
@@ -462,9 +787,18 @@ export const mediatorActions = {
           // オンかどうか。仲介はエンジンごとに検索の有効化／無効化を
           // 生成コマンドへ反映する（mediator.ts の手順文参照）。
           web_search: z.boolean(),
+          // 生成後の推敲（2026-12-20、利用者要望）: true の item は
+          // 生成済みの原文の推敲であり、system_prompt / user_prompt は
+          // 推敲用の材料（元の生成指示・履歴・原文）になる。engine /
+          // model は生成時と同じもの。推敲結果は completeRequest へ、
+          // 推敲の失敗は failPolishRequest へ書き戻すこと。
+          polish: z.boolean(),
         }),
       ),
     }),
+    // 推敲を飛ばして原文で確定する場合（polish_skipped）の音声自動生成で
+    // 声ファイルの有無を判定するため。
+    privileged: [privileged.checkVoiceAvailability],
     async handler(ctx) {
       const db = getDb(ctx);
       await sweepTimeouts(db);
@@ -486,6 +820,53 @@ export const mediatorActions = {
       const items = [];
       for (const req of ordered) {
         if (items.length >= 10) break;
+        // 生成後の推敲（2026-12-20、利用者要望）: 原文を預かった
+        // リクエストは、生成材料を組み立て直さず推敲用 item を出す。
+        // 推敲自体が失敗・タイムアウトして polish_skipped が立っている
+        // 場合は、ここで原文のまま確定させる（保存・通知・音声自動生成
+        // は finalizeReplyOutput が行う）。
+        if (req.polishDraft != null) {
+          if (req.polishSkipped === 1) {
+            // 二重確定を防ぐため、pending → processing の原子的遷移で
+            // 占有できた場合だけ確定する。
+            const claim = await db
+              .update(schema.replyRequests)
+              .set({ status: "processing", startedAt: new Date() })
+              .where(and(eq(schema.replyRequests.id, req.id), eq(schema.replyRequests.status, "pending")))
+              .returning({ id: schema.replyRequests.id });
+            if (!claim.length) continue;
+            await addPolishLog(
+              db,
+              req,
+              `結果: ${req.polishSkipReason || "推敲を行わず、原文のまま保存しました。"}\n\n--- 推敲前の原文 ---\n${req.polishDraft}`,
+            );
+            await finalizeReplyOutput(ctx, db, req, req.polishDraft, req.polishTitle || undefined);
+            continue;
+          }
+          const snap = await snapshotPromptsForRequest(db, req.id);
+          // 推敲は生成時と同じエンジン・モデルで行う（スナップショットに
+          // 凍結した生成条件が正。取れない場合は現在の全体設定）。
+          const polishAi = snap ? normalizeReplyAi(snap.engine, snap.model) : ai;
+          const prompts = buildPolishPrompts({
+            targetKind: req.targetKind,
+            draft: req.polishDraft,
+            originalSystemPrompt: snap?.systemPrompt ?? "",
+            originalUserPrompt: snap?.userPrompt ?? "",
+          });
+          items.push({
+            request_id: req.id,
+            target_kind: req.targetKind,
+            target_name: await requestTargetName(db, req),
+            system_prompt: prompts.systemPrompt,
+            user_prompt: prompts.userPrompt,
+            engine: polishAi.engine,
+            model: polishAi.model,
+            auto_title: false,
+            web_search: false,
+            polish: true,
+          });
+          continue;
+        }
         if (req.targetKind === "chat") {
           const c = await findCharacter(db, req.targetId);
           if (!c) continue;
@@ -595,7 +976,7 @@ export const mediatorActions = {
             web_search: chatWebSearch,
             group: null,
           });
-          items.push({ request_id: req.id, target_kind: "chat", target_name: c.displayName, system_prompt: systemPrompt, user_prompt: userPrompt, engine: ai.engine, model: ai.model, auto_title: false, web_search: chatWebSearch });
+          items.push({ request_id: req.id, target_kind: "chat", target_name: c.displayName, system_prompt: systemPrompt, user_prompt: userPrompt, engine: ai.engine, model: ai.model, auto_title: false, web_search: chatWebSearch, polish: false });
         } else {
           const grows = await db.select().from(schema.groups).where(eq(schema.groups.id, req.targetId));
           const g = grows[0];
@@ -1039,7 +1420,7 @@ A：ふう、落ち着いて、落ち着いて…
               tone_effective: toneEntries.map((e) => ({ display_name: e.displayName, effective: e.effective })),
             },
           });
-          items.push({ request_id: req.id, target_kind: "group", target_name: g.name, system_prompt: systemPrompt, user_prompt: userPrompt, engine: ai.engine, model: ai.model, auto_title: g.autoTitle === 1, web_search: groupWebSearch });
+          items.push({ request_id: req.id, target_kind: "group", target_name: g.name, system_prompt: systemPrompt, user_prompt: userPrompt, engine: ai.engine, model: ai.model, auto_title: g.autoTitle === 1, web_search: groupWebSearch, polish: false });
         }
       }
       return { items };
@@ -1087,273 +1468,93 @@ A：ふう、落ち着いて、落ち着いて…
   }),
 
   completeRequest: defineAction({
-    description: "仲介用: 生成結果の原文を書き戻します。processing のリクエストにだけ受理され、1対1はそのまま保存、グループは表示名で分割して保存します。title は「名前おまかせ」が有効なグループ専用で、掛け合いの要約タイトルを渡すとグループ名として代入されます（おまかせでないグループや1対1では無視されます）。「自分も会話に入る」が有効なグループの手動生成では、出力の「【選択肢】」行は発言にせず次の返事の候補として保持されます。出力に利用者本人の台詞行（参加名、または「（キャラ名）の参加名」の話者行、話者名の無い鉤括弧だけの行、地の文に紛れた発話らしい裸行）が混ざった場合は、その行以降を破棄して会話をそのまま終了させ、選択肢も保持しません（閉じていない鉤括弧で始まる末尾の候補もどきの行も同様に破棄します）。仲介側の特別な処理は不要で、生成した原文をそのまま渡してください。ゲストのアイコン表示（2026-12-03）: グループでゲスト許可が有効な場合、ゲスト発言の名前が照合集合（その回に実際に送ったゲスト候補と、参加者と同カテゴリの非参加キャラ全員）と一致すると、その登録キャラのアイコン表示用のIDが自動で付きます（集合に無いゲスト・モブには付きません）。連続発言（2026-11-30）: 1対1では空行で区切られた段落ごとに別の発言として保存し、グループでは同じキャラクターの行が連続しても行ごとに別の発言として保存します。大声（2026-11-30）: キャラのセリフ先頭の「【大声】」マーカーは取り除かれ、大声フラグとして保存されます（仲介側の特別な処理は不要で、生成した原文をそのまま渡してください）。",
+    description: "仲介用: 生成結果の原文を書き戻します。processing のリクエストにだけ受理され、1対1はそのまま保存、グループは表示名で分割して保存します。title は「名前おまかせ」が有効なグループ専用で、掛け合いの要約タイトルを渡すとグループ名として代入されます（おまかせでないグループや1対1では無視されます）。「自分も会話に入る」が有効なグループの手動生成では、出力の「【選択肢】」行は発言にせず次の返事の候補として保持されます。出力に利用者本人の台詞行（参加名、または「（キャラ名）の参加名」の話者行、話者名の無い鉤括弧だけの行、地の文に紛れた発話らしい裸行）が混ざった場合は、その行以降を破棄して会話をそのまま終了させ、選択肢も保持しません（閉じていない鉤括弧で始まる末尾の候補もどきの行も同様に破棄します）。仲介側の特別な処理は不要で、生成した原文をそのまま渡してください。ゲストのアイコン表示（2026-12-03）: グループでゲスト許可が有効な場合、ゲスト発言の名前が照合集合（その回に実際に送ったゲスト候補と、参加者と同カテゴリの非参加キャラ全員）と一致すると、その登録キャラのアイコン表示用のIDが自動で付きます（集合に無いゲスト・モブには付きません）。連続発言（2026-11-30）: 1対1では空行で区切られた段落ごとに別の発言として保存し、グループでは同じキャラクターの行が連続しても行ごとに別の発言として保存します。大声（2026-11-30）: キャラのセリフ先頭の「【大声】」マーカーは取り除かれ、大声フラグとして保存されます（仲介側の特別な処理は不要で、生成した原文をそのまま渡してください）。保存直後に、そのチャットの音声モードが自動（全体の「自動生成をオンにする」がONで全体に従う場合を含む）の時は、その返信バッチの音声読み上げ仕事も自動で作られます（2026-12-20。チャットを開いた時ではなく返信が生成されたタイミングで生成するため、既にある返信は自動生成されません。仲介側の特別な処理は不要で、自動分の音声仕事は通常通り getVoiceWorkItems の priority=auto で処理してください）。全体設定「生成後に推敲する」がONの時は、生成結果はまず原文として預かられ、応答の polish_pending=true で返ります（この時点では保存・通知・音声自動生成はまだ行われません）。その後 getWorkItems が同じ request_id の推敲用 item（polish=true）を出すため、同じ生成エンジンで推敲し、補正した最終文を改めて completeRequest へ渡してください（推敲完了まで生成完了とはみなしません）。推敲用 item の書き戻しでは title は渡さなくて構いません（生成時に渡した title はサーバが保持しています）。推敲結果が空・拒否応答の場合は原文のまま保存されます。polish_pending=false の時は従来通りその場で保存が完了しています。",
     request: z.object({
       request_id: z.number().int().positive(),
       output: z.string().max(100_000),
       title: z.string().trim().max(200).optional(),
     }),
-    response: z.object({ accepted: z.boolean(), saved_messages: z.number() }),
+    response: z.object({ accepted: z.boolean(), saved_messages: z.number(), polish_pending: z.boolean() }),
+    // 返信保存直後の音声自動生成（2026-12-20）で声ファイルの有無を
+    // 判定するため。
+    privileged: [privileged.checkVoiceAvailability],
     async handler(ctx, args) {
       const db = getDb(ctx);
       const rows = await db.select().from(schema.replyRequests).where(eq(schema.replyRequests.id, args.request_id));
       const req = rows[0];
-      if (!req || req.status !== "processing") return { accepted: false, saved_messages: 0 };
+      if (!req || req.status !== "processing") return { accepted: false, saved_messages: 0, polish_pending: false };
       const output = args.output.trim();
-      const failWith = async (reason: string, detail = "") => {
-        await failRequestRow(db, req, reason, detail, { logText: `理由: ${reason}`, closeOut: true });
-        ctx.invalidateQueries();
-        return { accepted: true, saved_messages: 0 };
-      };
-      if (!output) return failWith("generation_error", "生成コマンドの出力が空でした。");
-      // 生成結果が返ってきた＝そのエンジンのログインは生きているため、
-      // 赤色表示用のログイン切れ記録を消す（2026-12-12）。
-      await clearGlobalEngineAuthError(db);
-      if (req.targetKind === "chat") {
-        if (looksLikeRefusal(output)) return failWith("generation_error", "生成結果が拒否応答と判定されたため、返信として保存しませんでした。");
-        const c = await findCharacter(db, req.targetId);
-        if (!c) return failWith("generation_error", "対象のキャラクターが見つかりませんでした。");
-        // 連続発言（2026-11-30）: 返答本文は空行で段落に分け、段落ごとに
-        // 別の発言（吹き出し）として保存する。プロンプト側のルールが
-        // 「区切る時は空行を1行入れる」と指示しているための取り込みで、
-        // 空行の無い返答は従来通り1発言のまま。
-        // 大声（2026-11-30）: 段落の先頭の「【大声】」マーカーは取り除き、
-        // is_loud フラグとして保存する。
-        // 「」包みの出力側正規化（2026-12-08、Claude相談の書き換え案のうち
-        // 問題1対応）: 段落（＝発言）の本文全体が「」で包まれている場合は
-        // 外側の「」を取り除いてから保存する。履歴組み立て時の正規化
-        // （stripDialogueQuoteWrap）と対になる処理。大声マーカーが包みの
-        // 内側に来た形（「【大声】…」）でも、マーカー除去が効くよう、
-        // 包みを外した後にもう一度マーカー除去を試す。
-        // 包み判定の順序（2026-12-08、監査指摘への対応）: 段落ごとに判定
-        // するだけでは、返答全体が複数段落にまたがって「」で包まれている
-        // 場合に外側の「」を外せない（先頭段落は「で始まるが」で終わらず、
-        // 末尾段落はその逆になるため）。そのため段落分割の前に、まず返答
-        // 全体を対象に包み判定・除去を行い、その後に段落ごとの判定を行う。
-        const wholeUnwrapped = stripDialogueQuoteWrap(output);
-        const bubbles = wholeUnwrapped
-          .split(/\r?\n(?:[ \t　]*\r?\n)+/)
-          .map((p) => {
-            const loudSplit = stripLoudMarker(p.trim());
-            const unwrapped = stripDialogueQuoteWrap(loudSplit.body);
-            if (unwrapped === loudSplit.body) return loudSplit;
-            const inner = stripLoudMarker(unwrapped);
-            return { body: inner.body, loud: loudSplit.loud || inner.loud };
-          })
-          .filter((p) => p.body !== "");
-        if (!bubbles.length) return failWith("generation_error", "生成結果が空でした。");
-        let seq = c.nextSeq;
-        const stmts: BatchItem<"sqlite">[] = bubbles.map((b, i) =>
-          // 区切り線と区間（設計書 v3.2）: 履歴なし生成の返信には区切り線の印を付け
-          // （複数発言に分かれた場合は先頭の発言だけ）、所属区間は保存時点の
-          // 現在の区間にする。
-          db.insert(schema.messages).values({
-            characterId: c.id,
-            speaker: "character",
-            body: b.body,
-            isLoud: b.loud ? 1 : 0,
-            seq: seq + i,
-            requestId: req.id,
-            noHistory: req.noHistory === 1 && i === 0 ? 1 : 0,
-            segmentNo: c.currentSegmentNo,
-          }),
-        );
-        seq += bubbles.length;
-        stmts.push(
-          db.update(schema.characters).set({ nextSeq: seq }).where(eq(schema.characters.id, c.id)),
-          db
-            .update(schema.replyRequests)
-            .set({ status: "done", finishedAt: new Date() })
-            .where(eq(schema.replyRequests.id, req.id)),
-        );
-        // 履歴なし生成の区間付け替え: きっかけになった利用者発言も、生成された
-        // 返信と同じ区間（保存時点の現在の区間）へ付け替える。区間番号は
-        // 「使わない」への切り替え時点で進むため、投稿時点の区間のままだと
-        // 発言だけが前の区間に残り、画面では発言が上下の区間から切り離されて
-        // 見える。区切りの帯は、この発言の前に置かれる形になる。
-        if (req.noHistory === 1 && req.origin === "manual") {
-          const doneUpto = await lastDoneUpto(db, "chat", c.id);
-          stmts.push(
-            db
-              .update(schema.messages)
-              .set({ segmentNo: c.currentSegmentNo })
-              .where(
-                and(
-                  eq(schema.messages.characterId, c.id),
-                  eq(schema.messages.speaker, "user"),
-                  gt(schema.messages.seq, doneUpto),
-                  lte(schema.messages.seq, req.uptoSeq),
-                ),
-              ),
-          );
-        }
-        const [firstStmt, ...restStmts] = stmts;
-        if (firstStmt) await db.batch([firstStmt, ...restStmts]);
-        await appendGenerationLog(db, req, "生レスポンス", output);
-        // 連番0（元の生成）の記録（再生成機能 設計書 v0.2）。記録の失敗で
-        // 生成自体を失敗にはしない。
-        try {
-          await recordOriginalRegeneration(
-            db,
-            req,
-            output,
-            bubbles.map((b) => ({ kind: "character", character_id: c.id, speaker_name: c.displayName, body: b.body, is_loud: b.loud })),
-            [],
-          );
-        } catch { /* 記録だけの処理のため握りつぶす */ }
-        await maybeNotifyReply(db, req);
-        ctx.invalidateQueries();
-        return { accepted: true, saved_messages: bubbles.length };
-      }
-      // group
-      const grows = await db.select().from(schema.groups).where(eq(schema.groups.id, req.targetId));
-      const g = grows[0];
-      if (!g) return failWith("generation_error", "対象のグループが見つかりませんでした。");
-      if (looksLikeRefusal(output)) return failWith("generation_error", "生成結果が拒否応答と判定されたため、返信として保存しませんでした。");
-      const memberRows = await groupMemberRows(db, g.id);
-      const present = memberRows.filter((m) => m.character);
-      // ゲスト・モブ（v1.24）: 許可されているグループでは、名簿外の名前形の行も
-      // ゲスト／モブの発言として受理する。登録済みキャラ全員との名前照合は
-      // しない（2026-11-26 再調整で廃止）が、ゲスト候補との名前照合だけは
-      // 行う（2026-12-03）: 一致したゲスト発言には guestCharacterId として
-      // そのキャラIDを付けて保存し、画面ではそのキャラのアイコン画像で
-      // 表示する。characterId は null のまま（参加者・元参加者の発言とは
-      // 混同しない）。照合集合は当初「その回に実際に送った候補（抽選の
-      // 最大6人）」だけだったが、母集団（参加者と同カテゴリの非参加
-      // キャラ全員）に入りながら抽選で送られなかった登録キャラが登場した
-      // 場合にアイコンが付かなかったため、
-      // 「送った候補 ∪ 母集団」へ広げた（guestIconMatchCandidates）。
-      // 母集団の外のゲストやモブは従来通り頭文字アバターで表示される。
-      const extraSpeakers = g.allowGuests === 1 || g.allowMobs === 1;
-      let guestCandidates: { characterId: number; displayName: string }[] = [];
-      if (extraSpeakers && g.allowGuests === 1) {
-        const sentCandidates = await guestCandidatesForRequest(db, req.id);
-        guestCandidates = await guestIconMatchCandidates(db, sentCandidates, new Set(present.map((m) => m.characterId)));
-      }
-      // ナレーション（v3.1）: 許可されているグループでは「【ナレーション】」行を
-      // 発言者を持たない narration として分けて保存する。
-      const allowNarration = g.allowNarration === 1;
-      // 「自分も会話に入る」（2026-11-30）: 手動生成でのみ、「【選択肢】」行を
-      // 次の返事の候補として切り分ける。プロンプト側の有効判定
-      // （getWorkItems）と揃え、自動生成（origin=auto）と なりきり中は切り分けない。
-      const selfJoinSave = req.origin === "manual" && g.selfJoin === 1 && g.roleplayCharacterId == null;
-      const { lines, abnormal, choices } = splitGroupOutput(
-        output,
-        present.map((m) => ({ characterId: m.characterId, displayName: m.character!.displayName })),
-        extraSpeakers || allowNarration || selfJoinSave
-          ? {
-              extraSpeakers,
-              allowNarration,
-              selfJoin: selfJoinSave,
-              // 利用者本人の台詞行での打ち切り（2026-11-30）に使う参加名。
-              // 名前が空の時はプロンプト側の表示名（selfLabel）と揃えて
-              // 「あなた」を渡す。selfJoinSave でない時は分割側で無視される。
-              selfName: g.selfName.trim() || "あなた",
-              guestCandidates,
-            }
-          : undefined,
-      );
-      let seq = g.nextSeq;
-      const stmts: BatchItem<"sqlite">[] = [];
-      let lineIndex = 0;
-      for (const line of lines) {
-        stmts.push(
-          db.insert(schema.groupMessages).values({
-            groupId: g.id,
-            kind: line.kind,
-            characterId: line.characterId,
-            // ゲスト候補のアイコン表示（2026-12-03）: 照合集合（送った
-            // 候補 ∪ 同カテゴリの母集団）と名前が一致したゲスト発言だけ、
-            // そのキャラIDを保持する。
-            guestCharacterId: line.guestCharacterId,
-            speakerName: line.speakerName,
-            body: line.body,
-            // 大声（2026-11-30）: splitGroupOutput がマーカーを取り除いて
-            // 付けたフラグをそのまま保存する（キャラ行以外は常に false）。
-            isLoud: line.loud ? 1 : 0,
-            seq: seq++,
-            requestId: req.id,
-            // ai_authored は旧「続き発言」機能（2026-11-30 廃止）の名残:
-            // 分割が kind="user" の行を返すことはもう無いため常に 0 になる。
-            // 過去に保存された ai_authored=1 の行は、未返信判定と返信対象の
-            // 収集から除外され続ける（各判定側のコメント参照）。
-            aiAuthored: line.kind === "user" ? 1 : 0,
-            splitStatus: line.kind === "raw" || abnormal ? "abnormal" : "normal",
-            // 区切り線と区間（設計書 v3.2）: 履歴なし生成ではバッチの先頭の
-            // 発言だけに区切り線の印を付け、所属区間は保存時点の現在の区間にする。
-            noHistory: req.noHistory === 1 && lineIndex === 0 ? 1 : 0,
-            segmentNo: g.currentSegmentNo,
-          }),
-        );
-        lineIndex++;
-      }
-      // 履歴なし生成の区間付け替え（チャット側と同じ）: きっかけになった
-      // 利用者発言（話題・指示と、なりきり発言）も、生成された掛け合いと
-      // 同じ区間（保存時点の現在の区間）へ付け替える。
-      if (req.noHistory === 1 && req.origin === "manual") {
-        const doneUpto = await lastDoneUpto(db, "group", g.id);
-        stmts.push(
-          db
-            .update(schema.groupMessages)
-            .set({ segmentNo: g.currentSegmentNo })
-            .where(
-              and(
-                eq(schema.groupMessages.groupId, g.id),
-                gt(schema.groupMessages.seq, doneUpto),
-                lte(schema.groupMessages.seq, req.uptoSeq),
-                or(
-                  eq(schema.groupMessages.kind, "user"),
-                  and(eq(schema.groupMessages.kind, "character"), eq(schema.groupMessages.userAuthored, 1)),
-                ),
-              ),
-            ),
-        );
-      }
-      // 名前おまかせ: 有効なグループでは、仲介が渡した要約タイトル（title）を
-      // グループ名として代入し直す。タイトルが無い・空の場合は名前を変えない。
-      const autoTitle =
-        g.autoTitle === 1 && args.title
-          ? args.title.split(/\r?\n/)[0]!.trim().slice(0, 60)
-          : "";
-      // 選択肢（2026-11-30）: 自参加の手動生成では、その回の候補（最大2件）で
-      // 保持を置き換える。候補が出なかった回は空になる（次に生成されるまで
-      // 候補は出ない）。自参加でない生成では保持に触れない。
-      const choiceJson = selfJoinSave ? JSON.stringify(choices.slice(0, 2)) : null;
-      stmts.push(
-        db
-          .update(schema.groups)
-          .set({
-            nextSeq: seq,
-            ...(autoTitle ? { name: autoTitle } : {}),
-            ...(choiceJson !== null ? { pendingChoices: choiceJson } : {}),
-          })
-          .where(eq(schema.groups.id, g.id)),
-      );
-      stmts.push(
-        db.update(schema.replyRequests).set({ status: "done", finishedAt: new Date() }).where(eq(schema.replyRequests.id, req.id)),
-      );
-      const [first, ...rest] = stmts;
-      if (first) await db.batch([first, ...rest]);
-      await appendGenerationLog(db, req, "生レスポンス", output);
-      // 連番0（元の生成）の記録（再生成機能 設計書 v0.2、1対1と同じ）。
-      try {
-        await recordOriginalRegeneration(
+      // 生成後の推敲（2026-12-20、利用者要望）: polish_draft がある
+      // リクエストへの書き戻しは推敲結果であり、その最終文で保存を
+      // 確定する。推敲結果が空・拒否応答の場合は原文のまま保存する
+      // （推敲の失敗で生成全体を失敗させない）。
+      if (req.polishDraft != null) {
+        const finalOutput = output && !looksLikeRefusal(output) ? output : req.polishDraft;
+        // 推敲の履歴を全体ログへ独立した1件として残す（2026-12-20、
+        // 利用者報告: 推敲が実行されたか・何が変わったかが全体ログから
+        // 分からなかった）。結果の区分（変更あり／変更なし／空・拒否で
+        // 原文のまま）と推敲結果の全文を記録する。推敲前の原文は生成
+        // ログの「推敲前の原文」節にあるため、ここには繰り返さない
+        // （空・拒否の場合は返ってきた内容そのものを残す）。
+        const snap = await snapshotPromptsForRequest(db, req.id);
+        const polishOutcome = !output
+          ? "推敲結果が空のため、原文のまま保存しました。"
+          : looksLikeRefusal(output)
+            ? "推敲結果が拒否応答と判定されたため、原文のまま保存しました。"
+            : output === req.polishDraft
+              ? "推敲済み（原文から変更なし）。"
+              : "推敲済み（原文から変更あり）。";
+        await addPolishLog(
           db,
           req,
-          output,
-          lines.map((l) => ({ kind: l.kind, character_id: l.characterId, guest_character_id: l.guestCharacterId, speaker_name: l.speakerName, body: l.body, is_loud: l.loud })),
-          choices,
+          `結果: ${polishOutcome}\n\n--- 推敲結果 ---\n${output || "（空）"}`,
+          snap ? normalizeReplyAi(snap.engine, snap.model) : undefined,
         );
-      } catch { /* 記録だけの処理のため握りつぶす */ }
-      await closeOutAutoRequest(db, req, true);
-      await maybeNotifyReply(db, req);
-      ctx.invalidateQueries();
-      return { accepted: true, saved_messages: lines.length };
+        const result = await finalizeReplyOutput(
+          ctx,
+          db,
+          req,
+          finalOutput,
+          args.title ?? (req.polishTitle || undefined),
+        );
+        return { ...result, polish_pending: false };
+      }
+      if (!output) {
+        const result = await finalizeReplyOutput(ctx, db, req, output, args.title);
+        return { ...result, polish_pending: false };
+      }
+      // 推敲ONの時は生成結果を原文として預かり、pending へ戻して
+      // 推敲用 item を出させる。保存・通知・音声自動生成は推敲後の
+      // 確定（finalizeReplyOutput）まで行わない。拒否応答は推敲しても
+      // 直らないため、従来通り失敗として確定する。
+      if (!looksLikeRefusal(output) && (await isPolishAfterGenerationEnabled(db))) {
+        await clearGlobalEngineAuthError(db);
+        const res = await db
+          .update(schema.replyRequests)
+          .set({
+            status: "pending",
+            startedAt: null,
+            kickCount: 0,
+            lastKickAt: new Date(),
+            polishDraft: output,
+            polishTitle: args.title ?? "",
+            polishSkipped: 0,
+            polishSkipReason: "",
+          })
+          .where(and(eq(schema.replyRequests.id, req.id), eq(schema.replyRequests.status, "processing")))
+          .returning({ id: schema.replyRequests.id });
+        if (!res.length) return { accepted: false, saved_messages: 0, polish_pending: false };
+        await appendGenerationLog(db, req, "推敲前の原文", output);
+        invalidateGenerationQueries(ctx, { kind: req.targetKind, id: req.targetId });
+        return { accepted: true, saved_messages: 0, polish_pending: true };
+      }
+      const result = await finalizeReplyOutput(ctx, db, req, output, args.title);
+      return { ...result, polish_pending: false };
     },
   }),
 
   failRequest: defineAction({
-    description: "仲介用: 生成の失敗を記録します（理由: timeout / generation_error / rate_limited など）。detail には生成コマンドの終了コードとエラー出力の末尾を原文で渡してください（失敗原因の追跡用にそのまま保存されます）。engine にはその item の engine を渡してください（通知・ログにエンジン名を出すため）。pending・processing のリクエストにだけ受理され、失敗の確定と同時に対象だった利用者発言をログから削除して戻し下書きを作成します。ただし理由が auth_error（生成AIのログイン切れ）の場合は失敗として確定せず、リクエストは保留（ログイン待ち）としてキューに残り、対象の利用者発言も下書きに戻らず生成待ちのままになります。再ログイン後は自動で再開します。理由が rate_limited（生成AIの使用量上限。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）の場合も失敗として確定せず、リクエストは制限待ちとしてキューに残り、detail に含まれるリセット時刻（解釈できなければ1時間後、クレジット枯渇らしい場合は24時間後）に自動で再開します。",
+    description: "仲介用: 生成の失敗を記録します（理由: timeout / generation_error / rate_limited など）。detail には生成コマンドの終了コードとエラー出力の末尾を原文で渡してください（失敗原因の追跡用にそのまま保存されます）。engine にはその item の engine を渡してください（通知・ログにエンジン名を出すため）。pending・processing のリクエストにだけ受理され、失敗の確定と同時に対象だった利用者発言をログから削除して戻し下書きを作成します。ただし理由が auth_error（生成AIのログイン切れ）の場合は失敗として確定せず、リクエストは保留（ログイン待ち）としてキューに残り、対象の利用者発言も下書きに戻らず生成待ちのままになります。再ログイン後は自動で再開します。理由が rate_limited（生成AIの使用量上限。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）の場合も失敗として確定せず、リクエストは制限待ちとしてキューに残り、detail に含まれるリセット時刻（解釈できなければ1時間後、クレジット枯渇らしい場合は24時間後）に自動で再開します。推敲用 item（polish=true）の失敗は failPolishRequest へ渡してください（誤ってこちらへ渡しても、推敲中リクエストについては同じ扱いになります）。",
     request: z.object({
       request_id: z.number().int().positive(),
       reason: z.string().trim().min(1).max(100),
@@ -1361,11 +1562,21 @@ A：ふう、落ち着いて、落ち着いて…
       engine: z.enum(REPLY_ENGINES).optional(),
     }),
     response: z.object({ ok: z.boolean() }),
+    // 推敲中リクエストの失敗を原文確定へ倒す場合の音声自動生成で
+    // 声ファイルの有無を判定するため。
+    privileged: [privileged.checkVoiceAvailability],
     async handler(ctx, args) {
       const db = getDb(ctx);
       const rows = await db.select().from(schema.replyRequests).where(eq(schema.replyRequests.id, args.request_id));
       const req = rows[0];
       if (!req || (req.status !== "pending" && req.status !== "processing")) return { ok: false };
+      // 推敲中（原文を預かっている）リクエストへの失敗報告は、推敲自体の
+      // 失敗として精算する（failPolishRequest と同じ扱い。生成全体は
+      // 失敗させない）。
+      if (req.polishDraft != null) {
+        const ok = await settlePolishFailure(ctx, db, req, args.reason, (args.detail ?? "").trim(), args.engine);
+        return { ok };
+      }
       const ok =
         args.reason === "auth_error"
           ? await holdRequestForAuth(db, req, (args.detail ?? "").trim(), args.engine)
@@ -1383,7 +1594,30 @@ A：ふう、落ち着いて、落ち着いて…
           await notifyAuthFailure(db, `${name}への返信`, args.engine);
         }
       }
-      ctx.invalidateQueries();
+      invalidateGenerationQueries(ctx, { kind: req.targetKind, id: req.targetId });
+      return { ok };
+    },
+  }),
+
+  failPolishRequest: defineAction({
+    description: "仲介用: 推敲用 item（getWorkItems の polish=true）の失敗を記録します。reason / detail / engine の渡し方は failRequest と同じです。理由が auth_error の場合はログイン待ち、rate_limited の場合は制限待ちとして保留され、原文は預かったまま再開時に推敲用 item が再び出ます。それ以外の理由では推敲だけを諦め、原文のまま保存して生成を完了させます（生成全体は失敗しません。通知・音声自動生成はその原文に対して行われます）。推敲中（原文を預かっている）でないリクエストには受理されません。",
+    request: z.object({
+      request_id: z.number().int().positive(),
+      reason: z.string().trim().min(1).max(100),
+      detail: z.string().max(2000).optional(),
+      engine: z.enum(REPLY_ENGINES).optional(),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    // 原文確定時の音声自動生成で声ファイルの有無を判定するため。
+    privileged: [privileged.checkVoiceAvailability],
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      const rows = await db.select().from(schema.replyRequests).where(eq(schema.replyRequests.id, args.request_id));
+      const req = rows[0];
+      if (!req || req.polishDraft == null || (req.status !== "pending" && req.status !== "processing")) {
+        return { ok: false };
+      }
+      const ok = await settlePolishFailure(ctx, db, req, args.reason, (args.detail ?? "").trim(), args.engine);
       return { ok };
     },
   }),
@@ -1391,7 +1625,7 @@ A：ふう、落ち着いて、落ち着いて…
   // ----------------------------------------------------- review mediation (v1.5)
 
   getReviewWorkItems: defineAction({
-    description: "仲介用: pending のレビューと、見直しに必要な材料（現在の設定JSON・過去レビューの要約・対象発言と前後の会話・今回の指摘）を組み立てて返します。処理は1件ずつ直列に行います。自動レビュー（review_kind=auto）は廃止済みで新規登録はされませんが、過去の記録が pending で残っている場合に限り従来通り同じ流れで返します（優先度は手動レビューの後ろ。材料はその回に送られた利用者のメッセージと固定方針で、会話履歴はなりきり時一切無し・それ以外は文脈参考として直近1件だけ。なりきり時の自動レビューは、なりきり文をそのキャラの正しい文章として文体・性格・パラメータを徹底的に見直す、なりきり専用の強い固定方針を使います。組み立てたプロンプト全文はそのレビューの生記録（prompt_text）としてサーバ側で保存します）。「指示書に沿って整理」（review_kind=tidy）は手動レビューと同じ優先度で返し、材料は現在の設定JSONと過去レビューの要約で、指示書に沿った全欄の整理を求めます（プロンプト全文は生記録として保存します）。差分があった見直しは種別によらず自動適用されず承認待ちになります。同じキャラに承認待ちのレビューがある間は、その決定まで次の見直しを返しません（承認後に最新設定で見直すため）。再レビュー（review_kind=rereview）は手動レビューと同じ優先度で返し、材料は親レビューのレスポンス・改訂の意図・変更内容・対象の発言だけに限り、その他のチャット履歴は含めません（プロンプト全文は自動レビューと同様に生記録として保存します）。キャラごとに直列化するため、同じキャラのレビューは1回の取得で最古の1件だけを返します（見直しのたびに最新の設定を読み直します）。各 item の engine / model は全体設定「返信を考えるAI」で、返信生成と共通です（claude = 分離Claude Codeで見直しし model を --model に渡す / copilot = 分離GitHub Copilot CLIで見直しし、システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し model を --model に渡す / codex = 分離Codex CLIで見直しし、システムプロンプトを model_instructions_file で分離して渡し model を -m に渡す / muse = 仲介エージェント自身が材料に従って見直し結果を考えて completeReview へ代入する。model は engine ごとのモデルで、claude の auto の時は --model を付けず Claude Code 側の既定のモデル選択に任せ、copilot の auto は --model auto と明示してよく、codex の auto の時は -m を付けず Codex 側の既定モデルに任せる）。見直しの方針にはキャラ設定の指示書（欄の役割と書かない情報。settings-guide.ts が正本）が含まれます。json_fix=true の item は、前回の見直し結果がJSON形式違反だったため自動で入った修正指示です。見直しのやり直しはせず、プロンプトの材料（違反した出力）の形式だけを直した結果を completeReview へ渡してください。",
+    description: "仲介用: pending のレビューと、見直しに必要な材料（現在の設定JSON・過去レビューの要約・対象発言と前後の会話・今回の指摘）を組み立てて返します。処理は1件ずつ直列に行います。自動レビュー（review_kind=auto）は廃止済みで新規登録はされませんが、過去の記録が pending で残っている場合に限り従来通り同じ流れで返します（優先度は手動レビューの後ろ。材料はその回に送られた利用者のメッセージと固定方針で、会話履歴はなりきり時一切無し・それ以外は文脈参考として直近1件だけ。なりきり時の自動レビューは、なりきり文をそのキャラの正しい文章として文体・性格・パラメータを徹底的に見直す、なりきり専用の強い固定方針を使います。組み立てたプロンプト全文はそのレビューの生記録（prompt_text）としてサーバ側で保存します）。「指示書に沿って整理」（review_kind=tidy）は手動レビューと同じ優先度で返し、材料は現在の設定JSONと過去レビューの要約で、指示書に沿った全欄の整理を求めます（プロンプト全文は生記録として保存します）。差分があった見直しは種別によらず自動適用されず承認待ちになります。同じキャラに承認待ちのレビューがある間は、その決定まで次の見直しを返しません（承認後に最新設定で見直すため）。再レビュー（review_kind=rereview）は手動レビューと同じ優先度で返し、材料は親レビューのレスポンス・改訂の意図・変更内容・対象の発言だけに限り、その他のチャット履歴は含めません（プロンプト全文は自動レビューと同様に生記録として保存します）。キャラごとに直列化するため、同じキャラのレビューは1回の取得で最古の1件だけを返します（見直しのたびに最新の設定を読み直します）。各 item の engine / model は全体設定「返信を考えるAI」で、返信生成と共通です（claude = 分離Claude Codeで見直しし model を --model に渡す / copilot = 分離GitHub Copilot CLIで見直しし、システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し model を --model に渡す / codex = 分離Codex CLIで見直しし、システムプロンプトを model_instructions_file で分離して渡し model を -m に渡す / gemini = Gemini APIアダプタで見直しし、システムプロンプトを systemInstruction で分離して渡し model を --model に渡す / muse = 仲介エージェント自身が材料に従って見直し結果を考えて completeReview へ代入する。model は engine ごとのモデルで、claude の auto の時は --model を付けず Claude Code 側の既定のモデル選択に任せ、copilot の auto は --model auto と明示してよく、codex の auto の時は -m を付けず Codex 側の既定モデルに任せ、gemini の auto も --model auto と明示してよい）。見直しの方針にはキャラ設定の指示書（欄の役割と書かない情報。settings-guide.ts が正本）が含まれます。json_fix=true の item は、前回の見直し結果がJSON形式違反だったため自動で入った修正指示です。見直しのやり直しはせず、プロンプトの材料（違反した出力）の形式だけを直した結果を completeReview へ渡してください。",
     request: z.object({}),
     response: z.object({
       items: z.array(
@@ -2039,7 +2273,7 @@ A：ふう、落ち着いて、落ち着いて…
         const linked = reqRows[0];
         if (!linked || linked.status === "cancelled") {
           await markReviewNoChange(db, rev, "対象の送信が取り消されたため、見直しの結果は設定へ反映しませんでした。");
-          ctx.invalidateQueries();
+          invalidateGenerationQueries(ctx, { kind: "chat", id: rev.characterId }, [["pendingReviewApprovals"], ["reviewHistory"], ["conversationReviews"]]);
           return { accepted: true, outcome: "no_change" };
         }
       }
@@ -2076,7 +2310,7 @@ A：ふう、落ち着いて、落ち着いて…
               "review",
               rev.id,
             );
-            ctx.invalidateQueries();
+            invalidateGenerationQueries(ctx, { kind: "chat", id: rev.characterId }, [["pendingReviewApprovals"], ["reviewHistory"], ["conversationReviews"]]);
             await kickMediator(ctx, db, 0, { force: true, dedupeKey: `chara-mediator-jsonfix-review-${rev.id}` });
             return { accepted: true, outcome: "json_fix_pending" };
           }
@@ -2085,7 +2319,7 @@ A：ふう、落ち着いて、落ち着いて…
           fromStatuses: ["processing"],
           logResult: `結果: 見直しに失敗しました（理由: ${reason}）。設定は変更されていません。`,
         });
-        ctx.invalidateQueries();
+        invalidateGenerationQueries(ctx, { kind: "chat", id: rev.characterId }, [["pendingReviewApprovals"], ["reviewHistory"], ["conversationReviews"]]);
         return { accepted: true, outcome: "failed" };
       };
       const c = await findCharacter(db, rev.characterId);
@@ -2125,7 +2359,7 @@ A：ふう、落ち着いて、落ち着いて…
           "review",
           rev.id,
         );
-        ctx.invalidateQueries();
+        invalidateGenerationQueries(ctx, { kind: "chat", id: rev.characterId }, [["pendingReviewApprovals"], ["reviewHistory"], ["conversationReviews"]]);
         return { accepted: true, outcome: "no_change" };
       };
       // 変更なしの応答形式: 「===変更なし===」の行だけが返り、設定JSONは
@@ -2194,13 +2428,13 @@ A：ふう、落ち着いて、落ち着いて…
         "review",
         rev.id,
       );
-      ctx.invalidateQueries();
+      invalidateGenerationQueries(ctx, { kind: "chat", id: rev.characterId }, [["pendingReviewApprovals"], ["reviewHistory"], ["conversationReviews"]]);
       return { accepted: true, outcome: "awaiting_approval" };
     },
   }),
 
   failReview: defineAction({
-    description: "仲介用: レビューの見直し失敗を記録します（理由: timeout / generation_error / rate_limited など）。detail には生成コマンドの終了コードとエラー出力の末尾を原文で渡してください（失敗原因の追跡用にそのまま保存されます）。engine にはその item の engine を渡してください（通知・ログにエンジン名を出すため）。pending・processing のレビューにだけ受理され、設定は変更しません。ただし理由が auth_error（生成AIのログイン切れ）の場合は失敗として確定せず、レビューは保留（ログイン待ち）としてキューに残り、再ログイン後に自動で再開します。理由が rate_limited（生成AIの使用量上限。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）の場合も失敗として確定せず、レビューは制限待ちとしてキューに残り、detail に含まれるリセット時刻（解釈できなければ1時間後、クレジット枯渇らしい場合は24時間後）に自動で再開します。",
+    description: "仲介用: レビューの見直し失敗を記録します（理由: timeout / generation_error / rate_limited など）。detail には生成コマンドの終了コードとエラー出力の末尾を原文で渡してください（失敗原因の追跡用にそのまま保存されます）。engine にはその item の engine を渡してください（通知・ログにエンジン名を出すため）。pending・processing のレビューにだけ受理され、設定は変更しません。ただし理由が auth_error（生成AIのログイン切れ）の場合は失敗として確定せず、レビューは保留（ログイン待ち）としてキューに残り、再ログイン後に自動で再開します。理由が rate_limited（生成AIの使用量上限。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）の場合も失敗として確定せず、レビューは制限待ちとしてキューに残り、detail に含まれるリセット時刻（解釈できなければ1時間後、クレジット枯渇らしい場合は24時間後）に自動で再開します。推敲用 item（polish=true）の失敗は failPolishRequest へ渡してください（誤ってこちらへ渡しても、推敲中リクエストについては同じ扱いになります）。",
     request: z.object({
       review_id: z.number().int().positive(),
       reason: z.string().trim().min(1).max(100),
@@ -2227,7 +2461,7 @@ A：ふう、落ち着いて、落ち着いて…
         const c = await findCharacter(db, rev.characterId);
         await notifyAuthFailure(db, `${c?.displayName ?? "キャラクター"}の設定見直し`, args.engine);
       }
-      ctx.invalidateQueries();
+      invalidateGenerationQueries(ctx, { kind: "chat", id: rev.characterId }, [["pendingReviewApprovals"], ["reviewHistory"], ["conversationReviews"]]);
       return { ok };
     },
   }),

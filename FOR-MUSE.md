@@ -7,9 +7,7 @@
 - `client/` — フロントエンド（React + TypeScript）
 - `server/` — サーバ側アクションとスキーマ
 - `drizzle/` — DB マイグレーション
-- `docs/design-doc.md` — 設計書（仕様の正本）
-- `docs/dev-flow.md` — 開発・運用の流れ
-- `DATA-PLAN.md` — データ設計と検証記録
+- `docs/sync-procedure.md` — GitHub同期・配布前チェックの手順
 - `space.json` / `package.json` / `bunfig.toml` / `tsconfig.base.json` / `bun.lock` — Space の設定一式
 
 ## セットアップ手順
@@ -17,7 +15,7 @@
 1. このリポジトリの内容で、fullstack の Muse Space を作成する（slug は環境に合わせてよい。仲介手順文の自アプリ slug は実行時に差し替えられる）。
 2. 生成駆動の定期実行を設定する：1分間隔で `signalall` アクションを呼ぶ cron。これが返信生成・レビュー・再生成・議題作成・小説の各工程・スケジュール発火を駆動する。
 3. 返信通知をチャットへ配送する場合は、1分間隔で `getPendingNotifications` を確認し、items があれば `ackNotifications` してから本文をそのまま配送する定期実行も設定する（通知設定が OFF でも、ログイン切れの通知だけは届く）。
-4. 生成用のAI CLIが VM 上にインストールされ、ログイン済みであることを確認する。生成は、対象キャラクターの設定テキストだけを渡す独立したヘッドレスプロセス（仲介）で行われる。全体設定「返信を考えるAI」で Claude Code／Muse（仲介自身）／GitHub Copilot／Codex CLI を選べ、各エンジンにモデル選択（自由入力可）がある。未導入・未ログインのエンジンは設定画面で赤色警告が出る。ログインが切れると生成は「ログイン待ち」、使用量上限・クレジット枯渇は「制限待ち」としてキューに保持され、解消後の `signalall` で自動再開する。Claude Code は `claude setup-token` の長期トークン（1年有効）を `~/.config/chara-chat/claude-oauth-token`（権限600）に置く運用に対応し、トークンファイルがある場合は認証情報のコピーを上書きしない。GitHub Copilot CLI にはシステムプロンプトを分離して渡す手段が無いため、設定と入力を区切り付きで連結して渡す。Codex CLI はシステムプロンプトを分離できる。「自動」議題・小説リサーチ・表紙生成はエンジンによらず仲介固定。チャット／グループごとのWeb検索ON/OFF（既定OFF）があり、Claude Code と Codex CLI では生成側が検索できる（Copilot CLI にはWeb検索ツールが無く検索なし生成）。
+4. 生成用のAI CLIが VM 上にインストールされ、ログイン済みであることを確認する。生成は、対象キャラクターの設定テキストだけを渡す独立したヘッドレスプロセス（仲介）で行われる。全体設定「返信を考えるAI」で Muse（仲介自身、既定）／Claude Code／Codex CLI／Gemini／GitHub Copilot を選べ、各エンジンにモデル選択（自由入力可）がある。選択中のエンジンが未導入・未ログインの時だけ設定画面で赤色警告が出る。GeminiはAPIキー方式で、同梱アダプタ（tools/gemini-generate.py）がシステムプロンプトを分離して渡す。接続ヘルパーを使う場合は環境変数 CHARA_CHAT_GEMINI_HELPER_PATH で指定し、未指定時は GEMINI_API_KEY 等による直接API経路になる（Web検索は直接API経路でのみ有効）。ログインが切れると生成は「ログイン待ち」、使用量上限・クレジット枯渇は「制限待ち」としてキューに保持され、解消後の `signalall` で自動再開する。Claude Code は `claude setup-token` の長期トークン（1年有効）を `~/.config/chara-chat/claude-oauth-token`（権限600）に置く運用に対応し、トークンファイルがある場合は認証情報のコピーを上書きしない。GitHub Copilot CLI にはシステムプロンプトを分離して渡す手段が無いため、設定と入力を区切り付きで連結して渡す。Codex CLI はシステムプロンプトを分離できる。「自動」議題・小説リサーチ・表紙生成はエンジンによらず仲介固定。チャット／グループごとのWeb検索ON/OFF（既定OFF）があり、Claude Code と Codex CLI では生成側が検索できる（Copilot CLI にはWeb検索ツールが無く検索なし生成）。
 5. キャラクター情報を取り込む：アプリ内の「キャラクターを追加」から、書き出しJSON（avatar-profile/1.0 形式）の貼り付け・ファイル選択で取り込むか、一から作成する。Muse が設定を作成して追加してもよい。
 
 ## 前提条件と制限
@@ -25,6 +23,11 @@
 - 生成（返信・レビュー・再生成・議題・小説の各工程）と推敲の実行には、選択した生成AIのCLI（Claude Code、GitHub Copilot を選ぶ場合は Copilot CLI、Codex CLI を選ぶ場合は Codex CLI。いずれもインストール済みでログイン完了していること）と、仲介を動かす Muse 環境が前提である。仲介は Muse のエージェントとして起動され、仕事の取得・分離した生成プロセスでの生成・結果の書き戻しを行う。レビューによるキャラ設定の変更は承認待ちになり、利用者が差分を確認して承認するまで反映されない。キャラ設定の作成・見直しの指示書は `server/src/settings-guide.ts` が正本で、レビュー・生成用プロンプト・「指示書に沿って整理」が同じ文面を参照する。アバター管理ツールが無い環境では連携項目がグレーアウトされ、サーバ側でも連携の開始を拒否する。
 - 現時点では Muse 環境なしでの単独動作は未対応である。Muse 環境が無い場所では、アプリの表示や記録は動いても生成・推敲は実行されない（仕事はキューに残り続ける）。
 - チェック系（推敲の機械計測、字下げの機械的除去など）は外部依存なくコード内で完結している。本文とコード内の定義だけで処理し、外部ファイル・外部サービス・形態素解析などは使わない。
+
+## 音声読み上げ・SE
+
+- 声は環境ごとの登録で、コードには埋め込まれていない。音声生成ツール（irodori-cpu＋同梱アダプタ tools/tts-adapter-irodori.py、または CHARA_CHAT_TTS_CMD のアダプタ）が無い環境では読み上げ項目がグレーアウトされ、サーバ側でも生成を拒否する。内蔵SE「デフォルト(電子音)」はツール無しでも使える。
+- 声ファイル（.voice.gguf）は声フォルダに置いて登録する。欠落している声は「声ファイルがありません」と表示され、別声へ置換されない。
 
 ## 環境変数（仲介のパス設定）
 
@@ -42,7 +45,11 @@
 | `CHARA_CHAT_CODEX_BIN` | Codex CLI バイナリのパス | `codex`（PATH から探す） |
 | `CHARA_CHAT_CODEX_HOME` | 生成専用の CODEX_HOME（認証情報のコピーを置く） | `~/.config/chara-chat/codex-home` |
 | `CHARA_CHAT_CODEX_CREDENTIALS_PATH` | 認証情報のコピー元（Codex CLI のログイン情報ファイル） | `~/.codex/auth.json` |
-| `CHARA_CHAT_AVATAR_MANAGER_SLUG` | アバター管理ツールの slug | 既定値は `server/src/env-defaults.ts` |
+| `CHARA_CHAT_GEMINI_HELPER_PATH` | Gemini接続ヘルパーのパス | 空（未指定時は直接API経路） |
+| `CHARA_CHAT_VOICE_DIR` | 声ファイルの置き場所 | 既存フォルダがあればそれ、無ければ `~/.local/share/chara-chat/voices` |
+| `CHARA_CHAT_IRODORI_BIN` | irodori-cpu バイナリのパス | `~/.local/bin/irodori-cpu`、無ければ PATH |
+| `CHARA_CHAT_TTS_CMD` | 音声生成アダプタのコマンド | 同梱アダプタ |
+| `CHARA_CHAT_AVATAR_MANAGER_SLUG` | アバター管理ツールの slug | 空（未指定の間は連携不可） |
 | `CHARA_CHAT_RUNTIME_DIR` | 仕事ごとの作業フォルダ（system.txt / user.txt の置き場）の親フォルダ | `~/.local/share/chara-chat/runtime` |
 | `CHARA_CHAT_WORK_DIR` | Claude Code を実行する時のカレントフォルダ | `~/.local/share/chara-chat/workdir` |
 
@@ -56,7 +63,7 @@
 
 ## 更新の運用
 
-- 更新はバージョン表記付きで行う。バージョンは v1.x 形式で、1つの PR で 0.1 だけ上げ、README.md の更新履歴へ日付と変更内容を新しい順に記録する。PR がマージされたら、そのブランチは削除する。
+- 更新はバージョン表記付きで行う。バージョンは vX.Y 形式で、1つの PR で 0.1 だけ上げ、README.md の更新履歴へ日付と変更内容を新しい順に記録する。更新履歴は各版1〜3行の要約とし、詳細はPR本文にジャンル別に全列挙する。PR がマージされたら、そのブランチは削除する。
 - PR 本文では変更点を全部列挙し、ジャンル別に分けて羅列する。
 - 特定作品のキャラクター名は、公知のものであってもリポジトリに入れない。一般的な語へ置換する。
 - `drizzle/meta/_journal.json` の並びはリポジトリ側を正とし、新規マイグレーションは末尾へ追記する（`when` は単調増加）。

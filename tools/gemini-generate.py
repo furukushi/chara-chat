@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Gemini API 生成アダプタ（キャラクターチャット、2026-12-20）。
+
+仲介手順（server/src/mediator.ts）から次の形で呼ばれる:
+
+    python3 gemini-generate.py --model <モデル名> \
+        --system <system.txt> --user <user.txt> [--web-search] \
+        [--api-key-path <キーファイル>] \
+        [--helper-path <接続ヘルパー>]
+
+- システムプロンプトは Gemini API の systemInstruction へ分離して渡す
+  （ユーザープロンプトと連結しない）。
+- --web-search の時だけ Google 検索グラウンディング
+  （tools: [{"google_search": {}}]）を付ける。付けない時はツール無し。
+- model が "auto" の時は既定モデル（gemini-3.8-flash）を使う。
+- 呼び出し経路は2つ。接続ヘルパー（--helper-path / 環境変数
+  CHARA_CHAT_GEMINI_HELPER_PATH で指定。既定パスは無く、
+  未指定時は直接API経路）が在る環境ではそれを優先し、stdin へ {"model","system","prompt"}
+  を渡して生成する（キーはヘルパー側で代理交換され、この
+  アダプタは実キーを読まない）。ヘルパーが無い環境では直接APIを
+  呼ぶ: APIキーは環境変数 GEMINI_API_KEY（次点 GOOGLE_API_KEY）、
+  無ければ --api-key-path / 環境変数
+  CHARA_CHAT_GEMINI_API_KEY_PATH /
+  ~/.config/chara-chat/gemini-api-key のファイルから読む。
+  どちらも無ければ GEMINI_AUTH_ERROR（未設定）で終わる。
+  キーや代理トークンの値は標準出力・標準エラー・例外文へ一切出さない。
+- Web検索（--web-search）は直接API経路でのみ効く。ヘルパー経路は
+  検索指定を受け付けないため、ヘルパーしか無い環境では検索なしで
+  生成する（直接API用のキーも在る場合はそちらを優先する）。
+- 成功時は応答本文だけを標準出力へ出す。失敗時は標準エラーへ
+  分類用の接頭辞付きで1行出し、終了コード1で終わる:
+    GEMINI_AUTH_ERROR ...   キー未設定・無効（仲介は auth_error へ）
+    GEMINI_RATE_LIMITED ... 429 / quota（仲介は rate_limited へ。
+                            retryDelay があれば含める）
+    GEMINI_ERROR ...        その他（仲介は generation_error へ）
+  エラー本文はAPIの応答から message だけを抜き、キーを含み得る
+  項目は出さない。
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+DEFAULT_MODEL = "gemini-3.8-flash"
+API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+DEFAULT_KEY_PATH = os.path.join(
+    os.path.expanduser("~"), ".config", "chara-chat", "gemini-api-key"
+)
+# 接続ヘルパーの既定パスは無い（環境変数
+# CHARA_CHAT_GEMINI_HELPER_PATH か --helper-path で指定した時だけ使う。
+# 未指定時は直接API経路へ落ちる）。
+DEFAULT_HELPER_PATH = ""
+
+
+def fail(prefix: str, message: str) -> "SystemExit":
+    # 改行を潰して1行にする（仲介が末尾を detail へそのまま入れるため）。
+    text = " ".join(str(message).split())[:500]
+    print(f"{prefix} {text}", file=sys.stderr)
+    return SystemExit(1)
+
+
+def resolve_helper_path(helper_path_arg: str) -> str:
+    path = (
+        helper_path_arg.strip()
+        or os.environ.get("CHARA_CHAT_GEMINI_HELPER_PATH", "").strip()
+        or DEFAULT_HELPER_PATH
+    )
+    return os.path.expanduser(os.path.expandvars(path))
+
+
+def has_direct_key(key_path_arg: str) -> bool:
+    if os.environ.get("GEMINI_API_KEY", "").strip() or os.environ.get(
+        "GOOGLE_API_KEY", ""
+    ).strip():
+        return True
+    path = (
+        key_path_arg.strip()
+        or os.environ.get("CHARA_CHAT_GEMINI_API_KEY_PATH", "").strip()
+        or DEFAULT_KEY_PATH
+    )
+    path = os.path.expanduser(os.path.expandvars(path))
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return bool(f.read().strip())
+    except OSError:
+        return False
+
+
+def classify_error(status: int, detail: str, retry_delay: str = "") -> "SystemExit":
+    message = f"HTTP {status} {detail}".strip()
+    if retry_delay:
+        message += f" retryDelay={retry_delay}"
+    lowered = detail.lower()
+    if status in (401, 403) or "api key" in lowered or "api_key" in lowered:
+        return fail("GEMINI_AUTH_ERROR", message)
+    if status == 429 or "quota" in lowered or "rate limit" in lowered or "resource_exhausted" in lowered:
+        return fail("GEMINI_RATE_LIMITED", message)
+    return fail("GEMINI_ERROR", message)
+
+
+def generate_via_helper(helper_path: str, model: str, system_prompt: str, user_prompt: str) -> dict:
+    spec = json.dumps(
+        {"model": model, "system": system_prompt, "prompt": user_prompt}
+    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, helper_path, "generate"],
+            input=spec,
+            capture_output=True,
+            text=True,
+        )
+    except OSError as e:
+        raise fail("GEMINI_ERROR", f"Gemini接続ヘルパーを起動できませんでした: {e}")
+    try:
+        payload = json.loads(proc.stdout)
+    except (ValueError, TypeError):
+        payload = None
+    if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
+        error = payload["error"]
+        status = error.get("status") if isinstance(error.get("status"), int) else 0
+        detail = ""
+        body = error.get("body")
+        if isinstance(body, str):
+            try:
+                detail = str(json.loads(body).get("error", {}).get("message", ""))
+            except (ValueError, AttributeError):
+                detail = ""
+        raise classify_error(status, detail)
+    if proc.returncode != 0 or not isinstance(payload, dict):
+        raise fail(
+            "GEMINI_ERROR",
+            f"Gemini接続ヘルパーが失敗しました (exit={proc.returncode})",
+        )
+    return payload
+
+
+def read_api_key(key_path_arg: str) -> str:
+    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    path = (
+        key_path_arg.strip()
+        or os.environ.get("CHARA_CHAT_GEMINI_API_KEY_PATH", "").strip()
+        or DEFAULT_KEY_PATH
+    )
+    path = os.path.expanduser(os.path.expandvars(path))
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            value = f.read().strip()
+    except OSError:
+        value = ""
+    if not value:
+        raise fail(
+            "GEMINI_AUTH_ERROR",
+            "Gemini APIキーが未設定です（環境変数 GEMINI_API_KEY か "
+            "~/.config/chara-chat/gemini-api-key にキーを置いてください）",
+        )
+    return value
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--system", required=True)
+    parser.add_argument("--user", required=True)
+    parser.add_argument("--web-search", action="store_true")
+    parser.add_argument("--api-key-path", default="")
+    parser.add_argument("--helper-path", default="")
+    args = parser.parse_args()
+
+    model = DEFAULT_MODEL if args.model == "auto" else args.model
+    # モデル名はURLパスへ入るため、想定外の文字は弾く（画面・サーバ側でも
+    # 同じ形に制限済みだが、二重に守る）。
+    if not model or any(c in model for c in "/?# \t\r\n"):
+        raise fail("GEMINI_ERROR", f"モデル名が不正です: {model!r}")
+
+    with open(args.system, "r", encoding="utf-8") as f:
+        system_prompt = f.read()
+    with open(args.user, "r", encoding="utf-8") as f:
+        user_prompt = f.read()
+
+    helper_path = resolve_helper_path(args.helper_path)
+    use_helper = os.path.isfile(helper_path) and not (
+        args.web_search and has_direct_key(args.api_key_path)
+    )
+    if use_helper:
+        payload = generate_via_helper(helper_path, model, system_prompt, user_prompt)
+        return emit_output(payload)
+
+    api_key = read_api_key(args.api_key_path)
+
+    body = {
+        "systemInstruction": {"parts": [{"text": system_prompt}]},
+        "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+    }
+    if args.web_search:
+        body["tools"] = [{"google_search": {}}]
+
+    request = urllib.request.Request(
+        f"{API_BASE}/{model}:generateContent",
+        data=json.dumps(body).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        detail = ""
+        retry_delay = ""
+        try:
+            error_payload = json.loads(e.read().decode("utf-8"))
+            error = error_payload.get("error", {}) if isinstance(error_payload, dict) else {}
+            detail = str(error.get("message", ""))
+            for item in error.get("details", []) or []:
+                if isinstance(item, dict) and item.get("retryDelay"):
+                    retry_delay = str(item["retryDelay"])
+        except Exception:
+            detail = ""
+        raise classify_error(e.code, detail, retry_delay)
+    except urllib.error.URLError as e:
+        raise fail("GEMINI_ERROR", f"Gemini APIへ接続できませんでした: {e.reason}")
+
+    return emit_output(payload)
+
+
+def emit_output(payload: dict) -> int:
+    candidates = payload.get("candidates") or []
+    texts = []
+    if candidates:
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        for part in parts:
+            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                # thought パート（思考過程）は本文ではないため除く。
+                if part.get("thought"):
+                    continue
+                texts.append(part["text"])
+    output = "".join(texts)
+    if not output.strip():
+        block = (payload.get("promptFeedback") or {}).get("blockReason", "")
+        finish = candidates[0].get("finishReason", "") if candidates else ""
+        raise fail(
+            "GEMINI_ERROR",
+            f"Geminiの応答が空でした (finishReason={finish} blockReason={block})",
+        )
+    sys.stdout.write(output)
+    if not output.endswith("\n"):
+        sys.stdout.write("\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

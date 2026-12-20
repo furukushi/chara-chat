@@ -5,7 +5,7 @@ import { findCharacter, getMeta, setMeta, TEN_MIN_MS, stripLoudMarker, stripDial
 import type { Db, RequestRow, CharacterRow } from "./core";
 import { sha256Hex } from "./images-fetch";
 import { splitGroupOutput } from "./output-split";
-import { CLAUDE_MODEL_LABELS, COPILOT_MODEL_LABELS, CODEX_MODEL_LABELS, normalizeReplyAi, readReplyAiSettings, replyAiLabel } from "./reply-ai";
+import { CLAUDE_MODEL_LABELS, COPILOT_MODEL_LABELS, CODEX_MODEL_LABELS, GEMINI_MODEL_LABELS, normalizeReplyAi, readReplyAiSettings, replyAiLabel } from "./reply-ai";
 import { groupMemberRows, guestCandidatePoolRows } from "./state-builders";
 import { rateLimitResumeAt } from "./rate-limit";
 
@@ -194,6 +194,31 @@ export async function saveContextSnapshot(db: Db, req: RequestRow, data: Context
  * スナップショットが無い・候補が記録されていない場合は空を返す
  * （その場合ゲストは全て従来通り頭文字アバターになる）。
  */
+/**
+ * その回の生成で実際に使ったプロンプト全文と生成エンジンを、文脈
+ * スナップショットから返す（2026-12-20、生成後の推敲用）。推敲パスは
+ * 生成時と同じ材料（キャラ設定・ルール・履歴）と、同じ生成エンジンで
+ * 行うため、凍結したスナップショットが正になる。スナップショットが
+ * 無い場合は null（推敲側は汎用の材料で形式・文章だけをチェックする）。
+ */
+export async function snapshotPromptsForRequest(
+  db: Db,
+  requestId: number,
+): Promise<{ systemPrompt: string; userPrompt: string; engine: string; model: string } | null> {
+  const rows = await db
+    .select()
+    .from(schema.contextSnapshots)
+    .where(eq(schema.contextSnapshots.requestId, requestId));
+  const snap = rows[0] ? parseSnapshotData(rows[0].snapshotJson) : null;
+  if (!snap) return null;
+  return {
+    systemPrompt: snap.system_prompt,
+    userPrompt: snap.user_prompt,
+    engine: snap.ai?.engine ?? "",
+    model: snap.ai?.model ?? "",
+  };
+}
+
 export async function guestCandidatesForRequest(
   db: Db,
   requestId: number,
@@ -458,6 +483,11 @@ function parseAiLabelFromLogTitle(title: string): { engine: string; model: strin
   if (xm) {
     const model = Object.entries(CODEX_MODEL_LABELS).find(([, v]) => v === xm[1])?.[0] ?? xm[1]!;
     return { engine: "codex", model };
+  }
+  const gm = /^Gemini \/ (.+)$/.exec(label);
+  if (gm) {
+    const model = Object.entries(GEMINI_MODEL_LABELS).find(([, v]) => v === gm[1])?.[0] ?? gm[1]!;
+    return { engine: "gemini", model };
   }
   return null;
 }

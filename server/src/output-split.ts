@@ -218,6 +218,22 @@ lines.push({ kind: "narration", characterId: null, guestCharacterId: null, speak
 prevWasBlank = false;
 continue;
 }
+// 壊れたナレーションマーカーの救済（2026-12-20、利用者報告）: 生成側が
+// 【ナレーション】を空の括弧『』「」【】や別括弧のマーカー（『ナレーション』
+// [ナレーション]（ナレーション））で崩して出すことがある（実例:
+// 「『』翌日の放課後…」がそのまま地の文に表示された。推敲ONでも推敲が
+// 見逃した）。ナレーション許可時、段落先頭の行がこれらの形で始まれば
+// マーカーとして読み替え、本文だけを narration として保存する。段落の
+// 先頭に限るのは、直前のセリフの続き行（引用の空括弧など）を誤って
+// 地の文へ切り離さないため。
+if (opts?.allowNarration && prevWasBlank) {
+const broken = /^(?:『』|「」|【】|『ナレーション』|\[ナレーション\]|（ナレーション）)[：: 　]?(.*)$/.exec(lineStart);
+if (broken && broken[1]!.trim() !== "") {
+lines.push({ kind: "narration", characterId: null, guestCharacterId: null, speakerName: "", body: broken[1]!.trim(), loud: false, narrationMarked: true});
+prevWasBlank = false;
+continue;
+}
+}
 // 「自分も会話に入る」（2026-11-30）: 選択肢のマーカー行はナレーションと
 // 同じくコロン判定より先に分け、発言にせず choices へ集める。話者形式の
 // 「選択肢：文」で出された場合も、extractChoiceBody が候補として救済する
