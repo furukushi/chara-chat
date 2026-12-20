@@ -2540,6 +2540,131 @@ function PauseSliderRow({
 type VoiceEntry = VoiceSettings["voices"][number];
 
 /**
+ * 声の一覧の並び（2026-12-20、利用者要望）。表示名のあいうえお順
+ * （日本語ロケールの照合。キャラ一覧の五十音順と同じ）にし、同名の
+ * 場合は識別子順で安定させる。対象は全体設定の声の一覧だけで、
+ * 声やSEを選ぶ選択欄の並びは従来通り変えない。
+ */
+function sortByDisplayName<T extends { id: string; display_name: string }>(
+  items: readonly T[],
+): T[] {
+  return [...items].sort(
+    (a, b) =>
+      a.display_name.localeCompare(b.display_name, "ja") ||
+      a.id.localeCompare(b.id, "ja"),
+  );
+}
+
+/**
+ * SEの一覧の並び（2026-12-20、利用者要望）。内蔵SE「デフォルト
+ * (電子音)」だけはあいうえお順を無視して一番上に置き、残りは
+ * 表示名のあいうえお順（同名は識別子順）にする。対象は全体設定の
+ * SEの一覧だけで、SEを選ぶ選択欄の並びは従来通り変えない。
+ */
+function sortSoundEffects<
+  T extends { id: string; display_name: string; builtin: boolean },
+>(items: readonly T[]): T[] {
+  return [...items].sort(
+    (a, b) =>
+      Number(b.builtin) - Number(a.builtin) ||
+      a.display_name.localeCompare(b.display_name, "ja") ||
+      a.id.localeCompare(b.id, "ja"),
+  );
+}
+
+/**
+ * 全体設定の音声ページに置く一覧への入口（2026-12-20、利用者要望）。
+ * 声の一覧とSEの一覧はページ内に並べず、ここからそれぞれ別ウィンドウを
+ * 開いて管理する。入口には名前と件数だけを出す。
+ */
+function VoiceListEntryRow({
+  label,
+  count,
+  ariaLabel,
+  onOpen,
+}: {
+  label: string;
+  count: number;
+  ariaLabel: string;
+  onOpen: () => void;
+}) {
+  return (
+    <div className="mt-3 flex items-center justify-between gap-3">
+      <span className="min-w-0">
+        <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>
+          {label}
+        </span>
+        <span className="block text-xs" style={{ color: "var(--dim)" }}>
+          {T.voice.voiceListCount(count)}
+        </span>
+      </span>
+      <button
+        type="button"
+        className="shrink-0 rounded-full px-4 py-1.5 text-sm font-bold"
+        style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+        aria-haspopup="dialog"
+        aria-label={ariaLabel}
+        onClick={onOpen}
+      >
+        {T.voice.openVoiceList}
+      </button>
+    </div>
+  );
+}
+
+/**
+ * 声・SEの一覧を管理する別ウィンドウ（2026-12-20、利用者要望）。
+ * 全体設定ウィンドウの上に重ねて開き、声とSEで別々に使う。見出しと
+ * 下部の閉じるボタンは固定し、一覧だけをスクロールさせる。下余白は
+ * 他のウィンドウと同じく Muse のフッター分を避ける（sheet-overlay）。
+ */
+function VoiceListSheet({
+  title,
+  onClose,
+  children,
+}: {
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const backdropClose = useBackdropClose(onClose);
+  return (
+    <div
+      className="sheet-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      style={{ zIndex: 60 }}
+      {...backdropClose}
+    >
+      <div
+        className="flex max-h-full w-full max-w-md flex-col rounded-3xl p-5"
+        style={{ background: "var(--surface)" }}
+      >
+        <div className="shrink-0">
+          <SheetHeader title={title} closeAria={T.common.close} onClose={onClose} />
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1">
+          {children}
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="mt-4 w-full shrink-0 rounded-full px-4 py-2.5 font-bold"
+          style={{
+            background: "var(--surface)",
+            color: "var(--text)",
+            border: "1px solid var(--border)",
+          }}
+        >
+          {T.common.close}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/**
  * 声の選択欄での不足表示。声ファイルが無い声は
  * 「声ファイルがありません」と出す。
  */
@@ -3481,20 +3606,17 @@ function SeImportEditor({
 }
 
 /**
- * SEの一覧と追加（2026-12-18、利用者要望）。全体設定の音声で、
- * 読み上げとは別枠に置く。キャラの音声設定でSE再生モードを選ぶと、
- * 読み上げの代わりにここで追加したSEを再生する。音声生成ツールが
- * 無い環境でも、全体OFFの間でも追加・試聴できる。
+ * SEの一覧と追加（2026-12-18、利用者要望）。全体設定の音声ページから
+ * 開くSE専用の別ウィンドウの中身で、声の一覧とは分けて管理する
+ * （2026-12-20、利用者要望）。並びは表示名のあいうえお順。キャラの
+ * 音声設定でSE再生モードを選ぶと、読み上げの代わりにここで追加した
+ * SEを再生する。音声生成ツールが無い環境でも、全体OFFの間でも
+ * 追加・試聴できる。失敗はこのウィンドウ内に表示する。
  */
-function SoundEffectsSection({
-  effects,
-  onError,
-}: {
-  effects: SoundEffectEntry[];
-  onError: (message: string) => void;
-}) {
+function SoundEffectsSection({ effects }: { effects: SoundEffectEntry[] }) {
   const queryClient = useQueryClient();
   const player = useVoicePlayer();
+  const [error, setError] = useState("");
   const [name, setName] = useState("");
   const [file, setFile] = useState<File | null>(null);
   // 取り込み時のトリミング・ピッチ調整（2026-12-18、利用者要望）。
@@ -3528,10 +3650,10 @@ function SoundEffectsSection({
     resetImport();
     if (!picked) return;
     if (picked.size > 30 * 1024 * 1024) {
-      onError(T.voice.seSourceTooLarge);
+      setError(T.voice.seSourceTooLarge);
       return;
     }
-    onError("");
+    setError("");
     setFile(picked);
     if (!name.trim()) {
       setName(picked.name.replace(/\.[^.]+$/, ""));
@@ -3583,49 +3705,50 @@ function SoundEffectsSection({
       });
     },
     onSuccess: () => {
-      onError("");
+      setError("");
       setName("");
       resetImport();
       invalidate();
     },
     onError: (e) =>
-      onError(e instanceof Error && e.message ? e.message : T.voice.seAddFailed),
+      setError(e instanceof Error && e.message ? e.message : T.voice.seAddFailed),
   });
   const update = useMutation({
     mutationFn: (args: { id: string; display_name: string }) =>
       api.updateSoundEffect(args),
     onSuccess: () => {
-      onError("");
+      setError("");
       setEditingId("");
       invalidate();
     },
     onError: (e) =>
-      onError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
+      setError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
   });
   const remove = useMutation({
     mutationFn: (id: string) => api.deleteSoundEffect({ id }),
-    onSuccess: invalidate,
+    onSuccess: () => {
+      setError("");
+      invalidate();
+    },
     onError: (e) =>
-      onError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
+      setError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
   });
+  const sortedEffects = sortSoundEffects(effects);
   return (
     <div
-      className="mt-4 rounded-3xl p-3"
+      className="mt-2 rounded-3xl p-3"
       style={{ background: "var(--surface-alt)" }}
     >
-      <h4 className="text-sm font-bold" style={{ color: "var(--text)" }}>
-        {T.voice.seHeading}
-      </h4>
-      <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>
+      <p className="text-xs" style={{ color: "var(--dim)" }}>
         {T.voice.seDesc}
       </p>
-      {effects.length === 0 && (
+      {sortedEffects.length === 0 && (
         <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>
           {T.voice.seEmpty}
         </p>
       )}
       <ul className="mt-2 flex flex-col gap-1">
-        {effects.map((se) => {
+        {sortedEffects.map((se) => {
           const key = `se:${se.id}`;
           const isPlaying = player.currentKey === key && player.playing;
           return (
@@ -3779,14 +3902,32 @@ function SoundEffectsSection({
           </button>
         </div>
       </div>
+      {error && (
+        <p className="mt-2 text-sm" style={{ color: "var(--danger)" }} role="alert">
+          {error}
+        </p>
+      )}
     </div>
   );
 }
 
-/** 全体設定ウィンドウ内の音声ページ（2026-12-18、利用者要望で別ページ化）。 */
-export function VoiceGlobalSettings() {
+/**
+ * 声の一覧と登録（2026-12-18、利用者要望）。全体設定の音声ページから
+ * 開く声専用の別ウィンドウの中身で、SEの一覧とは分けて管理する
+ * （2026-12-20、利用者要望）。並びは表示名のあいうえお順。編集・削除・
+ * サンプル再生・未登録ファイルの登録・手動登録をここで行い、失敗は
+ * このウィンドウ内に表示する。表示条件（全体ONでツールがある時だけ
+ * 入口を出す）は従来通り。
+ */
+function VoicesSection({
+  data,
+  samples,
+}: {
+  data: VoiceSettings;
+  samples: ReturnType<typeof usePrepareVoiceSamples>;
+}) {
   const queryClient = useQueryClient();
-  const settings = useVoiceSettings();
+  const player = useVoicePlayer();
   const [error, setError] = useState("");
   const [editingVoiceId, setEditingVoiceId] = useState("");
   const [showRegister, setShowRegister] = useState(false);
@@ -3794,17 +3935,6 @@ export function VoiceGlobalSettings() {
   const [regFile, setRegFile] = useState("");
   // 未登録の声ファイル（声フォルダに在る .voice.gguf）への表示名入力。
   const [unregNames, setUnregNames] = useState<Record<string, string>>({});
-  const save = useMutation({
-    mutationFn: (args: Parameters<typeof api.saveVoiceSettings>[0]) =>
-      api.saveVoiceSettings({ device_key: deviceKey(), ...args }),
-    onSuccess: () => {
-      setError("");
-      void queryClient.invalidateQueries({ queryKey: ["voice-settings"] });
-      void queryClient.invalidateQueries({ queryKey: ["voice-state"] });
-    },
-    onError: (e) =>
-      setError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
-  });
   const register = useMutation({
     mutationFn: (args: { name: string; file: string }) =>
       api.registerVoice({
@@ -3813,6 +3943,7 @@ export function VoiceGlobalSettings() {
         file_name: args.file.trim(),
       }),
     onSuccess: () => {
+      setError("");
       setShowRegister(false);
       setRegName("");
       setRegFile("");
@@ -3824,7 +3955,246 @@ export function VoiceGlobalSettings() {
   });
   const removeVoice = useMutation({
     mutationFn: (id: string) => api.deleteVoice({ id }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["voice-settings"] }),
+    onSuccess: () => {
+      setError("");
+      void queryClient.invalidateQueries({ queryKey: ["voice-settings"] });
+    },
+    onError: (e) =>
+      setError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
+  });
+  const sortedVoices = sortByDisplayName(data.voices);
+  return (
+    <>
+      {/* 声ファイルの置き場所の正式なパス（2026-12-19、利用者要望。
+          他の環境でも同じ場所に .voice.gguf を置いて登録すれば使える）。 */}
+      <p className="mt-1 text-xs break-all" style={{ color: "var(--dim)" }}>
+        {T.voice.voiceDirDesc(data.voice_dir)}
+      </p>
+      {sortedVoices.length === 0 && (
+        <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>
+          {T.voice.voicesEmpty}
+        </p>
+      )}
+      <ul className="mt-1 flex flex-col gap-1">
+        {sortedVoices.map((v) => (
+          <li
+            key={v.id}
+            className="rounded-2xl px-3 py-2 text-sm"
+            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="min-w-0">
+                <span className="font-bold">{v.display_name}</span>
+                <span className="ml-2 text-xs" style={{ color: "var(--dim)" }}>
+                  {v.available ? T.voice.voiceAvailable : T.voice.voiceUnavailable}
+                </span>
+              </span>
+              <span className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  className="rounded-full px-2.5 py-0.5 text-xs font-bold"
+                  style={{ color: "var(--text)" }}
+                  aria-label={T.voice.editVoiceAria(v.display_name)}
+                  aria-expanded={editingVoiceId === v.id}
+                  onClick={() =>
+                    setEditingVoiceId(editingVoiceId === v.id ? "" : v.id)
+                  }
+                >
+                  {T.voice.editVoice}
+                </button>
+                <button
+                  type="button"
+                  className="rounded-full px-2.5 py-0.5 text-xs font-bold"
+                  style={{ color: "var(--danger)" }}
+                  onClick={() => removeVoice.mutate(v.id)}
+                >
+                  {T.voice.deleteVoice}
+                </button>
+              </span>
+            </div>
+            {/* 判別用に説明と識別子（id・ファイル名）を常時出す
+                （2026-12-18、利用者要望）。 */}
+            {v.caption && (
+              <p className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>
+                {v.caption}
+              </p>
+            )}
+            <p className="mt-0.5 text-xs break-all" style={{ color: "var(--dim)" }}>
+              {v.id}
+              {v.file_name ? `・${v.file_name}` : ""}
+            </p>
+            {/* 声の一覧からも固定サンプルを聴けるようにする
+                （2026-12-20、利用者要望）。再生・用意中・失敗時の
+                再試行はキャラ音声設定のサンプルボタンと同じ扱い。 */}
+            {v.available && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  className="rounded-full px-3 py-1 text-xs font-bold disabled:opacity-60"
+                  style={{ background: "var(--surface)", color: "var(--text)" }}
+                  aria-label={T.voice.sampleAria(v.display_name)}
+                  disabled={!v.sample_url && samples.preparing}
+                  onClick={() => {
+                    if (v.sample_url) {
+                      player.toggle(`sample:${v.id}`, v.sample_url);
+                    } else {
+                      samples.retry();
+                    }
+                  }}
+                >
+                  {v.sample_url
+                    ? player.currentKey === `sample:${v.id}` && player.playing
+                      ? `⏹ ${T.voice.stop}`
+                      : `▶ ${T.voice.samplePlay}`
+                    : samples.preparing
+                      ? T.voice.samplePreparing
+                      : `▶ ${T.voice.samplePlay}`}
+                </button>
+                {!v.sample_url && !samples.preparing && samples.failed && (
+                    <span className="text-xs" style={{ color: "var(--danger)" }}>
+                      {T.voice.sampleFailed}
+                    </span>
+                  )}
+              </div>
+            )}
+            {editingVoiceId === v.id && (
+              <VoiceEditForm
+                key={v.id}
+                voice={v}
+                onClose={() => setEditingVoiceId("")}
+              />
+            )}
+          </li>
+        ))}
+      </ul>
+      {data.unregistered_files.length > 0 && (
+        <>
+          <h4 className="mt-3 text-sm font-bold" style={{ color: "var(--text)" }}>
+            {T.voice.unregisteredHeading}
+          </h4>
+          <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>
+            {T.voice.unregisteredDesc(data.voice_dir)}
+          </p>
+          <ul className="mt-1 flex flex-col gap-1">
+            {data.unregistered_files.map((file) => {
+              const name = unregNames[file] ?? file.replace(/\.voice\.gguf$/, "");
+              return (
+                <li
+                  key={file}
+                  className="rounded-2xl px-3 py-2"
+                  style={{ background: "var(--surface-alt)" }}
+                >
+                  <p className="text-xs break-all" style={{ color: "var(--dim)" }}>
+                    {file}
+                  </p>
+                  <div className="mt-1 flex items-center gap-2">
+                    <input
+                      {...FIELDS.registerVoice.display_name}
+                      className="min-w-0 flex-1 rounded-full px-3 py-1.5 text-sm"
+                      style={{ background: "var(--surface)", color: "var(--text)" }}
+                      placeholder={T.voice.registerName}
+                      aria-label={T.voice.unregisteredNameAria(file)}
+                      value={name}
+                      onChange={(e) =>
+                        setUnregNames((prev) => ({ ...prev, [file]: e.target.value }))
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="shrink-0 rounded-full px-4 py-1.5 text-sm font-bold disabled:opacity-60"
+                      style={{ background: "var(--accent)", color: "var(--on-accent)" }}
+                      aria-label={T.voice.registerFileAria(file)}
+                      disabled={!name.trim() || register.isPending}
+                      onClick={() => register.mutate({ name, file })}
+                    >
+                      {T.voice.registerVoice}
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+      {showRegister ? (
+        <div className="mt-2 flex flex-col gap-2">
+          <input
+            {...FIELDS.registerVoice.display_name}
+            className="rounded-2xl px-3 py-2 text-sm"
+            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+            placeholder={T.voice.registerName}
+            aria-label={T.voice.registerName}
+            value={regName}
+            onChange={(e) => setRegName(e.target.value)}
+          />
+          <input
+            {...FIELDS.registerVoice.file_name}
+            className="rounded-2xl px-3 py-2 text-sm"
+            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+            placeholder={T.voice.registerFile}
+            aria-label={T.voice.registerFile}
+            value={regFile}
+            onChange={(e) => setRegFile(e.target.value)}
+          />
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className="rounded-full px-4 py-1.5 text-sm font-bold disabled:opacity-60"
+              style={{ background: "var(--accent)", color: "var(--on-accent)" }}
+              disabled={!regName.trim() || !regFile.trim() || register.isPending}
+              onClick={() => register.mutate({ name: regName, file: regFile })}
+            >
+              {T.voice.registerVoice}
+            </button>
+            <button
+              type="button"
+              className="rounded-full px-4 py-1.5 text-sm font-bold"
+              style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+              onClick={() => setShowRegister(false)}
+            >
+              {T.common.cancel}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button
+          type="button"
+          className="mt-2 rounded-full px-4 py-1.5 text-sm font-bold"
+          style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+          onClick={() => setShowRegister(true)}
+        >
+          {T.voice.registerVoice}
+        </button>
+      )}
+      {error && (
+        <p className="mt-2 text-sm" style={{ color: "var(--danger)" }} role="alert">
+          {error}
+        </p>
+      )}
+    </>
+  );
+}
+
+/**
+ * 全体設定ウィンドウ内の音声ページ（2026-12-18、利用者要望で別ページ化）。
+ * 声の一覧とSEの一覧はページ内に並べず、入口からそれぞれ別ウィンドウを
+ * 開いて管理する（2026-12-20、利用者要望）。
+ */
+export function VoiceGlobalSettings() {
+  const queryClient = useQueryClient();
+  const settings = useVoiceSettings();
+  const [error, setError] = useState("");
+  const [openList, setOpenList] = useState<"voices" | "soundEffects" | null>(null);
+  const save = useMutation({
+    mutationFn: (args: Parameters<typeof api.saveVoiceSettings>[0]) =>
+      api.saveVoiceSettings({ device_key: deviceKey(), ...args }),
+    onSuccess: () => {
+      setError("");
+      void queryClient.invalidateQueries({ queryKey: ["voice-settings"] });
+      void queryClient.invalidateQueries({ queryKey: ["voice-state"] });
+    },
+    onError: (e) =>
+      setError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
   });
   // サンプル音源は音声ページを開いた時点で裏で用意しておく（声の
   // 一覧とキャラ音声設定で即時再生できるように。2026-12-18、
@@ -3861,12 +4231,13 @@ export function VoiceGlobalSettings() {
           {T.voice.toolRequired}
         </p>
       )}
-      {/* 詳細（感情付け・自動生成・声の一覧等）は展開に閉じず、
-          音声ページにそのまま出す（2026-12-18、利用者要望で別ページ化
-          に合わせて展開を撤去）。「モブを読み上げる」「ナレーションを
-          読み上げる」は削除した（2026-12-19、利用者要望。モブ・
-          ナレーターの声が未設定なら読まないため）。感情付けは
-          自動生成の1つ上に置く（同日要望）。 */}
+      {/* 詳細（感情付け・自動生成等）は展開に閉じず、音声ページに
+          そのまま出す（2026-12-18、利用者要望で別ページ化に合わせて
+          展開を撤去）。声の一覧だけは入口から別ウィンドウで開く
+          （2026-12-20、利用者要望）。「モブを読み上げる」
+          「ナレーションを読み上げる」は削除した（2026-12-19、
+          利用者要望。モブ・ナレーターの声が未設定なら読まないため）。
+          感情付けは自動生成の1つ上に置く（同日要望）。 */}
       {data.enabled && !toolMissing && (
         <div className="mt-1">
           <SelectRow
@@ -3915,215 +4286,24 @@ export function VoiceGlobalSettings() {
           <p className="py-1 text-xs" style={{ color: "var(--dim)" }}>
             {T.voice.retention(data.retention_days)}
           </p>
-          <h4 className="mt-3 text-sm font-bold" style={{ color: "var(--text)" }}>
-            {T.voice.voicesHeading}
-          </h4>
-          {/* 声ファイルの置き場所の正式なパス（2026-12-19、利用者要望。
-              他の環境でも同じ場所に .voice.gguf を置いて登録すれば使える）。 */}
-          <p className="mt-1 text-xs break-all" style={{ color: "var(--dim)" }}>
-            {T.voice.voiceDirDesc(data.voice_dir)}
-          </p>
-          {data.voices.length === 0 && (
-            <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>
-              {T.voice.voicesEmpty}
-            </p>
-          )}
-          <ul className="mt-1 flex flex-col gap-1">
-            {data.voices.map((v) => (
-              <li
-                key={v.id}
-                className="rounded-2xl px-3 py-2 text-sm"
-                style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="min-w-0">
-                    <span className="font-bold">{v.display_name}</span>
-                    <span className="ml-2 text-xs" style={{ color: "var(--dim)" }}>
-                      {v.available ? T.voice.voiceAvailable : T.voice.voiceUnavailable}
-                    </span>
-                  </span>
-                  <span className="flex shrink-0 items-center gap-1">
-                    <button
-                      type="button"
-                      className="rounded-full px-2.5 py-0.5 text-xs font-bold"
-                      style={{ color: "var(--text)" }}
-                      aria-label={T.voice.editVoiceAria(v.display_name)}
-                      aria-expanded={editingVoiceId === v.id}
-                      onClick={() =>
-                        setEditingVoiceId(editingVoiceId === v.id ? "" : v.id)
-                      }
-                    >
-                      {T.voice.editVoice}
-                    </button>
-                    <button
-                      type="button"
-                      className="rounded-full px-2.5 py-0.5 text-xs font-bold"
-                      style={{ color: "var(--danger)" }}
-                      onClick={() => removeVoice.mutate(v.id)}
-                    >
-                      {T.voice.deleteVoice}
-                    </button>
-                  </span>
-                </div>
-                {/* 判別用に説明と識別子（id・ファイル名）を常時出す
-                    （2026-12-18、利用者要望）。 */}
-                {v.caption && (
-                  <p className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>
-                    {v.caption}
-                  </p>
-                )}
-                <p className="mt-0.5 text-xs break-all" style={{ color: "var(--dim)" }}>
-                  {v.id}
-                  {v.file_name ? `・${v.file_name}` : ""}
-                </p>
-                {/* 声の一覧からも固定サンプルを聴けるようにする
-                    （2026-12-20、利用者要望）。再生・用意中・失敗時の
-                    再試行はキャラ音声設定のサンプルボタンと同じ扱い。 */}
-                {v.available && (
-                  <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      className="rounded-full px-3 py-1 text-xs font-bold disabled:opacity-60"
-                      style={{ background: "var(--surface)", color: "var(--text)" }}
-                      aria-label={T.voice.sampleAria(v.display_name)}
-                      disabled={!v.sample_url && samples.preparing}
-                      onClick={() => {
-                        if (v.sample_url) {
-                          player.toggle(`sample:${v.id}`, v.sample_url);
-                        } else {
-                          samples.retry();
-                        }
-                      }}
-                    >
-                      {v.sample_url
-                        ? player.currentKey === `sample:${v.id}` && player.playing
-                          ? `⏹ ${T.voice.stop}`
-                          : `▶ ${T.voice.samplePlay}`
-                        : samples.preparing
-                          ? T.voice.samplePreparing
-                          : `▶ ${T.voice.samplePlay}`}
-                    </button>
-                    {!v.sample_url && !samples.preparing && samples.failed && (
-                        <span className="text-xs" style={{ color: "var(--danger)" }}>
-                          {T.voice.sampleFailed}
-                        </span>
-                      )}
-                  </div>
-                )}
-                {editingVoiceId === v.id && (
-                  <VoiceEditForm
-                    key={v.id}
-                    voice={v}
-                    onClose={() => setEditingVoiceId("")}
-                  />
-                )}
-              </li>
-            ))}
-          </ul>
-          {data.unregistered_files.length > 0 && (
-            <>
-              <h4 className="mt-3 text-sm font-bold" style={{ color: "var(--text)" }}>
-                {T.voice.unregisteredHeading}
-              </h4>
-              <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>
-                {T.voice.unregisteredDesc(data.voice_dir)}
-              </p>
-              <ul className="mt-1 flex flex-col gap-1">
-                {data.unregistered_files.map((file) => {
-                  const name = unregNames[file] ?? file.replace(/\.voice\.gguf$/, "");
-                  return (
-                    <li
-                      key={file}
-                      className="rounded-2xl px-3 py-2"
-                      style={{ background: "var(--surface-alt)" }}
-                    >
-                      <p className="text-xs break-all" style={{ color: "var(--dim)" }}>
-                        {file}
-                      </p>
-                      <div className="mt-1 flex items-center gap-2">
-                        <input
-                          {...FIELDS.registerVoice.display_name}
-                          className="min-w-0 flex-1 rounded-full px-3 py-1.5 text-sm"
-                          style={{ background: "var(--surface)", color: "var(--text)" }}
-                          placeholder={T.voice.registerName}
-                          aria-label={T.voice.unregisteredNameAria(file)}
-                          value={name}
-                          onChange={(e) =>
-                            setUnregNames((prev) => ({ ...prev, [file]: e.target.value }))
-                          }
-                        />
-                        <button
-                          type="button"
-                          className="shrink-0 rounded-full px-4 py-1.5 text-sm font-bold disabled:opacity-60"
-                          style={{ background: "var(--accent)", color: "var(--on-accent)" }}
-                          aria-label={T.voice.registerFileAria(file)}
-                          disabled={!name.trim() || register.isPending}
-                          onClick={() => register.mutate({ name, file })}
-                        >
-                          {T.voice.registerVoice}
-                        </button>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            </>
-          )}
-          {showRegister ? (
-            <div className="mt-2 flex flex-col gap-2">
-              <input
-                {...FIELDS.registerVoice.display_name}
-                className="rounded-2xl px-3 py-2 text-sm"
-                style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-                placeholder={T.voice.registerName}
-                aria-label={T.voice.registerName}
-                value={regName}
-                onChange={(e) => setRegName(e.target.value)}
-              />
-              <input
-                {...FIELDS.registerVoice.file_name}
-                className="rounded-2xl px-3 py-2 text-sm"
-                style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-                placeholder={T.voice.registerFile}
-                aria-label={T.voice.registerFile}
-                value={regFile}
-                onChange={(e) => setRegFile(e.target.value)}
-              />
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  className="rounded-full px-4 py-1.5 text-sm font-bold disabled:opacity-60"
-                  style={{ background: "var(--accent)", color: "var(--on-accent)" }}
-                  disabled={!regName.trim() || !regFile.trim() || register.isPending}
-                  onClick={() => register.mutate({ name: regName, file: regFile })}
-                >
-                  {T.voice.registerVoice}
-                </button>
-                <button
-                  type="button"
-                  className="rounded-full px-4 py-1.5 text-sm font-bold"
-                  style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-                  onClick={() => setShowRegister(false)}
-                >
-                  {T.common.cancel}
-                </button>
-              </div>
-            </div>
-          ) : (
-            <button
-              type="button"
-              className="mt-2 rounded-full px-4 py-1.5 text-sm font-bold"
-              style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-              onClick={() => setShowRegister(true)}
-            >
-              {T.voice.registerVoice}
-            </button>
-          )}
+          <VoiceListEntryRow
+            label={T.voice.voicesHeading}
+            count={data.voices.length}
+            ariaLabel={T.voice.openVoiceListAria}
+            onOpen={() => setOpenList("voices")}
+          />
         </div>
       )}
-      {/* SEの追加は読み上げとは別枠（2026-12-18、利用者要望）。
-          全体OFF・ツール無しの間でも追加・試聴できる。 */}
-      <SoundEffectsSection effects={data.sound_effects} onError={setError} />
+      {/* SEの一覧は声の一覧とは別のウィンドウで管理する
+          （2026-12-20、利用者要望）。入口は読み上げとは別枠で、
+          全体OFF・ツール無しの間でも開いて追加・試聴できる
+          （2026-12-18、利用者要望）。 */}
+      <VoiceListEntryRow
+        label={T.voice.seHeading}
+        count={data.sound_effects.length}
+        ariaLabel={T.voice.openSeListAria}
+        onOpen={() => setOpenList("soundEffects")}
+      />
       {/* 自分の声はモブ・ナレーターの一つ上に置く（2026-12-20、
           利用者要望）。モブ・ナレーターの声はSEより下に置く
           （2026-12-19、利用者要望）。全体ONでツールがある時だけ
@@ -4143,6 +4323,19 @@ export function VoiceGlobalSettings() {
         <p className="mt-2 text-sm" style={{ color: "var(--danger)" }} role="alert">
           {error}
         </p>
+      )}
+      {openList === "voices" && (
+        <VoiceListSheet
+          title={T.voice.voicesHeading}
+          onClose={() => setOpenList(null)}
+        >
+          <VoicesSection data={data} samples={samples} />
+        </VoiceListSheet>
+      )}
+      {openList === "soundEffects" && (
+        <VoiceListSheet title={T.voice.seHeading} onClose={() => setOpenList(null)}>
+          <SoundEffectsSection effects={data.sound_effects} />
+        </VoiceListSheet>
       )}
     </section>
   );
