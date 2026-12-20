@@ -1,5 +1,5 @@
 // 音声読み上げのコア（2026-12-18、利用者要望）。
-// 音声読み上げ設計書が正本で、
+// 音声読み上げの設計に基づく。
 // 本文・§12・§13 と食い違う場合は後の節（§13）を優先する。
 //
 // 形の要点:
@@ -56,7 +56,7 @@
 
 import type { Ctx } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
-import { and, asc, desc, eq, inArray, lt, or } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { getMetaMany, objRec, parseJsonRecord, strVal } from "./core";
 import type { CharacterRow, Db, GroupRow } from "./core";
@@ -2061,6 +2061,7 @@ export async function createVoiceJobs(
   } else {
     const rows = await db.select().from(schema.groups).where(eq(schema.groups.id, args.targetId));
     if (!rows[0]) throw new Error("グループが見つかりません");
+    if (rows[0].status !== "active") throw new Error("解散したグループの音声は生成できません");
     target = rows[0];
     messages = await db
       .select()
@@ -2286,6 +2287,20 @@ export async function createAutoVoiceJobsForReply(
 }
 
 /**
+ * 終了済み音声仕事に残す必要の無い本文・話者・生成条件を消す値。
+ * 完了・失敗・キャンセルの全遷移で共通に使い、既存行は
+ * sweepVoiceJobs が同じ形へ掃除する。
+ */
+export const VOICE_JOB_TERMINAL_SCRUB = {
+  payloadJson: "{}",
+  speakerLabel: "",
+  claimToken: "",
+  claimedAt: null,
+  bodyHash: "",
+  voiceId: "",
+} as const;
+
+/**
  * キャラを未設定に戻した時に、そのキャラの生成待ち仕事を取り消す
  * （未設定キャラの読み上げを発生させないため。生成中の仕事は
  * completeVoiceJob 側で破棄する）。
@@ -2295,6 +2310,7 @@ export async function cancelPendingVoiceJobsForCharacter(
   characterId: number,
 ): Promise<void> {
   const values = {
+    ...VOICE_JOB_TERMINAL_SCRUB,
     status: "cancelled" as const,
     errorKind: "voice_unset",
     errorDetail: "音声設定が未設定のため取り消しました",
@@ -2373,7 +2389,7 @@ export async function reclaimStaleVoiceJobs(db: Db): Promise<void> {
     if (job.attempts >= VOICE_MAX_ATTEMPTS) {
       await db
         .update(schema.voiceJobs)
-        .set({ status: "failed", errorKind: "timeout", errorDetail: "音声生成が時間内に完了しませんでした", finishedAt: new Date() })
+        .set({ ...VOICE_JOB_TERMINAL_SCRUB, status: "failed", errorKind: "timeout", errorDetail: "音声生成が時間内に完了しませんでした", finishedAt: new Date() })
         .where(and(eq(schema.voiceJobs.id, job.id), eq(schema.voiceJobs.status, "running")));
     } else {
       await db
@@ -2387,10 +2403,100 @@ export async function reclaimStaleVoiceJobs(db: Db): Promise<void> {
 export type VoiceJobRow = typeof schema.voiceJobs.$inferSelect;
 
 /**
+ * 音声仕事の元対象と元本文が今も一致するか。
+ * 会話削除・本文変更後に、保存済み payload を音声生成ツールへ
+ * 渡さないための取得時確認。小説も作品と塊本文を確認する。
+ */
+export async function voiceJobSourceIsCurrent(
+  db: Db,
+  job: VoiceJobRow,
+  bodyCache?: Map<string, string | null>,
+): Promise<boolean> {
+  let payload: { sentences?: unknown };
+  try {
+    payload = JSON.parse(job.payloadJson) as { sentences?: unknown };
+  } catch {
+    return false;
+  }
+  if (
+    !Array.isArray(payload.sentences) ||
+    payload.sentences.length === 0 ||
+    payload.sentences.some((sentence) => typeof sentence !== "string" || sentence === "")
+  ) {
+    return false;
+  }
+
+  let body: string | null;
+  if (job.targetType === "dm") {
+    const chars = await db
+      .select({ id: schema.characters.id })
+      .from(schema.characters)
+      .where(eq(schema.characters.id, job.targetId));
+    if (!chars[0]) return false;
+    const rows = await db
+      .select({ body: schema.messages.body })
+      .from(schema.messages)
+      .where(
+        and(
+          eq(schema.messages.id, job.messageId),
+          eq(schema.messages.characterId, job.targetId),
+        ),
+      );
+    body = rows[0]?.body ?? null;
+  } else if (job.targetType === "group") {
+    const groups = await db
+      .select({ status: schema.groups.status })
+      .from(schema.groups)
+      .where(eq(schema.groups.id, job.targetId));
+    if (!groups[0] || groups[0].status !== "active") return false;
+    const rows = await db
+      .select({ body: schema.groupMessages.body })
+      .from(schema.groupMessages)
+      .where(
+        and(
+          eq(schema.groupMessages.id, job.messageId),
+          eq(schema.groupMessages.groupId, job.targetId),
+        ),
+      );
+    body = rows[0]?.body ?? null;
+  } else {
+    const decoded = decodeNovelChunkMessageId(job.messageId);
+    if (!decoded || decoded.novelId !== job.targetId) return false;
+    const novels = await db
+      .select({ id: schema.novels.id })
+      .from(schema.novels)
+      .where(eq(schema.novels.id, job.targetId));
+    if (!novels[0]) return false;
+    const cacheKey = `${job.targetType}:${job.messageId}`;
+    if (bodyCache?.has(cacheKey)) {
+      body = bodyCache.get(cacheKey) ?? null;
+    } else {
+      body = await currentMessageBody(db, job.targetType, job.messageId);
+      bodyCache?.set(cacheKey, body);
+    }
+  }
+  return body != null && job.bodyHash !== "" && (await bodyHashOf(body)) === job.bodyHash;
+}
+
+async function cancelStaleVoiceJob(db: Db, jobId: number): Promise<void> {
+  await db
+    .update(schema.voiceJobs)
+    .set({
+      ...VOICE_JOB_TERMINAL_SCRUB,
+      status: "cancelled",
+      errorKind: "stale",
+      errorDetail: "対象が削除または変更されたため取り消しました",
+      finishedAt: new Date(),
+    })
+    .where(and(eq(schema.voiceJobs.id, jobId), eq(schema.voiceJobs.status, "pending")));
+}
+
+/**
  * 優先度ごとに音声仕事をまとめて取得（claim）する。
  * 自動分は返信・レビュー・再生成の待ちがある間は取り出さない
  * （優先度: 手動＝返信の直後、自動＝再生成の後・小説の前）。
  * 小説の空返し判定は音声を見ないため、自動音声が小説を止めることはない。
+ * 取得前に元対象・元本文を確認し、消えた仕事は取り消して次へ進む。
  */
 export async function claimVoiceJobs(
   db: Db,
@@ -2416,33 +2522,53 @@ export async function claimVoiceJobs(
       .limit(1);
     if (busyReplies.length || busyReviews.length || busyRegens.length) return [];
   }
-  const pendings = await db
-    .select()
-    .from(schema.voiceJobs)
-    .where(and(eq(schema.voiceJobs.status, "pending"), eq(schema.voiceJobs.priority, priority)))
-    .orderBy(asc(schema.voiceJobs.id))
-    .limit(limit);
+
   // 1回の取得でアダプタへ渡す総量を抑える（2026-12-19、小説読み上げ）。
   // 小説の塊は1件で約500字あり、20件まとめて渡すと合成に長く掛かって
   // 仲介（返信など）を塞ぐ。文の総字数が上限を超えたらそこで切り、
   // 残りは次の取得で処理する（最低1件は必ず渡す）。
   const CLAIM_CHAR_BUDGET = 4000;
+  const candidates: VoiceJobRow[] = [];
+  const seen = new Set<number>();
+  const bodyCache = new Map<string, string | null>();
   let charTotal = 0;
-  const bounded: typeof pendings = [];
-  for (const job of pendings) {
-    let chars = 0;
-    try {
-      const payload = JSON.parse(job.payloadJson) as { sentences?: string[] };
-      chars = (payload.sentences ?? []).reduce((sum, t) => sum + t.length, 0);
-    } catch {
-      chars = 0;
+  let budgetReached = false;
+
+  while (candidates.length < limit && !budgetReached) {
+    const fetchLimit = Math.min(500, Math.max(limit * 4, 40) + seen.size);
+    const pendings = await db
+      .select()
+      .from(schema.voiceJobs)
+      .where(and(eq(schema.voiceJobs.status, "pending"), eq(schema.voiceJobs.priority, priority)))
+      .orderBy(asc(schema.voiceJobs.id))
+      .limit(fetchLimit);
+    const fresh = pendings.filter((job) => !seen.has(job.id));
+    if (!fresh.length) break;
+    for (const job of fresh) {
+      if (candidates.length >= limit) break;
+      seen.add(job.id);
+      if (!(await voiceJobSourceIsCurrent(db, job, bodyCache))) {
+        await cancelStaleVoiceJob(db, job.id);
+        continue;
+      }
+      let chars = 0;
+      try {
+        const payload = JSON.parse(job.payloadJson) as { sentences?: string[] };
+        chars = (payload.sentences ?? []).reduce((sum, t) => sum + t.length, 0);
+      } catch {
+        chars = 0;
+      }
+      if (candidates.length > 0 && charTotal + chars > CLAIM_CHAR_BUDGET) {
+        budgetReached = true;
+        break;
+      }
+      candidates.push(job);
+      charTotal += chars;
     }
-    if (bounded.length > 0 && charTotal + chars > CLAIM_CHAR_BUDGET) break;
-    bounded.push(job);
-    charTotal += chars;
   }
+
   const claimed: VoiceJobRow[] = [];
-  for (const job of bounded) {
+  for (const job of candidates) {
     const token = `${job.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     const res = await db
       .update(schema.voiceJobs)
@@ -2539,7 +2665,8 @@ export async function sweepVoiceAssets(ctx: Ctx, db: Db): Promise<number> {
     try {
       await ctx.blobs.delete(a.blobKey);
     } catch {
-      /* blob 削除の失敗は次回に回す */
+      // blob 実体が残る間は行も残し、次回掃除で再試行する。
+      continue;
     }
     await db.delete(schema.voiceAssets).where(eq(schema.voiceAssets.id, a.id));
     deleted++;
@@ -2547,14 +2674,65 @@ export async function sweepVoiceAssets(ctx: Ctx, db: Db): Promise<number> {
   return deleted;
 }
 
-/** 未処理の音声仕事があるか（仲介起動の判定用）。 */
-export async function hasPendingVoiceJobs(db: Db): Promise<boolean> {
+/**
+ * 音声仕事の保持期限掃除。
+ * 終了済み行からは本文・話者・生成条件を消し、保持期限を過ぎた
+ * 終了済み／古い pending を削除する。running は先に stale 回収し、
+ * 期限だけで直接は消さない。
+ */
+export async function sweepVoiceJobs(db: Db, nowMs: number = Date.now()): Promise<number> {
+  await reclaimStaleVoiceJobs(db);
+  const settings = await readVoiceSettings(db);
+  const cutoff = new Date(nowMs - settings.retentionDays * 24 * 60 * 60 * 1000);
+
+  await db
+    .update(schema.voiceJobs)
+    .set(VOICE_JOB_TERMINAL_SCRUB)
+    .where(
+      and(
+        inArray(schema.voiceJobs.status, ["succeeded", "failed", "cancelled"]),
+        sql`(${schema.voiceJobs.payloadJson} != '{}'
+          OR ${schema.voiceJobs.speakerLabel} != ''
+          OR ${schema.voiceJobs.claimToken} != ''
+          OR ${schema.voiceJobs.bodyHash} != ''
+          OR ${schema.voiceJobs.voiceId} != '')`,
+      ),
+    );
+
+  const expiredTerminal = await db
+    .delete(schema.voiceJobs)
+    .where(
+      and(
+        inArray(schema.voiceJobs.status, ["succeeded", "failed", "cancelled"]),
+        sql`COALESCE(${schema.voiceJobs.finishedAt}, ${schema.voiceJobs.createdAt}) < ${cutoff.getTime()}`,
+      ),
+    )
+    .returning({ id: schema.voiceJobs.id });
+  const expiredPending = await db
+    .delete(schema.voiceJobs)
+    .where(and(eq(schema.voiceJobs.status, "pending"), lt(schema.voiceJobs.createdAt, cutoff)))
+    .returning({ id: schema.voiceJobs.id });
+  return expiredTerminal.length + expiredPending.length;
+}
+
+/**
+ * 未処理の音声仕事があり、今すぐ処理できるか（仲介起動の判定用）。
+ * 音声OFF・ツール利用不可の間は pending が残っていても false にし、
+ * 定期実行が仲介を起動し続けないようにする。再び有効化されれば
+ * 同じ pending を処理できる。
+ * 呼び出し側アクションは privileged.checkVoiceAvailability の宣言が要る。
+ */
+export async function hasPendingVoiceJobs(ctx: Ctx, db: Db): Promise<boolean> {
+  const settings = await readVoiceSettings(db);
+  if (!settings.enabled) return false;
   const rows = await db
     .select({ id: schema.voiceJobs.id })
     .from(schema.voiceJobs)
     .where(eq(schema.voiceJobs.status, "pending"))
     .limit(1);
-  return rows.length > 0;
+  if (!rows.length) return false;
+  const availability = await checkVoiceAvailability(ctx, db);
+  return availability.toolAvailable;
 }
 
 /** 直近の失敗仕事（表示用に最新1件だけ返すための取得）。 */
@@ -3280,6 +3458,7 @@ export async function cancelPendingNovelVoiceJobs(db: Db, novelId: number): Prom
   await db
     .update(schema.voiceJobs)
     .set({
+      ...VOICE_JOB_TERMINAL_SCRUB,
       status: "cancelled",
       errorKind: "voice_unset",
       errorDetail: "小説の音声設定が未設定のため取り消しました",

@@ -31,6 +31,13 @@ import { groupMemberRows, groupMessageLine, lastDoneUpto, chatRequestTargets, hi
 import { effectiveFriendliness, friendlinessPromptSection } from "./friendliness";
 import { effectiveTone, tonePromptSection } from "./tone";
 import { isTopicPending, kickTopic, topicPendingStartedAt, topicClaimedKey, todayJstLabel, topicAutoKey, extractProfileItems, topicScheduleIdKey, topicScheduleUnrelatedKey, topicScheduleRequestKey, clearTopicState, failTopicPending, holdTopicPending, holdTopicForRateLimit } from "./topics";
+import {
+  conversationTargetState,
+  deleteAllCharacterReviews,
+  deleteConversationData,
+  deleteReviewsByIds,
+  settleRequestForUnavailableTarget,
+} from "./conversation-deletion";
 
 /** 小説作品レビュー（target_kind=novel）で対象シーンが選ばれている場合に、
  * そのシーンの情報を材料として組み立てる。novel_work_reviews を
@@ -397,6 +404,95 @@ async function settlePolishFailure(
   return true;
 }
 
+
+type ReviewRow = typeof schema.reviews.$inferSelect;
+
+/**
+ * レビューの対象キャラ・対象会話・親レビュー・元発言が今も存在するか。
+ * 無ければ材料を生成エンジンへ渡さず、孤児レビューを取り消す。
+ */
+async function reviewSourceIsCurrent(ctx: Ctx, db: Db, rev: ReviewRow): Promise<boolean> {
+  const character = await findCharacter(db, rev.characterId);
+  if (!character) {
+    await deleteAllCharacterReviews(db, rev.characterId);
+    return false;
+  }
+  if (rev.parentReviewId != null) {
+    const parents = await db
+      .select({ id: schema.reviews.id, characterId: schema.reviews.characterId })
+      .from(schema.reviews)
+      .where(eq(schema.reviews.id, rev.parentReviewId));
+    if (!parents[0] || parents[0].characterId !== rev.characterId) {
+      await deleteReviewsByIds(db, [rev.id]);
+      return false;
+    }
+  }
+  if (rev.targetKind === "chat" || rev.targetKind === "group") {
+    const state = await conversationTargetState(db, rev.targetKind, rev.targetId);
+    if (state === "missing") {
+      await deleteConversationData(ctx, db, rev.targetKind, rev.targetId);
+      await deleteReviewsByIds(db, [rev.id]);
+      return false;
+    }
+    if (state === "dissolved") {
+      await deleteReviewsByIds(db, [rev.id]);
+      return false;
+    }
+    if (rev.messageId != null) {
+      const messages =
+        rev.targetKind === "chat"
+          ? await db
+              .select({ id: schema.messages.id })
+              .from(schema.messages)
+              .where(
+                and(
+                  eq(schema.messages.id, rev.messageId),
+                  eq(schema.messages.characterId, rev.targetId),
+                ),
+              )
+          : await db
+              .select({ id: schema.groupMessages.id })
+              .from(schema.groupMessages)
+              .where(
+                and(
+                  eq(schema.groupMessages.id, rev.messageId),
+                  eq(schema.groupMessages.groupId, rev.targetId),
+                ),
+              );
+      if (!messages.length) {
+        await deleteReviewsByIds(db, [rev.id]);
+        return false;
+      }
+    }
+  } else if (rev.targetKind === "novel") {
+    const novels = await db
+      .select({ id: schema.novels.id })
+      .from(schema.novels)
+      .where(eq(schema.novels.id, rev.targetId));
+    if (!novels.length) {
+      await deleteReviewsByIds(db, [rev.id]);
+      return false;
+    }
+  }
+  if (rev.requestId != null) {
+    const requests = await db
+      .select()
+      .from(schema.replyRequests)
+      .where(eq(schema.replyRequests.id, rev.requestId));
+    const linked = requests[0];
+    if (
+      !linked ||
+      linked.status === "cancelled" ||
+      ((rev.targetKind === "chat" || rev.targetKind === "group") &&
+        (linked.targetKind !== rev.targetKind || linked.targetId !== rev.targetId))
+    ) {
+      await deleteReviewsByIds(db, [rev.id]);
+      return false;
+    }
+  }
+  return true;
+}
+
 export const mediatorActions = {
 
   signalAll: defineAction({
@@ -406,7 +502,7 @@ export const mediatorActions = {
     // 仲介手順文のパス解決（環境変数化、2026-12-08）に privileged を使う。
     // 定期実行の駆動役であるこのアクションで解決し、結果は meta に
     // キャッシュされて他のアクション経由のキックでも再利用される。
-    privileged: [privileged.resolveMediatorPaths],
+    privileged: [privileged.resolveMediatorPaths, privileged.checkVoiceAvailability],
     async handler(ctx) {
       const db = getDb(ctx);
       return runSignalAll(ctx, db);
@@ -472,6 +568,10 @@ export const mediatorActions = {
     response: beginTopicResponse,
     async handler(ctx, args): Promise<z.infer<typeof beginTopicResponse>> {
       const db = getDb(ctx);
+      if ((await conversationTargetState(db, args.target_kind, args.target_id)) !== "active") {
+        await clearTopicState(db, args.target_kind, args.target_id);
+        return { ok: false };
+      }
       const startedAt = await topicPendingStartedAt(db, args.target_kind, args.target_id);
       if (startedAt <= 0) return { ok: false };
       const key = topicClaimedKey(args.target_kind, args.target_id);
@@ -542,6 +642,10 @@ export const mediatorActions = {
         events: [] as string[],
         flavors: [] as string[],
       });
+      if ((await conversationTargetState(db, args.target_kind, args.target_id)) !== "active") {
+        await clearTopicState(db, args.target_kind, args.target_id);
+        return ng("not_found");
+      }
       if (!(await isTopicPending(db, args.target_kind, args.target_id))) return ng("not_pending");
       const auto = (await getMeta(db, topicAutoKey(args.target_kind, args.target_id))) === "1";
       if (await activeRequest(db, args.target_kind, args.target_id)) return ng("reply_in_progress");
@@ -669,6 +773,10 @@ export const mediatorActions = {
     async handler(ctx, args): Promise<{ ok: true; seq: number; request_id: number }> {
       const db = getDb(ctx);
       await sweepTimeouts(db);
+      if ((await conversationTargetState(db, args.target_kind, args.target_id)) !== "active") {
+        await clearTopicState(db, args.target_kind, args.target_id);
+        throw new Error("対象の会話が見つからないため、議題を投稿できません");
+      }
       // 準備中が残っていない対象へは投稿しない（キュー画面から議題を
       // 取りやめた後に、処理中だった仲介が遅れて投稿してしまうのを防ぐ）。
       if ((await topicPendingStartedAt(db, args.target_kind, args.target_id)) <= 0) {
@@ -738,6 +846,10 @@ export const mediatorActions = {
     response: okResponse,
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       const db = getDb(ctx);
+      if ((await conversationTargetState(db, args.target_kind, args.target_id)) !== "active") {
+        await clearTopicState(db, args.target_kind, args.target_id);
+        return { ok: true };
+      }
       const wasPending = (await topicPendingStartedAt(db, args.target_kind, args.target_id)) > 0;
       if (wasPending) {
         const reason = args.reason?.trim() || "aborted";
@@ -804,22 +916,29 @@ export const mediatorActions = {
       await sweepTimeouts(db);
       // 返信を考えるAI（設計書 v3.5）: 全 item 共通で、組み立て時点の全体設定を使う。
       const ai = await readReplyAiSettings(db);
-      const pendings = await db
-        .select()
-        .from(schema.replyRequests)
-        .where(eq(schema.replyRequests.status, "pending"))
-        .orderBy(asc(schema.replyRequests.id))
-        .limit(20);
-      // 生成の優先順位（設計書 v2.0 / B）: 通常返信（manual）を先に並べ、
-      // 自動生成（auto）は末尾にする。
-      const ordered = [...pendings].sort((a, b) => {
-        const ao = a.origin === "auto" ? 1 : 0;
-        const bo = b.origin === "auto" ? 1 : 0;
-        return ao - bo || a.id - b.id;
-      });
       const items = [];
-      for (const req of ordered) {
-        if (items.length >= 10) break;
+      const seenRequestIds = new Set<number>();
+      // 孤児リクエストを取り消した分も含め、材料化できる仕事を探す。
+      while (items.length < 10) {
+        const pendings = await db
+          .select()
+          .from(schema.replyRequests)
+          .where(eq(schema.replyRequests.status, "pending"))
+          .orderBy(asc(schema.replyRequests.id))
+          .limit(Math.min(500, 20 + seenRequestIds.size));
+        const fresh = pendings.filter((req) => !seenRequestIds.has(req.id));
+        if (!fresh.length) break;
+        // 生成の優先順位（設計書 v2.0 / B）: 通常返信（manual）を先に並べ、
+        // 自動生成（auto）は末尾にする。
+        const ordered = [...fresh].sort((a, b) => {
+          const ao = a.origin === "auto" ? 1 : 0;
+          const bo = b.origin === "auto" ? 1 : 0;
+          return ao - bo || a.id - b.id;
+        });
+        for (const req of ordered) {
+          if (items.length >= 10) break;
+          seenRequestIds.add(req.id);
+          if (await settleRequestForUnavailableTarget(ctx, db, req)) continue;
         // 生成後の推敲（2026-12-20、利用者要望）: 原文を預かった
         // リクエストは、生成材料を組み立て直さず推敲用 item を出す。
         // 推敲自体が失敗・タイムアウトして polish_skipped が立っている
@@ -1422,6 +1541,7 @@ A：ふう、落ち着いて、落ち着いて…
           });
           items.push({ request_id: req.id, target_kind: "group", target_name: g.name, system_prompt: systemPrompt, user_prompt: userPrompt, engine: ai.engine, model: ai.model, auto_title: g.autoTitle === 1, web_search: groupWebSearch, polish: false });
         }
+        }
       }
       return { items };
     },
@@ -1438,6 +1558,13 @@ A：ふう、落ち着いて、落ち着いて…
     async handler(ctx, args) {
       const db = getDb(ctx);
       await sweepTimeouts(db);
+      const requestRows = await db
+        .select()
+        .from(schema.replyRequests)
+        .where(eq(schema.replyRequests.id, args.request_id));
+      const request = requestRows[0];
+      if (!request || request.status !== "pending") return { ok: false };
+      if (await settleRequestForUnavailableTarget(ctx, db, request)) return { ok: false };
       const res = await db
         .update(schema.replyRequests)
         .set({ status: "processing", startedAt: new Date() })
@@ -1483,6 +1610,9 @@ A：ふう、落ち着いて、落ち着いて…
       const rows = await db.select().from(schema.replyRequests).where(eq(schema.replyRequests.id, args.request_id));
       const req = rows[0];
       if (!req || req.status !== "processing") return { accepted: false, saved_messages: 0, polish_pending: false };
+      if (await settleRequestForUnavailableTarget(ctx, db, req)) {
+        return { accepted: false, saved_messages: 0, polish_pending: false };
+      }
       const output = args.output.trim();
       // 生成後の推敲（2026-12-20、利用者要望）: polish_draft がある
       // リクエストへの書き戻しは推敲結果であり、その最終文で保存を
@@ -1570,6 +1700,7 @@ A：ふう、落ち着いて、落ち着いて…
       const rows = await db.select().from(schema.replyRequests).where(eq(schema.replyRequests.id, args.request_id));
       const req = rows[0];
       if (!req || (req.status !== "pending" && req.status !== "processing")) return { ok: false };
+      if (await settleRequestForUnavailableTarget(ctx, db, req)) return { ok: false };
       // 推敲中（原文を預かっている）リクエストへの失敗報告は、推敲自体の
       // 失敗として精算する（failPolishRequest と同じ扱い。生成全体は
       // 失敗させない）。
@@ -1617,6 +1748,7 @@ A：ふう、落ち着いて、落ち着いて…
       if (!req || req.polishDraft == null || (req.status !== "pending" && req.status !== "processing")) {
         return { ok: false };
       }
+      if (await settleRequestForUnavailableTarget(ctx, db, req)) return { ok: false };
       const ok = await settlePolishFailure(ctx, db, req, args.reason, (args.detail ?? "").trim(), args.engine);
       return { ok };
     },
@@ -1650,12 +1782,16 @@ A：ふう、落ち着いて、落ち着いて…
       // レビューも「返信を考えるAI」に従う（2026-11-30 追加指定）: 返信と
       // 同じ設定値を item ごとに付けて返し、仲介は engine に従って見直しする。
       const ai = await readReplyAiSettings(db);
-      const pendingsAll = await db
+      const pendingsRaw = await db
         .select()
         .from(schema.reviews)
         .where(eq(schema.reviews.status, "pending"))
         .orderBy(asc(schema.reviews.id))
         .limit(20);
+      const pendingsAll: typeof pendingsRaw = [];
+      for (const rev of pendingsRaw) {
+        if (await reviewSourceIsCurrent(ctx, db, rev)) pendingsAll.push(rev);
+      }
       // 優先度と直列化: 手動レビューを先に、自動レビューを後ろに並べる。
       // あわせてキャラごとに直列化する: 同じキャラのレビューは1回の取得で
       // 最古の1件だけを返し、見直しのたびに最新の設定を読み直せるように
@@ -2236,6 +2372,13 @@ A：ふう、落ち着いて、落ち着いて…
     async handler(ctx, args) {
       const db = getDb(ctx);
       await sweepReviewTimeouts(db);
+      const reviewRows = await db
+        .select()
+        .from(schema.reviews)
+        .where(eq(schema.reviews.id, args.review_id));
+      const review = reviewRows[0];
+      if (!review || review.status !== "pending") return { ok: false };
+      if (!(await reviewSourceIsCurrent(ctx, db, review))) return { ok: false };
       const res = await db
         .update(schema.reviews)
         .set({ status: "processing", startedAt: new Date() })
@@ -2254,6 +2397,7 @@ A：ふう、落ち着いて、落ち着いて…
       const rows = await db.select().from(schema.reviews).where(eq(schema.reviews.id, args.review_id));
       const rev = rows[0];
       if (!rev || rev.status !== "processing") return { accepted: false, outcome: "" };
+      if (!(await reviewSourceIsCurrent(ctx, db, rev))) return { accepted: false, outcome: "" };
       // 見直し結果が返ってきた＝そのエンジンのログインは生きているため、
       // 赤色表示用のログイン切れ記録を消す（2026-12-12。形式違反でも
       // 生成自体は成功しているため、検証より前に消す）。
@@ -2446,7 +2590,8 @@ A：ふう、落ち着いて、落ち着いて…
       const db = getDb(ctx);
       const rrows = await db.select().from(schema.reviews).where(eq(schema.reviews.id, args.review_id));
       const rev = rrows[0];
-      if (!rev) return { ok: false };
+      if (!rev || (rev.status !== "pending" && rev.status !== "processing")) return { ok: false };
+      if (!(await reviewSourceIsCurrent(ctx, db, rev))) return { ok: false };
       const ok =
         args.reason === "auth_error"
           ? await holdReviewForAuth(db, rev, (args.detail ?? "").trim(), args.engine)

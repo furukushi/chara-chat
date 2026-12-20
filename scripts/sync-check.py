@@ -15,7 +15,12 @@ EXCLUDE_DIRS = {".git", "node_modules", "blobs", "runtime", "claude-config",
                 "workdir", ".harness", ".space-build", ".space-build-cvm",
                 ".bun-cache", "audits", "dist", "dist-cvm", "__pycache__", ".generated"}
 FORBIDDEN_FILES = {"app.db", "app.db-shm", "app.db-wal", "app.db-journal",
-                   "icon.webp", ".xmds-icon", "DATA-PLAN.md"}
+                   "icon.webp", ".xmds-icon", "DATA-PLAN.md",
+                   "claude-oauth-token", "gemini-api-key", ".credentials.json",
+                   "auth.json", "credentials.json", ".netrc"}
+# 認証情報らしいファイル名（部分一致）。形式が違うキーでも名前で止める。
+FORBIDDEN_NAME_PARTS = ("oauth-token", "api-key", "api_key", "id_rsa")
+FORBIDDEN_NAME_SUFFIXES = (".pem", ".key")
 FORBIDDEN_SUFFIXES = (".pyc", ".tsbuildinfo", ".voice.gguf", ".gguf", ".wav", ".mp3")
 # 認証情報フォルダ等、存在自体が問題になるもの（中身は読まない）
 FORBIDDEN_DIRS = {"claude-config", "copilot-home", "codex-home", "blobs", "runtime"}
@@ -64,6 +69,8 @@ def main():
             size = os.path.getsize(path)
             total += 1; total_bytes += size
             if (name in FORBIDDEN_FILES or name == ".env" or name.startswith(".env.")
+                    or any(part in name for part in FORBIDDEN_NAME_PARTS)
+                    or name.endswith(FORBIDDEN_NAME_SUFFIXES)
                     or ".tsbuildinfo." in name or name.endswith(FORBIDDEN_SUFFIXES)):
                 problems.append(f"除外対象ファイルが含まれている: {rel}")
                 continue

@@ -1,5 +1,5 @@
 // 音声読み上げのアクション（2026-12-18、利用者要望）。
-// 音声読み上げ設計書（§13 優先）に基づく。コア処理は voice.ts。
+// 音声読み上げの設計に基づく。コア処理は voice.ts。
 // 仲介向けは getVoiceWorkItems / completeVoiceJob / failVoiceJob で、
 // 音声データは completeVoiceJob へファイルとして渡す直接転送
 // （表紙画像の $file 経路と同じ。base64 を仲介の文脈に通さない）。
@@ -40,7 +40,6 @@ novelVoiceState, cancelPendingVoiceJobsForCharacter,
 checkVoiceAvailability,
 claimVoiceJobs,
 createVoiceJobs,
-currentMessageBody,
 deleteVoiceSpeedSamples,
 ensureBuiltinSoundEffect,
 emptyVoiceProfile,
@@ -57,7 +56,11 @@ unregisteredVoiceFiles,
 voicePauses,
 voiceProfileState,
 voiceSampleUrls,
-voiceSpeedSampleUrls
+voiceSpeedSampleUrls,
+VOICE_JOB_TERMINAL_SCRUB,
+hasPendingVoiceJobs,
+sweepVoiceJobs,
+voiceJobSourceIsCurrent
 } from "./voice";
 import type { VoiceAvailability, VoiceJobPayload, VoiceProfile } from "./voice";
 
@@ -251,7 +254,11 @@ export const voiceActions = {
       if (args.novel_playback_unit !== undefined) {
         await setMeta(db, VOICE_META_KEYS.novelPlaybackUnit, args.novel_playback_unit);
       }
+      await sweepVoiceJobs(db);
       invalidateScopedQueries(ctx, [["voice-settings"], ["character-voice"], ["voice-state"], ["queue"]]);
+      if (args.enabled === true && (await hasPendingVoiceJobs(ctx, db))) {
+        await kickMediator(ctx, db, 0, { force: true, dedupeKey: "chara-mediator-voice" });
+      }
       return { ok: true };
     },
   }),
@@ -1222,19 +1229,20 @@ export const voiceActions = {
       const db = getDb(ctx);
       const settings = await readVoiceSettings(db);
       const availability = await checkVoiceAvailability(ctx, db);
-      let runtimeDir = "~/workspace/your_files/chara-chat/runtime";
+      let runtimeDir = `~/.local/share/chara-chat/${ctx.slug}/runtime`;
       try {
         const paths = await ctx.executePrivileged(privileged.resolveMediatorPaths, { slug: ctx.slug });
         runtimeDir = paths.runtime_dir;
       } catch {
-        /* 既定の作業フォルダを使う */
+        /* 自Space用の既定作業フォルダを使う */
       }
+      const voiceBatchDir = `${runtimeDir}/voice-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
       if (!settings.enabled || !availability.toolAvailable) {
         return {
           tts_cmd: availability.ttsCmd,
           adapter_input: {
             schema_version: 1,
-            output_dir: `${runtimeDir}/voice-out`,
+            output_dir: `${voiceBatchDir}/voice-out`,
             voice_dir: availability.voiceDir,
             bitrate_kbps: settings.bitrateKbps,
             items: [],
@@ -1246,7 +1254,7 @@ export const voiceActions = {
         tts_cmd: availability.ttsCmd,
         adapter_input: {
           schema_version: 1,
-          output_dir: `${runtimeDir}/voice-out`,
+          output_dir: `${voiceBatchDir}/voice-out`,
           voice_dir: availability.voiceDir,
           bitrate_kbps: settings.bitrateKbps,
           items: jobs.map((job) => {
@@ -1336,16 +1344,15 @@ export const voiceActions = {
         if (speakerState && (speakerState.state === "unset" || speakerState.mode === "se")) {
           await db
             .update(schema.voiceJobs)
-            .set({ status: "cancelled", errorKind: "voice_unset", errorDetail: "音声設定が未設定のため破棄しました", finishedAt: new Date() })
+            .set({ ...VOICE_JOB_TERMINAL_SCRUB, status: "cancelled", errorKind: "voice_unset", errorDetail: "音声設定が未設定のため破棄しました", finishedAt: new Date() })
             .where(eq(schema.voiceJobs.id, job.id));
           return { ok: false, discarded: true };
         }
       }
-      const body = await currentMessageBody(db, job.targetType, job.messageId);
-      if (body == null || (await bodyHashOf(body)) !== job.bodyHash) {
+      if (!(await voiceJobSourceIsCurrent(db, job))) {
         await db
           .update(schema.voiceJobs)
-          .set({ status: "cancelled", errorKind: "stale", errorDetail: "対象が削除または変更されたため破棄しました", finishedAt: new Date() })
+          .set({ ...VOICE_JOB_TERMINAL_SCRUB, status: "cancelled", errorKind: "stale", errorDetail: "対象が削除または変更されたため破棄しました", finishedAt: new Date() })
           .where(eq(schema.voiceJobs.id, job.id));
         return { ok: false, discarded: true };
       }
@@ -1405,7 +1412,7 @@ export const voiceActions = {
       }
       await db
         .update(schema.voiceJobs)
-        .set({ status: "succeeded", errorKind: "", errorDetail: "", finishedAt: now })
+        .set({ ...VOICE_JOB_TERMINAL_SCRUB, status: "succeeded", errorKind: "", errorDetail: "", finishedAt: now })
         .where(eq(schema.voiceJobs.id, job.id));
       invalidateScopedQueries(ctx, [
         job.targetType === "novel"
@@ -1451,6 +1458,7 @@ export const voiceActions = {
       await db
         .update(schema.voiceJobs)
         .set({
+          ...VOICE_JOB_TERMINAL_SCRUB,
           status: "failed",
           errorKind: args.error_kind,
           errorDetail: args.detail ?? "",
@@ -1488,7 +1496,7 @@ export const voiceActions = {
       }
       const res = await db
         .update(schema.voiceJobs)
-        .set({ status: "cancelled", finishedAt: new Date() })
+        .set({ ...VOICE_JOB_TERMINAL_SCRUB, status: "cancelled", finishedAt: new Date() })
         .where(and(...conds))
         .returning({ id: schema.voiceJobs.id });
       if (res.length) invalidateScopedQueries(ctx, [["voice-state"], ["novel-voice"], ["queue"]]);

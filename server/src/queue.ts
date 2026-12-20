@@ -7,6 +7,7 @@ import type { Db } from "./core";
 import { materializeFailedDraft } from "./requests";
 import { topicPendingStartedAt, clearTopicState, topicAuthWaitKey, topicRateWaitKey, topicClaimedKey, topicAutoKey, topicScheduleIdKey } from "./topics";
 import { rateLimitResumeAt } from "./rate-limit";
+import { VOICE_JOB_TERMINAL_SCRUB } from "./voice";
 
 
 // ------------------------------------------------------- 生成待ちキュー（2026-12-02）
@@ -309,7 +310,7 @@ export async function cancelQueueItem(
   if (ref.kind === "voice") {
     const res = await db
       .update(schema.voiceJobs)
-      .set({ status: "cancelled", finishedAt: new Date() })
+      .set({ ...VOICE_JOB_TERMINAL_SCRUB, status: "cancelled", finishedAt: new Date() })
       .where(
         and(
           eq(schema.voiceJobs.id, ref.id),

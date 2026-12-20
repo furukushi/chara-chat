@@ -4,6 +4,13 @@ import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import { targetLabel, ensureRegenerationPromptLog, appendRegenerationLog } from "./app-log";
 import { getDb, getCharacterOrThrow, getGroupOrThrow, parseJsonStringArray, findCharacter, invalidateGenerationQueries } from "./core";
+import type { Ctx } from "@hatch/space-sdk";
+import type { Db } from "./core";
+import {
+  conversationTargetState,
+  deleteConversationData,
+  deleteRegenerationsByIds,
+} from "./conversation-deletion";
 import { sweepTimeouts } from "./failures";
 import { kickMediator } from "./mediator";
 import { notifyAuthFailure } from "./notify";
@@ -13,6 +20,72 @@ import { REPLY_ENGINES, MODEL_NAME_MAX, MODEL_NAME_PATTERN, normalizeReplyAi, en
 import { rateLimitResumeAt, formatResumeAt } from "./rate-limit";
 import { activeRequest } from "./requests";
 import { regenCandidateOut, lastDoneUpto } from "./state-builders";
+
+type RegenerationRow = typeof schema.regenerations.$inferSelect;
+
+/**
+ * 再生成の元対象・元リクエスト・元バッチが今も存在するか。
+ * 無ければ生成エンジンへ渡さず、孤児行を取り消す。
+ * 対象自体が消えている場合は、その会話の残存材料もまとめて消す。
+ */
+async function regenerationSourceIsCurrent(
+  ctx: Ctx,
+  db: Db,
+  regen: RegenerationRow,
+): Promise<boolean> {
+  const targetState = await conversationTargetState(db, regen.targetKind, regen.targetId);
+  if (targetState === "missing") {
+    await deleteConversationData(ctx, db, regen.targetKind, regen.targetId);
+    return false;
+  }
+  if (targetState === "dissolved") {
+    await deleteRegenerationsByIds(db, [regen.id]);
+    return false;
+  }
+  const reqRows = await db
+    .select()
+    .from(schema.replyRequests)
+    .where(eq(schema.replyRequests.id, regen.requestId));
+  const req = reqRows[0];
+  if (
+    !req ||
+    req.targetKind !== regen.targetKind ||
+    req.targetId !== regen.targetId ||
+    req.status !== "done"
+  ) {
+    await deleteRegenerationsByIds(db, [regen.id]);
+    return false;
+  }
+  const batch =
+    regen.targetKind === "chat"
+      ? await db
+          .select({ id: schema.messages.id })
+          .from(schema.messages)
+          .where(
+            and(
+              eq(schema.messages.characterId, regen.targetId),
+              eq(schema.messages.requestId, req.id),
+              eq(schema.messages.speaker, "character"),
+            ),
+          )
+          .limit(1)
+      : await db
+          .select({ id: schema.groupMessages.id })
+          .from(schema.groupMessages)
+          .where(
+            and(
+              eq(schema.groupMessages.groupId, regen.targetId),
+              eq(schema.groupMessages.requestId, req.id),
+            ),
+          )
+          .limit(1);
+  if (!batch.length) {
+    await deleteRegenerationsByIds(db, [regen.id]);
+    return false;
+  }
+  return true;
+}
+
 export const regenActions = {
 
   // ----------------------------------------------------- regeneration (設計書 v0.2)
@@ -49,6 +122,7 @@ export const regenActions = {
         reviewMode = c.reviewMode === 1;
       } else {
         const g = await getGroupOrThrow(db, args.target_id);
+        if (g.status !== "active") throw new Error("解散したグループでは再生成できません。");
         reviewMode = g.reviewMode === 1;
       }
       if (!reviewMode) throw new Error("再生成はレビューモードの時だけ実行できます。");
@@ -60,6 +134,30 @@ export const regenActions = {
       if (!req || req.targetKind !== args.target_kind || req.targetId !== args.target_id || req.status !== "done") {
         throw new Error("対象の生成バッチが見つかりません。");
       }
+      const batch =
+        args.target_kind === "chat"
+          ? await db
+              .select({ id: schema.messages.id })
+              .from(schema.messages)
+              .where(
+                and(
+                  eq(schema.messages.characterId, args.target_id),
+                  eq(schema.messages.requestId, req.id),
+                  eq(schema.messages.speaker, "character"),
+                ),
+              )
+              .limit(1)
+          : await db
+              .select({ id: schema.groupMessages.id })
+              .from(schema.groupMessages)
+              .where(
+                and(
+                  eq(schema.groupMessages.groupId, args.target_id),
+                  eq(schema.groupMessages.requestId, req.id),
+                ),
+              )
+              .limit(1);
+      if (!batch.length) throw new Error("対象の生成バッチが見つかりません。");
       // 実行は逐次（同時1セッション）: 同じ会話で実行中の再生成があれば始めない。
       const running = await db
         .select({ id: schema.regenerations.id })
@@ -165,25 +263,34 @@ export const regenActions = {
     async handler(ctx) {
       const db = getDb(ctx);
       await sweepRegenTimeouts(db);
-      const pendings = await db
-        .select()
-        .from(schema.regenerations)
-        .where(eq(schema.regenerations.status, "pending"))
-        .orderBy(asc(schema.regenerations.id))
-        .limit(1);
       const items = [];
-      for (const r of pendings) {
-        items.push({
-          regeneration_id: r.id,
-          request_id: r.requestId,
-          target_kind: r.targetKind,
-          target_name: await targetLabel(db, r.targetKind, r.targetId, "request"),
-          system_prompt: r.systemPrompt,
-          user_prompt: r.userPrompt,
-          engine: r.engine,
-          model: r.model,
-          web_search: r.webSearch === 1,
-        });
+      // 孤児の再生成は取り消して次の候補へ進み、最古の1件で詰まらない。
+      for (;;) {
+        const pendings = await db
+          .select()
+          .from(schema.regenerations)
+          .where(eq(schema.regenerations.status, "pending"))
+          .orderBy(asc(schema.regenerations.id))
+          .limit(20);
+        if (!pendings.length) break;
+        let found = false;
+        for (const r of pendings) {
+          if (!(await regenerationSourceIsCurrent(ctx, db, r))) continue;
+          items.push({
+            regeneration_id: r.id,
+            request_id: r.requestId,
+            target_kind: r.targetKind,
+            target_name: await targetLabel(db, r.targetKind, r.targetId, "request"),
+            system_prompt: r.systemPrompt,
+            user_prompt: r.userPrompt,
+            engine: r.engine,
+            model: r.model,
+            web_search: r.webSearch === 1,
+          });
+          found = true;
+          break;
+        }
+        if (found) break;
       }
       return { items };
     },
@@ -195,6 +302,13 @@ export const regenActions = {
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
       const db = getDb(ctx);
+      const rows = await db
+        .select()
+        .from(schema.regenerations)
+        .where(eq(schema.regenerations.id, args.regeneration_id));
+      const regen = rows[0];
+      if (!regen || regen.status !== "pending") return { ok: false };
+      if (!(await regenerationSourceIsCurrent(ctx, db, regen))) return { ok: false };
       const res = await db
         .update(schema.regenerations)
         .set({ status: "processing", startedAt: new Date() })
@@ -216,6 +330,9 @@ export const regenActions = {
       const rows = await db.select().from(schema.regenerations).where(eq(schema.regenerations.id, args.regeneration_id));
       const regen = rows[0];
       if (!regen || regen.status !== "processing") return { accepted: false, saved_messages: 0 };
+      if (!(await regenerationSourceIsCurrent(ctx, db, regen))) {
+        return { accepted: false, saved_messages: 0 };
+      }
       const output = args.output.trim();
       const failMark = async (reason: string, detail = "") => {
         await db
@@ -264,6 +381,7 @@ export const regenActions = {
       const rows = await db.select().from(schema.regenerations).where(eq(schema.regenerations.id, args.regeneration_id));
       const regen = rows[0];
       if (!regen || (regen.status !== "pending" && regen.status !== "processing")) return { ok: false };
+      if (!(await regenerationSourceIsCurrent(ctx, db, regen))) return { ok: false };
       const detail = (args.detail ?? "").trim();
       if (args.reason === "auth_error") {
         // ログイン切れ保留: 失敗として残さず auth_wait にし、保留の開始

@@ -74,11 +74,11 @@
 
 import { definePrivilegedContracts, definePrivilegedHandlers, z } from "@hatch/space-sdk";
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { accessSync, constants, existsSync, readdirSync, statSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { lookup } from "node:dns/promises";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, join, resolve, sep } from "node:path";
+import { basename, delimiter, join, resolve, sep } from "node:path";
 import { DEFAULT_AVATAR_MANAGER_SLUG } from "./env-defaults";
 
 export const privileged = definePrivilegedContracts({
@@ -292,7 +292,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
   },
 
   async resolveMediatorPaths(args) {
-    return { ...resolvePaths(), ...resolveVoicePaths(args.slug), ...resolveGeminiPaths(args.slug) };
+    return { ...resolvePaths(args.slug), ...resolveVoicePaths(args.slug), ...resolveGeminiPaths(args.slug) };
   },
 
   async checkVoiceAvailability(args) {
@@ -386,7 +386,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
   },
 
   async checkEngineAvailability(args) {
-    const paths = resolvePaths();
+    const paths = resolvePaths(args.slug);
     const check = (bin: string, credentialsPath: string) => ({
       binary: binaryExists(bin),
       credentials: existsSync(credentialsPath),
@@ -553,7 +553,7 @@ async function synthesizeVoiceSampleItems(args: {
 }
 
 // 仲介パスの解決本体（resolveMediatorPaths と checkEngineAvailability で共用）。
-function resolvePaths() {
+function resolvePaths(slug?: string) {
   const home = process.env.HOME?.trim() || homedir();
   // 環境変数の値が ~/ や $HOME/ で始まる場合は絶対パスへ展開する
   // （手順文へ差し込んだ先でシェルを経由しない箇所でも使えるように）。
@@ -570,6 +570,28 @@ function resolvePaths() {
   };
   const legacyBase = join(home, "workspace", "your_files", "chara-chat");
   const genericBase = join(home, ".local", "share", "chara-chat");
+  const safeSlug = slug && /^[a-z0-9][a-z0-9-]*$/.test(slug) ? slug : "unknown-space";
+  // runtime は Space ごとに分ける。環境変数で親フォルダを指定した
+  // 場合も、その配下へ slug を足す（既に slug / slug-runtime で
+  // 終わる指定は二重に足さない）。旧共有フォルダは自動では使わない。
+  const runtimeDir = (() => {
+    const env = process.env.CHARA_CHAT_RUNTIME_DIR?.trim();
+    if (!env) return join(genericBase, safeSlug, "runtime");
+    const base = expandHome(env).replace(/\/+$/, "");
+    const name = basename(base);
+    return name === safeSlug || name === `${safeSlug}-runtime`
+      ? base
+      : join(base, safeSlug, "runtime");
+  })();
+  const workDir = (() => {
+    const env = process.env.CHARA_CHAT_WORK_DIR?.trim();
+    if (!env) return join(genericBase, safeSlug, "workdir");
+    const base = expandHome(env).replace(/\/+$/, "");
+    const name = basename(base);
+    return name === safeSlug || name === `${safeSlug}-workdir`
+      ? base
+      : join(base, safeSlug, "workdir");
+  })();
   return {
     claude_bin: pick("CHARA_CHAT_CLAUDE_BIN", join(home, ".local", "bin", "claude"), "claude"),
     config_dir: pick("CHARA_CHAT_CLAUDE_CONFIG_DIR", join(legacyBase, "claude-config"), join(home, ".config", "chara-chat", "claude-config")),
@@ -583,8 +605,8 @@ function resolvePaths() {
       join(home, ".config", "chara-chat", "claude-oauth-token"),
       join(home, ".config", "chara-chat", "claude-oauth-token"),
     ),
-    runtime_dir: pick("CHARA_CHAT_RUNTIME_DIR", join(legacyBase, "runtime"), join(genericBase, "runtime")),
-    work_dir: pick("CHARA_CHAT_WORK_DIR", join(legacyBase, "workdir"), join(genericBase, "workdir")),
+    runtime_dir: runtimeDir,
+    work_dir: workDir,
     // GitHub Copilot（2026-12-12 追加）: 生成専用 COPILOT_HOME は、
     // 既存の作業フォルダ群（legacyBase）がある環境ではその配下に置き、
     // 無い環境では汎用フォルダ配下に置く（フォルダ自体は仲介が作る）。
@@ -646,8 +668,12 @@ function resolvePaths() {
   };
 }
 
-// 音声まわりのパス解決（2026-12-18）。優先順位は他と同じく
-// 「環境変数 → 既存パス（存在すれば）→ 汎用デフォルト」。
+// 音声まわりのパス解決。
+// 声フォルダは既存配置を参照してよいが、実行プログラムは
+// 明示指定（CHARA_CHAT_TTS_CMD）と自Space同梱アダプタだけを使う。
+// 旧配置・汎用フォルダの同名スクリプトは自動探索しない。
+// 明示指定は実在・実行可否を確認し、使えなければ未導入として
+// tts_cmd も空にする（同梱へ黙って切り替えない）。
 function resolveVoicePaths(slug?: string) {
   const home = process.env.HOME?.trim() || homedir();
   const expandHome = (v: string): string => {
@@ -655,7 +681,6 @@ function resolveVoicePaths(slug?: string) {
     if (v.startsWith("$HOME/")) return join(home, v.slice(6));
     return v;
   };
-  const legacyBase = join(home, "workspace", "your_files", "chara-chat");
   const genericBase = join(home, ".local", "share", "chara-chat");
   // 声フォルダ: 環境変数 → 既存の irodori 用フォルダ → 汎用。
   const voiceDirEnv = process.env.CHARA_CHAT_VOICE_DIR?.trim();
@@ -673,45 +698,44 @@ function resolveVoicePaths(slug?: string) {
       ? join(home, ".local", "bin", "irodori-cpu")
       : "irodori-cpu";
   const irodori_available = binaryExists(irodoriBin);
-  // アダプタ: 環境変数 CHARA_CHAT_TTS_CMD があればそれが正（別ツール
-  // 環境の差し替え口。コマンド文字列をそのまま使う）。無ければ同梱
-  // アダプタ（アプリフォルダの tools/、作業フォルダ群、汎用フォルダ
-  // の順に探す）を python3 で起動する形にする。
+
   const ttsEnv = process.env.CHARA_CHAT_TTS_CMD?.trim();
   if (ttsEnv) {
+    const command = expandHome(ttsEnv);
+    const available = commandIsExecutable(command);
     return {
-      tts_cmd: expandHome(ttsEnv),
+      tts_cmd: available ? command : "",
       voice_dir,
-      adapter_available: true,
+      adapter_available: available,
       irodori_available,
-      tool_available: true,
+      tool_available: available,
     };
   }
-  const adapterCandidates = [
-    ...(slug && /^[a-z0-9][a-z0-9-]*$/.test(slug)
-      ? [join(home, "workspace", "ts-spaces", slug, "tools", "tts-adapter-irodori.py")]
-      : []),
-    join(legacyBase, "tools", "tts-adapter-irodori.py"),
-    join(genericBase, "tools", "tts-adapter-irodori.py"),
-  ];
-  const adapter = adapterCandidates.find((p) => existsSync(p));
+
+  const adapter =
+    slug && /^[a-z0-9][a-z0-9-]*$/.test(slug)
+      ? join(home, "workspace", "ts-spaces", slug, "tools", "tts-adapter-irodori.py")
+      : "";
+  const adapter_available = adapter !== "" && existsSync(adapter) && binaryExists("python3");
   return {
-    tts_cmd: adapter ? `python3 ${adapter}` : "",
+    tts_cmd: adapter_available ? `python3 ${adapter}` : "",
     voice_dir,
-    adapter_available: adapter !== undefined,
+    adapter_available,
     irodori_available,
-    tool_available: adapter !== undefined && irodori_available,
+    tool_available: adapter_available && irodori_available,
   };
 }
 
 // Gemini 生成アダプタの解決（2026-12-20）。使うのは、環境変数
 // CHARA_CHAT_GEMINI_ADAPTER_PATH で明示指定されたパスと、自アプリ
-// 同梱アダプタ（自 slug の tools/）だけ。他の Space のフォルダを
-// 走査したり、旧配置・汎用フォルダを自動探索したりして同名
-// スクリプトを採用することはしない（別アプリや旧版のアダプタへ
+// 同梱アダプタ（自 slug の tools/gemini-generate.py）だけ。他の
+// Space のフォルダを走査したり、旧配置（workspace/your_files/
+// chara-chat/tools）や汎用フォルダ（.local/share/chara-chat/tools）
+// の同名スクリプトを採用したりはしない（別アプリや旧版のアダプタへ
 // 会話内容を渡したり、未導入なのに利用可能と判定したりしないため）。
-// 明示指定がある場合はそれが正で、実在しなければ未導入として扱う
-// （同梱アダプタへ黙って切り替えない）。
+// 明示指定がある場合はそれが正で、実在しなければ未導入（空）として
+// 扱う（同梱アダプタへ黙って切り替えない）。利用可能判定
+// （checkEngineAvailability）もこの解決結果をそのまま使う。
 function resolveGeminiPaths(slug?: string) {
   const home = process.env.HOME?.trim() || homedir();
   const expandHome = (v: string): string => {
@@ -724,22 +748,25 @@ function resolveGeminiPaths(slug?: string) {
     const adapter = expandHome(explicit);
     return { gemini_cmd: existsSync(adapter) ? `python3 ${adapter}` : "" };
   }
-  const candidates =
+  const adapter =
     slug && /^[a-z0-9][a-z0-9-]*$/.test(slug)
-      ? [join(home, "workspace", "ts-spaces", slug, "tools", "gemini-generate.py")]
-      : [];
-  const adapter = candidates.find((p) => existsSync(p));
-  return { gemini_cmd: adapter ? `python3 ${adapter}` : "" };
+      ? join(home, "workspace", "ts-spaces", slug, "tools", "gemini-generate.py")
+      : "";
+  return { gemini_cmd: adapter && existsSync(adapter) ? `python3 ${adapter}` : "" };
 }
 
-// 解決済みバイナリが見つかるか。パス（/ を含む）なら実在確認、
-// コマンド名だけなら PATH 上の各フォルダを探す。privileged プロセスの
-// PATH は仲介（生成コマンドを実行するシェル）より狭いことがあるため、
-// よくある導入先（~/.local/bin 等）もあわせて探し、実際は実行できる
-// のに未設定と誤判定しないようにする（2026-12-12: Codex が
-// /opt/hatch-image/bin にあり、PATH だけでは見つからなかった）。
-function binaryExists(bin: string): boolean {
-  if (bin.includes("/")) return existsSync(bin);
+function executableFileExists(path: string): boolean {
+  try {
+    if (!statSync(path).isFile()) return false;
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function commandTokenIsExecutable(token: string): boolean {
+  if (token.includes("/")) return executableFileExists(token);
   const home = process.env.HOME?.trim() || homedir();
   const dirs = [
     ...(process.env.PATH ?? "").split(delimiter),
@@ -749,5 +776,43 @@ function binaryExists(bin: string): boolean {
     "/opt/homebrew/bin",
     "/opt/hatch-image/bin",
   ];
-  return dirs.filter((dir) => dir !== "").some((dir) => existsSync(join(dir, bin)));
+  return dirs
+    .filter((dir) => dir !== "")
+    .some((dir) => executableFileExists(join(dir, token)));
+}
+
+/**
+ * 明示指定されたコマンド文字列が実行できるか。
+ * 先頭の環境変数代入を飛ばし、引用符付きパスも扱う。
+ * python3 / node 等のインタプリタ指定では、次に来るスクリプト
+ * ファイルの実在も確認する。
+ */
+function commandIsExecutable(command: string): boolean {
+  const tokens: string[] = [];
+  const tokenPattern = /"([^"]+)"|'([^']+)'|(\S+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = tokenPattern.exec(command)) !== null) {
+    tokens.push(match[1] ?? match[2] ?? match[3] ?? "");
+  }
+  let index = 0;
+  while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index] ?? "")) {
+    index++;
+  }
+  const executable = tokens[index];
+  if (!executable || !commandTokenIsExecutable(executable)) return false;
+  const interpreter = basename(executable).toLowerCase();
+  if (["python", "python3", "node", "bash", "sh", "ruby", "perl"].includes(interpreter)) {
+    const script = tokens.slice(index + 1).find((token) => !token.startsWith("-"));
+    if (script) return existsSync(script);
+  }
+  return true;
+}
+
+// 解決済みバイナリが実行できる形で見つかるか。パス（/ を含む）なら
+// 実在と実行権限、コマンド名だけなら PATH 上の各フォルダを探す。
+// privileged プロセスの PATH は仲介（生成コマンドを実行するシェル）
+// より狭いことがあるため、よくある導入先（~/.local/bin 等）も
+// あわせて探し、実際は実行できるのに未設定と誤判定しないようにする。
+function binaryExists(bin: string): boolean {
+  return commandTokenIsExecutable(bin);
 }

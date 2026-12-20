@@ -11,7 +11,7 @@ import type { CharacterRow } from "./core";
 import { sweepTimeouts } from "./failures";
 import { parseFlavors, registerFlavorHistory, readFlavorHistory } from "./flavor-history";
 import { regenBatchInfo, isRegenLocked } from "./regen";
-import { applyMarkRead, resolveRequestState, resolveInfoAndDraft, activeRequest, guardDestructive, clearDraft } from "./requests";
+import { applyMarkRead, resolveRequestState, resolveInfoAndDraft, activeRequest, guardDestructive } from "./requests";
 import { FLAVOR_TEXT_MAX, FLAVOR_MAX_PER_TARGET } from "./schedule-io";
 import { createRandomGroup } from "./scheduling";
 import { recordUserPost, runSignalAll, finishPost } from "./signal";
@@ -19,6 +19,7 @@ import { requestInfoOut, draftOut, regenBatchOut, groupMemberRows, charImageUrl,
 import { effectiveFriendliness, rollGaugeLevel } from "./friendliness";
 import { effectiveTone } from "./tone";
 import { isTopicPending } from "./topics";
+import { deleteConversationData } from "./conversation-deletion";
 export const groupActions = {
 
   createGroup: defineAction({
@@ -942,19 +943,16 @@ export const groupActions = {
   }),
 
   deleteGroup: defineAction({
-    description: "グループチャットを削除します（ログも消えます）。生成中は実行できません。",
+    description: "グループと掛け合い・生成記録・関連する全体ログ・レビュー履歴・音声を削除します。生成中は実行できません。",
     request: z.object({ group_id: z.number().int().positive() }),
     response: okResponse,
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       const db = getDb(ctx);
       await sweepTimeouts(db);
+      await getGroupOrThrow(db, args.group_id);
       await guardDestructive(db, "group", args.group_id);
-      await db.delete(schema.groupMessages).where(eq(schema.groupMessages.groupId, args.group_id));
+      await deleteConversationData(ctx, db, "group", args.group_id);
       await db.delete(schema.groupMembers).where(eq(schema.groupMembers.groupId, args.group_id));
-      await db
-        .delete(schema.replyRequests)
-        .where(and(eq(schema.replyRequests.targetKind, "group"), eq(schema.replyRequests.targetId, args.group_id)));
-      await clearDraft(db, "group", args.group_id);
       await db.delete(schema.groups).where(eq(schema.groups.id, args.group_id));
       ctx.invalidateQueries();
       return { ok: true };

@@ -36,3 +36,16 @@ app.db-journal
 *.mp3
 *.tsbuildinfo.*
 DATA-PLAN.md
+
+# 認証情報ファイル（実体・コピーとも上げない）
+claude-oauth-token
+gemini-api-key
+.credentials.json
+auth.json
+*oauth-token*
+*api-key*
+credentials.json
+*.pem
+*.key
+id_rsa*
+.netrc

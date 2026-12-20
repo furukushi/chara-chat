@@ -14,7 +14,7 @@ import { chatUnreplied, groupUnreplied } from "./state-builders";
 import { sweepStaleTopics, scanAutoTopics, releaseAuthHeldTopics, releaseRateHeldTopics } from "./topics";
 import { handleWorkFailure, kickWriting, unfinishedWork, releaseDueRateHeldNovelWork, appendNovelWorkLog } from "./novel";
 import { NOVEL_TIMEOUT_MS, PENDING_STALE_MS, PENDING_MAX_KICKS, getMeta, setMeta, invalidateGenerationQueries, invalidateScopedQueries } from "./core";
-import { hasPendingVoiceJobs, reclaimStaleVoiceJobs, sweepVoiceAssets } from "./voice";
+import { hasPendingVoiceJobs, reclaimStaleVoiceJobs, sweepVoiceAssets, sweepVoiceJobs } from "./voice";
 
 
 /**
@@ -264,7 +264,7 @@ export async function runSignalAll(
   // 保留の再開判定の後に行い、ここで失敗確定・再開した仕事の有無が
   // 除外判定へ正しく反映されるようにする。削除したグループはこの後の
   // 走査対象から自然に外れる。
-  const autoDeletedGroups = await sweepExpiredGroups(db);
+  const autoDeletedGroups = await sweepExpiredGroups(ctx, db);
   if (autoDeletedGroups > 0) invalidateScopedQueries(ctx, [["home"], ["group"]]);
   const targets: string[] = [];
   let firstRequestId = 0;
@@ -377,9 +377,10 @@ export async function runSignalAll(
   const lastVoiceSweep = Number((await getMeta(db, "voice_last_sweep_at")) || "0");
   if (Date.now() - lastVoiceSweep > 60 * 60 * 1000) {
     await setMeta(db, "voice_last_sweep_at", String(Date.now()));
+    await sweepVoiceJobs(db);
     await sweepVoiceAssets(ctx, db);
   }
-  const pendingVoice = await hasPendingVoiceJobs(db);
+  const pendingVoice = await hasPendingVoiceJobs(ctx, db);
   // 通知（notify_outbox）の配送は v2.3 から専用の配送cronが担い、仲介は
   // 通知に触れないため、未送信の通知だけが残っている場合は仲介を起動しない。
   if (targets.length || reviewTargets.length || pendingRegens.length || novelPending || pendingVoice || releasedHeld > 0) {

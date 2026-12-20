@@ -13,12 +13,17 @@ import { validImageMime, sha256Hex, fetchImageBytesDetailed } from "./images-fet
 import { replaceCharacterImage, withProfileSourceImageUrl, insertCharacterFromParts } from "./import-profile";
 import { parseAvatarProfile, parseJsonRecord, buildExportProfileJson, profileToParts, uniqueDisplayName } from "./profile";
 import { regenBatchInfo, isRegenLocked } from "./regen";
-import { applyMarkRead, resolveRequestState, resolveInfoAndDraft, activeRequest, takeBackRequestMessages, guardDestructive, clearDraft } from "./requests";
+import { applyMarkRead, resolveRequestState, resolveInfoAndDraft, activeRequest, takeBackRequestMessages, guardDestructive } from "./requests";
 import { applyProfileToCharacter } from "./reviews";
 import { characterSettingsFormFields, applySettingsFormToProfile, characterSettingsFormSchema } from "./settings-form";
 import { finishPost } from "./signal";
 import { requestInfoOut, draftOut, regenBatchOut, unrepliedFromRows, lastDoneUpto, segmentDateLabels, charImageUrl, allCategoryRows, categoryIdsByCharacter, categoryNamePath } from "./state-builders";
 import { isTopicPending } from "./topics";
+import {
+  deleteAllCharacterReviews,
+  deleteConversationData,
+  scrubCharacterFromSurvivingGroup,
+} from "./conversation-deletion";
 
 /** migrateVideoNotes の想定値照合用ハッシュ（FNV-1a 64bit、UTF-8）。
  * 想定値そのものを引数で運ばずに、移行準備後に編集されたキャラを
@@ -242,27 +247,24 @@ export const chatActions = {
   }),
 
   clearChatHistory: defineAction({
-    description: "1対1チャットの履歴をクリアします（seq の採番は戻しません）。生成中は実行できません。",
+    description: "1対1チャットの会話・生成記録・関連する全体ログ・レビュー履歴・音声を削除します（キャラクター設定は残ります）。生成中は実行できません。",
     request: z.object({ character_id: z.number().int().positive() }),
     response: okResponse,
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       const db = getDb(ctx);
       await sweepTimeouts(db);
+      await getCharacterOrThrow(db, args.character_id);
       await guardDestructive(db, "chat", args.character_id);
-      await db.delete(schema.messages).where(eq(schema.messages.characterId, args.character_id));
-      await db
-        .delete(schema.replyRequests)
-        .where(and(eq(schema.replyRequests.targetKind, "chat"), eq(schema.replyRequests.targetId, args.character_id)));
+      await deleteConversationData(ctx, db, "chat", args.character_id);
       // 履歴が無くなったので、自動議題の連続自動投稿も数え直す。
       await db.update(schema.characters).set({ autoTopicCount: 0 }).where(eq(schema.characters.id, args.character_id));
-      await clearDraft(db, "chat", args.character_id);
       ctx.invalidateQueries();
       return { ok: true };
     },
   }),
 
   deleteCharacter: defineAction({
-    description: "キャラクターを削除します。1対1のログも消え、参加グループからは除外されます（2人未満になったグループは解散）。生成中は実行できません。",
+    description: "キャラクターと1対1会話・生成記録・関連する全体ログ・レビュー履歴・音声を削除します。存続する参加グループからは除外し、過去発言は名前を残して保持します。参加者が2人未満になるグループは会話も含めて削除します。生成中は実行できません。",
     request: z.object({ character_id: z.number().int().positive() }),
     response: okResponse,
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
@@ -275,32 +277,47 @@ export const chatActions = {
       for (const gid of groupIds) {
         await guardDestructive(db, "group", gid);
       }
-      await db.delete(schema.messages).where(eq(schema.messages.characterId, c.id));
-      await db
-        .delete(schema.replyRequests)
-        .where(and(eq(schema.replyRequests.targetKind, "chat"), eq(schema.replyRequests.targetId, c.id)));
-      await db.delete(schema.reviews).where(eq(schema.reviews.characterId, c.id));
-      await db.delete(schema.settingRevisions).where(eq(schema.settingRevisions.characterId, c.id));
+
+      // 参加グループは、削除後に存続するかで処理を分ける。
+      // 存続するグループの過去発言は名前を残す既存仕様のため消さず、
+      // 当該キャラ分として特定できる生成材料だけを取り除く。
+      // 2人未満になる／既に解散済みのグループは会話ごと完全削除する。
+      for (const gid of groupIds) {
+        const groupRows = await db.select().from(schema.groups).where(eq(schema.groups.id, gid));
+        const group = groupRows[0];
+        if (!group) {
+          await db.delete(schema.groupMembers).where(eq(schema.groupMembers.groupId, gid));
+          continue;
+        }
+        const members = await db.select().from(schema.groupMembers).where(eq(schema.groupMembers.groupId, gid));
+        const otherIds = [...new Set(members.map((m) => m.characterId).filter((id) => id !== c.id))];
+        const others = otherIds.length
+          ? await db.select({ id: schema.characters.id }).from(schema.characters).where(inArray(schema.characters.id, otherIds))
+          : [];
+        if (group.status === "active" && others.length >= 2) {
+          await scrubCharacterFromSurvivingGroup(ctx, db, group, c);
+          await db
+            .delete(schema.groupMembers)
+            .where(and(eq(schema.groupMembers.groupId, gid), eq(schema.groupMembers.characterId, c.id)));
+          if (group.roleplayCharacterId === c.id) {
+            await db.update(schema.groups).set({ roleplayCharacterId: null }).where(eq(schema.groups.id, gid));
+          }
+        } else {
+          await deleteConversationData(ctx, db, "group", gid);
+          await db.delete(schema.groupMembers).where(eq(schema.groupMembers.groupId, gid));
+          await db.delete(schema.groups).where(eq(schema.groups.id, gid));
+        }
+      }
+
+      await deleteConversationData(ctx, db, "chat", c.id, { deleteCharacterLogs: true });
+      await deleteAllCharacterReviews(db, c.id);
       await db.delete(schema.characterCategories).where(eq(schema.characterCategories.characterId, c.id));
-      await clearDraft(db, "chat", c.id);
-      // このキャラになりきっていたグループは、なりきりを解除する（v1.19）。
+      // 参加行が残る経路（存続グループ以外）も含め、最後に全て除く。
+      await db.delete(schema.groupMembers).where(eq(schema.groupMembers.characterId, c.id));
       await db
         .update(schema.groups)
         .set({ roleplayCharacterId: null })
         .where(eq(schema.groups.roleplayCharacterId, c.id));
-      await db.delete(schema.groupMembers).where(eq(schema.groupMembers.characterId, c.id));
-      for (const gid of groupIds) {
-        const remain = await db.select().from(schema.groupMembers).where(eq(schema.groupMembers.groupId, gid));
-        // 残った参加者のキャラ行はまとめて引く（このキャラの参加行は上で
-        // 削除済みのため、残りは全て他のキャラ）。
-        const remainIds = [...new Set(remain.map((r) => r.characterId))];
-        const present = remainIds.length
-          ? await db.select().from(schema.characters).where(inArray(schema.characters.id, remainIds))
-          : [];
-        if (present.length < 2) {
-          await db.update(schema.groups).set({ status: "dissolved" }).where(eq(schema.groups.id, gid));
-        }
-      }
       if (c.imageBlobKey) {
         try {
           await ctx.blobs.delete(c.imageBlobKey);
@@ -312,7 +329,8 @@ export const chatActions = {
       // 画像まわりの付随行（失敗記録・分割転送ステージング）も一緒に消す。
       await db.delete(schema.imageFetchFailures).where(eq(schema.imageFetchFailures.characterId, c.id));
       await db.delete(schema.imageUploads).where(eq(schema.imageUploads.characterId, c.id));
-      await addAppLog(db, "settings", `キャラを削除: ${c.displayName}`, `キャラクター「${c.displayName}」を削除しました。`, "character", c.id);
+      // 削除した対象の名前・関連IDは全体ログへ残さない。
+      await addAppLog(db, "settings", "キャラクターを削除", "キャラクターを1件削除しました。");
       ctx.invalidateQueries();
       return { ok: true };
     },
