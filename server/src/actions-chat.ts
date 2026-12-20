@@ -19,6 +19,7 @@ import { characterSettingsFormFields, applySettingsFormToProfile, characterSetti
 import { finishPost } from "./signal";
 import { requestInfoOut, draftOut, regenBatchOut, unrepliedFromRows, lastDoneUpto, segmentDateLabels, charImageUrl, allCategoryRows, categoryIdsByCharacter, categoryNamePath } from "./state-builders";
 import { isTopicPending } from "./topics";
+import { voiceAutoplayWithholdForTarget } from "./voice";
 import {
   deleteAllCharacterReviews,
   deleteConversationData,
@@ -44,8 +45,11 @@ function videoNotesHash(s: string): string {
 export const chatActions = {
 
   getChatState: defineAction({
-    description: "1対1チャットの履歴と返信リクエスト状態を返します。",
-    request: z.object({ character_id: z.number().int().positive() }),
+    description: "1対1チャットの履歴と返信リクエスト状態を返します。device_key を渡し、その端末で新しい返信の自動再生がONかつこのチャットの音声が自動生成の場合は、voice_autoplay_eligible=true と、音声自動生成が終わるまで表示を伏せる発言・バッチ（voice_withheld_message_ids / voice_withheld_request_ids）を返し、既読化も保留バッチの手前で止めます。",
+    request: z.object({
+      character_id: z.number().int().positive(),
+      device_key: z.string().max(128).optional(),
+    }),
     response: z.object({
       character: z.object({
         id: z.number(),
@@ -109,6 +113,11 @@ export const chatActions = {
       // 再生成のバッチ情報: 生成バッチ（request_id）
       // ごとの再生成可否・履歴の有無・実行中かどうか。
       regen_batches: z.array(regenBatchOut),
+      // 自動再生の表示保留: この端末・このチャットが自動再生対象かと、
+      // 音声自動生成が終わるまで伏せる生成発言・バッチ。
+      voice_autoplay_eligible: z.boolean(),
+      voice_withheld_message_ids: z.array(z.number()),
+      voice_withheld_request_ids: z.array(z.number()),
     }),
     async handler(ctx, args) {
       const db = getDb(ctx);
@@ -119,10 +128,29 @@ export const chatActions = {
         .from(schema.messages)
         .where(eq(schema.messages.characterId, c.id))
         .orderBy(asc(schema.messages.seq));
+      const voiceWithhold = await voiceAutoplayWithholdForTarget(db, {
+        targetKind: "chat",
+        targetId: c.id,
+        voiceMode: c.voiceMode,
+        deviceKey: args.device_key,
+        messages: msgs.map((m) => ({
+          id: m.id,
+          seq: m.seq,
+          requestId: m.requestId,
+          generated: m.speaker === "character" && m.isTopic !== 1,
+        })),
+      });
       // 既読化: 会話画面の状態取得をもって、その時点までの
       // 全発言を既読にする。開いたまま到着した返信も次の状態取得で既読になる。
+      // ただし自動再生の表示保留中は、伏せている返信を既読にしない。
+      // 生成中に一度入って離れても未読が残り、完了後の再入室で
+      // 自動再生できるようにするため。
       const maxSeq = msgs.length ? msgs[msgs.length - 1]!.seq : 0;
-      await applyMarkRead(db, "chat", c.id, c.lastReadSeq, maxSeq);
+      const readUpto =
+        voiceWithhold.firstWithheldSeq != null
+          ? Math.min(maxSeq, voiceWithhold.firstWithheldSeq - 1)
+          : maxSeq;
+      await applyMarkRead(db, "chat", c.id, c.lastReadSeq, readUpto);
       // 未返信数は、読み込み済みの発言行から数える（同じ表の再読み込みをしない）。
       const un = unrepliedFromRows(
         msgs.filter((m) => m.speaker === "user"),
@@ -169,6 +197,9 @@ export const chatActions = {
         regen_batches: [
           ...(await regenBatchInfo(db, "chat", c.id, msgs.map((m) => m.requestId).filter((x): x is number => x != null))).entries(),
         ].map(([request_id, v]) => ({ request_id, can_regenerate: v.can_regenerate, has_history: v.has_history, has_regen: v.has_regen, running: v.running })),
+        voice_autoplay_eligible: voiceWithhold.eligible,
+        voice_withheld_message_ids: voiceWithhold.withheldMessageIds,
+        voice_withheld_request_ids: voiceWithhold.withheldRequestIds,
       };
     },
   }),

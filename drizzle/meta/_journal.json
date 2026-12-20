@@ -547,6 +547,13 @@
       "when": 1796772971233,
       "tag": "0078_disable_guest_feature",
       "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "6",
+      "when": 1796772972233,
+      "tag": "0079_add_voice_auto_pending_to_reply_requests",
+      "breakpoints": true
     }
   ]
 }

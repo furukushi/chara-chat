@@ -1,0 +1,874 @@
+// 新着吹き出しの表示制御（自動再生・高速文字送り・登場アニメーション）。
+//
+// 自動再生ONの端末では、音声を自動生成するチャット（resolved_mode=auto）の
+// 新しい返信を、対象の音声が全部生成し終わるまで表示・再生せず、
+// 古い順に一つずつ自動再生しながら吹き出しを出す。生成済みの分だけ
+// 先に再生すると、再生中セルの番号（m/n）が全体の数にならず、
+// まだ生成中の分へスキップもできないため。SE再生モード・自分のテキスト・
+// なりきり発言も対象に含める。声が無い発言・音声生成に失敗した発言は、
+// 同じバッチの音声生成が終わった後、その順番で高速文字送り
+// （60fpsで1フレームに1文字）で出す。
+// 既に他の音声を再生中の場合は自動再生を行わず、音声生成が終わってから
+// 高速文字送りで出す（再生中の音声を優先する）。自動再生が自然に終われば
+// 次の新着へ進み、停止・失敗・別の再生への切り替えで終われば、
+// 生成済みの未表示分を全部出す。まだ音声生成中の後続バッチは伏せたままにし、
+// 生成が終わってから高速文字送りで出す。
+// 保留対象かどうかはサーバ側でも判定し（voice_withheld_*）、未読でなくても
+// 生成中の最新バッチは入室・再入室時に伏せる。
+//
+// 自動再生が無い場合（設定OFF・音声自動生成でないチャット等）でも、
+// チャットに滞在中に届いた新着は高速文字送りで一つずつ出す。
+// 開いた時点で既にあった未読は、自動再生の対象でなければ従来通り
+// そのまま全部出す。自分で打った発言と議題カードは届いた時点で出し、
+// 自分の発言は返信の自動再生の先頭に含める（吹き出しは出したまま、
+// 声だけ先に再生する）。
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { TEXTS as T } from "./display-texts";
+import {
+  SeTypewriterText,
+  useVoicePlayer,
+  useVoiceSettings,
+  voicePlayItems,
+  type PlayChatInfo,
+  type VoiceItem,
+  type VoiceState,
+} from "./voice";
+
+// ------------------------------------------------------------ 高速文字送り
+
+// 高速文字送り中の吹き出しキー→表示済み文字数（UTF-16長）。
+// 再生に合わせた文字送り（voice.tsx の seRevealMap）と同じく外部
+// ストアにし、該当の吹き出しだけが描き直される形にする。
+const fastRevealMap = new Map<string, number>();
+const fastRevealListeners = new Set<() => void>();
+function setFastReveal(key: string, upTo: number | null) {
+  if (upTo === null) {
+    if (!fastRevealMap.delete(key)) return;
+  } else {
+    if (fastRevealMap.get(key) === upTo) return;
+    fastRevealMap.set(key, upTo);
+  }
+  for (const listener of fastRevealListeners) listener();
+}
+function subscribeFastReveal(listener: () => void) {
+  fastRevealListeners.add(listener);
+  return () => {
+    fastRevealListeners.delete(listener);
+  };
+}
+
+/** 高速文字送りの間隔。参考動画に合わせ、60fpsで1フレームに1文字。 */
+const FAST_REVEAL_FRAME_MS = 1000 / 60;
+
+/**
+ * 吹き出し本文。高速文字送り中は1文字ずつ出し（まだ出ていない分は
+ * 場所だけ確保して隠し、吹き出しの大きさを変えない）、それ以外は
+ * 再生に合わせた文字送り（SeTypewriterText）に任せる。
+ */
+export function RevealBodyText({ playKey, body }: { playKey: string; body: string }) {
+  const upTo = useSyncExternalStore(
+    subscribeFastReveal,
+    () => fastRevealMap.get(playKey),
+    () => fastRevealMap.get(playKey),
+  );
+  if (upTo === undefined) return <SeTypewriterText playKey={playKey} body={body} />;
+  if (upTo >= body.length) return <span data-voice-play-key={playKey}>{body}</span>;
+  return (
+    <span data-voice-play-key={playKey}>
+      <span>{body.slice(0, upTo)}</span>
+      <span aria-hidden="true" style={{ visibility: "hidden" }}>
+        {body.slice(upTo)}
+      </span>
+    </span>
+  );
+}
+
+/**
+ * 生成待ちの「…」。返信が表示される予定の場所（発言一覧の末尾）に置く。
+ * 点が左から右へ順に上下するアニメーションは theme.css 側。
+ * 音声生成待ちの時は読み上げ名も音声側に合わせる。
+ */
+export function TypingIndicator({ voiceGenerating = false }: { voiceGenerating?: boolean }) {
+  return (
+    <div
+      className="typing-indicator"
+      role="status"
+      aria-label={voiceGenerating ? T.chat.voiceTypingAria : T.chat.typingAria}
+    >
+      <span aria-hidden="true" />
+      <span aria-hidden="true" />
+      <span aria-hidden="true" />
+    </div>
+  );
+}
+
+/**
+ * 音声生成待ちのバナー。返信待ち・返信生成中のバナー（RequestBanner）と
+ * 同じ上部の位置・見た目で出し、「…」だけでは何を待っているか
+ * 分からない状態にしない。
+ */
+export function VoiceGeneratingBanner() {
+  return (
+    <div
+      className="mx-3 mt-2 rounded-xl px-3 py-2 text-sm"
+      style={{ background: "var(--accent-soft)", color: "var(--text)" }}
+      role="status"
+    >
+      {T.requestBanner.voiceGenerating}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------ 表示制御
+
+export interface RevealMessage {
+  id: number;
+  seq: number;
+  body: string;
+  /** 生成バッチID。自分の発言・議題カードは null。 */
+  requestId: number | null;
+  /** 自分で打った発言（自分のテキスト・なりきり発言）。届いた時点で表示する。 */
+  selfTyped: boolean;
+  /** 議題カード。届いた時点で表示し、自動再生・文字送りの対象にしない。 */
+  topic: boolean;
+}
+
+interface RevealStep {
+  id: number;
+  body: string;
+  requestId: number | null;
+  /** 既に表示済みで、声だけ再生する分（自分の発言）。 */
+  alreadyShown: boolean;
+  /** 自動再生の対象か。false なら高速文字送りで出す。 */
+  autoplay: boolean;
+  /**
+   * 自動再生はしないが、音声自動生成が終わるまでは表示もしないか。
+   * 他の音声を再生中・自動再生を停止した後でも、生成中の返信本文を
+   * 先に見せないために使う。
+   */
+  waitForVoice: boolean;
+  /**
+   * この時刻より後に取り直した音声状態で項目が無ければ、声が無い発言と
+   * 確定できる。開いた時点の未読は 0（初回取得で確定する）。
+   */
+  enqueuedAt: number;
+}
+
+type StepClass = "playable" | "voiceless" | "waiting";
+
+export function useMessageReveal(args: {
+  targetKind: "chat" | "group";
+  targetId: number;
+  /** チャット状態を取得済みか。 */
+  messagesLoaded: boolean;
+  messages: RevealMessage[];
+  unreadFromSeq: number | null;
+  /** サーバ判定の自動再生対象か。未取得時は undefined。 */
+  serverEligible: boolean | undefined;
+  /** サーバ判定で音声自動生成完了まで伏せる生成発言ID。 */
+  serverWithheldIds: readonly number[];
+  /** サーバ判定で音声自動生成完了まで伏せる生成バッチID。 */
+  serverWithheldRequestIds: readonly number[];
+  /** チャット状態の再取得（サーバ側の保留解除を拾うため）。 */
+  refetchState: () => void;
+  voiceData: VoiceState | undefined;
+  voiceByMessage: ReadonlyMap<number, VoiceItem>;
+  /** 音声状態の最終取得時刻（react-query の dataUpdatedAt）。 */
+  voiceUpdatedAt: number;
+  voiceError: boolean;
+  refetchVoice: () => void;
+  chatInfo: PlayChatInfo | undefined;
+  /** 返信を生成中か（「…」表示用）。 */
+  requestProcessing: boolean;
+}): {
+  hiddenIds: ReadonlySet<number>;
+  enteringIds: ReadonlySet<number>;
+  showTyping: boolean;
+  /** 新着のどれかの音声が生成待ち・生成中で、表示を保留している間 true。
+   * 上部の「音声生成中です…」バナー表示用。声の有無を判定している
+   * だけの間（音声項目がまだ無い）は含めない。 */
+  voiceGenerating: boolean;
+  visibleCount: number;
+  /** 既読にしてよい最大 seq。伏せている発言の手前で止める。 */
+  visibleUptoSeq: number;
+} {
+  const { targetKind, targetId, messagesLoaded, messages, unreadFromSeq } = args;
+  const settings = useVoiceSettings();
+  const player = useVoicePlayer();
+  const eligible =
+    args.serverEligible ??
+    !!(
+      settings.data?.autoplay &&
+      args.voiceData?.enabled &&
+      args.voiceData.resolved_mode === "auto"
+    );
+
+  const [hiddenIds, setHiddenIds] = useState<ReadonlySet<number>>(new Set());
+  const [enteringIds, setEnteringIds] = useState<ReadonlySet<number>>(new Set());
+  const [waitingVoice, setWaitingVoice] = useState(false);
+  const [voiceGenerating, setVoiceGenerating] = useState(false);
+  const [baselineDone, setBaselineDone] = useState(false);
+  const [decisionTimedOut, setDecisionTimedOut] = useState(false);
+
+  const mountTimeRef = useRef(Date.now());
+  const baselineRef = useRef(false);
+  const knownIdsRef = useRef<Set<number>>(new Set());
+  // この画面で既に出した生成発言。サーバ側の保留情報が少し古くても、
+  // 表示済みの吹き出しを再び伏せないために使う。
+  const revealedIdsRef = useRef<Set<number>>(new Set());
+  const queueRef = useRef<RevealStep[]>([]);
+  const pendingTriggersRef = useRef<RevealMessage[]>([]);
+  const activeRef = useRef<
+    | { kind: "typewriter"; id: number }
+    | { kind: "playing"; ids: number[] }
+    | { kind: "waiting" }
+    | null
+  >(null);
+  const sessionRef = useRef<{ keys: Set<string>; ids: number[]; preShown: Set<number> } | null>(null);
+  // 今の新着の並びで再生済みの音声の数。声が無い発言（高速文字送り）を
+  // 挟んで連続再生が分かれても、再生中セルの番号を全体の m/n にする
+  // ために使う。並びが終わったら 0 へ戻す。
+  const autoplayPlayedCountRef = useRef(0);
+  const typewriterRafRef = useRef<number | null>(null);
+  const voiceRefetchRequestedRef = useRef(false);
+  const lastEndSeqRef = useRef(player.playbackEnd?.seq ?? 0);
+
+  // 最新の入力を ref でも持つ（非同期の続き・効果から読むため）。
+  const latestRef = useRef(args);
+  latestRef.current = args;
+  const eligibleRef = useRef(eligible);
+  eligibleRef.current = eligible;
+  const playerRef = useRef(player);
+  playerRef.current = player;
+
+  const revealIds = useCallback((ids: number[]) => {
+    if (!ids.length) return;
+    for (const id of ids) revealedIdsRef.current.add(id);
+    setHiddenIds((prev) => {
+      if (!ids.some((id) => prev.has(id))) return prev;
+      const next = new Set(prev);
+      for (const id of ids) next.delete(id);
+      return next;
+    });
+    setEnteringIds((prev) => {
+      if (ids.every((id) => prev.has(id))) return prev;
+      const next = new Set(prev);
+      for (const id of ids) next.add(id);
+      return next;
+    });
+  }, []);
+
+  // 音声待ちの状態をまとめて更新する。generating は音声項目が実際に
+  // 生成待ち・生成中の時だけ true（声の有無の判定中はバナーを出さない）。
+  const setWaiting = useCallback((waiting: boolean, generating = false) => {
+    setWaitingVoice(waiting);
+    setVoiceGenerating(waiting && generating);
+  }, []);
+
+  const classify = useCallback((step: RevealStep): StepClass => {
+    if (!step.autoplay && !step.waitForVoice) return "voiceless";
+    const item = latestRef.current.voiceByMessage.get(step.id);
+    const serverWithheld =
+      latestRef.current.serverWithheldIds.includes(step.id) ||
+      (step.requestId != null &&
+        latestRef.current.serverWithheldRequestIds.includes(step.requestId));
+    // サーバ側でそのバッチの音声自動生成中と判定されている間は、
+    // 声が無い発言・SE・生成済み・失敗した発言も含め、バッチ全体を
+    // 伏せる。音声仕事がまだ作られていない返信保存直後もここで待つ。
+    if (serverWithheld) return "waiting";
+    if (!item) {
+      // 音声状態を取り直した後も項目が無ければ、声が割り当てられて
+      // いない発言（モブ・ナレーション未設定、自分の声OFF等）か、
+      // 音声生成ツールが無い環境の読み上げ。保留せず文字送りで出す。
+      if (latestRef.current.voiceError) return "voiceless";
+      return latestRef.current.voiceUpdatedAt > step.enqueuedAt ? "voiceless" : "waiting";
+    }
+    if (item.status === "queued" || item.status === "running") return "waiting";
+    // 自動再生しない分は、生成が終わっていれば声があっても文字送り。
+    if (!step.autoplay) return "voiceless";
+    if (item.kind === "se") {
+      return item.status === "ready" && item.se_url ? "playable" : "voiceless";
+    }
+    if ((item.status === "ready" || item.status === "stale") && item.audio_url) return "playable";
+    // failed / none / expired / skip は保留しない（失敗時は本文を表示する）。
+    return "voiceless";
+  }, []);
+
+  const tryAdvanceRef = useRef<() => void>(() => undefined);
+  const startTypewriter = useCallback(
+    (step: RevealStep) => {
+      const key = `${targetKind}:${targetId}:${step.id}`;
+      const chars = Array.from(step.body);
+      const lengths: number[] = [];
+      let utf16 = 0;
+      for (const ch of chars) {
+        utf16 += ch.length;
+        lengths.push(utf16);
+      }
+      activeRef.current = { kind: "typewriter", id: step.id };
+      setFastReveal(key, 0);
+      const startedAt = performance.now();
+      const tick = () => {
+        const count = Math.min(
+          chars.length,
+          Math.floor((performance.now() - startedAt) / FAST_REVEAL_FRAME_MS) + 1,
+        );
+        if (count >= chars.length) {
+          typewriterRafRef.current = null;
+          setFastReveal(key, null);
+          activeRef.current = null;
+          tryAdvanceRef.current();
+          return;
+        }
+        setFastReveal(key, lengths[count - 1] ?? 0);
+        typewriterRafRef.current = window.requestAnimationFrame(tick);
+      };
+      typewriterRafRef.current = window.requestAnimationFrame(tick);
+    },
+    [targetKind, targetId],
+  );
+
+  const tryAdvance = useCallback(() => {
+    const active = activeRef.current;
+    if (active && active.kind !== "waiting") return;
+    activeRef.current = null;
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    // 既に他の音声を再生中なら自動再生を行わず、残りを高速文字送りに
+    // 切り替える（再生中の音声を優先する）。ただし音声自動生成が
+    // 終わるまでは本文も出さない。
+    if (
+      playerRef.current.currentKey !== null &&
+      !sessionRef.current &&
+      queueRef.current.some((step) => step.autoplay)
+    ) {
+      for (const step of queueRef.current) {
+        if (step.autoplay) {
+          step.autoplay = false;
+          step.waitForVoice = eligibleRef.current;
+        }
+      }
+      autoplayPlayedCountRef.current = 0;
+    }
+    // 対象の音声が全部生成し終わるまでは、生成済みの分も再生・表示
+    // しない。先に再生を始めると、再生中セルの番号（m/n）が全体の
+    // 数にならず、生成中の分へスキップもできないため。声が無い発言・
+    // 生成に失敗した発言は待つ対象にしない（順番が来たら文字送り）。
+    const waitingSteps = queueRef.current.filter((step) => classify(step) === "waiting");
+    if (waitingSteps.length) {
+      activeRef.current = { kind: "waiting" };
+      setWaiting(
+        true,
+        waitingSteps.some((step) => {
+          const item = latestRef.current.voiceByMessage.get(step.id);
+          return (
+            item?.status === "queued" ||
+            item?.status === "running" ||
+            latestRef.current.serverWithheldIds.includes(step.id) ||
+            (step.requestId != null &&
+              latestRef.current.serverWithheldRequestIds.includes(step.requestId))
+          );
+        }),
+      );
+      return;
+    }
+    for (;;) {
+      const head = queueRef.current[0];
+      if (!head) {
+        autoplayPlayedCountRef.current = 0;
+        setWaiting(false);
+        return;
+      }
+      const cls = classify(head);
+      if (cls === "waiting") {
+        // 上の全部待ちで弾いているため通常は来ない。念のため残す。
+        activeRef.current = { kind: "waiting" };
+        const item = latestRef.current.voiceByMessage.get(head.id);
+        setWaiting(true, item?.status === "queued" || item?.status === "running");
+        return;
+      }
+      if (cls === "voiceless") {
+        queueRef.current.shift();
+        if (head.alreadyShown) continue;
+        revealIds([head.id]);
+        if (reducedMotion || head.body.length === 0) continue;
+        setWaiting(false);
+        startTypewriter(head);
+        return;
+      }
+      // playable: 続けて再生できる分をまとめて連続再生する。次の
+      // 吹き出しはその再生が始まる時に表示するため、ここでは先頭だけ出す。
+      // 番号は、声が無い発言を挟んで連続再生が分かれても全体の m/n に
+      // なるよう、再生済み分と残りの再生可能分から数える。
+      const playableTotal =
+        autoplayPlayedCountRef.current +
+        queueRef.current.filter((step) => classify(step) === "playable").length;
+      const run: RevealStep[] = [];
+      while (queueRef.current.length) {
+        const step = queueRef.current[0]!;
+        if (classify(step) !== "playable") break;
+        run.push(step);
+        queueRef.current.shift();
+      }
+      const items = run
+        .map((step) => latestRef.current.voiceByMessage.get(step.id))
+        .filter((i): i is VoiceItem => !!i);
+      const bodies = new Map(run.map((step) => [step.id, step.body]));
+      const playItems = voicePlayItems(
+        targetKind,
+        targetId,
+        items,
+        bodies,
+        latestRef.current.chatInfo,
+      ).map((item, i) => ({
+        ...item,
+        position: {
+          index: autoplayPlayedCountRef.current + i + 1,
+          total: playableTotal,
+        },
+      }));
+      if (!playItems.length) {
+        // 組めなかった分は文字送りで出す（表示を止めない）。
+        for (const step of run) {
+          step.autoplay = false;
+          step.waitForVoice = false;
+        }
+        queueRef.current = [...run, ...queueRef.current];
+        continue;
+      }
+      sessionRef.current = {
+        keys: new Set(run.map((step) => `${targetKind}:${targetId}:${step.id}`)),
+        ids: run.map((step) => step.id),
+        preShown: new Set(run.filter((step) => step.alreadyShown).map((step) => step.id)),
+      };
+      activeRef.current = { kind: "playing", ids: run.map((step) => step.id) };
+      autoplayPlayedCountRef.current += playItems.length;
+      setWaiting(false);
+      if (!run[0]!.alreadyShown) revealIds([run[0]!.id]);
+      playerRef.current.playQueue(playItems);
+      return;
+    }
+  }, [classify, revealIds, setWaiting, startTypewriter, targetKind, targetId]);
+  tryAdvanceRef.current = tryAdvance;
+
+  /**
+   * 生成済みの未表示分を全部出す（自動再生の停止・失敗・割り込み時）。
+   * まだ音声自動生成中の後続バッチは伏せたままにし、生成が終わってから
+   * 高速文字送りで出す。
+   */
+  const revealAllRemaining = useCallback(() => {
+    const ids = [
+      ...(sessionRef.current?.ids.filter((id) => !sessionRef.current!.preShown.has(id)) ?? []),
+    ];
+    const remaining: RevealStep[] = [];
+    for (const step of queueRef.current) {
+      if (eligibleRef.current && classify(step) === "waiting") {
+        step.autoplay = false;
+        step.waitForVoice = true;
+        remaining.push(step);
+      } else if (!step.alreadyShown) {
+        ids.push(step.id);
+      }
+    }
+    queueRef.current = remaining;
+    sessionRef.current = null;
+    autoplayPlayedCountRef.current = 0;
+    if (remaining.length) {
+      activeRef.current = { kind: "waiting" };
+      setWaiting(true, true);
+    } else {
+      if (activeRef.current?.kind !== "typewriter") activeRef.current = null;
+      setWaiting(false);
+    }
+    revealIds(ids);
+  }, [classify, revealIds, setWaiting]);
+
+  // 自動再生の進行に合わせて吹き出しを出す。別の再生に切り替わったら
+  // 未表示分を全部出す。
+  useEffect(() => {
+    const session = sessionRef.current;
+    if (!session) return;
+    const key = player.currentKey;
+    if (key && session.keys.has(key)) {
+      const idx = session.ids.findIndex((id) => key === `${targetKind}:${targetId}:${id}`);
+      if (idx >= 0) revealIds(session.ids.slice(0, idx + 1).filter((id) => !session.preShown.has(id)));
+    } else if (key) {
+      revealAllRemaining();
+    }
+  }, [player.currentKey, revealAllRemaining, revealIds, targetKind, targetId]);
+
+  // 自動再生の終わり方で次を決める。自然に終われば次の新着へ進み
+  // （音声生成待ちなら「…」で待つ）、停止・失敗・割り込みなら全部出す。
+  useEffect(() => {
+    const end = player.playbackEnd;
+    if (!end || end.seq === lastEndSeqRef.current) return;
+    lastEndSeqRef.current = end.seq;
+    if (!sessionRef.current) return;
+    if (end.reason === "ended") {
+      sessionRef.current = null;
+      activeRef.current = null;
+      tryAdvance();
+    } else {
+      revealAllRemaining();
+    }
+  }, [player.playbackEnd, revealAllRemaining, tryAdvance]);
+
+  // 保留中に他の音声の再生が始まったら、保留分は自動再生の対象から
+  // 外す（再生中の音声を優先し、終わった後に自動再生もしない）。
+  // ただし音声自動生成が終わるまでは本文も出さず、完了後に文字送りする。
+  useEffect(() => {
+    if (!player.currentKey || sessionRef.current) return;
+    let changed = false;
+    for (const step of queueRef.current) {
+      if (step.autoplay) {
+        step.autoplay = false;
+        step.waitForVoice = eligibleRef.current;
+        changed = true;
+      }
+    }
+    if (changed) {
+      autoplayPlayedCountRef.current = 0;
+      if (activeRef.current?.kind === "waiting") tryAdvance();
+    }
+  }, [player.currentKey, tryAdvance]);
+
+  // 音声状態・サーバ側の保留情報が更新されたら、生成待ちの続きを判定し直す。
+  useEffect(() => {
+    if (activeRef.current?.kind === "waiting") tryAdvance();
+  }, [
+    args.voiceData,
+    args.voiceUpdatedAt,
+    args.serverWithheldIds,
+    args.serverWithheldRequestIds,
+    tryAdvance,
+  ]);
+
+  // 生成待ちの間は音声状態とチャット状態を取り直し続ける（項目がまだ
+  // 無い場合の確定、生成完了とサーバ側の保留解除の検知のため）。
+  useEffect(() => {
+    if (!waitingVoice) return;
+    const timer = window.setInterval(() => {
+      latestRef.current.refetchVoice();
+      latestRef.current.refetchState();
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [waitingVoice]);
+
+  // 自動再生の対象でなくなったら（設定OFF・音声モード変更）、
+  // 保留中の分は高速文字送りに切り替える。再生中の分はそのまま終える。
+  useEffect(() => {
+    if (!baselineRef.current || eligible) return;
+    if (args.serverEligible === undefined) {
+      if (!settings.data && !settings.isError) return;
+      if (!args.voiceData && !args.voiceError) return;
+    }
+    let changed = false;
+    for (const step of queueRef.current) {
+      if (step.autoplay || step.waitForVoice) {
+        step.autoplay = false;
+        step.waitForVoice = false;
+        changed = true;
+      }
+    }
+    if (changed) autoplayPlayedCountRef.current = 0;
+    if (changed && activeRef.current?.kind === "waiting") tryAdvance();
+  }, [
+    eligible,
+    args.serverEligible,
+    settings.data,
+    settings.isError,
+    args.voiceData,
+    args.voiceError,
+    tryAdvance,
+  ]);
+
+  // 開いた時点の判定が長引いた場合の安全弁。サーバ側の保留判定が
+  // 取れている通常経路では使わず、取れていない場合も全文を一気に
+  // 出さず、生成中なら伏せたまま・終わっていれば文字送りにする。
+  useEffect(() => {
+    if (!messagesLoaded) return;
+    const timer = window.setTimeout(() => setDecisionTimedOut(true), 6000);
+    return () => window.clearTimeout(timer);
+  }, [messagesLoaded]);
+
+  // 開いた時点の基準を決める。自動再生の対象なら、未読と、未読でなくても
+  // 音声自動生成中の最新バッチを伏せ、生成完了後に順に再生・表示する。
+  // 対象でなければ未読もそのまま全部出す。
+  useEffect(() => {
+    if (baselineRef.current || !messagesLoaded) return;
+    const serverKnown = args.serverEligible !== undefined;
+    if (!serverKnown && !settings.data && !settings.isError && !decisionTimedOut) return;
+    const autoplayOn = serverKnown ? eligible : !!settings.data?.autoplay;
+    if (!serverKnown && unreadFromSeq !== null && autoplayOn && !decisionTimedOut) {
+      const voiceReady =
+        (args.voiceData && args.voiceUpdatedAt >= mountTimeRef.current) || args.voiceError;
+      if (!voiceReady) {
+        if (!voiceRefetchRequestedRef.current) {
+          voiceRefetchRequestedRef.current = true;
+          latestRef.current.refetchVoice();
+        }
+        return;
+      }
+    }
+    baselineRef.current = true;
+    setBaselineDone(true);
+    knownIdsRef.current = new Set(messages.map((m) => m.id));
+    if (!eligible) return;
+    const withheldIds = new Set(args.serverWithheldIds);
+    const latestGenerated = [...messages]
+      .reverse()
+      .find((m) => !m.selfTyped && !m.topic);
+    const candidates = messages.filter(
+      (m) =>
+        !m.selfTyped &&
+        !m.topic &&
+        ((unreadFromSeq !== null && m.seq >= unreadFromSeq) ||
+          (withheldIds.has(m.id) &&
+            (m.requestId === latestGenerated?.requestId || m.id === latestGenerated?.id))),
+    );
+    if (!candidates.length) return;
+    // きっかけになった自分の発言（対象の直前に連続する分）も先頭で
+    // 再生する。声が無ければ順番の判定で飛ばされる。
+    const first = candidates[0]!;
+    const firstIndex = messages.findIndex((m) => m.id === first.id);
+    const triggers: RevealMessage[] = [];
+    for (let i = firstIndex - 1; i >= 0; i--) {
+      const m = messages[i]!;
+      if (!m.selfTyped) break;
+      triggers.unshift(m);
+    }
+    const autoplay = !decisionTimedOut || serverKnown;
+    queueRef.current = [
+      ...triggers.map(
+        (m): RevealStep => ({
+          id: m.id,
+          body: m.body,
+          requestId: first.requestId,
+          alreadyShown: true,
+          autoplay,
+          waitForVoice: true,
+          enqueuedAt: 0,
+        }),
+      ),
+      ...candidates.map(
+        (m): RevealStep => ({
+          id: m.id,
+          body: m.body,
+          requestId: m.requestId,
+          alreadyShown: false,
+          autoplay,
+          waitForVoice: true,
+          enqueuedAt: 0,
+        }),
+      ),
+    ];
+    setHiddenIds(new Set(candidates.map((m) => m.id)));
+    tryAdvance();
+  }, [
+    messagesLoaded,
+    messages,
+    unreadFromSeq,
+    settings.data,
+    settings.isError,
+    args.serverEligible,
+    args.serverWithheldIds,
+    args.voiceData,
+    args.voiceUpdatedAt,
+    args.voiceError,
+    decisionTimedOut,
+    eligible,
+    tryAdvance,
+  ]);
+
+  // 滞在中に届いた発言。自分の発言と議題カードはその場で出し、
+  // 生成された発言は順番に自動再生・高速文字送りで出す。
+  useEffect(() => {
+    if (!baselineRef.current || !messagesLoaded) return;
+    const currentIds = new Set(messages.map((m) => m.id));
+    queueRef.current = queueRef.current.filter((s) => currentIds.has(s.id));
+    const fresh = messages.filter((m) => !knownIdsRef.current.has(m.id));
+    if (!fresh.length) return;
+    for (const m of fresh) knownIdsRef.current.add(m.id);
+    const immediate = fresh.filter((m) => m.selfTyped || m.topic);
+    if (immediate.length) {
+      setEnteringIds((prev) => {
+        const next = new Set(prev);
+        for (const m of immediate) next.add(m.id);
+        return next;
+      });
+    }
+    pendingTriggersRef.current.push(...fresh.filter((m) => m.selfTyped));
+    const generated = fresh.filter((m) => !m.selfTyped && !m.topic);
+    if (!generated.length) return;
+    const eligibleNow = eligibleRef.current;
+    const autoplay =
+      eligibleNow && !(playerRef.current.currentKey !== null && !sessionRef.current);
+    const now = Date.now();
+    queueRef.current.push(
+      ...pendingTriggersRef.current.map(
+        (m): RevealStep => ({
+          id: m.id,
+          body: m.body,
+          requestId: generated[0]!.requestId,
+          alreadyShown: true,
+          autoplay,
+          waitForVoice: eligibleNow,
+          enqueuedAt: now,
+        }),
+      ),
+      ...generated.map(
+        (m): RevealStep => ({
+          id: m.id,
+          body: m.body,
+          requestId: m.requestId,
+          alreadyShown: false,
+          autoplay,
+          waitForVoice: eligibleNow,
+          enqueuedAt: now,
+        }),
+      ),
+    );
+    pendingTriggersRef.current = [];
+    setHiddenIds((prev) => {
+      const next = new Set(prev);
+      for (const m of generated) next.add(m.id);
+      return next;
+    });
+    if (eligibleNow) latestRef.current.refetchVoice();
+    tryAdvance();
+  }, [messages, messagesLoaded, tryAdvance]);
+
+  // 手動再生を始めた吹き出しは表示済みとして扱い、後からサーバ側の
+  // 保留情報が来ても再び伏せない。
+  useEffect(() => {
+    const prefix = `${targetKind}:${targetId}:`;
+    if (!player.currentKey?.startsWith(prefix)) return;
+    const id = Number(player.currentKey.slice(prefix.length));
+    if (Number.isFinite(id)) revealedIdsRef.current.add(id);
+  }, [player.currentKey, targetKind, targetId]);
+
+  // 滞在中に自動再生ONへ切り替えた等で、既知の最新バッチが後から
+  // サーバ側の保留対象になった場合も伏せて順番待ちへ入れる。
+  useEffect(() => {
+    if (!baselineDone || !eligible || !messagesLoaded) return;
+    const withheldIds = new Set(args.serverWithheldIds);
+    if (!withheldIds.size) return;
+    const latestGenerated = [...messages].reverse().find((m) => !m.selfTyped && !m.topic);
+    if (!latestGenerated) return;
+    const queuedIds = new Set(queueRef.current.map((s) => s.id));
+    const sessionIds = new Set(sessionRef.current?.ids ?? []);
+    const candidates = messages.filter(
+      (m) =>
+        !m.selfTyped &&
+        !m.topic &&
+        withheldIds.has(m.id) &&
+        (m.requestId === latestGenerated.requestId || m.id === latestGenerated.id) &&
+        !revealedIdsRef.current.has(m.id) &&
+        !queuedIds.has(m.id) &&
+        !sessionIds.has(m.id),
+    );
+    if (!candidates.length) return;
+    const first = candidates[0]!;
+    const firstIndex = messages.findIndex((m) => m.id === first.id);
+    const triggers: RevealMessage[] = [];
+    for (let i = firstIndex - 1; i >= 0; i--) {
+      const m = messages[i]!;
+      if (!m.selfTyped) break;
+      if (!queuedIds.has(m.id) && !sessionIds.has(m.id)) triggers.unshift(m);
+    }
+    const autoplay = !(playerRef.current.currentKey !== null && !sessionRef.current);
+    const now = Date.now();
+    queueRef.current.push(
+      ...triggers.map(
+        (m): RevealStep => ({
+          id: m.id,
+          body: m.body,
+          requestId: first.requestId,
+          alreadyShown: true,
+          autoplay,
+          waitForVoice: true,
+          enqueuedAt: now,
+        }),
+      ),
+      ...candidates.map(
+        (m): RevealStep => ({
+          id: m.id,
+          body: m.body,
+          requestId: m.requestId,
+          alreadyShown: false,
+          autoplay,
+          waitForVoice: true,
+          enqueuedAt: now,
+        }),
+      ),
+    );
+    setHiddenIds((prev) => {
+      const next = new Set(prev);
+      for (const m of candidates) next.add(m.id);
+      return next;
+    });
+    if (!activeRef.current || activeRef.current.kind === "waiting") tryAdvance();
+  }, [
+    baselineDone,
+    eligible,
+    messages,
+    messagesLoaded,
+    args.serverWithheldIds,
+    tryAdvance,
+  ]);
+
+  // 画面を離れたら文字送りを止める。自動再生の音声自体は再生中セルで
+  // 操作できるよう止めない（生成中の最新バッチは戻った時も伏せられる）。
+  useEffect(
+    () => () => {
+      if (typewriterRafRef.current !== null) {
+        window.cancelAnimationFrame(typewriterRafRef.current);
+      }
+      const active = activeRef.current;
+      if (active?.kind === "typewriter") {
+        setFastReveal(`${targetKind}:${targetId}:${active.id}`, null);
+      }
+    },
+    [targetKind, targetId],
+  );
+
+  // 基準が決まるまでは未読を出さず、サーバ側で保留対象の生成発言は
+  // 既読かどうかによらず出さない（自動再生の対象かどうか分かる前や、
+  // 生成中に一度入って離れた後の再入室で一瞬見えてしまうのを防ぐ）。
+  // この画面で既に出した分だけは、保留情報が少し古くても再び伏せない。
+  const effectiveHidden = new Set(hiddenIds);
+  if (messagesLoaded && (!baselineDone || eligible)) {
+    const withheldIds = new Set(args.serverWithheldIds);
+    for (const m of messages) {
+      if (m.selfTyped || m.topic || revealedIdsRef.current.has(m.id)) continue;
+      if (
+        withheldIds.has(m.id) ||
+        (!baselineDone && unreadFromSeq !== null && m.seq >= unreadFromSeq)
+      ) {
+        effectiveHidden.add(m.id);
+      }
+    }
+  }
+  const visibleCount = messages.filter((m) => !effectiveHidden.has(m.id)).length;
+  const firstHiddenSeq = messages
+    .filter((m) => effectiveHidden.has(m.id))
+    .reduce<number | null>((min, m) => (min === null || m.seq < min ? m.seq : min), null);
+  const visibleUptoSeq =
+    firstHiddenSeq !== null
+      ? firstHiddenSeq - 1
+      : (messages[messages.length - 1]?.seq ?? 0);
+  const withheldHidden = messages.some(
+    (m) => effectiveHidden.has(m.id) && args.serverWithheldIds.includes(m.id),
+  );
+  const showTyping =
+    args.requestProcessing ||
+    waitingVoice ||
+    (!baselineDone && unreadFromSeq !== null && messagesLoaded && effectiveHidden.size > 0);
+  return {
+    hiddenIds: effectiveHidden,
+    enteringIds,
+    showTyping,
+    voiceGenerating: voiceGenerating || (eligible && withheldHidden && !sessionRef.current),
+    visibleCount,
+    visibleUptoSeq,
+  };
+}

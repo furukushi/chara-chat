@@ -1045,7 +1045,7 @@ function NovelImportSheet({ onClose }: { onClose: () => void }) {
 
 export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () => void }) {
   const queryClient = useQueryClient();
-  const home = useQuery({ queryKey: ["home"], queryFn: () => api.listHome({}) });
+  const home = useQuery({ queryKey: ["home"], queryFn: () => api.listHome({ device_key: readerDeviceKey() }) });
   const characters: Home["characters"] = home.data?.characters ?? [];
   const categories: Home["categories"] = home.data?.categories ?? [];
   const [selected, setSelected] = useState<number[]>([]);
@@ -7257,7 +7257,7 @@ function NovelSettingsSheet({
   onSaved: () => void;
 }) {
   const novel = data.novel;
-  const home = useQuery({ queryKey: ["home"], queryFn: () => api.listHome({}) });
+  const home = useQuery({ queryKey: ["home"], queryFn: () => api.listHome({ device_key: readerDeviceKey() }) });
   const characters: Home["characters"] = home.data?.characters ?? [];
   const [interval, setInterval] = useState<IntervalValue>({
     kind: novel.interval_kind as IntervalValue["kind"],

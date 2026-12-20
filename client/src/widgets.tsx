@@ -148,6 +148,18 @@ export function StatusBadge({ status }: { status: string }) {
   return null;
 }
 
+/** 「音声生成中」タグ（一覧の個人行・グループ行で共用）。
+ * そのチャットに生成待ち・生成中の音声仕事が1件でもある間だけ出す。
+ * 返信の生成状態（StatusBadge）とは独立で、両方同時に出ることもある。 */
+export function VoiceGeneratingBadge({ active }: { active: boolean }) {
+  if (!active) return null;
+  return (
+    <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold whitespace-nowrap" style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>
+      {T.status.voiceGenerating}
+    </span>
+  );
+}
+
 /**
  * カテゴリチップ列（個人一覧の行用）。
  * セルの高さを最初から固定するため、カテゴリが

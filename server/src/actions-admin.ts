@@ -25,6 +25,8 @@ import { scheduleOutSchema, scheduleToOut, scheduleInputSchema, validateSchedule
 const THEME_COLORS = ["default", "light", "light2", "dark", "dark2"] as const;
 type ThemeColor = (typeof THEME_COLORS)[number];
 const THEME_COLOR_META_KEY = "pref_theme_color";
+// 再読み込み後に元の画面へ戻るための控え（デバイス別 meta）。
+const LAST_VIEW_META_KEY = "last_view";
 // モデル名（選択肢の値と自由入力の両方）。検証の正は reply-ai.ts の
 // isValidModelName と同じ形（空文字・100文字超・制御文字・空白・
 // シェルで特別な意味を持つ文字を弾く）。
@@ -433,6 +435,56 @@ export const adminActions = {
       }
       ctx.invalidateQueries();
       return { ok: true };
+    },
+  }),
+
+  // ----------------------------------------------------- 画面の控え
+
+  // 再読み込み後に元の画面へ戻るための控え。埋め込み表示では
+  // ブラウザ側ストレージが保持されない場合があるため、現在の画面を
+  // デバイス別 meta へも記録する。画面側が遷移時と表示中の定期更新で
+  // 記録し、起動直後に5分以内の控えだけを復元する。
+  recordLastView: defineAction({
+    description: "現在の画面（個人／グループ／小説などの表示位置）をデバイス別に記録します。再読み込み後に元の画面へ戻るための控えで、表示内容や会話には影響しません。",
+    request: z.object({
+      device_key: deviceKeyArg,
+      view_json: z.string().max(500),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      if (!args.device_key) return { ok: true };
+      const db = getDb(ctx);
+      await setMeta(
+        db,
+        deviceMetaKey(LAST_VIEW_META_KEY, args.device_key),
+        JSON.stringify({ view_json: args.view_json, at: Date.now() }),
+      );
+      return { ok: true };
+    },
+  }),
+
+  getLastView: defineAction({
+    description: "recordLastView で記録した画面の控えと、記録からの経過ミリ秒を返します。控えが無い場合は view_json が空文字、age_ms が null です。",
+    request: z.object({ device_key: deviceKeyArg }),
+    response: z.object({
+      view_json: z.string(),
+      age_ms: z.number().nullable(),
+    }),
+    async handler(ctx, args) {
+      if (!args.device_key) return { view_json: "", age_ms: null };
+      const db = getDb(ctx);
+      // デバイス別の控えだけを見る（全体共通へのフォールバックはしない。
+      // 他のデバイスの画面へ飛ばされないため）。
+      const raw = await getMeta(db, deviceMetaKey(LAST_VIEW_META_KEY, args.device_key));
+      try {
+        const parsed = JSON.parse(raw) as { view_json?: unknown; at?: unknown };
+        if (typeof parsed.view_json !== "string" || typeof parsed.at !== "number") {
+          return { view_json: "", age_ms: null };
+        }
+        return { view_json: parsed.view_json, age_ms: Math.max(0, Date.now() - parsed.at) };
+      } catch {
+        return { view_json: "", age_ms: null };
+      }
     },
   }),
 

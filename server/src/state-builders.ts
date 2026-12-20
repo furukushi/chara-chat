@@ -106,6 +106,10 @@ is_favorite: z.boolean(),
 unreplied_count: z.number(),
 unread_count: z.number(),
 request_status: z.string(),
+// 音声生成中かどうか: そのチャットに生成待ち・生成中の音声仕事が
+// 1件でもあれば true。一覧セルの「音声生成中」タグ表示用で、
+// 返信の生成状態（request_status）とは独立。
+voice_generating: z.boolean(),
 // カテゴリ分類: そのキャラが属する全カテゴリのID。複数可。未分類は空配列。
 // 正は character_categories 結合テーブルのみ。旧カラム（characters.category_id）由来の
 // 互換項目 category_id は撤去済み（カラム自体は移行時点の値を保持するだけで読み書きしない）。
@@ -126,7 +130,10 @@ last_activity_at: z.string().nullable(),
 // 最後の発言のプレビュー（一覧用、LINE風）: その会話の最後の発言本文を
 // 空白・改行を1つの空白へ畳んで先頭200文字までにしたもの。発言が無い
 // 場合は空文字。表示側は行幅に収まらない分を「…」で省略する。
+// 自動再生ONの端末で音声自動生成中の返信は、生成が終わるまで本文を
+// 伏せるため空文字にし、last_message_preview_hidden=true を付ける。
 last_message_preview: z.string(),
+last_message_preview_hidden: z.boolean(),
 // 自動議題の自動投稿がオンかどうか。設定メニューの初期値用。
 auto_topic_enabled: z.boolean(),
 // 自動投稿の残り回数: 連続自動投稿の上限（TOPIC_MAX_AUTO）
@@ -375,6 +382,12 @@ type TargetHomeStats = {
   // 発言が無い会話では本文は空文字。
   lastMessagePreview: string;
   lastMessageSpeaker: string;
+  // 自動再生の表示保留でプレビューを伏せる判定用。最後の発言のID・
+  // 生成バッチIDと、それが生成された発言かどうか（自分の発言・議題
+  // カードは伏せない）。
+  lastMessageId: number | null;
+  lastMessageRequestId: number | null;
+  lastMessageGenerated: boolean;
   // 最後の発言がキャラ側かどうか（発言が無い会話では false）。自動投稿の
   // 走査（scanAutoTopics）は「最後の発言がキャラ側」の会話にしか投下
   // しないため、一覧の「自動」タグ表示条件（auto_topic_active）の材料に
@@ -482,7 +495,15 @@ export async function homeStatsBulk(
     // 最後の発言（プレビュー用）だけ本文を読む: 対象ごとの最大 seq の行に絞る。
     chatIds && chatIds.length === 0
       ? Promise.resolve(
-          [] as { id: number; characterId: number; seq: number; speaker: "user" | "character"; body: string }[],
+          [] as {
+            id: number;
+            characterId: number;
+            seq: number;
+            speaker: "user" | "character";
+            body: string;
+            requestId: number | null;
+            isTopic: number;
+          }[],
         )
       : db
           .select({
@@ -491,6 +512,8 @@ export async function homeStatsBulk(
             seq: schema.messages.seq,
             speaker: schema.messages.speaker,
             body: schema.messages.body,
+            requestId: schema.messages.requestId,
+            isTopic: schema.messages.isTopic,
           })
           .from(schema.messages)
           .where(
@@ -510,6 +533,10 @@ export async function homeStatsBulk(
             kind: "user" | "character" | "raw" | "narration";
             speakerName: string;
             body: string;
+            requestId: number | null;
+            userAuthored: number;
+            aiAuthored: number;
+            isTopic: number;
           }[],
         )
       : db
@@ -520,6 +547,10 @@ export async function homeStatsBulk(
             kind: schema.groupMessages.kind,
             speakerName: schema.groupMessages.speakerName,
             body: schema.groupMessages.body,
+            requestId: schema.groupMessages.requestId,
+            userAuthored: schema.groupMessages.userAuthored,
+            aiAuthored: schema.groupMessages.aiAuthored,
+            isTopic: schema.groupMessages.isTopic,
           })
           .from(schema.groupMessages)
           .where(
@@ -539,6 +570,9 @@ export async function homeStatsBulk(
     lastActivityAt: null,
     lastMessagePreview: "",
     lastMessageSpeaker: "",
+    lastMessageId: null,
+    lastMessageRequestId: null,
+    lastMessageGenerated: false,
     lastIsCharacter: false,
   });
   const chat = new Map(charRows.map((c) => [c.id, emptyStats()]));
@@ -587,6 +621,9 @@ export async function homeStatsBulk(
     const stats = chat.get(characterId);
     if (!stats) continue;
     stats.lastMessagePreview = previewText(r.body);
+    stats.lastMessageId = r.id;
+    stats.lastMessageRequestId = r.requestId;
+    stats.lastMessageGenerated = r.speaker === "character";
     stats.lastIsCharacter = r.speaker === "character";
   }
   const groupLastById = new Map<number, (typeof groupLast)[number]>();
@@ -601,6 +638,14 @@ export async function homeStatsBulk(
     // キャラ発言（なりきり発言を含む）の時だけ発言者名を付け、それ以外
     // （利用者自身の発言・ナレーション・raw）は名前なしで本文だけ見せる。
     stats.lastMessageSpeaker = r.kind === "character" ? r.speakerName : "";
+    stats.lastMessageId = r.id;
+    stats.lastMessageRequestId = r.requestId;
+    // なりきり発言（userAuthored）は利用者が打った発言なので伏せない。
+    // 議題カードも伏せない。AIが書いた利用者の続き発言は生成発言。
+    stats.lastMessageGenerated =
+      r.isTopic !== 1 &&
+      r.userAuthored !== 1 &&
+      (r.kind === "character" || r.kind === "narration" || r.aiAuthored === 1);
     stats.lastIsCharacter = r.kind === "character";
   }
 

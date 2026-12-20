@@ -51,9 +51,9 @@
 
 import type { Ctx } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
-import { and, asc, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lt, or, sql } from "drizzle-orm";
 import * as schema from "./schema";
-import { getMetaMany, objRec, parseJsonRecord, strVal } from "./core";
+import { getDeviceMeta, getMetaMany, objRec, parseJsonRecord, strVal } from "./core";
 import type { CharacterRow, Db, GroupRow } from "./core";
 import { sha256Hex } from "./images-fetch";
 
@@ -178,6 +178,279 @@ export async function readVoiceSettings(db: Db): Promise<VoiceSettings> {
 export function resolveVoiceMode(settings: VoiceSettings, mode: VoiceMode): ResolvedVoiceMode {
   if (mode !== "inherit") return mode;
   return settings.autoDefault ? "auto" : "manual";
+}
+
+// ------------------------------------------------------- 自動再生の表示保留
+
+export interface VoiceWithholdTarget {
+  id: number;
+  voiceMode: VoiceMode;
+}
+
+export interface VoiceWithheldBatches {
+  /** 保留対象の生成バッチ（reply_requests.id）。 */
+  batchIds: Set<number>;
+  /** 仕事が直接指す発言。バッチを特定できない旧仕事の保険。 */
+  messageIds: Set<number>;
+}
+
+export interface VoiceAutoplayWithheld {
+  eligibleChatIds: Set<number>;
+  eligibleGroupIds: Set<number>;
+  chat: Map<number, VoiceWithheldBatches>;
+  group: Map<number, VoiceWithheldBatches>;
+}
+
+/**
+ * 返信保存直後の「音声仕事を作る直前」の印を保留として扱う上限。
+ * 通常は仕事作成の完了で印が下りるため、処理が途中で止まって印だけが
+ * 残った場合に本文を伏せ続けないための安全弁。
+ */
+const VOICE_AUTO_PENDING_STALE_MS = 10 * 60 * 1000;
+
+/**
+ * 自動再生ONの端末で、音声自動生成が終わるまで本文を伏せる対象を返す。
+ * 対象は「全体ON・この端末の自動再生ON・実効モード auto」のチャットで、
+ * 保留バッチは自動生成の生成待ち／生成中仕事があるバッチと、返信保存
+ * 直後でまだ仕事を作っている最中のバッチ（voice_auto_pending）。
+ * 手動生成の仕事は対象にしない。
+ */
+export async function voiceAutoplayWithheldBatches(
+  db: Db,
+  args: {
+    deviceKey?: string;
+    chats: readonly VoiceWithholdTarget[];
+    groups: readonly VoiceWithholdTarget[];
+  },
+): Promise<VoiceAutoplayWithheld> {
+  const empty: VoiceAutoplayWithheld = {
+    eligibleChatIds: new Set(),
+    eligibleGroupIds: new Set(),
+    chat: new Map(),
+    group: new Map(),
+  };
+  const [settings, autoplayRaw] = await Promise.all([
+    readVoiceSettings(db),
+    getDeviceMeta(db, "voice_autoplay", args.deviceKey),
+  ]);
+  if (!settings.enabled || autoplayRaw !== "1") return empty;
+  const eligibleChatIds = new Set(
+    args.chats
+      .filter((c) => resolveVoiceMode(settings, c.voiceMode) === "auto")
+      .map((c) => c.id),
+  );
+  const eligibleGroupIds = new Set(
+    args.groups
+      .filter((g) => resolveVoiceMode(settings, g.voiceMode) === "auto")
+      .map((g) => g.id),
+  );
+  const result: VoiceAutoplayWithheld = {
+    eligibleChatIds,
+    eligibleGroupIds,
+    chat: new Map(),
+    group: new Map(),
+  };
+  if (!eligibleChatIds.size && !eligibleGroupIds.size) return result;
+
+  const jobTargetConds = [
+    ...(eligibleChatIds.size
+      ? [
+          and(
+            eq(schema.voiceJobs.targetType, "dm"),
+            inArray(schema.voiceJobs.targetId, [...eligibleChatIds]),
+          ),
+        ]
+      : []),
+    ...(eligibleGroupIds.size
+      ? [
+          and(
+            eq(schema.voiceJobs.targetType, "group"),
+            inArray(schema.voiceJobs.targetId, [...eligibleGroupIds]),
+          ),
+        ]
+      : []),
+  ];
+  const markerTargetConds = [
+    ...(eligibleChatIds.size
+      ? [
+          and(
+            eq(schema.replyRequests.targetKind, "chat"),
+            inArray(schema.replyRequests.targetId, [...eligibleChatIds]),
+          ),
+        ]
+      : []),
+    ...(eligibleGroupIds.size
+      ? [
+          and(
+            eq(schema.replyRequests.targetKind, "group"),
+            inArray(schema.replyRequests.targetId, [...eligibleGroupIds]),
+          ),
+        ]
+      : []),
+  ];
+  const [jobs, markers] = await Promise.all([
+    db
+      .select({
+        targetType: schema.voiceJobs.targetType,
+        targetId: schema.voiceJobs.targetId,
+        messageId: schema.voiceJobs.messageId,
+        requestId: schema.voiceJobs.requestId,
+      })
+      .from(schema.voiceJobs)
+      .where(
+        and(
+          eq(schema.voiceJobs.priority, "auto"),
+          inArray(schema.voiceJobs.status, ["pending", "running"]),
+          or(...jobTargetConds),
+        ),
+      ),
+    db
+      .select({
+        targetKind: schema.replyRequests.targetKind,
+        targetId: schema.replyRequests.targetId,
+        id: schema.replyRequests.id,
+      })
+      .from(schema.replyRequests)
+      .where(
+        and(
+          eq(schema.replyRequests.voiceAutoPending, 1),
+          gt(
+            schema.replyRequests.finishedAt,
+            new Date(Date.now() - VOICE_AUTO_PENDING_STALE_MS),
+          ),
+          or(...markerTargetConds),
+        ),
+      ),
+  ]);
+
+  const entryFor = (kind: "chat" | "group", targetId: number): VoiceWithheldBatches => {
+    const map = kind === "chat" ? result.chat : result.group;
+    let entry = map.get(targetId);
+    if (!entry) {
+      entry = { batchIds: new Set(), messageIds: new Set() };
+      map.set(targetId, entry);
+    }
+    return entry;
+  };
+  for (const marker of markers) {
+    entryFor(marker.targetKind, marker.targetId).batchIds.add(marker.id);
+  }
+  for (const job of jobs) {
+    const kind = job.targetType === "dm" ? "chat" : "group";
+    const entry = entryFor(kind, job.targetId);
+    entry.messageIds.add(job.messageId);
+    if (job.requestId != null) {
+      entry.batchIds.add(job.requestId);
+      continue;
+    }
+    // 旧仕事では、バッチのきっかけになった自分の発言の仕事に
+    // request_id が入っていない。その発言の直後の生成バッチを保留対象
+    // として補う（新しい仕事では作成時にバッチIDを入れる）。
+    if (kind === "chat") {
+      const trigger = await db
+        .select({ seq: schema.messages.seq })
+        .from(schema.messages)
+        .where(eq(schema.messages.id, job.messageId))
+        .limit(1);
+      if (!trigger[0]) continue;
+      const next = await db
+        .select({ requestId: schema.messages.requestId })
+        .from(schema.messages)
+        .where(
+          and(
+            eq(schema.messages.characterId, job.targetId),
+            gt(schema.messages.seq, trigger[0].seq),
+            sql`${schema.messages.requestId} is not null`,
+          ),
+        )
+        .orderBy(asc(schema.messages.seq))
+        .limit(1);
+      if (next[0]?.requestId != null) entry.batchIds.add(next[0].requestId);
+    } else {
+      const trigger = await db
+        .select({ seq: schema.groupMessages.seq })
+        .from(schema.groupMessages)
+        .where(eq(schema.groupMessages.id, job.messageId))
+        .limit(1);
+      if (!trigger[0]) continue;
+      const next = await db
+        .select({ requestId: schema.groupMessages.requestId })
+        .from(schema.groupMessages)
+        .where(
+          and(
+            eq(schema.groupMessages.groupId, job.targetId),
+            gt(schema.groupMessages.seq, trigger[0].seq),
+            sql`${schema.groupMessages.requestId} is not null`,
+          ),
+        )
+        .orderBy(asc(schema.groupMessages.seq))
+        .limit(1);
+      if (next[0]?.requestId != null) entry.batchIds.add(next[0].requestId);
+    }
+  }
+  return result;
+}
+
+export interface VoiceWithholdMessage {
+  id: number;
+  seq: number;
+  requestId: number | null;
+  /** 生成された発言か。自分の発言・議題カードは伏せない。 */
+  generated: boolean;
+}
+
+/** 1チャット分の自動再生対象かどうかと、伏せる生成発言を返す。 */
+export async function voiceAutoplayWithholdForTarget(
+  db: Db,
+  args: {
+    targetKind: "chat" | "group";
+    targetId: number;
+    voiceMode: VoiceMode;
+    deviceKey?: string;
+    messages: readonly VoiceWithholdMessage[];
+  },
+): Promise<{
+  eligible: boolean;
+  withheldMessageIds: number[];
+  withheldRequestIds: number[];
+  firstWithheldSeq: number | null;
+}> {
+  const target = { id: args.targetId, voiceMode: args.voiceMode };
+  const withheld = await voiceAutoplayWithheldBatches(db, {
+    deviceKey: args.deviceKey,
+    chats: args.targetKind === "chat" ? [target] : [],
+    groups: args.targetKind === "group" ? [target] : [],
+  });
+  const eligible =
+    args.targetKind === "chat"
+      ? withheld.eligibleChatIds.has(args.targetId)
+      : withheld.eligibleGroupIds.has(args.targetId);
+  const entry =
+    args.targetKind === "chat"
+      ? withheld.chat.get(args.targetId)
+      : withheld.group.get(args.targetId);
+  if (!eligible || !entry) {
+    return {
+      eligible,
+      withheldMessageIds: [],
+      withheldRequestIds: [],
+      firstWithheldSeq: null,
+    };
+  }
+  const withheldMessages = args.messages.filter(
+    (m) =>
+      m.generated &&
+      (entry.messageIds.has(m.id) ||
+        (m.requestId != null && entry.batchIds.has(m.requestId))),
+  );
+  return {
+    eligible,
+    withheldMessageIds: withheldMessages.map((m) => m.id),
+    withheldRequestIds: [...entry.batchIds],
+    firstWithheldSeq: withheldMessages.length
+      ? Math.min(...withheldMessages.map((m) => m.seq))
+      : null,
+  };
 }
 
 // ------------------------------------------------------- 声の登録簿
@@ -2226,7 +2499,10 @@ export async function createVoiceJobs(
       targetType,
       targetId: args.targetId,
       messageId: message.id,
-      requestId: message.requestId,
+      // バッチ指定では、きっかけになった自分の発言（request_id を
+      // 持たない）にもそのバッチIDを入れる。自動再生の表示保留で、
+      // 自分の発言の音声生成中も生成バッチ全体を伏せられるようにする。
+      requestId: args.requestId ?? message.requestId,
       priority: args.priority,
       status: "pending",
       bodyHash,
@@ -2266,6 +2542,15 @@ export async function createAutoVoiceJobsForReply(
     return result.created;
   } catch {
     return 0;
+  } finally {
+    // 返信保存直後に立てた「仕事を作る直前」の印を下ろす。仕事が
+    // 作れた分は生成待ち仕事自体が表示保留の根拠になり、作れなかった
+    // 分（声が無い・ツール無し等）はここで本文を表示してよい。
+    await db
+      .update(schema.replyRequests)
+      .set({ voiceAutoPending: 0 })
+      .where(eq(schema.replyRequests.id, requestId))
+      .catch(() => undefined);
   }
 }
 
@@ -2724,12 +3009,31 @@ export async function latestVoiceJobsForTarget(
   targetType: "dm" | "group",
   targetId: number,
 ): Promise<VoiceJobRow[]> {
-  return db
-    .select()
-    .from(schema.voiceJobs)
-    .where(and(eq(schema.voiceJobs.targetType, targetType), eq(schema.voiceJobs.targetId, targetId)))
-    .orderBy(desc(schema.voiceJobs.id))
-    .limit(200);
+  const [recent, active] = await Promise.all([
+    db
+      .select()
+      .from(schema.voiceJobs)
+      .where(and(eq(schema.voiceJobs.targetType, targetType), eq(schema.voiceJobs.targetId, targetId)))
+      .orderBy(desc(schema.voiceJobs.id))
+      .limit(200),
+    // 生成待ち・生成中は、直近200件から外れていても必ず含める。
+    // 自動再生の表示保留や「音声生成中」表示が、仕事の多さで
+    // 生成中を見失わないため。
+    db
+      .select()
+      .from(schema.voiceJobs)
+      .where(
+        and(
+          eq(schema.voiceJobs.targetType, targetType),
+          eq(schema.voiceJobs.targetId, targetId),
+          inArray(schema.voiceJobs.status, ["pending", "running"]),
+        ),
+      )
+      .orderBy(desc(schema.voiceJobs.id)),
+  ]);
+  const byId = new Map<number, VoiceJobRow>();
+  for (const job of [...recent, ...active]) byId.set(job.id, job);
+  return [...byId.values()].sort((a, b) => b.id - a.id);
 }
 
 // ------------------------------------------------------- 小説の読み上げ

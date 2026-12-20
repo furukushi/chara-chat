@@ -1,4 +1,4 @@
-import { Component, useEffect, useState } from "react";
+import { Component, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim, setFailureNoticeText } from "@hatch/space-sdk/client";
@@ -10,7 +10,7 @@ import { HomeView } from "./home";
 import { LogsView } from "./logs";
 import { NovelCreateView, NovelReaderView, NovelTocView, NovelView } from "./novel";
 import { QueueView } from "./queue";
-import { cacheThemeColor, cacheView, deviceKey, readCachedThemeColor, readCachedView, type View } from "./shared";
+import { cacheThemeColor, cacheView, deviceKey, parseViewValue, readCachedThemeColor, readCachedView, VIEW_RESTORE_MAX_AGE_MS, type HomeTab, type View } from "./shared";
 import { NowPlayingBar, VoicePlayerProvider } from "./voice";
 
 
@@ -71,6 +71,14 @@ class ViewErrorBoundary extends Component<
 
 // ------------------------------------------------------------------ app
 
+/** 画面から決まる一覧の戻り先タブ。グループ画面は、再読み込み後に
+ *  一覧を経ず直接復帰した場合もグループタブへ戻る。 */
+function homeTabForView(view: View): HomeTab | null {
+  if (view.kind === "home") return view.tab ?? null;
+  if (view.kind === "group") return "group";
+  return null;
+}
+
 // 上部スクリムは variant="solid"（マスク無しの不透明な帯）で使うこと。
 // デフォルトの gradient は mask-image のフェード付きで、iOS WebKit では
 // スクロール時にその帯の下を通過する要素（ホームのタブバー等）の再描画が
@@ -79,20 +87,73 @@ class ViewErrorBoundary extends Component<
 export function App() {
   const queryClient = useQueryClient();
   // 再読み込み（再起動）直後だけ、控えてあった画面から開き直す
-  // （控えが古ければ一覧から）。
-  const [view, setView] = useState<View>(readCachedView);
+  // （控えが古ければ一覧から）。まず sessionStorage の控えで開き、
+  // 一覧から開いた場合はサーバ側の控え（デバイス別）も確認する。
+  // 埋め込み表示ではブラウザ側ストレージが再読み込みで保持されない
+  // 場合があり、その時はサーバ側の控えだけが元の画面を覚えている。
+  const [view, setViewState] = useState<View>(readCachedView);
+  const [initialView] = useState(view);
+  // サーバ側の控え確認が終わるまでは記録しない。起動直後の一覧を
+  // 先に記録してしまうと、復元すべき控えを上書きしてしまうため。
+  const [restoreSettled, setRestoreSettled] = useState(initialView.kind !== "home");
+  const userNavigatedRef = useRef(false);
+  const lastHomeTabRef = useRef<HomeTab>(homeTabForView(initialView) ?? "personal");
+  const setView = (v: View) => {
+    userNavigatedRef.current = true;
+    const tab = homeTabForView(v);
+    if (tab) lastHomeTabRef.current = tab;
+    setViewState(v);
+  };
+  const lastViewQuery = useQuery({
+    queryKey: ["last-view"],
+    queryFn: () => api.getLastView({ device_key: deviceKey() }),
+    enabled: initialView.kind === "home",
+    staleTime: Infinity,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
   useEffect(() => {
-    cacheView(view);
-    // 同じ画面に長く留まったまま生成が終わって再読み込みされても
-    // 復元できるよう、表示中は控えの時刻を定期的に更新する。
-    const timer = window.setInterval(() => cacheView(view), 60000);
+    if (restoreSettled) return;
+    if (lastViewQuery.isError) {
+      setRestoreSettled(true);
+      return;
+    }
+    const data = lastViewQuery.data;
+    if (!data) return;
+    // 確認が終わる前に利用者が移動していたら、そちらを優先する。
+    if (!userNavigatedRef.current && data.view_json && data.age_ms != null && data.age_ms <= VIEW_RESTORE_MAX_AGE_MS) {
+      try {
+        const restored = parseViewValue(JSON.parse(data.view_json));
+        const tab = homeTabForView(restored);
+        if (tab) lastHomeTabRef.current = tab;
+        setViewState(restored);
+      } catch {
+        // 控えが壊れていれば一覧のまま。
+      }
+    }
+    setRestoreSettled(true);
+  }, [lastViewQuery.data, lastViewQuery.isError, restoreSettled]);
+  useEffect(() => {
+    if (!restoreSettled) return;
+    const record = (v: View) => {
+      cacheView(v);
+      void api
+        .recordLastView({ device_key: deviceKey(), view_json: JSON.stringify(v) })
+        .catch(() => {
+          // 記録できなくても表示には影響しない。
+        });
+    };
+    record(view);
+    // 同じ画面に長く留まったまま再読み込みされても復元できるよう、
+    // 表示中は控えの時刻を定期的に更新する。
+    const timer = window.setInterval(() => record(view), 60000);
     const onHide = () => cacheView(view);
     window.addEventListener("pagehide", onHide);
     return () => {
       window.clearInterval(timer);
       window.removeEventListener("pagehide", onHide);
     };
-  }, [view]);
+  }, [view, restoreSettled]);
   // テーマカラー（個人タブ「その他」で選択、デバイスごとにサーバ保存）は
   // アプリ全体に効くため、ここで取得して外枠 div の data-theme-color へ
   // 反映する（theme.css の変数定義も外枠スコープ）。ルート
@@ -114,7 +175,11 @@ export function App() {
   // 並び替え・未読などの表示が、手動更新なしで常に最新になるようにする。
   const goHome = () => {
     queryClient.invalidateQueries({ queryKey: ["home"] });
-    setView({ kind: "home" });
+    setView({ kind: "home", tab: homeTabForView(view) ?? lastHomeTabRef.current });
+  };
+  const onHomeTabChange = (tab: HomeTab) => {
+    lastHomeTabRef.current = tab;
+    setView({ kind: "home", tab });
   };
   return (
     <div
@@ -129,7 +194,7 @@ export function App() {
       <VoicePlayerProvider>
       <ViewErrorBoundary key={view.kind} back={goHome}>
       {view.kind === "home" && (
-          <HomeView go={setView} />
+          <HomeView go={setView} initialTab={view.tab} onTabChange={onHomeTabChange} />
       )}
       {view.kind === "chat" && (
           <ChatView characterId={view.characterId} unreadFromSeq={view.unreadFromSeq} back={goHome} />

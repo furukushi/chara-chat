@@ -163,6 +163,7 @@ export const TEXTS = {
   status: {
     pending: "返信待ち",
     processing: "生成中",
+    voiceGenerating: "音声生成中",
     failed: "失敗",
     unreplied: (n: number) => `未返信 ${n}`,
   },
@@ -175,6 +176,7 @@ export const TEXTS = {
     generating: (word: string, elapsed: string) => `${word}を生成中です…（${elapsed}経過）`,
     waiting: (word: string, elapsed: string) =>
       `${word}待ちです（発言から${elapsed}）。生成には数分かかることがあります。`,
+    voiceGenerating: "音声生成中です…",
   },
 
   // ------------------------------------------------------------ 区切り表示
@@ -1672,6 +1674,8 @@ export const TEXTS = {
     cancelSendAria: "この送信を取り消す",
     closeNoticeAria: "通知を閉じる",
     inputLabel: "メッセージ",
+    typingAria: "返信を生成中",
+    voiceTypingAria: "音声を生成中",
     waitingPlaceholder: "返信待ちです（返信が来るまで送信できません）",
     inputPlaceholder: "メッセージを書く",
     send: "送信",
@@ -1978,7 +1982,7 @@ export const TEXTS = {
     pauseDesc: "次に生成する音声から反映されます。",
     retention: (days: number) => `保持期間: ${days}日`,
     autoplay: "新しい返信を自動再生する",
-    autoplayDesc: "この端末で開いているチャットに届いた新しい返信を、音声が用意でき次第自動で再生します。",
+    autoplayDesc: "この端末で、音声を自動生成するチャットの新しい返信を、全部の音声生成が終わってから古い順に自動再生しながら表示します。生成中はチャット内も一覧も内容を伏せます。声が無い発言は文字送りで表示します。",
     novelPlaybackUnit: "小説の再生表示",
     novelPlaybackUnitDesc: "番号と「次へ」の単位です。",
     novelPlaybackScene: "シーン分け",
@@ -2046,9 +2050,12 @@ export const TEXTS = {
     batchGenerate: "まとめて生成",
     batchStop: "停止",
     batchAria: "この生成分を連続再生",
+    batchPlayWaitingAria: "音声生成の完了後にこの生成分を連続再生する予約を取り消す",
     batchGenerateAria: "この生成分の音声をまとめて生成",
     allPlay: "最初から全て連続再生",
     allPlayAria: "チャットの最初から最後まで連続再生",
+    allPlayWaitingAria: "音声生成の完了後にチャットの最初から最後まで連続再生する予約を取り消す",
+    playAfterGeneration: "生成完了後に再生",
     allGenerate: "全て生成",
     allGenerateAria: "チャットの全部の音声を生成",
     nowPlayingPosition: (index: number, total: number) => `${index}/${total}`,

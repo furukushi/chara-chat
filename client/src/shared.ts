@@ -24,8 +24,12 @@ export type GroupState = ApiResponse<typeof api, "getGroupState">;
 export type RequestInfo = ChatState["request"];
 export type GlobalSettings = ApiResponse<typeof api, "getGlobalSettings">;
 
+export type HomeTab = "personal" | "group" | "novel";
+
 export type View =
-  | { kind: "home" }
+  // tab は一覧上部のタブ。再読み込み後の復元で個人タブへ戻されないよう、
+  // 画面の控えにも含める。
+  | { kind: "home"; tab?: HomeTab }
   // unreadFromSeq: 開く直時点での未読の先頭キャラ発言の seq。
   // 一覧（listHome）が計算した値を遷移時に固定して渡し、開いている間に
   // 到着した返信では区切り位置が動かないようにする。未読が無ければ null。
@@ -120,12 +124,14 @@ export function cacheThemeColor(v: ThemeColor): void {
 }
 
 // 画面の控え（生成のたびにアプリが再起動して
-// 一覧へ戻ってしまう）。生成完了時の全体再取得はサーバ側で対象画面だけへ
-// 絞ったが、埋め込み表示が再読み込みされた場合にも元の画面へ戻れるよう、
-// 現在の画面を sessionStorage へ控える。控えが5分より古い場合は通常の
-// 起動として一覧から開く（開き直した時に勝手に前回の会話へ入らないため）。
+// 一覧へ戻ってしまう）。埋め込み表示が再読み込みされた場合にも元の画面へ
+// 戻れるよう、現在の画面を sessionStorage とサーバ側（デバイス別 meta。
+// recordLastView / getLastView）の両方へ控える。埋め込み表示では
+// ブラウザ側ストレージが再読み込みで保持されない場合があり、その時は
+// サーバ側の控えから復元する。控えが5分より古い場合は通常の起動として
+// 一覧から開く（開き直した時に勝手に前回の会話へ入らないため）。
 const VIEW_CACHE_KEY = "chara-chat.view";
-const VIEW_CACHE_MAX_AGE_MS = 5 * 60 * 1000;
+export const VIEW_RESTORE_MAX_AGE_MS = 5 * 60 * 1000;
 
 export function cacheView(view: View): void {
   try {
@@ -135,44 +141,54 @@ export function cacheView(view: View): void {
   }
 }
 
+/** 控えの画面値を検証して View にする。不正・復元対象外は一覧。 */
+export function parseViewValue(value: unknown): View {
+  if (!value || typeof value !== "object") return { kind: "home" };
+  const v = value as Partial<View> & Record<string, unknown>;
+  const id = (x: unknown): x is number => typeof x === "number" && Number.isInteger(x) && x > 0;
+  switch (v.kind) {
+    case "home":
+      return v.tab === "personal" || v.tab === "group" || v.tab === "novel"
+        ? { kind: "home", tab: v.tab }
+        : { kind: "home" };
+    case "chat":
+      // 再起動直後は最新発言が見えるよう、新着区切りは付けずに開く。
+      return id(v.characterId) ? { kind: "chat", characterId: v.characterId, unreadFromSeq: null } : { kind: "home" };
+    case "group":
+      return id(v.groupId) ? { kind: "group", groupId: v.groupId, unreadFromSeq: null } : { kind: "home" };
+    case "novel":
+      return id(v.novelId) ? { kind: "novel", novelId: v.novelId } : { kind: "home" };
+    case "novel-toc":
+      return id(v.novelId) && (v.from === "list" || v.from === "novel")
+        ? { kind: "novel-toc", novelId: v.novelId, from: v.from }
+        : { kind: "home" };
+    case "novel-read":
+      return id(v.novelId) &&
+        (v.chapterNo === null || id(v.chapterNo)) &&
+        (v.from === "list" || v.from === "novel" || v.from === "footer")
+        ? {
+            kind: "novel-read",
+            novelId: v.novelId,
+            chapterNo: v.chapterNo as number | null,
+            from: v.from,
+            resume: v.resume === true,
+            atLast: v.atLast === true,
+          }
+        : { kind: "home" };
+    default:
+      return { kind: "home" };
+  }
+}
+
 export function readCachedView(): View {
   try {
     const raw = window.sessionStorage.getItem(VIEW_CACHE_KEY);
     if (!raw) return { kind: "home" };
     const parsed = JSON.parse(raw) as { view?: unknown; at?: unknown };
-    if (typeof parsed.at !== "number" || Date.now() - parsed.at > VIEW_CACHE_MAX_AGE_MS) {
+    if (typeof parsed.at !== "number" || Date.now() - parsed.at > VIEW_RESTORE_MAX_AGE_MS) {
       return { kind: "home" };
     }
-    const v = parsed.view as Partial<View> & Record<string, unknown>;
-    const id = (x: unknown): x is number => typeof x === "number" && Number.isInteger(x) && x > 0;
-    switch (v.kind) {
-      case "chat":
-        // 再起動直後は最新発言が見えるよう、新着区切りは付けずに開く。
-        return id(v.characterId) ? { kind: "chat", characterId: v.characterId, unreadFromSeq: null } : { kind: "home" };
-      case "group":
-        return id(v.groupId) ? { kind: "group", groupId: v.groupId, unreadFromSeq: null } : { kind: "home" };
-      case "novel":
-        return id(v.novelId) ? { kind: "novel", novelId: v.novelId } : { kind: "home" };
-      case "novel-toc":
-        return id(v.novelId) && (v.from === "list" || v.from === "novel")
-          ? { kind: "novel-toc", novelId: v.novelId, from: v.from }
-          : { kind: "home" };
-      case "novel-read":
-        return id(v.novelId) &&
-          (v.chapterNo === null || id(v.chapterNo)) &&
-          (v.from === "list" || v.from === "novel" || v.from === "footer")
-          ? {
-              kind: "novel-read",
-              novelId: v.novelId,
-              chapterNo: v.chapterNo as number | null,
-              from: v.from,
-              resume: v.resume === true,
-              atLast: v.atLast === true,
-            }
-          : { kind: "home" };
-      default:
-        return { kind: "home" };
-    }
+    return parseViewValue(parsed.view);
   } catch {
     return { kind: "home" };
   }
@@ -246,11 +262,14 @@ export function formatElapsed(totalSeconds: number): string {
   return T.elapsed.hoursMinutes(Math.floor(m / 60), m % 60);
 }
 
-/** 現在時刻を一定間隔で更新する（経過時間の表示用）。enabled の間だけ回す。 */
-export function useNow(enabled: boolean, intervalMs = 5000): number {
+/** 現在時刻を一定間隔で更新する（経過時間の表示用）。enabled の間だけ回す。
+ *  既定は1秒間隔で、経過秒数の表示が1秒ずつ進む。enabled へ切り替わった
+ *  時点でも即座に現在時刻へ合わせ、古い時刻のまま最初の間隔を待たない。 */
+export function useNow(enabled: boolean, intervalMs = 1000): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!enabled) return;
+    setNow(Date.now());
     const t = setInterval(() => setNow(Date.now()), intervalMs);
     return () => clearInterval(t);
   }, [enabled, intervalMs]);

@@ -26,7 +26,7 @@ import { SETTINGS_GUIDE } from "./settings-guide";
 import { runSignalAll, finishPost } from "./signal";
 import { buildJsonFixPrompt, parseJsonFixState } from "./json-fix";
 import { kickMediator } from "./mediator";
-import { createAutoVoiceJobsForReply } from "./voice";
+import { createAutoVoiceJobsForReply, readVoiceSettings, resolveVoiceMode } from "./voice";
 import { groupMemberRows, groupMessageLine, lastDoneUpto, chatRequestTargets, historyRange, groupRequestTargets } from "./state-builders";
 import { effectiveFriendliness, friendlinessPromptSection } from "./friendliness";
 import { effectiveTone, tonePromptSection } from "./tone";
@@ -147,6 +147,12 @@ async function finalizeReplyOutput(
       })
       .filter((p) => p.body !== "");
     if (!bubbles.length) return failWith("generation_error", "生成結果が空でした。");
+    // 音声自動生成の対象なら、本文保存と同じバッチで「仕事を作る
+    // 直前」の印を立てる。自動再生ONの端末で、仕事作成前に本文や
+    // 一覧プレビューだけが見える隙間を作らないため。
+    const voiceSettings = await readVoiceSettings(db);
+    const voiceAutoPending =
+      voiceSettings.enabled && resolveVoiceMode(voiceSettings, c.voiceMode) === "auto" ? 1 : 0;
     let seq = c.nextSeq;
     const stmts: BatchItem<"sqlite">[] = bubbles.map((b, i) =>
       // 区切り線と区間: 履歴なし生成の返信には区切り線の印を付け
@@ -168,7 +174,7 @@ async function finalizeReplyOutput(
       db.update(schema.characters).set({ nextSeq: seq }).where(eq(schema.characters.id, c.id)),
       db
         .update(schema.replyRequests)
-        .set({ status: "done", finishedAt: new Date(), polishDraft: null, polishTitle: "", polishSkipped: 0, polishSkipReason: "" })
+        .set({ status: "done", finishedAt: new Date(), polishDraft: null, polishTitle: "", polishSkipped: 0, polishSkipReason: "", voiceAutoPending })
         .where(eq(schema.replyRequests.id, req.id)),
     );
     // 履歴なし生成の区間付け替え: きっかけになった利用者発言も、生成された
@@ -320,8 +326,13 @@ async function finalizeReplyOutput(
       })
       .where(eq(schema.groups.id, g.id)),
   );
+  // 1対1と同じく、音声自動生成の対象なら本文保存と同じバッチで
+  // 「仕事を作る直前」の印を立てる。
+  const voiceSettings = await readVoiceSettings(db);
+  const voiceAutoPending =
+    voiceSettings.enabled && resolveVoiceMode(voiceSettings, g.voiceMode) === "auto" ? 1 : 0;
   stmts.push(
-    db.update(schema.replyRequests).set({ status: "done", finishedAt: new Date(), polishDraft: null, polishTitle: "", polishSkipped: 0, polishSkipReason: "" }).where(eq(schema.replyRequests.id, req.id)),
+    db.update(schema.replyRequests).set({ status: "done", finishedAt: new Date(), polishDraft: null, polishTitle: "", polishSkipped: 0, polishSkipReason: "", voiceAutoPending }).where(eq(schema.replyRequests.id, req.id)),
   );
   const [first, ...rest] = stmts;
   if (first) await db.batch([first, ...rest]);
@@ -1614,6 +1625,13 @@ A：ふう、落ち着いて、落ち着いて…
         if (!res.length) return { accepted: false, saved_messages: 0, polish_pending: false };
         await appendGenerationLog(db, req, "推敲前の原文", output);
         invalidateGenerationQueries(ctx, { kind: req.targetKind, id: req.targetId });
+        // 推敲 item は pending として出るが、ここで仲介を蹴り直さないと
+        // 処理は今の仲介が音声・レビューの手順を回って手順4の再取得へ
+        // 戻るまで始まらず、その間に仲介が止まると返信が推敲待ちのまま
+        // 数分止まる。推敲専用の dedupeKey で即起動し、先に着手できた
+        // 仲介だけが beginRequest の原子的遷移で占有する（もう一方は
+        // ok=false で飛ばすため二重推敲・二重保存にはならない）。
+        await kickMediator(ctx, db, req.id, { force: true, dedupeKey: `chara-mediator-polish-${req.id}` });
         return { accepted: true, saved_messages: 0, polish_pending: true };
       }
       const result = await finalizeReplyOutput(ctx, db, req, output, args.title);

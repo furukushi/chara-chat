@@ -216,6 +216,13 @@ interface PlayerState {
    * 出したままにし、位置・キューを保って再開できる。
    */
   paused: boolean;
+  /**
+   * 直近の再生の終わり方。自動再生の新着表示が、自然に終わった場合
+   * （次の新着へ進む）と、停止・失敗・別の再生への切り替えで終わった
+   * 場合（未表示分を全部出す）を区別するために使う。seq は終わるたびに
+   * 増える通し番号。
+   */
+  playbackEnd: { seq: number; reason: "ended" | "stopped" | "failed" | "interrupted" } | null;
   /** 連続再生の残りキュー。 */
   queue: PlayItem[];
   /**
@@ -267,6 +274,7 @@ const PlayerContext = createContext<PlayerState>({
   currentKey: null,
   playing: false,
   paused: false,
+  playbackEnd: null,
   queue: [],
   nowPlaying: null,
   play: () => undefined,
@@ -642,6 +650,15 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
   // 一時停止（小説の読み上げフッター用）。
   // 取得完了・間のタイマーなど非同期の続きからも見るため ref でも持つ。
   const [paused, setPaused] = useState(false);
+  const [playbackEnd, setPlaybackEnd] = useState<PlayerState["playbackEnd"]>(null);
+  const playbackEndSeqRef = useRef(0);
+  const markPlaybackEnd = useCallback(
+    (reason: "ended" | "stopped" | "failed" | "interrupted") => {
+      playbackEndSeqRef.current += 1;
+      setPlaybackEnd({ seq: playbackEndSeqRef.current, reason });
+    },
+    [],
+  );
   const pausedRef = useRef(false);
   const setPausedBoth = useCallback((value: boolean) => {
     pausedRef.current = value;
@@ -1038,6 +1055,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
             }, Math.max(0, totalMs - resumeMs));
           } catch {
             if (tokenRef.current === token) {
+              markPlaybackEnd("failed");
               stopSe();
               sePausedRef.current = null;
               setSeekState(null);
@@ -1058,6 +1076,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
           blob = await fetchBlob(item.url);
         } catch {
           if (tokenRef.current === token) {
+            markPlaybackEnd("failed");
             // 文字送りで隠した分を全文へ戻す。
             setSeReveal(null);
             setSeekState(null);
@@ -1136,11 +1155,12 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
         if (previous) URL.revokeObjectURL(previous);
       })();
     },
-    [fetchBlob, clearGap, stopSe, publishSeek, scheduleTtsReveal, setPausedBoth, revealEntriesFor],
+    [fetchBlob, clearGap, stopSe, publishSeek, scheduleTtsReveal, setPausedBoth, revealEntriesFor, markPlaybackEnd],
   );
 
   const play = useCallback(
     (key: string, url: string, se?: SePlayback, text?: string, chat?: PlayChatInfo) => {
+      if (currentItemRef.current) markPlaybackEnd("interrupted");
       // 新しい再生は一時停止を引き継がない。
       setPausedBoth(false);
       sePausedRef.current = null;
@@ -1153,12 +1173,13 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
       recoverCountRef.current = 0;
       startItem(item);
     },
-    [startItem, setPausedBoth],
+    [startItem, setPausedBoth, markPlaybackEnd],
   );
 
   const playQueue = useCallback(
     (items: PlayItem[]) => {
       if (!items.length) return;
+      if (currentItemRef.current) markPlaybackEnd("interrupted");
       // 新しい再生は一時停止を引き継がない。
       setPausedBoth(false);
       sePausedRef.current = null;
@@ -1173,10 +1194,11 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
       recoverCountRef.current = 0;
       startItem(first!);
     },
-    [startItem, setPausedBoth],
+    [startItem, setPausedBoth, markPlaybackEnd],
   );
 
   const stop = useCallback(() => {
+    markPlaybackEnd("stopped");
     clearGap();
     stopSe();
     tokenRef.current++;
@@ -1204,7 +1226,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
     playlistIndexRef.current = 0;
     setSeekState(null);
     setItemProgress(null);
-  }, [clearGap, stopSe, setPausedBoth]);
+  }, [clearGap, stopSe, setPausedBoth, markPlaybackEnd]);
 
   const toggle = useCallback(
     (key: string, url: string, se?: SePlayback, text?: string, chat?: PlayChatInfo) => {
@@ -1456,6 +1478,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
         advanceAfterGap(gapMs);
       }
     } else {
+      markPlaybackEnd("ended");
       // 文字送り表示を全文へ戻す（SE・読み上げとも）。
       setSeReveal(null);
       setPlaying(false);
@@ -1470,7 +1493,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
       setSeekState(null);
       setItemProgress(null);
     }
-  }, [fetchBlob, clearGap, advanceAfterGap, setPausedBoth]);
+  }, [fetchBlob, clearGap, advanceAfterGap, setPausedBoth, markPlaybackEnd]);
   advanceRef.current = onEnded;
 
   // 再生中セルの再生・一時停止（小説の
@@ -1631,6 +1654,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
       currentKey,
       playing,
       paused,
+      playbackEnd,
       queue,
       nowPlaying: currentItem?.chat
         ? {
@@ -1657,7 +1681,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
       stop,
       prefetch,
     };
-  }, [currentKey, playing, paused, queue, currentItem, queuePos, novelPlaybackUnit, play, playQueue, toggle, next, seekTo, togglePause, stop, prefetch]);
+  }, [currentKey, playing, paused, playbackEnd, queue, currentItem, queuePos, novelPlaybackUnit, play, playQueue, toggle, next, seekTo, togglePause, stop, prefetch]);
   return (
     <PlayerContext.Provider value={value}>
       {children}
@@ -2144,7 +2168,7 @@ export function VoiceBubbleButton({
 }
 
 /** 音声状態の項目列から再生キューを組む（生成済み・SE再生分だけ）。 */
-function voicePlayItems(
+export function voicePlayItems(
   targetKind: "chat" | "group",
   targetId: number,
   items: VoiceItem[],
@@ -2198,12 +2222,51 @@ function voicePlayItems(
 }
 
 /**
+ * 連続再生を、対象の音声が全部生成し終わってから始めるための待ち合わせ。
+ * 生成中に連続再生を押したら、生成済みの分だけで先に再生せず、
+ * 生成待ち・生成中が無くなった時点で、その時点の生成済み分を
+ * まとめて再生する（再生中セルの番号 m/n が全体の数になり、
+ * 生成中だった分へもスキップできる）。待っている間にもう一度押すと
+ * 取り消す。生成に失敗した分は除いて再生する。
+ */
+function usePlayAfterGeneration(args: {
+  /** 待ち合わせの対象を識別するキー。変わったら待ち合わせは無効になる。 */
+  key: string;
+  enabled: boolean;
+  generating: boolean;
+  readyItems: PlayItem[];
+}): { waiting: boolean; startWaiting: () => void; cancelWaiting: () => void } {
+  const player = useVoicePlayer();
+  const [waitingKey, setWaitingKey] = useState<string | null>(null);
+  const waiting = waitingKey === args.key;
+  const latestRef = useRef(args);
+  latestRef.current = args;
+  const playerRef = useRef(player);
+  playerRef.current = player;
+  useEffect(() => {
+    if (!waiting) return;
+    if (!args.enabled) {
+      setWaitingKey(null);
+      return;
+    }
+    if (args.generating) return;
+    setWaitingKey(null);
+    const items = latestRef.current.readyItems;
+    if (items.length) playerRef.current.playQueue(items);
+  }, [waiting, args.enabled, args.generating]);
+  return {
+    waiting,
+    startWaiting: () => setWaitingKey(args.key),
+    cancelWaiting: () => setWaitingKey(null),
+  };
+}
+
+/**
  * チャットの全部を最初から最後まで連続再生するボタン。
- * チャット欄の一番下に置き、連続再生
- * ボタンがある場合はその右側に配置する（VoiceBatchBar の trailing）。
+ * チャット欄の一番上（古い側）に置く。
  * 未生成分がある時は「全て生成」も並べる。
  */
-export function VoiceAllPlayButtons({
+function VoiceAllPlayButtons({
   targetKind,
   targetId,
   state,
@@ -2224,17 +2287,23 @@ export function VoiceAllPlayButtons({
     onSuccess: () =>
       void queryClient.invalidateQueries({ queryKey: ["voice-state", targetKind, targetId] }),
   });
-  if (!state?.enabled || state.resolved_mode === "off") return null;
-  const items = state.items;
-  if (!items.length) return null;
+  const items = state?.items ?? [];
   const readyItems = voicePlayItems(targetKind, targetId, items, bodies, chat);
+  const generating = items.some((i) => i.status === "queued" || i.status === "running");
+  const enabled = !!state?.enabled && state.resolved_mode !== "off" && items.length > 0;
+  const { waiting, startWaiting, cancelWaiting } = usePlayAfterGeneration({
+    key: `all:${targetKind}:${targetId}`,
+    enabled,
+    generating,
+    readyItems,
+  });
+  if (!enabled || !state) return null;
   const generatable =
     state.tool_available &&
     items.some(
       (i) =>
         i.status === "none" || i.status === "failed" || i.status === "expired" || i.status === "stale",
     );
-  const generating = items.some((i) => i.status === "queued" || i.status === "running");
   const allPlaying =
     player.currentKey != null &&
     player.nowPlaying?.total === readyItems.length &&
@@ -2242,17 +2311,27 @@ export function VoiceAllPlayButtons({
     (player.playing || player.paused || player.queue.length > 0);
   return (
     <>
-      {readyItems.length > 0 && (
+      {(readyItems.length > 0 || generating) && (
         <button
           type="button"
           className="rounded-full px-3 py-1 text-xs font-bold"
-          style={chipStyle(allPlaying)}
-          aria-label={T.voice.allPlayAria}
-          onClick={() => (allPlaying ? player.stop() : player.playQueue(readyItems))}
+          style={chipStyle(allPlaying || waiting)}
+          aria-label={waiting ? T.voice.allPlayWaitingAria : T.voice.allPlayAria}
+          onClick={() =>
+            waiting
+              ? cancelWaiting()
+              : allPlaying
+                ? player.stop()
+                : generating
+                  ? startWaiting()
+                  : player.playQueue(readyItems)
+          }
         >
-          {allPlaying
-            ? `⏹ ${T.voice.batchStop}`
-            : `▶ ${T.voice.allPlay}（${readyItems.length}/${items.length}）`}
+          {waiting
+            ? `⏳ ${T.voice.playAfterGeneration}（${readyItems.length}/${items.length}）`
+            : allPlaying
+              ? `⏹ ${T.voice.batchStop}`
+              : `▶ ${T.voice.allPlay}（${readyItems.length}/${items.length}）`}
         </button>
       )}
       {generatable && (
@@ -2267,7 +2346,7 @@ export function VoiceAllPlayButtons({
           {`🔊 ${T.voice.allGenerate}`}
         </button>
       )}
-      {generating && readyItems.length === 0 && (
+      {generating && !waiting && (
         <span className="text-xs" style={{ color: "var(--dim)" }} aria-live="polite">
           {T.voice.generating}
         </span>
@@ -2276,7 +2355,7 @@ export function VoiceAllPlayButtons({
   );
 }
 
-/** チャット欄の一番下に置く全連続再生の行（連続再生ボタンが無い時）。 */
+/** チャット欄の一番上（古い側）に置く全連続再生の行。 */
 export function VoiceAllPlayBar(props: {
   targetKind: "chat" | "group";
   targetId: number;
@@ -2284,6 +2363,20 @@ export function VoiceAllPlayBar(props: {
   bodies?: ReadonlyMap<number, string>;
   chat?: PlayChatInfo;
 }) {
+  const { state } = props;
+  // ボタンが何も出ない時（音声オフ・対象なし等）は行自体を出さない。
+  // 一番上に常時置くため、空の余白だけが残らないようにする。
+  if (!state?.enabled || state.resolved_mode === "off" || !state.items.length) return null;
+  const hasButton =
+    voicePlayItems(props.targetKind, props.targetId, state.items, props.bodies, props.chat)
+      .length > 0 ||
+    state.items.some((i) => i.status === "queued" || i.status === "running") ||
+    (state.tool_available &&
+      state.items.some(
+        (i) =>
+          i.status === "none" || i.status === "failed" || i.status === "expired" || i.status === "stale",
+      ));
+  if (!hasButton) return null;
   return (
     <div className="my-2 flex flex-wrap items-center gap-1.5 px-4">
       <VoiceAllPlayButtons {...props} />
@@ -2303,7 +2396,6 @@ export function VoiceBatchBar({
   requestId,
   bodies,
   chat,
-  trailing,
 }: {
   targetKind: "chat" | "group";
   targetId: number;
@@ -2313,12 +2405,6 @@ export function VoiceBatchBar({
   chat?: PlayChatInfo;
   /** message_id→本文。SE再生の刻み（区切り記号の後はSE間隔の3倍・文字送り）と、読み上げ再生の文字送り（70ms間隔）に使う。 */
   bodies?: ReadonlyMap<number, string>;
-  /**
-   * 連続再生ボタンの右側に並べるもの。
-   * チャット欄の一番下の生成分に「最初から全て連続再生」を付ける。
-   * この生成分自体のボタンが出ない場合も trailing は出す。
-   */
-  trailing?: ReactNode;
 }) {
   const queryClient = useQueryClient();
   const player = useVoicePlayer();
@@ -2328,21 +2414,22 @@ export function VoiceBatchBar({
     onSuccess: () =>
       void queryClient.invalidateQueries({ queryKey: ["voice-state", targetKind, targetId] }),
   });
-  if (!state?.enabled || state.resolved_mode === "off" || requestId == null) {
-    return trailing ? (
-      <div className="my-2 flex flex-wrap items-center gap-1.5">{trailing}</div>
-    ) : null;
-  }
-  const batch = state.batches.find((b) => b.request_id === requestId);
-  if (!batch || batch.total_count < 2) {
-    return trailing ? (
-      <div className="my-2 flex flex-wrap items-center gap-1.5">{trailing}</div>
-    ) : null;
-  }
-  const items = batch.message_ids
-    .map((id) => state.items.find((i) => i.message_id === id))
+  const batch =
+    requestId == null ? undefined : state?.batches.find((b) => b.request_id === requestId);
+  const items = (batch?.message_ids ?? [])
+    .map((id) => state?.items.find((i) => i.message_id === id))
     .filter((i): i is VoiceItem => !!i);
   const readyItems = voicePlayItems(targetKind, targetId, items, bodies, chat);
+  const generating = items.some((i) => i.status === "queued" || i.status === "running");
+  const enabled =
+    !!state?.enabled && state.resolved_mode !== "off" && !!batch && batch.total_count >= 2;
+  const { waiting, startWaiting, cancelWaiting } = usePlayAfterGeneration({
+    key: `batch:${targetKind}:${targetId}:${requestId}`,
+    enabled,
+    generating,
+    readyItems,
+  });
+  if (!enabled || !state || !batch) return null;
   // stale（本文変更・区切り記号の間が0.5秒でない旧音声）も
   // まとめて生成の対象にする。生成済みの最新分はサーバ側で飛ばす。
   const generatable =
@@ -2351,22 +2438,33 @@ export function VoiceBatchBar({
       (i) =>
         i.status === "none" || i.status === "failed" || i.status === "expired" || i.status === "stale",
     );
-  const generating = items.some((i) => i.status === "queued" || i.status === "running");
   const batchPlaying =
     player.currentKey != null &&
     readyItems.some((i) => i.key === player.currentKey) &&
     (player.playing || player.paused || player.queue.length > 0);
   return (
     <div className="my-2 flex flex-wrap items-center gap-1.5">
-      {readyItems.length > 0 && (
+      {(readyItems.length > 0 || generating) && (
         <button
           type="button"
           className="rounded-full px-3 py-1 text-xs font-bold"
-          style={chipStyle(batchPlaying)}
-          aria-label={T.voice.batchAria}
-          onClick={() => (batchPlaying ? player.stop() : player.playQueue(readyItems))}
+          style={chipStyle(batchPlaying || waiting)}
+          aria-label={waiting ? T.voice.batchPlayWaitingAria : T.voice.batchAria}
+          onClick={() =>
+            waiting
+              ? cancelWaiting()
+              : batchPlaying
+                ? player.stop()
+                : generating
+                  ? startWaiting()
+                  : player.playQueue(readyItems)
+          }
         >
-          {batchPlaying ? `⏹ ${T.voice.batchStop}` : `▶ ${T.voice.batchPlay}（${readyItems.length}/${batch.total_count}）`}
+          {waiting
+            ? `⏳ ${T.voice.playAfterGeneration}（${readyItems.length}/${batch.total_count}）`
+            : batchPlaying
+              ? `⏹ ${T.voice.batchStop}`
+              : `▶ ${T.voice.batchPlay}（${readyItems.length}/${batch.total_count}）`}
         </button>
       )}
       {generatable && (
@@ -2381,12 +2479,11 @@ export function VoiceBatchBar({
           {`🔊 ${T.voice.batchGenerate}`}
         </button>
       )}
-      {generating && (
+      {generating && !waiting && (
         <span className="text-xs" style={{ color: "var(--dim)" }} aria-live="polite">
           {T.voice.generating}
         </span>
       )}
-      {trailing}
     </div>
   );
 }
@@ -4552,6 +4649,8 @@ export function VoiceGlobalSettings() {
               {T.voice.autoTiming}・{T.voice.autoTargetCount(data.auto_target_count)}
             </p>
           )}
+          {/* 自動再生はチャット毎に自動生成へ設定した場合も機能するため、
+              全体の自動生成の既定値にかかわらず常に出す。 */}
           <ToggleRow
             label={T.voice.autoplay}
             desc={T.voice.autoplayDesc}

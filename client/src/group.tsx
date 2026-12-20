@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
@@ -13,11 +13,12 @@ import { RegenBatchBar, RegenSheet, RegenHistorySheet, DeleteBatchSheet } from "
 import type { RegenBatch } from "./regen";
 import { ReviewPanel, ReviewHistorySheet, ConversationReviewHistorySheet } from "./review";
 import { CharacterSettingsEditSheet, RenameSheet } from "./settings-form";
-import { errMsg, FIELDS, sortCharactersBy, useLockBodyScroll, formatClock, loudBubbleClass, isTouchPrimary, CHAT_BOTTOM_PADDING } from "./shared";
+import { errMsg, FIELDS, sortCharactersBy, useLockBodyScroll, formatClock, loudBubbleClass, isTouchPrimary, CHAT_BOTTOM_PADDING, deviceKey } from "./shared";
 import type { CharacterSettingsTarget, GroupState, CharacterItem } from "./shared";
 import { groupIntoSegments, SegmentBand, NewMessageDivider, ExportSheet, ConfirmSheet, SheetHeader, TopActionBar } from "./sheets";
 import { Avatar, CharacterCheckList, SelectedCharacterIcons, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice } from "./widgets";
-import { ChatVoiceSettingsSheet, SeTypewriterText, VoiceAllPlayBar, VoiceAllPlayButtons, VoiceBatchBar, VoiceBubbleButton, useVoiceState } from "./voice";
+import { ChatVoiceSettingsSheet, VoiceAllPlayBar, VoiceBatchBar, VoiceBubbleButton, useVoiceState } from "./voice";
+import { RevealBodyText, TypingIndicator, VoiceGeneratingBanner, useMessageReveal } from "./reveal";
 
 
 // ------------------------------------------------------------------ group chat
@@ -813,7 +814,7 @@ function GroupMembersSheet({
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
-  const home = useQuery({ queryKey: ["home"], queryFn: () => api.listHome({}) });
+  const home = useQuery({ queryKey: ["home"], queryFn: () => api.listHome({ device_key: deviceKey() }) });
   // シートを開いた時点の参加者を固定する。開いた後にチェックを付け外ししても
   // 並び順はこの集合で決まり、その場では変わらない。
   const [initialMemberIds] = useState<ReadonlySet<number>>(() => new Set(currentMemberIds));
@@ -935,8 +936,16 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   useLockBodyScroll();
   const state = useQuery({
     queryKey: ["group", groupId],
-    queryFn: () => api.getGroupState({ group_id: groupId }),
-    refetchInterval: 10000,
+    queryFn: () => api.getGroupState({ group_id: groupId, device_key: deviceKey() }),
+    // 返信の到着はサーバ側の無効化ではなく定期再取得で拾う
+    // （無効化のたびに再読み込みされる症状のため）。返信待ちと
+    // 音声自動生成の表示保留中は短くする。
+    refetchInterval: (q) => {
+      const data = q.state.data;
+      const r = data?.request;
+      if (data && data.voice_withheld_message_ids.length > 0) return 3000;
+      return r && (r.status === "pending" || r.status === "processing") ? 5000 : 10000;
+    },
     staleTime: 5000,
     refetchOnWindowFocus: false,
   });
@@ -978,43 +987,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   const dividerRef = useRef<HTMLDivElement | null>(null);
   const initialScrollDoneRef = useRef(false);
   const prevMsgCountRef = useRef(0);
-  const msgCount = state.data?.messages.length ?? 0;
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el || !state.data) return;
-    if (!initialScrollDoneRef.current) {
-      initialScrollDoneRef.current = true;
-      prevMsgCountRef.current = msgCount;
-      // 「新着」区切りがある時は、開いた直後に区切りの位置が見えるようにする。
-      if (unreadFromSeq != null && dividerRef.current) {
-        // scrollIntoView は文書を含む全ての祖先スクロールを動かし画面全体が
-        // ずれるため、このスクロール領域の中だけで区切りが中央に来るよう計算する。
-        const target = dividerRef.current;
-        const delta = target.getBoundingClientRect().top - el.getBoundingClientRect().top;
-        el.scrollTop += delta - (el.clientHeight - target.clientHeight) / 2;
-        return;
-      }
-      el.scrollTop = el.scrollHeight;
-      return;
-    }
-    if (msgCount !== prevMsgCountRef.current) {
-      prevMsgCountRef.current = msgCount;
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [msgCount, state.data, unreadFromSeq]);
   useDraftRestore(state.data?.draft, setDraft);
-
-  // 1対1と同様、開いている間に見えた発言まで既読を明示する。
-  const latestGroupSeq = state.data?.messages[state.data.messages.length - 1]?.seq ?? 0;
-  const markGroupRead = useMutation({ mutationFn: async () => await api.markGroupRead({ group_id: groupId }) });
-  const markedGroupSeqRef = useRef(0);
-  const markGroupReadMutate = markGroupRead.mutate;
-  useEffect(() => {
-    if (latestGroupSeq > markedGroupSeqRef.current) {
-      markedGroupSeqRef.current = latestGroupSeq;
-      markGroupReadMutate();
-    }
-  }, [latestGroupSeq, markGroupReadMutate]);
 
   // レビューモードはグループごとにサーバへ保持される（1対1と同じ仕組み）。
   // 初回の状態取得で保持値を取り込み、切り替えのたびに setReviewMode で保存する。
@@ -1216,6 +1189,84 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
           })),
       }
     : undefined;
+  // 新着の表示制御（自動再生・高速文字送り・登場アニメーション）。
+  // 自分のテキストとなりきり発言は届いた時点で出し、返信の自動再生の
+  // 先頭に含める。AIが書いた利用者の続き発言は生成分として扱う。
+  const revealMessages = useMemo(
+    () =>
+      (data?.messages ?? []).map((m) => ({
+        id: m.id,
+        seq: m.seq,
+        body: m.body,
+        requestId: m.request_id,
+        selfTyped:
+          (m.kind === "user" && !m.ai_authored && !m.is_topic) ||
+          (m.kind === "character" && m.user_authored),
+        topic: m.kind === "user" && m.is_topic,
+      })),
+    [data?.messages],
+  );
+  const refetchVoice = useCallback(() => {
+    void voice.query.refetch();
+  }, [voice.query]);
+  const refetchState = useCallback(() => {
+    void state.refetch();
+  }, [state]);
+  const reveal = useMessageReveal({
+    targetKind: "group",
+    targetId: groupId,
+    messagesLoaded: !!data,
+    messages: revealMessages,
+    unreadFromSeq,
+    serverEligible: data?.voice_autoplay_eligible,
+    serverWithheldIds: data?.voice_withheld_message_ids ?? [],
+    serverWithheldRequestIds: data?.voice_withheld_request_ids ?? [],
+    refetchState,
+    voiceData: voice.data,
+    voiceByMessage: voice.byMessage,
+    voiceUpdatedAt: voice.query.dataUpdatedAt,
+    voiceError: voice.query.isError,
+    refetchVoice,
+    chatInfo: voiceChatInfo,
+    requestProcessing: req?.status === "processing",
+  });
+  const { hiddenIds, enteringIds, showTyping, voiceGenerating, visibleCount, visibleUptoSeq } = reveal;
+  // 1対1と同様、開いている間に見えた発言まで既読を明示する。
+  // 音声自動生成中で伏せている返信は既読にしない。
+  const markGroupRead = useMutation({
+    mutationFn: async (uptoSeq: number) =>
+      await api.markGroupRead({ group_id: groupId, upto_seq: uptoSeq }),
+  });
+  const markedGroupSeqRef = useRef(0);
+  const markGroupReadMutate = markGroupRead.mutate;
+  useEffect(() => {
+    if (visibleUptoSeq > markedGroupSeqRef.current) {
+      markedGroupSeqRef.current = visibleUptoSeq;
+      markGroupReadMutate(visibleUptoSeq);
+    }
+  }, [visibleUptoSeq, markGroupReadMutate]);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !state.data) return;
+    if (!initialScrollDoneRef.current) {
+      initialScrollDoneRef.current = true;
+      prevMsgCountRef.current = visibleCount;
+      if (unreadFromSeq != null && dividerRef.current) {
+        const target = dividerRef.current;
+        const delta = target.getBoundingClientRect().top - el.getBoundingClientRect().top;
+        el.scrollTop += delta - (el.clientHeight - target.clientHeight) / 2;
+        return;
+      }
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
+    if (visibleCount !== prevMsgCountRef.current || showTyping) {
+      prevMsgCountRef.current = visibleCount;
+      if (el.scrollHeight - el.scrollTop - el.clientHeight < 480) {
+        el.scrollTop = el.scrollHeight;
+      }
+    }
+  }, [visibleCount, showTyping, state.data, unreadFromSeq]);
   // なりきり中のキャラ（未設定・削除済みの場合は null）。
   const roleplayMember =
     data && data.roleplay_character_id != null ? memberById.get(data.roleplay_character_id) ?? null : null;
@@ -1397,6 +1448,10 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
 
       {req && <RequestBanner request={req} isGroup />}
 
+      {/* 音声生成待ちで掛け合いを保留している間は、返信待ち・生成中の
+          バナーと同じ上部に音声生成中であることを出す。 */}
+      {voiceGenerating && <VoiceGeneratingBanner />}
+
       {data?.topic_pending && (
         <div className="mx-3 mt-2 rounded-xl px-3 py-2 text-sm" style={{ background: "var(--accent-soft)", color: "var(--text)" }} role="status">
           {T.autoTopic.pendingBanner}
@@ -1412,6 +1467,10 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
             {T.group.empty}
           </p>
         )}
+        {/* 「最初から全て連続再生」はチャットの一番上（古い側）に置く。 */}
+        {data && (
+          <VoiceAllPlayBar targetKind="group" targetId={groupId} state={voice.data} bodies={voiceBodies} chat={voiceChatInfo} />
+        )}
         <div className="flex flex-col">
           {groupSegments.map((seg, segIndex) => (
             <Fragment key={seg.segmentNo}>
@@ -1426,6 +1485,8 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                 <NewMessageDivider />
               </div>
             ) : null;
+            // 自動再生・文字送りの順番が来るまでは吹き出しを出さない。
+            if (hiddenIds.has(m.id)) return <Fragment key={m.id}>{divider}</Fragment>;
             // 自動レビューが走った回のバッチの最後の発言の後ろに置く結果ボタン。
             const autoReviewBtn = autoReviewBatchEndIds.has(m.id) ? (
               <AutoReviewResultButton onOpen={() => setAutoReviewRequestId(m.request_id)} />
@@ -1440,13 +1501,6 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                   requestId={m.request_id}
                   bodies={voiceBodies}
                   chat={voiceChatInfo}
-                  // チャット欄の一番下の連続再生ボタンの右側に
-                  // 「最初から全て連続再生」を置く。
-                  trailing={
-                    m.id === data?.messages[data.messages.length - 1]?.id ? (
-                      <VoiceAllPlayButtons targetKind="group" targetId={groupId} state={voice.data} bodies={voiceBodies} chat={voiceChatInfo} />
-                    ) : undefined
-                  }
                 />
               ) : null;
             // 再生成ボタン: レビューモードの時だけ、バッチの
@@ -1493,7 +1547,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               return (
                 <Fragment key={m.id}>
                   {divider}
-                  <div className="flex flex-col items-center">
+                  <div className={`flex flex-col items-center ${enteringIds.has(m.id) ? "bubble-enter" : ""}`}>
                     <TopicCard body={m.body} source={m.topic_source} />
                     <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{formatClock(m.created_at)}</span>
                     {m.id === cancelTargetId && (
@@ -1508,7 +1562,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               return (
                 <Fragment key={m.id}>
                   {divider}
-                  <div className="flex flex-col items-end">
+                  <div className={`flex flex-col items-end ${enteringIds.has(m.id) ? "bubble-enter-self" : ""}`}>
                     {/* 自参加時の名前タグ: 他の参加者の名前表示と同じ書式で、
                         吹き出しの上に小さく出す（AIの続き発言も同じ分岐を通る）。 */}
                     {selfNameTag && (
@@ -1517,7 +1571,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                     {/* 自分のテキストの再生でも1文字ずつ表示するため、本文は
                         文字送り表示にする（なりきり発言と同じ漏れ）。 */}
                     <div className="max-w-[82%] rounded-3xl rounded-br-md px-4 py-2.5 text-base whitespace-pre-wrap text-white" style={{ background: "var(--accent)" }}>
-                      <SeTypewriterText playKey={`group:${groupId}:${m.id}`} body={m.body} />
+                      <RevealBodyText playKey={`group:${groupId}:${m.id}`} body={m.body} />
                     </div>
                     <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{T.group.topicTime(formatClock(m.created_at))}</span>
                     {/* 自分の声: 全体ONの時だけ item が付く。 */}
@@ -1536,9 +1590,9 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                 <Fragment key={m.id}>
                   {divider}
                   {regenBar}
-                  <div className="flex justify-center px-2 py-1">
+                  <div className={`flex justify-center px-2 py-1 ${enteringIds.has(m.id) ? "bubble-enter" : ""}`}>
                     <p className="max-w-[88%] text-center text-sm leading-relaxed whitespace-pre-wrap" style={{ color: "var(--dim)" }}>
-                      <SeTypewriterText playKey={`group:${groupId}:${m.id}`} body={m.body} />
+                      <RevealBodyText playKey={`group:${groupId}:${m.id}`} body={m.body} />
                     </p>
                   </div>
                   <VoiceBubbleButton targetKind="group" targetId={groupId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} align="center" voiceOff={voice.data?.resolved_mode === "off"} chat={voiceChatInfo} />
@@ -1552,9 +1606,9 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                 <Fragment key={m.id}>
                   {divider}
                   {regenBar}
-                  <div className="rounded-2xl px-4 py-3" style={{ border: "1.5px dashed var(--danger)", background: "var(--surface)" }}>
+                  <div className={`rounded-2xl px-4 py-3 ${enteringIds.has(m.id) ? "bubble-enter" : ""}`} style={{ border: "1.5px dashed var(--danger)", background: "var(--surface)" }}>
                     <p className="text-xs font-bold" style={{ color: "var(--danger)" }}>{T.group.rawHeading}</p>
-                    <p className="mt-1 text-sm whitespace-pre-wrap" style={{ color: "var(--text)" }}>{m.body}</p>
+                    <p className="mt-1 text-sm whitespace-pre-wrap" style={{ color: "var(--text)" }}><RevealBodyText playKey={`group:${groupId}:${m.id}`} body={m.body} /></p>
                   </div>
                   {autoReviewBtn}
                 </Fragment>
@@ -1585,7 +1639,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               <Fragment key={m.id}>
                 {divider}
                 {regenBar}
-                <div className="flex items-start gap-2">
+                <div className={`flex items-start gap-2 ${enteringIds.has(m.id) ? "bubble-enter" : ""}`}>
                 <Avatar
                   imageUrl={avatarImageUrl}
                   name={m.speaker_name}
@@ -1609,18 +1663,18 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                         outlineOffset: 2,
                       }}
                     >
-                      <SeTypewriterText playKey={`group:${groupId}:${m.id}`} body={m.body} />
+                      <RevealBodyText playKey={`group:${groupId}:${m.id}`} body={m.body} />
                     </button>
                   ) : isRoleplayLine ? (
                     // なりきり発言もキャラの発言として再生するため、本文は
                     // 他のキャラ吹き出しと同じ文字送り表示にする（SE再生の
                     // 1文字ずつの表示と、連続再生時のスクロール目印。素のテキストだと再生しても全文が出たままだった）。
                     <div className="rounded-3xl rounded-bl-md px-4 py-2.5 text-base whitespace-pre-wrap text-white" style={{ background: "var(--accent)" }}>
-                      <SeTypewriterText playKey={`group:${groupId}:${m.id}`} body={m.body} />
+                      <RevealBodyText playKey={`group:${groupId}:${m.id}`} body={m.body} />
                     </div>
                   ) : (
                     <div className={`rounded-3xl rounded-bl-md px-4 py-2.5 whitespace-pre-wrap ${loudBubbleClass(m.is_loud, m.body)}`} style={{ background: "var(--surface)", color: "var(--text)" }}>
-                      <SeTypewriterText playKey={`group:${groupId}:${m.id}`} body={m.body} />
+                      <RevealBodyText playKey={`group:${groupId}:${m.id}`} body={m.body} />
                     </div>
                   )}
                   <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{formatClock(m.created_at)}</span>
@@ -1644,10 +1698,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               </div>
             </Fragment>
           ))}
-          {/* 連続再生ボタンが一番下に無い時は、全連続再生を一番下の行に置く。 */}
-          {data && data.messages[data.messages.length - 1]?.request_id == null && (
-            <VoiceAllPlayBar targetKind="group" targetId={groupId} state={voice.data} bodies={voiceBodies} chat={voiceChatInfo} />
-          )}
+          {showTyping && <TypingIndicator voiceGenerating={voiceGenerating} />}
           {/* 返事の選択肢: 「自分も会話に入る」が有効なグループで、
               直近の生成が提示した候補を、発言一覧の末尾（最新の生成バッチの
               直後）に流れの一部として埋め込む。入力欄の上に常時固定表示すると
@@ -1655,7 +1706,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               返信として送信される。送信待ちの間は出さない（サーバ側でも送信時に
               消去される）。候補は「押せるボタン」と分かる見た目にする:
               塗りのある面・枠・下方向の影で立体感を出し、押した時は沈む。 */}
-          {data && !dissolved && data.self_join && data.roleplay_character_id == null && data.pending_choices.length > 0 && !waiting && (
+          {data && !dissolved && data.self_join && data.roleplay_character_id == null && data.pending_choices.length > 0 && !waiting && hiddenIds.size === 0 && (
             <div className="px-4 pt-1 pb-2">
               <p className="mb-1.5 px-1 text-xs" style={{ color: "var(--dim)" }}>{T.group.choicesLabel}</p>
               <div className="flex flex-wrap gap-2">

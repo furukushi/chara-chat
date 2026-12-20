@@ -1,6 +1,6 @@
 import { defineAction, z } from "@hatch/space-sdk";
 import type { Ctx } from "@hatch/space-sdk";
-import { asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { categoryDescendantIds, pruneAncestorCategoryIds } from "./category-tree";
 import { normalizeKanaForSearch, sortCharacterLike, sortCharacterOccurrencesByCategory } from "./character-list";
@@ -13,6 +13,8 @@ import { sweepTimeouts } from "./failures";
 import { requestStatesBulk, homeRequestStatus } from "./requests";
 import { characterOut, categoryIdsByCharacter, homeStatsBulk, allCategoryRows, normalizeAllCharacterCategories, replaceCharacterCategories } from "./state-builders";
 import { TOPIC_MAX_AUTO, autoTopicActive } from "./topics";
+import { voiceAutoplayWithheldBatches } from "./voice";
+import type { VoiceMode, VoiceWithheldBatches } from "./voice";
 
 // 一覧表示に必要なキャラ列だけ（設定本文・保持JSONは読まない）。
 // source_image_url は保持JSON（source_json）全体を読まず、SQL の
@@ -28,6 +30,7 @@ const characterLightSelect = {
   isFavorite: schema.characters.isFavorite,
   autoTopicEnabled: schema.characters.autoTopicEnabled,
   autoTopicCount: schema.characters.autoTopicCount,
+  voiceMode: schema.characters.voiceMode,
   sourceImageFile: sql<string | null>`case
     when json_valid(${schema.characters.sourceJson})
       and json_extract(${schema.characters.sourceJson}, '$.format') = 'avatar-profile'
@@ -58,11 +61,47 @@ type CharacterLightRow = {
   isFavorite: number;
   autoTopicEnabled: number;
   autoTopicCount: number;
+  voiceMode: VoiceMode;
   sourceImageFile: string | null;
 };
 
 type HomeStats = Awaited<ReturnType<typeof homeStatsBulk>>;
 type RequestStates = Awaited<ReturnType<typeof requestStatesBulk>>;
+
+/**
+ * 音声生成中（生成待ち・生成中の音声仕事が1件でもある）チャットの
+ * ID集合。一覧セルの「音声生成中」タグ用。手動・自動・まとめて生成の
+ * 区別なく数え、小説の読み上げは対象外。chatIds を渡すとその
+ * 1対1チャット分だけを読む（逐次表示の小単位取得用）。
+ */
+async function voiceGeneratingTargets(
+  db: Db,
+  chatIds?: number[],
+): Promise<{ chat: Set<number>; group: Set<number> }> {
+  const rows = await db
+    .select({ targetType: schema.voiceJobs.targetType, targetId: schema.voiceJobs.targetId })
+    .from(schema.voiceJobs)
+    .where(
+      chatIds
+        ? and(
+            eq(schema.voiceJobs.targetType, "dm"),
+            inArray(schema.voiceJobs.targetId, chatIds),
+            inArray(schema.voiceJobs.status, ["pending", "running"]),
+          )
+        : and(
+            inArray(schema.voiceJobs.targetType, ["dm", "group"]),
+            inArray(schema.voiceJobs.status, ["pending", "running"]),
+          ),
+    )
+    .groupBy(schema.voiceJobs.targetType, schema.voiceJobs.targetId);
+  const chat = new Set<number>();
+  const group = new Set<number>();
+  for (const r of rows) {
+    if (r.targetType === "dm") chat.add(r.targetId);
+    else if (r.targetType === "group") group.add(r.targetId);
+  }
+  return { chat, group };
+}
 
 const emptyHomeStats = {
   unrepliedCount: 0,
@@ -71,8 +110,31 @@ const emptyHomeStats = {
   lastActivityAt: null,
   lastMessagePreview: "",
   lastMessageSpeaker: "",
+  lastMessageId: null,
+  lastMessageRequestId: null,
+  lastMessageGenerated: false,
   lastIsCharacter: false,
 };
+
+/**
+ * 最後の発言が、自動再生ONの端末で音声自動生成完了まで伏せる
+ * 生成発言かどうか。一覧プレビュー本文と発言者名を返さない判定。
+ */
+function lastPreviewHidden(
+  st: {
+    lastMessageGenerated: boolean;
+    lastMessageId: number | null;
+    lastMessageRequestId: number | null;
+  },
+  entry: VoiceWithheldBatches | undefined,
+): boolean {
+  return (
+    !!entry &&
+    st.lastMessageGenerated &&
+    ((st.lastMessageId != null && entry.messageIds.has(st.lastMessageId)) ||
+      (st.lastMessageRequestId != null && entry.batchIds.has(st.lastMessageRequestId)))
+  );
+}
 
 /**
  * キャラ行（軽い列）から一覧項目を組み立てる（listHome 全件と
@@ -85,6 +147,8 @@ async function buildCharacterItems(
   catMap: Map<number, number[]>,
   statsChat: HomeStats["chat"],
   requestStates: RequestStates,
+  voiceGeneratingChatIds: Set<number>,
+  withheldChat: Map<number, VoiceWithheldBatches>,
 ) {
   const imageUrls = await Promise.all(
     chars.map((c) =>
@@ -94,6 +158,7 @@ async function buildCharacterItems(
   return chars.map((c, i) => {
     const st = statsChat.get(c.id) ?? emptyHomeStats;
     const req = requestStates.get(`chat:${c.id}`);
+    const previewHidden = lastPreviewHidden(st, withheldChat.get(c.id));
     return {
       id: c.id,
       name: c.name,
@@ -109,12 +174,15 @@ async function buildCharacterItems(
       unreplied_count: st.unrepliedCount,
       unread_count: st.unreadCount,
       request_status: homeRequestStatus(req?.active ?? null, req?.latest ?? null, req?.failAcked ?? 0),
+      // 返信保存直後で音声仕事を作っている最中も「音声生成中」にする。
+      voice_generating: voiceGeneratingChatIds.has(c.id) || withheldChat.has(c.id),
       category_ids: catMap.get(c.id) ?? [],
       // カテゴリ順の区画。逐次表示のカテゴリ順の時だけ出現ごとに上書きする。
       category_section_id: null as number | null,
       first_unread_seq: st.firstUnreadSeq,
       last_activity_at: st.lastActivityAt,
-      last_message_preview: st.lastMessagePreview,
+      last_message_preview: previewHidden ? "" : st.lastMessagePreview,
+      last_message_preview_hidden: previewHidden,
       auto_topic_enabled: c.autoTopicEnabled === 1,
       auto_topic_remaining: Math.max(0, TOPIC_MAX_AUTO - c.autoTopicCount),
       auto_topic_active: autoTopicActive({
@@ -149,8 +217,8 @@ const categoriesOut = z.array(
 );
 export const homeActions = {
   listHome: defineAction({
-    description: "キャラ一覧とグループ一覧（未返信数・リクエスト状態つき）を返します。",
-    request: z.object({}),
+    description: "キャラ一覧とグループ一覧（未返信数・リクエスト状態・音声生成中かどうかつき）を返します。voice_generating はそのチャットに生成待ち・生成中の音声仕事が1件でもあれば true で、一覧セルの「音声生成中」タグ表示用です。device_key を渡し、その端末で新しい返信の自動再生がONの場合は、音声自動生成中の返信について last_message_preview を空にし last_message_preview_hidden=true を返します。",
+    request: z.object({ device_key: z.string().max(128).optional() }),
     response: z.object({
       char_sort: z.enum(["added", "gojuon", "recent", "category"]),
       char_sort_dir: z.enum(["asc", "desc"]),
@@ -166,6 +234,9 @@ export const homeActions = {
           unreplied_count: z.number(),
           unread_count: z.number(),
           request_status: z.string(),
+          // 音声生成中かどうか（characters 側と同じ意味）。一覧セルの
+          // 「音声生成中」タグ表示用。
+          voice_generating: z.boolean(),
           // お気に入り: 一覧の⭐️表示と、お気に入り優先の
           // 並び替えに使う（characters 側と同じ意味）。
           is_favorite: z.boolean(),
@@ -192,10 +263,13 @@ export const homeActions = {
           // （それ以外は空文字）。発言が無い場合は本文は空文字。
           last_message_preview: z.string(),
           last_message_speaker: z.string(),
+          // 自動再生ONの端末で音声自動生成中の返信を伏せているか。
+          // true の時はプレビュー本文と発言者名を返さない。
+          last_message_preview_hidden: z.boolean(),
         }),
       ),
     }),
-    async handler(ctx) {
+    async handler(ctx, args) {
       const db = getDb(ctx);
       await sweepTimeouts(db);
       // キャラ59人・グループ数十件では何百回もの
@@ -205,7 +279,7 @@ export const homeActions = {
       // キャラ列の切り出しと項目の組み立ては、逐次表示の小単位取得
       // （listHomeCharacters）と共用の characterLightSelect /
       // buildCharacterItems が担う。
-      const [chars, groupRows, catMap, stats, requestStates, memberRows, schedRows, categoryRows, prefs] =
+      const [chars, groupRows, catMap, stats, requestStates, memberRows, schedRows, categoryRows, prefs, voiceGenerating] =
         await Promise.all([
           db
             .select(characterLightSelect)
@@ -219,6 +293,7 @@ export const homeActions = {
               isFavorite: schema.groups.isFavorite,
               autoTopicEnabled: schema.groups.autoTopicEnabled,
               autoTopicCount: schema.groups.autoTopicCount,
+              voiceMode: schema.groups.voiceMode,
               createdAt: schema.groups.createdAt,
             })
             .from(schema.groups)
@@ -238,11 +313,25 @@ export const homeActions = {
             .where(eq(schema.schedules.targetType, "existing")),
           db.select().from(schema.categories).orderBy(asc(schema.categories.id)),
           readListPrefs(db),
+          voiceGeneratingTargets(db),
         ]);
       const scheduledGroupIds = new Set(
         schedRows.map((s) => s.targetGroupId).filter((id): id is number => id != null),
       );
-      const charList = await buildCharacterItems(ctx, chars, catMap, stats.chat, requestStates);
+      const withheld = await voiceAutoplayWithheldBatches(db, {
+        deviceKey: args.device_key,
+        chats: chars.map((c) => ({ id: c.id, voiceMode: c.voiceMode })),
+        groups: groupRows.map((g) => ({ id: g.id, voiceMode: g.voiceMode })),
+      });
+      const charList = await buildCharacterItems(
+        ctx,
+        chars,
+        catMap,
+        stats.chat,
+        requestStates,
+        voiceGenerating.chat,
+        withheld.chat,
+      );
       // グループのメンバー画像は同じキャラのURLを使い回す。
       const imageUrlByCharId = new Map(charList.map((c) => [c.id, c.image_url]));
       const charById = new Map(chars.map((c) => [c.id, c]));
@@ -256,6 +345,7 @@ export const homeActions = {
         const st = stats.group.get(g.id) ?? emptyHomeStats;
         const req = requestStates.get(`group:${g.id}`);
         const memberIds = membersByGroup.get(g.id) ?? [];
+        const previewHidden = lastPreviewHidden(st, withheld.group.get(g.id));
         return {
           id: g.id,
           name: g.name,
@@ -267,6 +357,7 @@ export const homeActions = {
           unreplied_count: st.unrepliedCount,
           unread_count: st.unreadCount,
           request_status: homeRequestStatus(req?.active ?? null, req?.latest ?? null, req?.failAcked ?? 0),
+          voice_generating: voiceGenerating.group.has(g.id) || withheld.group.has(g.id),
           is_favorite: g.isFavorite === 1,
           auto_topic_enabled: g.autoTopicEnabled === 1,
           auto_topic_remaining: Math.max(0, TOPIC_MAX_AUTO - g.autoTopicCount),
@@ -279,8 +370,9 @@ export const homeActions = {
           scheduled: scheduledGroupIds.has(g.id),
           first_unread_seq: st.firstUnreadSeq,
           last_activity_at: st.lastActivityAt ?? g.createdAt.toISOString(),
-          last_message_preview: st.lastMessagePreview,
-          last_message_speaker: st.lastMessageSpeaker,
+          last_message_preview: previewHidden ? "" : st.lastMessagePreview,
+          last_message_speaker: previewHidden ? "" : st.lastMessageSpeaker,
+          last_message_preview_hidden: previewHidden,
         };
       });
       return {
@@ -305,8 +397,9 @@ export const homeActions = {
   // 画面がまだ設定を知らないため）。応答には毎回、実効の表示設定と
   // カテゴリ一覧を含める（画面のコントロールを先行表示するため）。
   listHomeCharacters: defineAction({
-    description: "キャラ一覧を最終表示順（検索・カテゴリ絞り込み・お気に入りのみ表示・並び替え適用済み）のまま、offset から limit 人分だけ返します。個人タブの初回表示用で、表示中ページ分（最大100人）を1回で取得します。favorites_only=true の時はお気に入りのキャラだけに絞ります。",
+    description: "キャラ一覧を最終表示順（検索・カテゴリ絞り込み・お気に入りのみ表示・並び替え適用済み）のまま、offset から limit 人分だけ返します。個人タブの初回表示用で、表示中ページ分（最大100人）を1回で取得します。favorites_only=true の時はお気に入りのキャラだけに絞ります。device_key を渡し、その端末で新しい返信の自動再生がONの場合は、音声自動生成中の返信について last_message_preview を空にし last_message_preview_hidden=true を返します。",
     request: z.object({
+      device_key: z.string().max(128).optional(),
       offset: z.number().int().min(0).max(100000),
       limit: z.number().int().min(1).max(100),
       sort: z.enum(["added", "gojuon", "recent", "category"]).optional(),
@@ -393,13 +486,14 @@ export const homeActions = {
       const sliceIds = slice.map((o) => o.item.id);
       let characters: Awaited<ReturnType<typeof buildCharacterItems>> = [];
       if (sliceIds.length > 0) {
-        const [rows, stats, requestStates] = await Promise.all([
+        const [rows, stats, requestStates, voiceGenerating] = await Promise.all([
           db
             .select(characterLightSelect)
             .from(schema.characters)
             .where(inArray(schema.characters.id, sliceIds)),
           homeStatsBulk(db, { chatIds: sliceIds, groupIds: [] }),
           requestStatesBulk(db, { chatIds: sliceIds, groupIds: [] }),
+          voiceGeneratingTargets(db, sliceIds),
         ]);
         // 取得順ではなく確定済みの表示順に並べ直す。カテゴリ順では
         // 同じキャラが区画ごとに複数回現れるため、出現（slice）と
@@ -408,12 +502,19 @@ export const homeActions = {
         const slicePairs = slice
           .map((o) => ({ row: byId.get(o.item.id), sectionId: o.sectionId }))
           .filter((p): p is { row: CharacterLightRow; sectionId: number | null } => p.row != null);
+        const withheld = await voiceAutoplayWithheldBatches(db, {
+          deviceKey: args.device_key,
+          chats: slicePairs.map((p) => ({ id: p.row.id, voiceMode: p.row.voiceMode })),
+          groups: [],
+        });
         characters = await buildCharacterItems(
           ctx,
           slicePairs.map((p) => p.row),
           catMap,
           stats.chat,
           requestStates,
+          voiceGenerating.chat,
+          withheld.chat,
         );
         // カテゴリ順の区画を出現ごとに付ける（同じキャラの出現でも
         // 区画が違えば値が変わる）。

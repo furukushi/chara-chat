@@ -454,6 +454,13 @@ export const replyRequests = sqliteTable("reply_requests", {
   polishTitle: text("polish_title").notNull().default(""),
   polishSkipped: integer("polish_skipped").notNull().default(0),
   polishSkipReason: text("polish_skip_reason").notNull().default(""),
+  // 音声自動生成の仕事を作る直前の印: 返信本文の保存と同時に立て、
+  // createAutoVoiceJobsForReply の完了（失敗して仕事を作れなかった
+  // 場合を含む）で下ろす。自動再生ONの端末では、この印が立っている
+  // 間も音声生成中として本文と一覧プレビューを伏せるため、本文だけが
+  // 先に見える隙間を作らない。処理が途中で止まって印が残った場合は、
+  // finished_at から一定時間で保留対象から外す（voice.ts）。
+  voiceAutoPending: integer("voice_auto_pending").notNull().default(0),
   createdAt: createdAtCol(),
   startedAt: startedAtCol(),
   finishedAt: finishedAtCol(),

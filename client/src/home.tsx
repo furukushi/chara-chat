@@ -15,10 +15,10 @@ import { ImportSheet } from "./import-sheet";
 import { SchedulingSection, ScheduleEditSheet } from "./scheduling";
 import { CharacterCreateSheet, CharacterSettingsEditSheet, RenameCharacterSheet } from "./settings-form";
 import { deviceKey, sortCharactersBy, categoryOccurrencesBy, saveFile, exportFolderName, imageExtFromMime, buildZipBlob, errMsg, useImportStatus, normalizeKanaForSearch, formatElapsed, elapsedSecondsSince, scrollToPageTop, FIELDS } from "./shared";
-import type { CharSort, CharSortDir, GroupItem, CharacterItem, SaveFileResult, View, ScheduleItem, GlobalSettings, Home } from "./shared";
+import type { CharSort, CharSortDir, GroupItem, CharacterItem, SaveFileResult, View, ScheduleItem, GlobalSettings, Home, HomeTab } from "./shared";
 import { ConfirmSheet, SheetHeader, TopActionBar, useBackdropClose } from "./sheets";
 import { ReviewApprovalCells } from "./review";
-import { CharacterCheckList, SelectedCharacterIcons, autoFrameActive, Avatar, UnreadBadge, AutoRemainingBadge, CategoryChips, StatusBadge, UnrepliedBadge, PageNav } from "./widgets";
+import { CharacterCheckList, SelectedCharacterIcons, autoFrameActive, Avatar, UnreadBadge, AutoRemainingBadge, CategoryChips, StatusBadge, VoiceGeneratingBadge, UnrepliedBadge, PageNav } from "./widgets";
 import { CharacterVoiceSheet, VoiceGlobalSettings } from "./voice";
 
 
@@ -52,7 +52,7 @@ let sessionCollapsedCategorySections: ReadonlySet<string> = new Set();
 
 // 一覧上部のタブ（個人 / グループ）。選択中タブのチャットだけを一覧に表示する。
 // 画面遷移で失われないようセッション内に保持する。
-let sessionHomeTab: "personal" | "group" | "novel" = "personal";
+let sessionHomeTab: HomeTab = "personal";
 
 // 個人タブの初回表示:
 // 全件取得（listHome）の完了を待たず、サーバが最終表示順のまま返す
@@ -518,14 +518,24 @@ function CharacterExportSheet({ characters, categories, sort, sortDir, onClose }
   );
 }
 
-export function HomeView({ go }: { go: (v: View) => void }) {
+export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => void; initialTab?: HomeTab; onTabChange: (t: HomeTab) => void }) {
   const queryClient = useQueryClient();
   // 一覧上部のタブ: 個人（キャラとの1対1）/ グループ / 小説。
-  const [homeTab, setHomeTab] = useState<"personal" | "group" | "novel">(sessionHomeTab);
-  const changeHomeTab = (t: "personal" | "group" | "novel") => {
+  // 再読み込み後の復元で渡されたタブ（initialTab）を優先する。
+  const [homeTab, setHomeTab] = useState<HomeTab>(initialTab ?? sessionHomeTab);
+  const changeHomeTab = (t: HomeTab) => {
     sessionHomeTab = t;
     setHomeTab(t);
+    onTabChange(t);
   };
+  // 起動直後にサーバ側の控えからタブが復元された場合は追随する
+  // （利用者のタップでは initialTab と同じ値になるため何もしない）。
+  useEffect(() => {
+    if (initialTab && initialTab !== homeTab) {
+      sessionHomeTab = initialTab;
+      setHomeTab(initialTab);
+    }
+  }, [initialTab, homeTab]);
   // カテゴリ絞り込み: "all" = 全て表示 / "none" = 未分類のみ / 数値 = そのカテゴリのみ。
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
   // キャラ名検索: 入力がある間だけ、名前に入力文字列を含むキャラに絞る。
@@ -551,11 +561,19 @@ export function HomeView({ go }: { go: (v: View) => void }) {
   const [fullHomeWanted, setFullHomeWanted] = useState(false);
   const home = useQuery({
     queryKey: ["home"],
-    queryFn: () => api.listHome({}),
+    queryFn: () => api.listHome({ device_key: deviceKey() }),
     // 小説タブ表示中はキャラ・グループ一覧の定期再取得を止める:
     // 表示していない一覧の取得が小説一覧・表紙の
     // 読み込みと競合するため。タブを戻せば再開する。
-    refetchInterval: homeTab === "novel" ? false : 20000,
+    // 音声生成中は、タグと伏せたプレビューの解除を遅らせないよう短くする。
+    refetchInterval: (q) => {
+      if (homeTab === "novel") return false;
+      const data = q.state.data;
+      const generating =
+        data?.characters.some((c) => c.voice_generating || c.last_message_preview_hidden) ||
+        data?.groups.some((g) => g.voice_generating || g.last_message_preview_hidden);
+      return generating ? 3000 : 20000;
+    },
     // タブ切り替えのたびに取り直さない。直前に取得済みならそのまま使い、
     // 15秒経ってから裏で取り直す（一覧へ戻る時は goHome が明示的に
     // 無効化するため、そちらの最新化は従来通り）。
@@ -670,6 +688,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
             target === null ? CHAR_PAGE_SIZE : target - items.length,
           );
           const res = await api.listHomeCharacters({
+            device_key: deviceKey(),
             offset: pageStart + items.length,
             limit,
             sort: effectiveSort,
@@ -1177,10 +1196,13 @@ export function HomeView({ go }: { go: (v: View) => void }) {
             <span className="font-display min-w-0 truncate text-base leading-6 font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
             <AutoRemainingBadge active={c.auto_topic_active} remaining={c.auto_topic_remaining} />
           </span>
-          <span className="block h-4 shrink-0 truncate text-xs leading-4" style={{ color: "var(--dim)" }}>{c.last_message_preview}</span>
+          <span className="block h-4 shrink-0 truncate text-xs leading-4" style={{ color: "var(--dim)" }}>{c.last_message_preview_hidden ? T.requestBanner.voiceGenerating : c.last_message_preview}</span>
         </span>
-        {<CategoryChips ids={c.category_ids} nameById={categoryNameById} />}
+        {/* 音声生成中タグが出る間はカテゴリチップを引っ込め、
+            スマホ幅でキャラ名が潰れないようにする。 */}
+        {!c.voice_generating && <CategoryChips ids={c.category_ids} nameById={categoryNameById} />}
         <StatusBadge status={c.request_status} />
+        <VoiceGeneratingBadge active={c.voice_generating} />
         <UnrepliedBadge count={c.unreplied_count} status={c.request_status} />
       </button>
       {/* 設定ボタンはグループ一覧のセルと同じ「⋯」に統一。 */}
@@ -1736,11 +1758,13 @@ export function HomeView({ go }: { go: (v: View) => void }) {
                       ) : null}
                     </span>
                     <span className="block h-5 shrink-0 truncate text-sm leading-5" style={{ color: "var(--dim)" }}>
-                      {g.last_message_preview !== ""
-                        ? g.last_message_speaker !== ""
-                          ? `${g.last_message_speaker}：${g.last_message_preview}`
-                          : g.last_message_preview
-                        : ""}
+                      {g.last_message_preview_hidden
+                        ? T.requestBanner.voiceGenerating
+                        : g.last_message_preview !== ""
+                          ? g.last_message_speaker !== ""
+                            ? `${g.last_message_speaker}：${g.last_message_preview}`
+                            : g.last_message_preview
+                          : ""}
                     </span>
                   </span>
                   {g.unread_count > 0 && (
@@ -1752,6 +1776,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
                     </span>
                   )}
                   <StatusBadge status={g.request_status} />
+                  <VoiceGeneratingBadge active={g.voice_generating} />
                   {g.unreplied_count > 0 && g.request_status === "none" && (
                     <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--accent-soft)", color: "var(--gold)" }}>
                       {T.status.unreplied(g.unreplied_count)}

@@ -20,6 +20,7 @@ import { effectiveFriendliness, rollGaugeLevel } from "./friendliness";
 import { effectiveTone } from "./tone";
 import { isTopicPending } from "./topics";
 import { deleteConversationData } from "./conversation-deletion";
+import { voiceAutoplayWithholdForTarget } from "./voice";
 export const groupActions = {
 
   createGroup: defineAction({
@@ -147,8 +148,11 @@ export const groupActions = {
   }),
 
   getGroupState: defineAction({
-    description: "グループチャットの参加者・ログ・リクエスト状態を返します。members には現在の参加者（in_group=true）に加え、参加者変更で外れた元参加者も in_group=false で含めます（過去の発言の名前・画像の参照用。生成には参加しません）。過去のゲスト発言（ゲスト機能は削除済みで新規生成では出ません）には、guest_character_id と、そのキャラの画像URL・テーマカラー（guest_image_url / guest_theme_color）が付く場合があります（過去発言のアイコン表示用）。",
-    request: z.object({ group_id: z.number().int().positive() }),
+    description: "グループチャットの参加者・ログ・リクエスト状態を返します。members には現在の参加者（in_group=true）に加え、参加者変更で外れた元参加者も in_group=false で含めます（過去の発言の名前・画像の参照用。生成には参加しません）。過去のゲスト発言（ゲスト機能は削除済みで新規生成では出ません）には、guest_character_id と、そのキャラの画像URL・テーマカラー（guest_image_url / guest_theme_color）が付く場合があります（過去発言のアイコン表示用）。device_key を渡し、その端末で新しい返信の自動再生がONかつこのグループの音声が自動生成の場合は、voice_autoplay_eligible=true と、音声自動生成が終わるまで表示を伏せる発言・バッチ（voice_withheld_message_ids / voice_withheld_request_ids）を返し、既読化も保留バッチの手前で止めます。",
+    request: z.object({
+      group_id: z.number().int().positive(),
+      device_key: z.string().max(128).optional(),
+    }),
     response: z.object({
       group: z.object({ id: z.number(), name: z.string(), status: z.string() }),
       // お気に入り: グループ設定メニューの登録／解除の現在値。
@@ -264,6 +268,10 @@ export const groupActions = {
       reviewed_message_ids: z.array(z.number()),
       // 再生成のバッチ情報: 1対1と同じ。
       regen_batches: z.array(regenBatchOut),
+      // 自動再生の表示保留: 1対1と同じ。
+      voice_autoplay_eligible: z.boolean(),
+      voice_withheld_message_ids: z.array(z.number()),
+      voice_withheld_request_ids: z.array(z.number()),
     }),
     async handler(ctx, args) {
       const db = getDb(ctx);
@@ -334,9 +342,29 @@ export const groupActions = {
           guestInfoById.set(gc.id, { image_url: await charImageUrl(ctx, gc), theme_color: gc.themeColor });
         }
       }
-      // 既読化: 1対1と同様、状態取得で既読にする。
+      const voiceWithhold = await voiceAutoplayWithholdForTarget(db, {
+        targetKind: "group",
+        targetId: g.id,
+        voiceMode: g.voiceMode,
+        deviceKey: args.device_key,
+        messages: msgs.map((m) => ({
+          id: m.id,
+          seq: m.seq,
+          requestId: m.requestId,
+          generated:
+            m.isTopic !== 1 &&
+            m.userAuthored !== 1 &&
+            (m.kind === "character" || m.kind === "narration" || m.aiAuthored === 1),
+        })),
+      });
+      // 既読化: 1対1と同様、状態取得で既読にする。ただし自動再生の
+      // 表示保留中は、伏せている返信を既読にしない。
       const maxSeq = msgs.length ? msgs[msgs.length - 1]!.seq : 0;
-      await applyMarkRead(db, "group", g.id, g.lastReadSeq, maxSeq);
+      const readUpto =
+        voiceWithhold.firstWithheldSeq != null
+          ? Math.min(maxSeq, voiceWithhold.firstWithheldSeq - 1)
+          : maxSeq;
+      await applyMarkRead(db, "group", g.id, g.lastReadSeq, readUpto);
       // 未返信数は、読み込み済みの発言行から数える（同じ表の再読み込みをしない）。
       // AIが書いた利用者の続き発言は未返信に数えない（groupUnreplied と同じ）。
       const un = unrepliedFromRows(
@@ -398,6 +426,9 @@ export const groupActions = {
         regen_batches: [
           ...(await regenBatchInfo(db, "group", g.id, msgs.map((m) => m.requestId).filter((x): x is number => x != null))).entries(),
         ].map(([request_id, v]) => ({ request_id, can_regenerate: v.can_regenerate, has_history: v.has_history, has_regen: v.has_regen, running: v.running })),
+        voice_autoplay_eligible: voiceWithhold.eligible,
+        voice_withheld_message_ids: voiceWithhold.withheldMessageIds,
+        voice_withheld_request_ids: voiceWithhold.withheldRequestIds,
       };
     },
   }),
@@ -739,8 +770,11 @@ export const groupActions = {
   }),
 
   markChatRead: defineAction({
-    description: "1対1チャットを、その時点の最新発言まで既読にします。会話画面を開いた時にクライアントが呼び、一覧へ戻った直後から新着バッジが消えた状態で表示されるようにします。",
-    request: z.object({ character_id: z.number().int().positive() }),
+    description: "1対1チャットを既読にします。upto_seq を省略するとその時点の最新発言まで、指定するとその seq までだけ既読にします（自動再生の表示保留中など、まだ表示していない返信を既読にしないため）。会話画面を開いた時にクライアントが呼び、一覧へ戻った直後から新着バッジが消えた状態で表示されるようにします。",
+    request: z.object({
+      character_id: z.number().int().positive(),
+      upto_seq: z.number().int().min(0).max(100000000).optional(),
+    }),
     response: okResponse,
     async handler(ctx, args) {
       const db = getDb(ctx);
@@ -750,14 +784,17 @@ export const groupActions = {
         .from(schema.messages)
         .where(eq(schema.messages.characterId, c.id));
       const maxSeq = msgs.reduce((m, r) => Math.max(m, r.seq), 0);
-      await applyMarkRead(db, "chat", c.id, c.lastReadSeq, maxSeq);
+      await applyMarkRead(db, "chat", c.id, c.lastReadSeq, Math.min(maxSeq, args.upto_seq ?? maxSeq));
       return { ok: true as const };
     },
   }),
 
   markGroupRead: defineAction({
-    description: "グループチャットを、その時点の最新発言まで既読にします。会話画面を開いた時にクライアントが呼び、一覧へ戻った直後から新着バッジが消えた状態で表示されるようにします。",
-    request: z.object({ group_id: z.number().int().positive() }),
+    description: "グループチャットを既読にします。upto_seq を省略するとその時点の最新発言まで、指定するとその seq までだけ既読にします（自動再生の表示保留中など、まだ表示していない返信を既読にしないため）。会話画面を開いた時にクライアントが呼び、一覧へ戻った直後から新着バッジが消えた状態で表示されるようにします。",
+    request: z.object({
+      group_id: z.number().int().positive(),
+      upto_seq: z.number().int().min(0).max(100000000).optional(),
+    }),
     response: okResponse,
     async handler(ctx, args) {
       const db = getDb(ctx);
@@ -767,7 +804,7 @@ export const groupActions = {
         .from(schema.groupMessages)
         .where(eq(schema.groupMessages.groupId, g.id));
       const maxSeq = msgs.reduce((m, r) => Math.max(m, r.seq), 0);
-      await applyMarkRead(db, "group", g.id, g.lastReadSeq, maxSeq);
+      await applyMarkRead(db, "group", g.id, g.lastReadSeq, Math.min(maxSeq, args.upto_seq ?? maxSeq));
       return { ok: true as const };
     },
   }),
