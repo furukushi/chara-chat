@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { TEXTS as T } from "./display-texts";
 import { useNow, elapsedSecondsSince, formatElapsed, failReasonLabel } from "./shared";
@@ -18,10 +18,10 @@ import type { RequestInfo, CharacterItem } from "./shared";
  */
 export function useLoadingFadeOut<T extends HTMLElement>() {
   const ref = useRef<T | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current;
     return () => {
-      if (!el) return;
+      if (!el || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return;
       if (rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) return;
@@ -41,14 +41,15 @@ export function useLoadingFadeOut<T extends HTMLElement>() {
         pointerEvents: "none",
         zIndex: "60",
         opacity: window.getComputedStyle(el).opacity,
-        transition: "opacity 100ms var(--ease-out)",
+        animation: "loading-fade-out 100ms var(--ease-out) forwards",
       });
       const host = el.closest("[data-theme-color]") ?? document.body;
-      host.appendChild(clone);
-      window.requestAnimationFrame(() => {
-        clone.style.opacity = "0";
+      // StrictMode の初回再実行では元の要素が残るので複製を表示しない。
+      queueMicrotask(() => {
+        if (el.isConnected || !host.isConnected) return;
+        host.appendChild(clone);
+        window.setTimeout(() => clone.remove(), 130);
       });
-      window.setTimeout(() => clone.remove(), 130);
     };
   }, []);
   return ref;

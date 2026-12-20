@@ -197,10 +197,10 @@ export function App() {
           <HomeView go={setView} initialTab={view.tab} onTabChange={onHomeTabChange} />
       )}
       {view.kind === "chat" && (
-          <ChatView characterId={view.characterId} unreadFromSeq={view.unreadFromSeq} back={goHome} />
+          <ChatView key={view.characterId} characterId={view.characterId} unreadFromSeq={view.unreadFromSeq} back={goHome} />
       )}
       {view.kind === "group" && (
-          <GroupView groupId={view.groupId} unreadFromSeq={view.unreadFromSeq} back={goHome} />
+          <GroupView key={view.groupId} groupId={view.groupId} unreadFromSeq={view.unreadFromSeq} back={goHome} />
       )}
       {view.kind === "novel-create" && (
           <NovelCreateView go={setView} back={goHome} />
@@ -219,6 +219,7 @@ export function App() {
       )}
       {view.kind === "novel-read" && (
           <NovelReaderView
+            key={view.novelId}
             novelId={view.novelId}
             chapterNo={view.chapterNo}
             from={view.from}

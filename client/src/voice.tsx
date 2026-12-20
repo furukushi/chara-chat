@@ -7,7 +7,7 @@
 // 単体再生中に押すと一時停止ではなく停止して最初まで戻る。
 // 読み上げを設定している台詞も、再生時はSEと同じように1文字ずつ
 // 表示する（間隔は音声にかかわらず70ms）。
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -2068,15 +2068,16 @@ function MinimizedNowPlayingCell({
       y: Math.min(Math.max(18, y), Math.max(18, window.innerHeight - height - 8)),
     };
   }, []);
-  // 画面回転・リサイズでセルが画面外へ出たら中へ戻す。
-  useEffect(() => {
+  // 非表示中の画面回転も考慮し、再表示時は描画前に座標を補正する。
+  useLayoutEffect(() => {
     if (!pos) return;
     const onResize = () => {
-      const rect = cellRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const next = clampPos(pos.x, pos.y, rect.width, rect.height);
+      const cell = cellRef.current;
+      if (!cell) return;
+      const next = clampPos(pos.x, pos.y, cell.offsetWidth, cell.offsetHeight);
       if (next.x !== pos.x || next.y !== pos.y) onPosChange(next);
     };
+    onResize();
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, [pos, clampPos, onPosChange]);
@@ -2320,7 +2321,7 @@ export function NowPlayingBar({
         className="popover-menu now-playing-cell now-playing-press-scale pointer-events-auto mx-auto flex w-full max-w-2xl flex-col gap-1 rounded-[1.75rem] px-3 py-1.5"
         style={{
           ...cellStyle,
-          transformOrigin: "bottom center",
+          transformOrigin: "center",
           // 各種ボタンを押している間はセル全体が少し大きくなり、
           // 離すと戻る（ボタン自体も .now-playing-btn で大きくなる）。
           transform: cellPressed ? "scale(1.015)" : "scale(1)",

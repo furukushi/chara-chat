@@ -636,6 +636,11 @@ body {
     opacity: 0;
   }
 }
+@keyframes loading-fade-out {
+  to {
+    opacity: 0;
+  }
+}
 .loading-fade {
   animation: loading-fade-in 100ms var(--ease-out);
 }

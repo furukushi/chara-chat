@@ -367,7 +367,7 @@ export function LastReadNovelFooter({ go }: { go: (v: View) => void }) {
             // 通常より少し濃くして輪郭をはっきりさせる。
             background: "color-mix(in srgb, var(--surface) 85%, transparent)",
             border: "1px solid color-mix(in srgb, var(--border) 55%, var(--dim))",
-            transformOrigin: "bottom center",
+            transformOrigin: "center",
             transform: cellPressed ? "scale(1.015)" : "scale(1)",
             // 音声再生セルと同じく、セル全体（余白含む）が
             // クリック範囲で、カーソルも手の形にする。
