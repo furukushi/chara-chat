@@ -5,9 +5,6 @@
 -- guest_character_id を付け直す。対象は character_id が無く guest_character_id も無い
 -- character 行で、発言者名が登録キャラの表示名と一意に一致し、そのキャラが
 -- グループの参加者ではなく、参加者のいずれかと直接同じカテゴリを共有する場合だけ。
--- （検証: 本番データのコピーでは、グループ「カオスバトル 11/26 07:10」で
--- 抽選外れだったあるキャラのゲスト発言1件だけが対象になった。モブの一般名詞や
--- 同カテゴリでないキャラには付かない。）
 UPDATE group_messages
 SET guest_character_id = (
   SELECT c.id

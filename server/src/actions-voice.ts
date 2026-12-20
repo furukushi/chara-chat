@@ -1,5 +1,5 @@
 // 音声読み上げのアクション（2026-12-18、利用者要望）。
-// 設計書 voice-reading-design.md（§13 優先）に基づく。コア処理は voice.ts。
+// 音声読み上げ設計書（§13 優先）に基づく。コア処理は voice.ts。
 // 仲介向けは getVoiceWorkItems / completeVoiceJob / failVoiceJob で、
 // 音声データは completeVoiceJob へファイルとして渡す直接転送
 // （表紙画像の $file 経路と同じ。base64 を仲介の文脈に通さない）。

@@ -128,8 +128,10 @@ export const privileged = definePrivilegedContracts({
       codex_home: z.string().min(1).max(1024),
       // Codex 認証情報のコピー元（CHARA_CHAT_CODEX_CREDENTIALS_PATH）。
       codex_credentials_path: z.string().min(1).max(1024),
-      // Gemini 生成アダプタの起動コマンド（同梱 tools/gemini-generate.py
-      // を python3 で起動する形。見つからなければ空文字）。
+      // Gemini 生成アダプタの起動コマンド（環境変数
+      // CHARA_CHAT_GEMINI_ADAPTER_PATH で明示指定されたパス、または
+      // 自アプリ同梱 tools/gemini-generate.py を python3 で起動する形。
+      // どちらも見つからなければ空文字）。
       gemini_cmd: z.string().max(1024),
       // Gemini APIキーファイル（CHARA_CHAT_GEMINI_API_KEY_PATH。既定は
       // ~/.config/chara-chat/gemini-api-key）。値そのものは返さず、
@@ -251,7 +253,10 @@ export const privileged = definePrivilegedContracts({
   },
 
   checkEngineAvailability: {
-    request: z.object({}),
+    request: z.object({
+      // 自アプリの slug（同梱 Gemini アダプタの場所解決用。省略可）。
+      slug: z.string().max(128).optional(),
+    }),
     response: z.object({
       // binary: 解決済みバイナリが見つかるか。credentials: 認証情報
       // ファイルが在るか（中身は読まない。ログイン切れまでは分からない）。
@@ -380,7 +385,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
     return { available };
   },
 
-  async checkEngineAvailability() {
+  async checkEngineAvailability(args) {
     const paths = resolvePaths();
     const check = (bin: string, credentialsPath: string) => ({
       binary: binaryExists(bin),
@@ -399,7 +404,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       copilot: check(paths.copilot_bin, paths.copilot_credentials_path),
       codex: check(paths.codex_bin, paths.codex_credentials_path),
       gemini: {
-        binary: resolveGeminiPaths(undefined).gemini_cmd !== "",
+        binary: resolveGeminiPaths(args.slug).gemini_cmd !== "",
         credentials:
           Boolean(process.env.GEMINI_API_KEY?.trim()) ||
           Boolean(process.env.GOOGLE_API_KEY?.trim()) ||
@@ -699,12 +704,26 @@ function resolveVoicePaths(slug?: string) {
   };
 }
 
-// Gemini 生成アダプタの解決（2026-12-20）。同梱アダプタ
-// （アプリフォルダの tools/、作業フォルダ群、汎用フォルダの順）を
-// python3 で起動する形にする。slug が無い呼び出し（実行可否判定）では
-// slug 無しでも見つけられるよう、ts-spaces 配下も探す。
+// Gemini 生成アダプタの解決（2026-12-20）。使うのは、環境変数
+// CHARA_CHAT_GEMINI_ADAPTER_PATH で明示指定されたパスと、自アプリ
+// 同梱アダプタ（自 slug の tools/、従来の自アプリ作業フォルダ、
+// 汎用フォルダの順）だけ。他の Space のフォルダを走査して同名
+// スクリプトを採用することはしない（別アプリや旧版のアダプタへ
+// 会話内容を渡したり、未導入なのに利用可能と判定したりしないため）。
+// 明示指定がある場合はそれが正で、実在しなければ未導入として扱う
+// （同梱アダプタへ黙って切り替えない）。
 function resolveGeminiPaths(slug?: string) {
   const home = process.env.HOME?.trim() || homedir();
+  const expandHome = (v: string): string => {
+    if (v.startsWith("~/")) return join(home, v.slice(2));
+    if (v.startsWith("$HOME/")) return join(home, v.slice(6));
+    return v;
+  };
+  const explicit = process.env.CHARA_CHAT_GEMINI_ADAPTER_PATH?.trim();
+  if (explicit) {
+    const adapter = expandHome(explicit);
+    return { gemini_cmd: existsSync(adapter) ? `python3 ${adapter}` : "" };
+  }
   const legacyBase = join(home, "workspace", "your_files", "chara-chat");
   const genericBase = join(home, ".local", "share", "chara-chat");
   const candidates = [
@@ -714,21 +733,7 @@ function resolveGeminiPaths(slug?: string) {
     join(legacyBase, "tools", "gemini-generate.py"),
     join(genericBase, "tools", "gemini-generate.py"),
   ];
-  let adapter = candidates.find((p) => existsSync(p));
-  if (!adapter) {
-    try {
-      const spacesDir = join(home, "workspace", "ts-spaces");
-      for (const name of readdirSync(spacesDir)) {
-        const p = join(spacesDir, name, "tools", "gemini-generate.py");
-        if (existsSync(p)) {
-          adapter = p;
-          break;
-        }
-      }
-    } catch {
-      // ts-spaces が無い環境では未導入として扱う。
-    }
-  }
+  const adapter = candidates.find((p) => existsSync(p));
   return { gemini_cmd: adapter ? `python3 ${adapter}` : "" };
 }
 

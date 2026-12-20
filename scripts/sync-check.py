@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """push前の同期チェック。ステージング（このリポジトリ）側だけを検査する。
 
-使い方: python3 scripts/sync-check.py [検出語ファイル]
+使い方: python3 scripts/sync-check.py [--require-terms] [検出語ファイル]
 検出語ファイルは1行1語（キャラ名・表示名・声ファイル名など、配布物に入れてはいけない語）。
+検出語はファイル本文だけでなくファイルパス（フォルダ名・ファイル名）にも照合する。
+--require-terms を付けると、検出語ファイルが無い／空の時に失敗する（公開前チェックでは必須）。
 検出語そのものは出力しない（ファイル名と件数だけ）。終了コード: 問題あり=1。
 """
 import json, os, re, sys
@@ -31,18 +33,30 @@ PATTERNS = {
 WARN_PATTERNS = {"環境固有パス断片": re.compile(r"workspace/(ts-spaces|irodori-voice|your_files)/")}
 
 def main():
+    args = [a for a in sys.argv[1:] if a != "--require-terms"]
+    require_terms = "--require-terms" in sys.argv[1:]
     terms = []
-    if len(sys.argv) > 1:
-        with open(sys.argv[1], encoding="utf-8") as f:
+    if args:
+        with open(args[0], encoding="utf-8") as f:
             terms = [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
     problems, warnings = [], []
     if not terms:
-        warnings.append("検出語ファイル未指定: キャラ名等の照合を省略している")
+        msg = "検出語ファイル未指定または空: キャラ名等の照合ができない"
+        (problems if require_terms else warnings).append(msg)
     total, total_bytes = 0, 0
     for dp, dn, fn in os.walk(ROOT):
         for d in dn:
             if d in FORBIDDEN_DIRS:
                 problems.append(f"除外対象フォルダが含まれている: {os.path.relpath(os.path.join(dp, d), ROOT)}")
+            elif d in EXCLUDE_DIRS and d != ".git":
+                # 除外フォルダの中身は検査できないため、存在自体を問題にする
+                # （混入ファイルが検査をすり抜けるのを防ぐ）。
+                problems.append(f"除外対象フォルダが含まれている: {os.path.relpath(os.path.join(dp, d), ROOT)}")
+            if terms:
+                rel_d = os.path.relpath(os.path.join(dp, d), ROOT)
+                n = sum(rel_d.count(t_) for t_ in terms)
+                if n:
+                    problems.append(f"検出語 {n}件（パス）: {rel_d}")
         dn[:] = [d for d in dn if d not in EXCLUDE_DIRS]
         for name in fn:
             path = os.path.join(dp, name)
@@ -72,9 +86,12 @@ def main():
                 if n:
                     warnings.append(f"{label} {n}件: {rel}")
             if terms:
-                n = sum(text.count(t) for t in terms)
+                n = sum(text.count(t_) for t_ in terms)
                 if n:
                     problems.append(f"検出語 {n}件: {rel}")
+                n = sum(rel.count(t_) for t_ in terms)
+                if n:
+                    problems.append(f"検出語 {n}件（パス）: {rel}")
     # journal とマイグレーションの対応・when単調増加
     journal_path = os.path.join(ROOT, "drizzle/meta/_journal.json")
     if os.path.exists(journal_path):

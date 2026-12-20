@@ -335,7 +335,9 @@ export const adminActions = {
         gemini: { binary: true, credentials: true },
       };
       try {
-        availability = await ctx.executePrivileged(privileged.checkEngineAvailability, {});
+        availability = await ctx.executePrivileged(privileged.checkEngineAvailability, {
+          slug: ctx.slug,
+        });
       } catch {
         // 判定できない環境では未設定警告を出さない。
       }

@@ -532,9 +532,8 @@
 // listNovelCompletionNotices / dismissNovelCompletionNotices）。
 
 
-// 音声読み上げ（2026-12-18、利用者要望）: 設計書
-// ~/workspace/your_files/chara-chat/voice-reading-design.md（§13 優先）
-// に従って実装した。初期決定「読み上げもなし（TTSは実装しない）」は
+// 音声読み上げ（2026-12-18、利用者要望）: 音声読み上げ設計書
+// （§13 優先）に従って実装した。初期決定「読み上げもなし（TTSは実装しない）」は
 // 本機能の採用で更新する。吹き出し1個＝1仕事（voice_jobs）＝1 MP3
 // （voice_assets、保持14日＋総量上限500MB、32kbps）。優先度は手動＝
 // 返信の直後、自動＝再生成の後・小説の前で、小説の空返し判定から

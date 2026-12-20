@@ -1,11 +1,3 @@
-UPDATE group_messages
-SET body = ltrim(substr(body, 3), '：: 　')
-WHERE kind = 'narration'
-AND (substr(body, 1, 2) IN ('『』', '「」', char(12304, 12305)))
-AND length(trim(substr(body, 3))) > 0;
---> statement-breakpoint
-UPDATE group_messages
-SET body = ltrim(substr(body, 9), '：: 　')
-WHERE kind = 'narration'
-AND substr(body, 1, 8) IN ('『ナレーション』', '（ナレーション）', '[ナレーション]')
-AND length(trim(substr(body, 9))) > 0;
+-- 既存データの自動修復は配布版では行わない（正常な本文まで書き換える恐れがあるため）。
+-- 壊れたナレーション表記への対処は、今後の生成時の補正処理のみとする。
+SELECT 1;

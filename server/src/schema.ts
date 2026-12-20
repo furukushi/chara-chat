@@ -39,7 +39,7 @@ const currentSegmentNoCol = () => integer("current_segment_no").notNull().defaul
 // チャット／グループごとに利用者が明示的にオンにする。characters /
 // groups / schedules（新規チャット型のみ意味を持つ）で共用する。
 const webSearchEnabledCol = () => integer("web_search_enabled").notNull().default(0);
-// 音声読み上げ（2026-12-18、設計書 voice-reading-design.md §13）:
+// 音声読み上げ（2026-12-18、音声読み上げ設計書 §13）:
 // voice_mode はチャット／グループ毎の音声モード。inherit = 全体に従う
 // （既定。全体の「自動生成をオンにする」が ON なら自動（返信が生成された時に生成）、
 // OFF なら手動）/ off / manual / auto。characters / groups で共用する。
@@ -1221,8 +1221,7 @@ export const drafts = sqliteTable(
 
 // ------------------------------------------------------- 音声読み上げ（2026-12-18）
 //
-// 設計書 ~/workspace/your_files/chara-chat/voice-reading-design.md
-// （§13 が最優先）に基づく。吹き出し1個＝1仕事（voice_jobs）＝1 MP3
+// 音声読み上げ設計書（§13 が最優先）に基づく。吹き出し1個＝1仕事（voice_jobs）＝1 MP3
 // （voice_assets）。全体設定は meta（voice_* キー、voice.ts 参照）、
 // チャット／グループ毎は characters / groups の voice_mode 等、
 // キャラの声設定は characters.voice_profile_json。
