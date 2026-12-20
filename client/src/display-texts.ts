@@ -2016,8 +2016,7 @@ export const TEXTS = {
     roleplayChip: (name: string, mode: string) => `なりきり中: ${name}（${mode}）`,
     selfJoinChip: (name: string) => `参加中: ${name}（あなた）`,
     selfJoinChipAnon: "参加中: あなた",
-    dissolvedNote:
-      "このグループは解散済みです（参加キャラクターが2人未満になりました）。ログの閲覧のみできます。",
+    dissolvedNote: "このグループは解散済みです。過去の会話を閲覧できます。",
     empty: "まだ掛け合いがありません。下の入力欄に話題や指示を書いて投稿すると、自動で掛け合いが始まります。",
     topicTime: (clock: string) => `話題 ${clock}`,
     rawHeading: "分割できなかった出力",

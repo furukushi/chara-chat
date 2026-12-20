@@ -4,6 +4,7 @@ import * as schema from "./schema";
 import { setMeta } from "./core";
 import type { CharacterRow, Db, GroupRow } from "./core";
 import { NOTIFY_OUTBOX_KEY, readNotifyOutbox } from "./notify";
+import { findGenerationLog } from "./app-log";
 
 // 会話削除の共通処理。
 //
@@ -371,9 +372,58 @@ function snapshotContainsCharacter(snapshotJson: string, characterId: number): b
   );
 }
 
+/**
+ * 名前照合に使ってよい名前（第5回レビュー指摘2）。削除キャラの
+ * 元の名前・表示名のうち、他のどのキャラの元の名前・表示名とも
+ * 一致しないものだけを返す。同名キャラがいる名前は、別キャラの
+ * データを消さないよう自動削除の照合には使わない。
+ */
+async function usableNamesForCharacter(
+  db: Db,
+  character: CharacterRow,
+): Promise<Set<string>> {
+  const candidates = [character.name, character.displayName].filter((n) => n !== "");
+  if (!candidates.length) return new Set();
+  const all = await db
+    .select({
+      id: schema.characters.id,
+      name: schema.characters.name,
+      displayName: schema.characters.displayName,
+    })
+    .from(schema.characters);
+  const others = all.filter((c) => c.id !== character.id);
+  return new Set(
+    candidates.filter(
+      (name) => !others.some((c) => c.name === name || c.displayName === name),
+    ),
+  );
+}
+
+/**
+ * 発言が削除キャラのものか（ID優先）。character_id / guest_character_id
+ * のどちらかがある場合はIDだけで判定し、両方欠落している場合だけ
+ * 名前（同名キャラと重ならないもの）で照合する。
+ */
+function messageMatchesCharacter(
+  m: {
+    characterId: number | null;
+    guestCharacterId: number | null;
+    speakerName: string;
+    kind: string;
+  },
+  characterId: number,
+  usableNames: ReadonlySet<string>,
+): boolean {
+  if (m.characterId != null || m.guestCharacterId != null) {
+    return m.characterId === characterId || m.guestCharacterId === characterId;
+  }
+  return (m.kind === "character" || m.kind === "raw") && usableNames.has(m.speakerName);
+}
+
 function regenerationContainsCharacter(
   row: { settingsJson: string; parsedJson: string },
   characterId: number,
+  usableNames: ReadonlySet<string>,
 ): boolean {
   if (
     arrayOf(parseJson(row.settingsJson)).some(
@@ -384,22 +434,32 @@ function regenerationContainsCharacter(
   }
   return arrayOf(parseJson(row.parsedJson)).some((line) => {
     const r = recordOf(line);
-    return r.character_id === characterId || r.guest_character_id === characterId;
+    const cid = typeof r.character_id === "number" ? r.character_id : null;
+    const gid = typeof r.guest_character_id === "number" ? r.guest_character_id : null;
+    if (cid != null || gid != null) return cid === characterId || gid === characterId;
+    return (
+      (r.kind === "character" || r.kind === "raw") &&
+      typeof r.speaker_name === "string" &&
+      usableNames.has(r.speaker_name)
+    );
   });
 }
 
 function discardContainsCharacter(
   discardedJson: string,
   characterId: number,
-  names: ReadonlySet<string>,
+  usableNames: ReadonlySet<string>,
 ): boolean {
   const root = recordOf(parseJson(discardedJson));
   return arrayOf(root.messages).some((message) => {
     const r = recordOf(message);
+    const cid = typeof r.character_id === "number" ? r.character_id : null;
+    const gid = typeof r.guest_character_id === "number" ? r.guest_character_id : null;
+    if (cid != null || gid != null) return cid === characterId || gid === characterId;
     return (
-      r.character_id === characterId ||
-      r.guest_character_id === characterId ||
-      (typeof r.speaker_name === "string" && names.has(r.speaker_name))
+      (r.kind === "character" || r.kind === "raw") &&
+      typeof r.speaker_name === "string" &&
+      usableNames.has(r.speaker_name)
     );
   });
 }
@@ -415,7 +475,7 @@ export async function relatedGroupIdsForCharacter(
   db: Db,
   character: CharacterRow,
 ): Promise<number[]> {
-  const names = new Set([character.name, character.displayName].filter((n) => n !== ""));
+  const usableNames = await usableNamesForCharacter(db, character);
   const groupIds = new Set<number>();
 
   const links = await db
@@ -436,12 +496,9 @@ export async function relatedGroupIdsForCharacter(
     })
     .from(schema.groupMessages);
   const characterMessageIds = new Set<number>();
+  const messageGroupById = new Map(messages.map((m) => [m.id, m.groupId]));
   for (const m of messages) {
-    if (
-      m.characterId === character.id ||
-      m.guestCharacterId === character.id ||
-      ((m.kind === "character" || m.kind === "raw") && names.has(m.speakerName))
-    ) {
+    if (messageMatchesCharacter(m, character.id, usableNames)) {
       groupIds.add(m.groupId);
       characterMessageIds.add(m.id);
     }
@@ -464,17 +521,19 @@ export async function relatedGroupIdsForCharacter(
     .from(schema.regenerations)
     .where(eq(schema.regenerations.targetKind, "group"));
   for (const r of regenerations) {
-    if (regenerationContainsCharacter(r, character.id)) groupIds.add(r.targetId);
+    if (regenerationContainsCharacter(r, character.id, usableNames)) groupIds.add(r.targetId);
   }
   const discards = await db
     .select({ targetId: schema.discardRecords.targetId, discardedJson: schema.discardRecords.discardedJson })
     .from(schema.discardRecords)
     .where(eq(schema.discardRecords.targetKind, "group"));
   for (const d of discards) {
-    if (discardContainsCharacter(d.discardedJson, character.id, names)) groupIds.add(d.targetId);
+    if (discardContainsCharacter(d.discardedJson, character.id, usableNames)) groupIds.add(d.targetId);
   }
 
-  // 音声材料: 発言経由のほか、発言行が既に無い仕事は話者名でも拾う。
+  // 音声材料: 発言経由（ID優先で特定した発言）を正とし、発言行が
+  // 既に無い仕事だけ話者名（同名キャラと重ならないもの）で拾う。
+  // 発言行がある仕事は、その発言のID判定が別キャラなら拾わない。
   const voiceJobs = await db
     .select({
       targetId: schema.voiceJobs.targetId,
@@ -484,7 +543,12 @@ export async function relatedGroupIdsForCharacter(
     .from(schema.voiceJobs)
     .where(eq(schema.voiceJobs.targetType, "group"));
   for (const j of voiceJobs) {
-    if (characterMessageIds.has(j.messageId) || names.has(j.speakerLabel)) groupIds.add(j.targetId);
+    if (
+      characterMessageIds.has(j.messageId) ||
+      (messageGroupById.get(j.messageId) !== j.targetId && usableNames.has(j.speakerLabel))
+    ) {
+      groupIds.add(j.targetId);
+    }
   }
   const voiceAssets = await db
     .select({ targetId: schema.voiceAssets.targetId, messageId: schema.voiceAssets.messageId })
@@ -492,6 +556,25 @@ export async function relatedGroupIdsForCharacter(
     .where(eq(schema.voiceAssets.targetType, "group"));
   for (const a of voiceAssets) {
     if (characterMessageIds.has(a.messageId)) groupIds.add(a.targetId);
+  }
+
+  // モブ声割り当て・グループ別音声設定は名前キーしか持たないため、
+  // 同名キャラと重ならない名前の分だけ関係グループとして拾う。
+  if (usableNames.size) {
+    const assignments = await db
+      .select({ groupId: schema.mobVoiceAssignments.groupId })
+      .from(schema.mobVoiceAssignments)
+      .where(inArray(schema.mobVoiceAssignments.speakerName, [...usableNames]));
+    for (const a of assignments) groupIds.add(a.groupId);
+    const overrideGroups = await db
+      .select({ id: schema.groups.id, voiceOverridesJson: schema.groups.voiceOverridesJson })
+      .from(schema.groups);
+    for (const g of overrideGroups) {
+      const overrides = recordOf(parseJson(g.voiceOverridesJson));
+      if ([...usableNames].some((name) => Object.prototype.hasOwnProperty.call(overrides, name))) {
+        groupIds.add(g.id);
+      }
+    }
   }
 
   // なりきり対象としてだけ残っているグループも対象にする。
@@ -517,7 +600,7 @@ export async function scrubCharacterFromSurvivingGroup(
   group: GroupRow,
   character: CharacterRow,
 ): Promise<void> {
-  const names = new Set([character.name, character.displayName].filter((n) => n !== ""));
+  const usableNames = await usableNamesForCharacter(db, character);
 
   const groupMessages = await db
     .select({
@@ -530,12 +613,7 @@ export async function scrubCharacterFromSurvivingGroup(
     .from(schema.groupMessages)
     .where(eq(schema.groupMessages.groupId, group.id));
   const characterMessageIds = groupMessages
-    .filter(
-      (m) =>
-        m.characterId === character.id ||
-        m.guestCharacterId === character.id ||
-        ((m.kind === "character" || m.kind === "raw") && names.has(m.speakerName)),
-    )
+    .filter((m) => messageMatchesCharacter(m, character.id, usableNames))
     .map((m) => m.id);
 
   const voiceAssets = new Map<number, { id: number; blobKey: string }>();
@@ -562,17 +640,25 @@ export async function scrubCharacterFromSurvivingGroup(
       );
   }
   await deleteVoiceAssets(ctx, db, [...voiceAssets.values()]);
-  // 発言行が既に無い音声仕事でも、話者名が一致するものは残さない。
-  if (names.size) {
-    await db
-      .delete(schema.voiceJobs)
+  // 発言行が既に無い音声仕事だけ、話者名（同名キャラと重ならない
+  // もの）で特定して残さない。発言行がある仕事は上の発言ID経由の
+  // 判定が正で、別キャラの発言の仕事は名前が一致しても消さない。
+  if (usableNames.size) {
+    const groupMessageIds = new Set(groupMessages.map((m) => m.id));
+    const namedJobs = await db
+      .select({ id: schema.voiceJobs.id, messageId: schema.voiceJobs.messageId })
+      .from(schema.voiceJobs)
       .where(
         and(
           eq(schema.voiceJobs.targetType, "group"),
           eq(schema.voiceJobs.targetId, group.id),
-          inArray(schema.voiceJobs.speakerLabel, [...names]),
+          inArray(schema.voiceJobs.speakerLabel, [...usableNames]),
         ),
       );
+    const orphanJobIds = namedJobs.filter((j) => !groupMessageIds.has(j.messageId)).map((j) => j.id);
+    for (const part of chunks(orphanJobIds)) {
+      await db.delete(schema.voiceJobs).where(inArray(schema.voiceJobs.id, part));
+    }
   }
 
   const snapshots = await db
@@ -599,7 +685,7 @@ export async function scrubCharacterFromSurvivingGroup(
   for (const regen of regenerations) {
     if (
       affectedRequestIds.has(regen.requestId) ||
-      regenerationContainsCharacter(regen, character.id)
+      regenerationContainsCharacter(regen, character.id, usableNames)
     ) {
       deletedRegenerationIds.push(regen.id);
       affectedRequestIds.add(regen.requestId);
@@ -617,7 +703,7 @@ export async function scrubCharacterFromSurvivingGroup(
   for (const d of discards) {
     if (
       deletedRegenerationIdSet.has(d.regenerationId) ||
-      discardContainsCharacter(d.discardedJson, character.id, names)
+      discardContainsCharacter(d.discardedJson, character.id, usableNames)
     ) {
       deletedDiscardIds.push(d.id);
       // 破棄記録だけが残っていた回でも、生成ログから文脈を復元
@@ -653,30 +739,34 @@ export async function scrubCharacterFromSurvivingGroup(
       );
   }
 
-  // 削除ガードで取り消された推敲待ちの原文を残さない。
-  await db
-    .update(schema.replyRequests)
-    .set({ polishDraft: null, polishTitle: "", polishSkipped: 0, polishSkipReason: "" })
-    .where(
-      and(
-        eq(schema.replyRequests.targetKind, "group"),
-        eq(schema.replyRequests.targetId, group.id),
-        eq(schema.replyRequests.status, "cancelled"),
-      ),
-    );
+  // 取り消された当該キャラ分の推敲待ち原文を残さない。無関係な
+  // 取り消し済みリクエストの原文には触れない。
+  for (const part of chunks([...affectedRequestIds])) {
+    await db
+      .update(schema.replyRequests)
+      .set({ polishDraft: null, polishTitle: "", polishSkipped: 0, polishSkipReason: "" })
+      .where(
+        and(
+          eq(schema.replyRequests.targetKind, "group"),
+          eq(schema.replyRequests.targetId, group.id),
+          eq(schema.replyRequests.status, "cancelled"),
+          inArray(schema.replyRequests.id, part),
+        ),
+      );
+  }
 
-  if (names.size) {
+  if (usableNames.size) {
     await db
       .delete(schema.mobVoiceAssignments)
       .where(
         and(
           eq(schema.mobVoiceAssignments.groupId, group.id),
-          inArray(schema.mobVoiceAssignments.speakerName, [...names]),
+          inArray(schema.mobVoiceAssignments.speakerName, [...usableNames]),
         ),
       );
     const overrides = recordOf(parseJson(group.voiceOverridesJson));
     let changed = false;
-    for (const name of names) {
+    for (const name of usableNames) {
       if (Object.prototype.hasOwnProperty.call(overrides, name)) {
         delete overrides[name];
         changed = true;
@@ -707,6 +797,50 @@ export async function scrubCharacterFromSurvivingGroup(
         eq(schema.groupMessages.guestCharacterId, character.id),
       ),
     );
+}
+
+/**
+ * 過去に関係しただけのグループ（現在参加していない）で進行中の生成
+ * 仕事のうち、削除キャラの設定を含むものだけを特定する（第5回
+ * レビュー指摘3）。材料が未組み立て（スナップショットも生成ログも
+ * 無い）仕事は、組み立て時に現在の参加者だけで作られるため対象外。
+ * processing の仕事は取り消せないため、呼び出し側は削除自体を
+ * 止める。pending / auth_wait / rate_wait はその仕事だけ取り消す。
+ */
+export async function pastGroupWorkContainingCharacter(
+  db: Db,
+  groupId: number,
+  character: CharacterRow,
+): Promise<{ processing: boolean; cancellableRequestIds: number[] }> {
+  const active = await db
+    .select()
+    .from(schema.replyRequests)
+    .where(
+      and(
+        eq(schema.replyRequests.targetKind, "group"),
+        eq(schema.replyRequests.targetId, groupId),
+        inArray(schema.replyRequests.status, ["pending", "processing", "auth_wait", "rate_wait"]),
+      ),
+    );
+  let processing = false;
+  const cancellableRequestIds: number[] = [];
+  for (const req of active) {
+    const snapRows = await db
+      .select({ snapshotJson: schema.contextSnapshots.snapshotJson })
+      .from(schema.contextSnapshots)
+      .where(eq(schema.contextSnapshots.requestId, req.id));
+    let contains = snapRows[0]
+      ? snapshotContainsCharacter(snapRows[0].snapshotJson, character.id)
+      : false;
+    if (!snapRows[0] && character.settingsText) {
+      const log = await findGenerationLog(db, req.id);
+      contains = !!log && log.body.includes(character.settingsText);
+    }
+    if (!contains) continue;
+    if (req.status === "processing") processing = true;
+    else cancellableRequestIds.push(req.id);
+  }
+  return { processing, cancellableRequestIds };
 }
 
 /** 再生成行と、それに紐付く破棄記録・全体ログを消す。 */

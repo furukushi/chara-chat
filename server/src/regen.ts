@@ -129,6 +129,141 @@ function parseSnapshotData(text: string): ContextSnapshotData | null {
   }
 }
 
+/**
+ * 旧プロンプト（ゲスト機能削除前に組み立てられたもの）から、アプリが
+ * 生成したゲスト関連の指示部分だけを取り除く（第5回レビュー指摘1）。
+ * 対象はシステムプロンプトの「掛け合いのルール」以降のアプリ生成
+ * セクションに限る: ゲスト候補一覧・設定要約の節、ゲストのルール節、
+ * ゲスト・モブ共通節のうちゲスト条（モブ条は残し、見出しと共通注記を
+ * モブ名義へ直す）。キャラクター設定（利用者の文章）とフレーバー／
+ * 背景情報（利用者の文章）は対象にしない。ユーザープロンプト（履歴・
+ * 対象発言）も対象にしない。
+ * 安全に再構築できない場合（未知の節が残る、除去後もアプリ生成部分に
+ * 「ゲスト」が残る、掛け合いのルールの節が特定できない）は null を
+ * 返し、呼び出し側はそのバッチの再生成を無効化する（履歴は保持）。
+ */
+export function stripLegacyGuestInstructions(systemPrompt: string): string | null {
+  const hasGuestMarker =
+    systemPrompt.includes("ゲスト") || systemPrompt.includes("参加者と同カテゴリのキャラクター");
+  if (!hasGuestMarker) return systemPrompt;
+  const lines = systemPrompt.split("\n");
+  const rulesIdx = lines.indexOf("--- 掛け合いのルール ---");
+  if (rulesIdx < 0) {
+    // 1対1プロンプトにはゲスト機能は無く、設定本文（利用者の文章）に
+    // 「ゲスト」と書かれているだけの場合はそのまま使う。
+    if (lines.includes("--- 返答のルール ---")) return systemPrompt;
+    return null;
+  }
+  const head = lines.slice(0, rulesIdx);
+  // 掛け合いのルール以降を節に分ける。フレーバー／背景情報の本文は
+  // 利用者の文章なので、扱いの節の見出しまでを不透明な塊として保つ。
+  type Section = { heading: string; lines: string[]; opaque: boolean };
+  const sections: Section[] = [];
+  let current: Section = { heading: lines[rulesIdx]!, lines: [], opaque: false };
+  sections.push(current);
+  for (let i = rulesIdx + 1; i < lines.length; i++) {
+    const line = lines[i]!;
+    const isHeading = /^--- .+ ---$/.test(line);
+    if (current.opaque) {
+      const endHeading =
+        current.heading === "--- フレーバー ---" ? "--- フレーバーの扱い ---" : "--- 背景情報の扱い ---";
+      if (line !== endHeading) {
+        current.lines.push(line);
+        continue;
+      }
+      current = { heading: line, lines: [], opaque: false };
+      sections.push(current);
+      continue;
+    }
+    if (isHeading) {
+      current = {
+        heading: line,
+        lines: [],
+        opaque: line === "--- フレーバー ---" || line === "--- 背景情報 ---",
+      };
+      sections.push(current);
+    } else {
+      current.lines.push(line);
+    }
+  }
+  const knownHeadings = new Set([
+    "--- 掛け合いのルール ---",
+    "--- フレーバー ---",
+    "--- フレーバーの扱い ---",
+    "--- 背景情報 ---",
+    "--- 背景情報の扱い ---",
+    "--- 友好度（この会話の雰囲気）の指示 ---",
+    "--- トーン（この会話のシリアス⇔コメディ）の指示 ---",
+    "--- モブのルール ---",
+    "--- ナレーションのルール ---",
+    "--- Web検索のルール ---",
+  ]);
+  const isGuestCandidateHeading = (h: string) =>
+    /^--- (ゲスト候補|参加者と同カテゴリのキャラクター)/.test(h);
+  const isGuestOnlyRulesHeading = (h: string) => /^--- ゲスト(?!・モブ).*のルール ---$/.test(h);
+  // 節内の条（「- 」で始まる行とその続き行）からゲスト条を取り除き、
+  // ゲスト・モブ共通の注記をモブ名義へ直す。
+  const processBullets = (sectionLines: string[]): string[] => {
+    const out: string[] = [];
+    let skipping = false;
+    for (const line of sectionLines) {
+      if (line.startsWith("- ")) {
+        skipping = /^- ゲスト[:：]/.test(line) || /^- ゲスト共通[:：]/.test(line);
+        if (skipping) continue;
+        if (/^- ゲスト・モブ共通[:：]/.test(line)) {
+          let fixed = line
+            .replace(/^- ゲスト・モブ共通([:：])/, "- モブ共通$1")
+            .replaceAll("ゲスト・モブ", "モブ")
+            .replaceAll("ゲストやモブ", "モブ")
+            .replaceAll("ゲストとモブ", "モブ");
+          if (!fixed.includes("名前のあるキャラクターを登場させてはいけません")) {
+            fixed += "参加キャラクター以外の、名前のあるキャラクターを登場させてはいけません。";
+          }
+          out.push(fixed);
+          continue;
+        }
+        out.push(line);
+      } else if (!skipping) {
+        out.push(line);
+      }
+    }
+    return out;
+  };
+  const outLines: string[] = [...head];
+  for (const section of sections) {
+    if (isGuestCandidateHeading(section.heading) || isGuestOnlyRulesHeading(section.heading)) {
+      // 節ごと取り除く。直前の空行が残れば1つ落として詰める。
+      if (outLines[outLines.length - 1] === "") outLines.pop();
+      continue;
+    }
+    if (section.heading === "--- ゲスト・モブのルール ---") {
+      outLines.push("--- モブのルール ---", ...processBullets(section.lines));
+      continue;
+    }
+    if (!knownHeadings.has(section.heading)) {
+      // ゲスト時代の未知の節（候補一覧の別名見出し等）の可能性を
+      // 排除できないため、安全に再構築できないものとして扱う。
+      return null;
+    }
+    outLines.push(
+      section.heading,
+      ...(section.opaque ? section.lines : processBullets(section.lines)),
+    );
+  }
+  // 除去後もアプリ生成部分（設定本文とフレーバー等の利用者の文章を
+  // 除く）に「ゲスト」や候補節の名残があれば、安全側に倒して無効化する。
+  const tailForCheck = sections
+    .filter((s) => !s.opaque && !isGuestCandidateHeading(s.heading) && !isGuestOnlyRulesHeading(s.heading))
+    .map((s) => [s.heading, ...processBullets(s.lines)].join("\n"))
+    .join("\n")
+    .replaceAll("ゲスト・モブのルール", "モブのルール");
+  if (tailForCheck.includes("ゲスト") || tailForCheck.includes("参加者と同カテゴリのキャラクター")) {
+    return null;
+  }
+  while (outLines.length && outLines[outLines.length - 1] === "") outLines.pop();
+  return outLines.join("\n");
+}
+
 export function parseParsedLines(text: string): RegenParsedLine[] {
   try {
     const p: unknown = JSON.parse(text);
@@ -200,8 +335,11 @@ export async function snapshotPromptsForRequest(
     .where(eq(schema.contextSnapshots.requestId, requestId));
   const snap = rows[0] ? parseSnapshotData(rows[0].snapshotJson) : null;
   if (!snap) return null;
+  // 推敲も過去生成材料の再利用経路のため、旧ゲスト指示は送らない。
+  // 安全に取り除けない場合は元の生成指示なし（汎用材料）で推敲する。
+  const stripped = stripLegacyGuestInstructions(snap.system_prompt);
   return {
-    systemPrompt: snap.system_prompt,
+    systemPrompt: stripped ?? "",
     userPrompt: snap.user_prompt,
     engine: snap.ai?.engine ?? "",
     model: snap.ai?.model ?? "",
@@ -301,15 +439,28 @@ export async function resolveFrozenContext(db: Db, req: RequestRow): Promise<Fro
   if (snapRow) {
     const data = parseSnapshotData(snapRow.snapshotJson);
     if (data) {
-      return {
-        system_prompt: data.system_prompt,
-        user_prompt: data.user_prompt,
-        context_source: "snapshot",
-        context_snapshot_id: snapRow.id,
-        context_hash: snapRow.snapshotHash,
-        blocks: data.blocks,
-        snapshot: data,
-      };
+      // 旧スナップショットのゲスト候補・ゲスト登場ルールは再生成へ
+      // 送らない。安全に取り除けない場合は全体ログ側の復元も試し、
+      // どちらも駄目なら再生成を無効化する（履歴は保持）。
+      const stripped = stripLegacyGuestInstructions(data.system_prompt);
+      if (stripped !== null) {
+        const snapshot: ContextSnapshotData = {
+          ...data,
+          system_prompt: stripped,
+          group: data.group
+            ? { ...data.group, allow_guests: false, guest_candidates: undefined }
+            : data.group,
+        };
+        return {
+          system_prompt: stripped,
+          user_prompt: data.user_prompt,
+          context_source: "snapshot",
+          context_snapshot_id: snapRow.id,
+          context_hash: snapRow.snapshotHash,
+          blocks: data.blocks,
+          snapshot,
+        };
+      }
     }
   }
   const log = await findGenerationLog(db, req.id);
@@ -348,8 +499,12 @@ export async function resolveFrozenContext(db: Db, req: RequestRow): Promise<Fro
       blocks.push({ character_id: c.id, display_name: b.display_name, settings_text: b.settings, relation_text: "" });
     }
   }
+  // 全体ログ復元でも旧ゲスト指示は送らない。安全に取り除けない
+  // 旧バッチは再生成を無効化する（履歴は保持）。
+  const strippedLogPrompt = stripLegacyGuestInstructions(prompts.system);
+  if (strippedLogPrompt === null) return null;
   return {
-    system_prompt: prompts.system,
+    system_prompt: strippedLogPrompt,
     user_prompt: prompts.user,
     context_source: "log",
     context_snapshot_id: null,
@@ -614,7 +769,8 @@ export async function recordOriginalRegeneration(
 /**
  * 会話画面へ返すバッチごとの再生成情報（request_id 単位）。
  * can_regenerate は、文脈スナップショットがあるか、全体ログから凍結文脈を
- * 復元できるバッチだけ true。has_history は再生成履歴（連番0含む）の有無、
+ * 復元できるバッチだけ true（旧ゲスト指示を安全に取り除けない旧バッチは
+ * 履歴を保持したまま false）。has_history は再生成履歴（連番0含む）の有無、
  * has_regen は実際の再生成（連番1以上）の記録の有無（「再生成履歴」ボタンは
  * これがある時だけ出す。連番0は生成完了時に常時作られるため、has_history
  * だけでは再生成したかどうかを判定できない）、running はそのバッチで
@@ -631,10 +787,13 @@ export async function regenBatchInfo(
   if (!ids.length) return out;
   for (const id of ids) out.set(id, { can_regenerate: false, has_history: false, has_regen: false, running: false });
   const snapRows = await db
-    .select({ requestId: schema.contextSnapshots.requestId })
+    .select({
+      requestId: schema.contextSnapshots.requestId,
+      snapshotJson: schema.contextSnapshots.snapshotJson,
+    })
     .from(schema.contextSnapshots)
     .where(inArray(schema.contextSnapshots.requestId, ids));
-  const snapSet = new Set(snapRows.map((r) => r.requestId));
+  const snapByRequestId = new Map(snapRows.map((r) => [r.requestId, r.snapshotJson]));
   const regenRows = await db
     .select({ requestId: schema.regenerations.requestId, status: schema.regenerations.status, seqNo: schema.regenerations.seqNo })
     .from(schema.regenerations)
@@ -650,9 +809,15 @@ export async function regenBatchInfo(
   for (const req of reqRows) {
     const e = out.get(req.id);
     if (!e) continue;
-    if (snapSet.has(req.id)) {
-      e.can_regenerate = true;
-      continue;
+    const snapJson = snapByRequestId.get(req.id);
+    if (snapJson !== undefined) {
+      const data = parseSnapshotData(snapJson);
+      // 旧ゲスト指示を安全に取り除けないスナップショットは、全体ログ
+      // 側の復元可否で判定し直す（どちらも駄目なら再生成不可）。
+      if (data && stripLegacyGuestInstructions(data.system_prompt) !== null) {
+        e.can_regenerate = true;
+        continue;
+      }
     }
     // スナップショットが無い既存バッチは、全体ログからの復元可否で判定する。
     e.can_regenerate = (await resolveFrozenContext(db, req)) !== null;

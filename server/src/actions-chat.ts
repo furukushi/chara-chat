@@ -22,6 +22,7 @@ import { isTopicPending } from "./topics";
 import {
   deleteAllCharacterReviews,
   deleteConversationData,
+  pastGroupWorkContainingCharacter,
   relatedGroupIdsForCharacter,
   scrubCharacterFromSurvivingGroup,
 } from "./conversation-deletion";
@@ -265,7 +266,7 @@ export const chatActions = {
   }),
 
   deleteCharacter: defineAction({
-    description: "キャラクターと1対1会話・生成記録・関連する全体ログ・レビュー履歴・音声を削除します。現在参加しているグループだけでなく、過去に参加・発言したグループ（元参加者・過去のゲスト発言を含む）からも、そのキャラの設定・生成材料・音声を切り離します。過去の発言は名前を残して保持します。グループは完全削除しません: 残りの参加者が1人以上なら存続し、0人になったら解散状態にして履歴を保持します（解散済みグループも保持します）。グループの完全削除はグループ削除の明示操作だけです。生成中は実行できません。",
+    description: "キャラクターと1対1会話・生成記録・関連する全体ログ・レビュー履歴・音声を削除します。現在参加しているグループだけでなく、過去に参加・発言したグループ（元参加者・過去のゲスト発言を含む）からも、そのキャラの設定・生成材料・音声を切り離します。過去の発言は名前を残して保持します。残りの参加者が1人以上ならグループは存続し、0人になったら解散状態にして履歴を保持します（解散済みグループも保持します）。キャラクターの削除によってグループ自体が削除されることはありません。グループは個別の削除操作、または有効にした自動削除設定によって削除されます。生成中は実行できません。",
     request: z.object({ character_id: z.number().int().positive() }),
     response: okResponse,
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
@@ -276,8 +277,38 @@ export const chatActions = {
       // 現在の参加グループだけでなく、過去に関係したグループも対象に
       // する（元参加者・過去のゲスト発言・生成材料・音声材料から洗い出す）。
       const groupIds = await relatedGroupIdsForCharacter(db, c);
+      // 削除ガード（返信待ちの取り消し・生成中の拒否）は現在参加
+      // しているグループだけに適用する。過去に関係しただけの
+      // グループでは、当該キャラ関連の生成材料だけを除去し、現在の
+      // 生成仕事に削除キャラの設定が含まれる場合に限りその仕事を
+      // 取り消す（生成中で取り消せない場合は削除自体を止める）。
+      const memberLinks = await db
+        .select({ groupId: schema.groupMembers.groupId })
+        .from(schema.groupMembers)
+        .where(eq(schema.groupMembers.characterId, c.id));
+      const currentGroupIds = new Set(memberLinks.map((l) => l.groupId));
+      const pastCancellableRequestIds: number[] = [];
       for (const gid of groupIds) {
-        await guardDestructive(db, "group", gid);
+        if (currentGroupIds.has(gid)) continue;
+        const work = await pastGroupWorkContainingCharacter(db, gid, c);
+        if (work.processing) {
+          throw new Error("返信の生成中はこの操作はできません。生成が終わるか、10分経ってタイムアウトになってからお試しください。");
+        }
+        pastCancellableRequestIds.push(...work.cancellableRequestIds);
+      }
+      for (const gid of groupIds) {
+        if (currentGroupIds.has(gid)) await guardDestructive(db, "group", gid);
+      }
+      for (const requestId of pastCancellableRequestIds) {
+        await db
+          .update(schema.replyRequests)
+          .set({ status: "cancelled", finishedAt: new Date() })
+          .where(
+            and(
+              eq(schema.replyRequests.id, requestId),
+              inArray(schema.replyRequests.status, ["pending", "auth_wait", "rate_wait"]),
+            ),
+          );
       }
 
       for (const gid of groupIds) {

@@ -16,7 +16,7 @@ import { sweepTimeouts } from "./failures";
 import { kickMediator } from "./mediator";
 import { notifyAuthFailure } from "./notify";
 import { looksLikeRefusal } from "./output-split";
-import { sweepRegenTimeouts, isRegenLocked, resolveFrozenContext, renderRegenSystemPrompt, ensureOriginalRegeneration, parseRegenOutput, parseSettingsEntries, parseParsedLines, regenBatchInfo, setRegenLock, clearRegenLock } from "./regen";
+import { sweepRegenTimeouts, isRegenLocked, resolveFrozenContext, renderRegenSystemPrompt, ensureOriginalRegeneration, parseRegenOutput, parseSettingsEntries, parseParsedLines, regenBatchInfo, setRegenLock, clearRegenLock, stripLegacyGuestInstructions } from "./regen";
 import { REPLY_ENGINES, MODEL_NAME_MAX, MODEL_NAME_PATTERN, normalizeReplyAi, engineLabel, replyAiLabel, clearEngineAuthError } from "./reply-ai";
 import { rateLimitResumeAt, formatResumeAt } from "./rate-limit";
 import { activeRequest } from "./requests";
@@ -85,6 +85,39 @@ async function regenerationSourceIsCurrent(
     return false;
   }
   return true;
+}
+
+/**
+ * 既存の再生成待ち・保留中の仕事に保存された旧プロンプトから、旧
+ * ゲスト候補・ゲスト登場ルールを取り除く（第5回レビュー指摘1）。
+ * 取り除けた場合は行のプロンプトも差し替えて返す。安全に取り除け
+ * ない場合はその段を失敗として確定し（履歴は保持）、null を返す。
+ */
+async function sanitizePendingRegeneration(
+  db: Db,
+  regen: RegenerationRow,
+): Promise<string | null> {
+  const stripped = stripLegacyGuestInstructions(regen.systemPrompt);
+  if (stripped === null) {
+    const detail =
+      "旧プロンプトのゲスト関連の指示を安全に取り除けないため、この再生成は実行できません。";
+    await db
+      .update(schema.regenerations)
+      .set({ status: "failed", error: detail, finishedAt: new Date() })
+      .where(eq(schema.regenerations.id, regen.id));
+    await appendRegenerationLog(db, regen, "失敗", detail);
+    return null;
+  }
+  if (stripped !== regen.systemPrompt) {
+    await db
+      .update(schema.regenerations)
+      .set({
+        systemPrompt: stripped,
+        promptText: `--- システムプロンプト ---\n${stripped}\n\n--- ユーザープロンプト ---\n${regen.userPrompt}`,
+      })
+      .where(eq(schema.regenerations.id, regen.id));
+  }
+  return stripped;
 }
 
 export const regenActions = {
@@ -279,12 +312,14 @@ export const regenActions = {
         let found = false;
         for (const r of pendings) {
           if (!(await regenerationSourceIsCurrent(ctx, db, r))) continue;
+          const systemPrompt = await sanitizePendingRegeneration(db, r);
+          if (systemPrompt === null) continue;
           items.push({
             regeneration_id: r.id,
             request_id: r.requestId,
             target_kind: r.targetKind,
             target_name: await targetLabel(db, r.targetKind, r.targetId, "request"),
-            system_prompt: r.systemPrompt,
+            system_prompt: systemPrompt,
             user_prompt: r.userPrompt,
             engine: r.engine,
             model: r.model,
@@ -312,6 +347,7 @@ export const regenActions = {
       const regen = rows[0];
       if (!regen || regen.status !== "pending") return { ok: false };
       if (!(await regenerationSourceIsCurrent(ctx, db, regen))) return { ok: false };
+      if ((await sanitizePendingRegeneration(db, regen)) === null) return { ok: false };
       const res = await db
         .update(schema.regenerations)
         .set({ status: "processing", startedAt: new Date() })
