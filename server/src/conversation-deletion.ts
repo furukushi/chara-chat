@@ -800,10 +800,80 @@ export async function scrubCharacterFromSurvivingGroup(
 }
 
 /**
+ * 全体ログの生成記録が、削除キャラのキャラクター設定ブロックを含むか
+ * （第6回レビュー指摘2。スナップショットが無い旧データ用）。
+ * 照合対象はシステムプロンプト部分のうち「掛け合いのルール」より前に
+ * ある「--- キャラクター設定: 表示名 ---」ブロックだけに限る。
+ * ユーザープロンプト（利用者発言・履歴）や生成結果（生レスポンス）は
+ * 照合しないため、短い設定文が利用者発言に偶然含まれていても
+ * 返信待ちを取り消さない。
+ * ブロックが削除キャラのものと判定するのは次のどちらか:
+ * - 見出しの名前が、他のどのキャラとも重ならない削除キャラの名前
+ *   （usableNames）と一致する。表示名は同名時に連番で一意化される
+ *   ため、設定が組み立て後に編集されていてもこの一致で特定できる。
+ * - ブロック本文が削除キャラの設定全文と完全一致する（表示名が
+ *   組み立て後に変わった場合の拾い上げ）。ただし同じ設定全文を持つ
+ *   他のキャラがいる場合は、どちらのブロックか特定できないため
+ *   この判定は使わない（settingsSharedWithOther）。部分一致では
+ *   判定しない（他キャラの設定文中に短い設定文が含まれるだけの
+ *   偶然の一致で取り消さないため）。
+ * ログの形式が特定できない（システム／ユーザープロンプトの区切りが
+ * 無い）場合は、照合範囲を限定できないため含まないものとして扱う。
+ */
+export function generationLogContainsCharacterSettingsBlock(
+  body: string,
+  usableNames: ReadonlySet<string>,
+  settingsText: string,
+  settingsSharedWithOther: boolean,
+): boolean {
+  const sysMark = "--- システムプロンプト ---\n";
+  const userMark = "\n\n--- ユーザープロンプト ---\n";
+  const si = body.indexOf(sysMark);
+  if (si < 0) return false;
+  const rest = body.slice(si + sysMark.length);
+  const ui = rest.indexOf(userMark);
+  if (ui < 0) return false;
+  const systemPrompt = rest.slice(0, ui);
+  const settings = settingsText.trim();
+  const lines = systemPrompt.split("\n");
+  let blockName: string | null = null;
+  let blockLines: string[] = [];
+  const blockMatches = (): boolean => {
+    if (blockName === null) return false;
+    if (usableNames.has(blockName)) return true;
+    if (!settings || settingsSharedWithOther) return false;
+    return blockLines.join("\n").trim() === settings;
+  };
+  for (const line of lines) {
+    // 設定ブロックは掛け合いのルールより前にだけある。ルール以降
+    // （フレーバー等の利用者の文章を含む）は照合対象にしない。
+    if (line === "--- 掛け合いのルール ---") break;
+    const heading = /^--- キャラクター設定: (.+) ---$/.exec(line);
+    if (heading) {
+      if (blockMatches()) return true;
+      blockName = heading[1]!;
+      blockLines = [];
+      continue;
+    }
+    if (/^--- .+ ---$/.test(line)) {
+      if (blockMatches()) return true;
+      blockName = null;
+      blockLines = [];
+      continue;
+    }
+    if (blockName !== null) blockLines.push(line);
+  }
+  return blockMatches();
+}
+
+/**
  * 過去に関係しただけのグループ（現在参加していない）で進行中の生成
  * 仕事のうち、削除キャラの設定を含むものだけを特定する（第5回
  * レビュー指摘3）。材料が未組み立て（スナップショットも生成ログも
  * 無い）仕事は、組み立て時に現在の参加者だけで作られるため対象外。
+ * スナップショットが無い旧データは、全体ログ本文全体への部分一致
+ * ではなく、システムプロンプト部分のキャラクター設定ブロックを
+ * 名前・設定全文と照合する（第6回レビュー指摘2）。
  * processing の仕事は取り消せないため、呼び出し側は削除自体を
  * 止める。pending / auth_wait / rate_wait はその仕事だけ取り消す。
  */
@@ -824,6 +894,9 @@ export async function pastGroupWorkContainingCharacter(
     );
   let processing = false;
   const cancellableRequestIds: number[] = [];
+  // 旧ログ照合用の名前・設定の重なり判定は、スナップショットが無い
+  // 仕事に出会った時だけ一度求める。
+  let logMatch: { usableNames: Set<string>; settingsSharedWithOther: boolean } | null = null;
   for (const req of active) {
     const snapRows = await db
       .select({ snapshotJson: schema.contextSnapshots.snapshotJson })
@@ -832,9 +905,29 @@ export async function pastGroupWorkContainingCharacter(
     let contains = snapRows[0]
       ? snapshotContainsCharacter(snapRows[0].snapshotJson, character.id)
       : false;
-    if (!snapRows[0] && character.settingsText) {
+    if (!snapRows[0]) {
       const log = await findGenerationLog(db, req.id);
-      contains = !!log && log.body.includes(character.settingsText);
+      if (log) {
+        if (!logMatch) {
+          const usableNames = await usableNamesForCharacter(db, character);
+          let settingsSharedWithOther = false;
+          if (character.settingsText.trim()) {
+            const others = await db
+              .select({ id: schema.characters.id, settingsText: schema.characters.settingsText })
+              .from(schema.characters);
+            settingsSharedWithOther = others.some(
+              (c) => c.id !== character.id && c.settingsText.trim() === character.settingsText.trim(),
+            );
+          }
+          logMatch = { usableNames, settingsSharedWithOther };
+        }
+        contains = generationLogContainsCharacterSettingsBlock(
+          log.body,
+          logMatch.usableNames,
+          character.settingsText,
+          logMatch.settingsSharedWithOther,
+        );
+      }
     }
     if (!contains) continue;
     if (req.status === "processing") processing = true;

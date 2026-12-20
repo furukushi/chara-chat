@@ -135,7 +135,9 @@ function parseSnapshotData(text: string): ContextSnapshotData | null {
  * 対象はシステムプロンプトの「掛け合いのルール」以降のアプリ生成
  * セクションに限る: ゲスト候補一覧・設定要約の節、ゲストのルール節、
  * ゲスト・モブ共通節のうちゲスト条（モブ条は残し、見出しと共通注記を
- * モブ名義へ直す）。キャラクター設定（利用者の文章）とフレーバー／
+ * モブ名義へ直す）。旧版の共通ルール行（「モブやゲストの登場…」）は
+ * 完全一致する場合だけ現行文（「モブの登場…」）へ変換する。
+ * キャラクター設定（利用者の文章）とフレーバー／
  * 背景情報（利用者の文章）は対象にしない。ユーザープロンプト（履歴・
  * 対象発言）も対象にしない。
  * 安全に再構築できない場合（未知の節が残る、除去後もアプリ生成部分に
@@ -203,6 +205,17 @@ export function stripLegacyGuestInstructions(systemPrompt: string): string | nul
   const isGuestOnlyRulesHeading = (h: string) => /^--- ゲスト(?!・モブ).*のルール ---$/.test(h);
   // 節内の条（「- 」で始まる行とその続き行）からゲスト条を取り除き、
   // ゲスト・モブ共通の注記をモブ名義へ直す。
+  // 旧版の共通ルール（ゲスト設定のON/OFFによらず常時含まれる条）は、
+  // 旧版の該当行と完全一致する場合だけ現行文へ変換する（第6回
+  // レビュー指摘1）。この行が残ると除去後の安全確認に引っ掛かり、
+  // ゲスト機能を使っていない旧グループ会話まで再生成できなくなる。
+  // 対象は掛け合いのルール以降のアプリ生成セクション内だけなので、
+  // キャラクター設定・フレーバー等の利用者の文章中の「ゲスト」や、
+  // 文面が少しでも違う行は変換しない。
+  const LEGACY_COMMON_RULE =
+    "- この場で起きる出来事、場所の様子、小道具、モブやゲストの登場は、話を進めるために自由に作ってよい。";
+  const CURRENT_COMMON_RULE =
+    "- この場で起きる出来事、場所の様子、小道具、モブの登場は、話を進めるために自由に作ってよい。";
   const processBullets = (sectionLines: string[]): string[] => {
     const out: string[] = [];
     let skipping = false;
@@ -210,6 +223,10 @@ export function stripLegacyGuestInstructions(systemPrompt: string): string | nul
       if (line.startsWith("- ")) {
         skipping = /^- ゲスト[:：]/.test(line) || /^- ゲスト共通[:：]/.test(line);
         if (skipping) continue;
+        if (line === LEGACY_COMMON_RULE) {
+          out.push(CURRENT_COMMON_RULE);
+          continue;
+        }
         if (/^- ゲスト・モブ共通[:：]/.test(line)) {
           let fixed = line
             .replace(/^- ゲスト・モブ共通([:：])/, "- モブ共通$1")
