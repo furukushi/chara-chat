@@ -654,12 +654,40 @@ body {
 .now-playing-btn:active:not(:disabled) {
   transform: scale(1.12);
 }
+/* 通常セルの再生・次へ・縮小・閉じるボタン。セル全体がタップできて
+   PCではどこでもカーソルが手の形になるため、ボタンに重なっている
+   ことが分かるよう、ホバーできる端末では色（薄い青地＋青いアイコン）
+   と大きさ（scale(1.08)）を少し変える。押している間は従来通り
+   scale(1.12) まで大きくなる。 */
+.now-playing-control-btn {
+  background: color-mix(in srgb, var(--surface-alt) 85%, transparent);
+  color: var(--text);
+  transition:
+    transform 150ms var(--ease-out),
+    background-color 150ms var(--ease-out),
+    color 150ms var(--ease-out);
+}
+.now-playing-control-btn-dim {
+  color: var(--dim);
+}
+@media (hover: hover) {
+  .now-playing-control-btn:hover:not(:disabled) {
+    background: var(--accent-soft);
+    color: var(--accent);
+    transform: scale(1.08);
+  }
+  .now-playing-control-btn:hover:active:not(:disabled) {
+    transform: scale(1.12);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .now-playing-cell,
   .now-playing-btn {
     transition: none;
   }
-  .now-playing-btn:active:not(:disabled) {
+  .now-playing-btn:active:not(:disabled),
+  .now-playing-control-btn:hover:not(:disabled),
+  .now-playing-control-btn:hover:active:not(:disabled) {
     transform: none;
   }
   .now-playing-press-scale {

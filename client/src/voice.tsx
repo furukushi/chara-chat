@@ -2394,11 +2394,7 @@ export function NowPlayingBar({
           type="button"
           aria-label={player.paused ? T.voice.nowPlayingResume : T.voice.nowPlayingPause}
           onClick={() => player.togglePause()}
-          className="now-playing-btn flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
-          style={{
-            background: "color-mix(in srgb, var(--surface-alt) 85%, transparent)",
-            color: "var(--text)",
-          }}
+          className="now-playing-btn now-playing-control-btn flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
         >
           {player.paused ? (
             <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -2424,11 +2420,7 @@ export function NowPlayingBar({
                     : T.voice.nowPlayingNext
             }
             onClick={() => player.next()}
-            className="now-playing-btn flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
-            style={{
-              background: "color-mix(in srgb, var(--surface-alt) 85%, transparent)",
-              color: "var(--text)",
-            }}
+            className="now-playing-btn now-playing-control-btn flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <path d="M6 5.5v13l8.5-6.5L6 5.5Z" />
@@ -2441,11 +2433,7 @@ export function NowPlayingBar({
           type="button"
           aria-label={T.voice.nowPlayingMinimize}
           onClick={() => setMinimized(true)}
-          className="now-playing-btn flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
-          style={{
-            background: "color-mix(in srgb, var(--surface-alt) 85%, transparent)",
-            color: "var(--dim)",
-          }}
+          className="now-playing-btn now-playing-control-btn now-playing-control-btn-dim flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
         >
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" aria-hidden="true">
             <path d="M5 12h14" />
@@ -2455,11 +2443,7 @@ export function NowPlayingBar({
           type="button"
           aria-label={T.voice.nowPlayingStop(nowPlaying.chat.name)}
           onClick={() => player.stop()}
-          className="now-playing-btn flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
-          style={{
-            background: "color-mix(in srgb, var(--surface-alt) 85%, transparent)",
-            color: "var(--dim)",
-          }}
+          className="now-playing-btn now-playing-control-btn now-playing-control-btn-dim flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
         >
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" aria-hidden="true">
             <path d="M6 6l12 12M18 6L6 18" />
