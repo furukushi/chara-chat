@@ -947,6 +947,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
       return r && (r.status === "pending" || r.status === "processing") ? 5000 : 10000;
     },
     staleTime: 5000,
+    refetchOnMount: "always",
     refetchOnWindowFocus: false,
   });
   const [draft, setDraft] = useState("");
@@ -1207,24 +1208,24 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
     [data?.messages],
   );
   const refetchVoice = useCallback(() => {
-    void voice.query.refetch();
+    void voice.query.refetch({ cancelRefetch: false });
   }, [voice.query]);
   const refetchState = useCallback(() => {
-    void state.refetch();
+    void state.refetch({ cancelRefetch: false });
   }, [state]);
   const reveal = useMessageReveal({
     targetKind: "group",
     targetId: groupId,
-    messagesLoaded: !!data,
+    messagesLoaded: !!data && state.isFetchedAfterMount,
     messages: revealMessages,
-    unreadFromSeq,
+    unreadFromSeq: state.isFetchedAfterMount ? data?.first_unread_seq ?? null : unreadFromSeq,
     serverEligible: data?.voice_autoplay_eligible,
     serverWithheldIds: data?.voice_withheld_message_ids ?? [],
     serverWithheldRequestIds: data?.voice_withheld_request_ids ?? [],
     refetchState,
     voiceData: voice.data,
     voiceByMessage: voice.byMessage,
-    voiceUpdatedAt: voice.query.dataUpdatedAt,
+    voiceUpdatedAt: voice.query.isFetchedAfterMount ? voice.query.dataUpdatedAt : 0,
     voiceError: voice.query.isError,
     refetchVoice,
     chatInfo: voiceChatInfo,
@@ -1450,7 +1451,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
 
       {/* 音声生成待ちで掛け合いを保留している間は、返信待ち・生成中の
           バナーと同じ上部に音声生成中であることを出す。 */}
-      {voiceGenerating && <VoiceGeneratingBanner />}
+      {voiceGenerating && <VoiceGeneratingBanner onShow={reveal.showWithoutVoice} />}
 
       {data?.topic_pending && (
         <div className="mx-3 mt-2 rounded-xl px-3 py-2 text-sm" style={{ background: "var(--accent-soft)", color: "var(--text)" }} role="status">

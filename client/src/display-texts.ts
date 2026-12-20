@@ -177,6 +177,7 @@ export const TEXTS = {
     waiting: (word: string, elapsed: string) =>
       `${word}待ちです（発言から${elapsed}）。生成には数分かかることがあります。`,
     voiceGenerating: "音声生成中です…",
+    showWithoutVoice: "音声を待たずに表示",
   },
 
   // ------------------------------------------------------------ 区切り表示
@@ -1982,7 +1983,7 @@ export const TEXTS = {
     pauseDesc: "次に生成する音声から反映されます。",
     retention: (days: number) => `保持期間: ${days}日`,
     autoplay: "新しい返信を自動再生する",
-    autoplayDesc: "この端末で、音声を自動生成するチャットの新しい返信を、全部の音声生成が終わってから古い順に自動再生しながら表示します。生成中はチャット内も一覧も内容を伏せます。声が無い発言は文字送りで表示します。",
+    autoplayDesc: "この端末で、音声を自動生成するチャットの新しい返信を、全部の音声生成が終わってから古い順に自動再生しながら表示します。生成中はチャット内も一覧も最長10分間内容を伏せます。音声生成ツールが使えない場合は待たずに表示します。声が無い発言は文字送りで表示します。",
     novelPlaybackUnit: "小説の再生表示",
     novelPlaybackUnitDesc: "番号と「次へ」の単位です。",
     novelPlaybackScene: "シーン分け",

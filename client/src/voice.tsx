@@ -4619,6 +4619,15 @@ export function VoiceGlobalSettings() {
           {T.voice.toolRequired}
         </p>
       )}
+      {/* ツールがなくてもSEの再生や自動再生の解除はできる。 */}
+      {data.enabled && (
+        <ToggleRow
+          label={T.voice.autoplay}
+          desc={T.voice.autoplayDesc}
+          checked={data.autoplay}
+          onChange={(v) => save.mutate({ autoplay: v })}
+        />
+      )}
       {/* 詳細（感情付け・自動生成等）は展開に閉じず、音声ページに
           そのまま出す。声の一覧だけは入口から別ウィンドウで開く。
           モブ・ナレーションの全体ON/OFFは無く、モブ・ナレーターの
@@ -4649,14 +4658,6 @@ export function VoiceGlobalSettings() {
               {T.voice.autoTiming}・{T.voice.autoTargetCount(data.auto_target_count)}
             </p>
           )}
-          {/* 自動再生はチャット毎に自動生成へ設定した場合も機能するため、
-              全体の自動生成の既定値にかかわらず常に出す。 */}
-          <ToggleRow
-            label={T.voice.autoplay}
-            desc={T.voice.autoplayDesc}
-            checked={data.autoplay}
-            onChange={(v) => save.mutate({ autoplay: v })}
-          />
           {/* 小説のフッター表示・「次へ」移動の単位。既定はシーン分けで、塊分けは従来通り。 */}
           <SelectRow
             label={T.voice.novelPlaybackUnit}

@@ -1,5 +1,6 @@
 import { defineAction, z } from "@hatch/space-sdk";
 import type { Ctx } from "@hatch/space-sdk";
+import { privileged } from "@space/privileged";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { categoryDescendantIds, pruneAncestorCategoryIds } from "./category-tree";
@@ -269,6 +270,7 @@ export const homeActions = {
         }),
       ),
     }),
+    privileged: [privileged.checkVoiceAvailability],
     async handler(ctx, args) {
       const db = getDb(ctx);
       await sweepTimeouts(db);
@@ -318,7 +320,7 @@ export const homeActions = {
       const scheduledGroupIds = new Set(
         schedRows.map((s) => s.targetGroupId).filter((id): id is number => id != null),
       );
-      const withheld = await voiceAutoplayWithheldBatches(db, {
+      const withheld = await voiceAutoplayWithheldBatches(ctx, db, {
         deviceKey: args.device_key,
         chats: chars.map((c) => ({ id: c.id, voiceMode: c.voiceMode })),
         groups: groupRows.map((g) => ({ id: g.id, voiceMode: g.voiceMode })),
@@ -421,6 +423,7 @@ export const homeActions = {
       char_sort_dir: z.enum(["asc", "desc"]),
       categories: categoriesOut,
     }),
+    privileged: [privileged.checkVoiceAvailability],
     async handler(ctx, args) {
       const db = getDb(ctx);
       const [prefs, orderRows, categoryRows, catMap] = await Promise.all([
@@ -502,7 +505,7 @@ export const homeActions = {
         const slicePairs = slice
           .map((o) => ({ row: byId.get(o.item.id), sectionId: o.sectionId }))
           .filter((p): p is { row: CharacterLightRow; sectionId: number | null } => p.row != null);
-        const withheld = await voiceAutoplayWithheldBatches(db, {
+        const withheld = await voiceAutoplayWithheldBatches(ctx, db, {
           deviceKey: args.device_key,
           chats: slicePairs.map((p) => ({ id: p.row.id, voiceMode: p.row.voiceMode })),
           groups: [],

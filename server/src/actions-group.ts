@@ -269,10 +269,12 @@ export const groupActions = {
       // 再生成のバッチ情報: 1対1と同じ。
       regen_batches: z.array(regenBatchOut),
       // 自動再生の表示保留: 1対1と同じ。
+      first_unread_seq: z.number().nullable(),
       voice_autoplay_eligible: z.boolean(),
       voice_withheld_message_ids: z.array(z.number()),
       voice_withheld_request_ids: z.array(z.number()),
     }),
+    privileged: [privileged.checkVoiceAvailability],
     async handler(ctx, args) {
       const db = getDb(ctx);
       await sweepTimeouts(db);
@@ -342,7 +344,7 @@ export const groupActions = {
           guestInfoById.set(gc.id, { image_url: await charImageUrl(ctx, gc), theme_color: gc.themeColor });
         }
       }
-      const voiceWithhold = await voiceAutoplayWithholdForTarget(db, {
+      const voiceWithhold = await voiceAutoplayWithholdForTarget(ctx, db, {
         targetKind: "group",
         targetId: g.id,
         voiceMode: g.voiceMode,
@@ -426,6 +428,10 @@ export const groupActions = {
         regen_batches: [
           ...(await regenBatchInfo(db, "group", g.id, msgs.map((m) => m.requestId).filter((x): x is number => x != null))).entries(),
         ].map(([request_id, v]) => ({ request_id, can_regenerate: v.can_regenerate, has_history: v.has_history, has_regen: v.has_regen, running: v.running })),
+        // 画面を直接復元した場合も、この取得で既読にする前の未読位置を使う。
+        first_unread_seq: msgs.find((m) =>
+          m.seq > g.lastReadSeq && m.isTopic !== 1 && (m.kind === "character" || m.kind === "narration" || m.aiAuthored === 1) && m.userAuthored !== 1
+        )?.seq ?? null,
         voice_autoplay_eligible: voiceWithhold.eligible,
         voice_withheld_message_ids: voiceWithhold.withheldMessageIds,
         voice_withheld_request_ids: voiceWithhold.withheldRequestIds,

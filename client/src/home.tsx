@@ -579,7 +579,8 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     // 無効化するため、そちらの最新化は従来通り）。
     staleTime: 15000,
     refetchOnWindowFocus: false,
-    enabled: fullHomeWanted || homeTab !== "personal",
+    // 再入場時はキャッシュがあるため逐次取得が走らず、fullHomeWanted は false のまま。
+    enabled: (query) => fullHomeWanted || homeTab !== "personal" || query.state.data !== undefined,
   });
   const homeLoaded = home.data != null;
   // 一覧表示直後に表紙30件分の画像デコードが走り、表示消失の

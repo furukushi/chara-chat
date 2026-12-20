@@ -115,10 +115,12 @@ export const chatActions = {
       regen_batches: z.array(regenBatchOut),
       // 自動再生の表示保留: この端末・このチャットが自動再生対象かと、
       // 音声自動生成が終わるまで伏せる生成発言・バッチ。
+      first_unread_seq: z.number().nullable(),
       voice_autoplay_eligible: z.boolean(),
       voice_withheld_message_ids: z.array(z.number()),
       voice_withheld_request_ids: z.array(z.number()),
     }),
+    privileged: [privileged.checkVoiceAvailability],
     async handler(ctx, args) {
       const db = getDb(ctx);
       await sweepTimeouts(db);
@@ -128,7 +130,7 @@ export const chatActions = {
         .from(schema.messages)
         .where(eq(schema.messages.characterId, c.id))
         .orderBy(asc(schema.messages.seq));
-      const voiceWithhold = await voiceAutoplayWithholdForTarget(db, {
+      const voiceWithhold = await voiceAutoplayWithholdForTarget(ctx, db, {
         targetKind: "chat",
         targetId: c.id,
         voiceMode: c.voiceMode,
@@ -197,6 +199,10 @@ export const chatActions = {
         regen_batches: [
           ...(await regenBatchInfo(db, "chat", c.id, msgs.map((m) => m.requestId).filter((x): x is number => x != null))).entries(),
         ].map(([request_id, v]) => ({ request_id, can_regenerate: v.can_regenerate, has_history: v.has_history, has_regen: v.has_regen, running: v.running })),
+        // 画面を直接復元した場合も、この取得で既読にする前の未読位置を使う。
+        first_unread_seq: msgs.find((m) =>
+          m.seq > c.lastReadSeq && m.isTopic !== 1 && m.speaker === "character"
+        )?.seq ?? null,
         voice_autoplay_eligible: voiceWithhold.eligible,
         voice_withheld_message_ids: voiceWithhold.withheldMessageIds,
         voice_withheld_request_ids: voiceWithhold.withheldRequestIds,

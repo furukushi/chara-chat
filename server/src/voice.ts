@@ -201,12 +201,8 @@ export interface VoiceAutoplayWithheld {
   group: Map<number, VoiceWithheldBatches>;
 }
 
-/**
- * 返信保存直後の「音声仕事を作る直前」の印を保留として扱う上限。
- * 通常は仕事作成の完了で印が下りるため、処理が途中で止まって印だけが
- * 残った場合に本文を伏せ続けないための安全弁。
- */
-const VOICE_AUTO_PENDING_STALE_MS = 10 * 60 * 1000;
+// 音声の仕事自体は保持し、本文と未読の保留だけを打ち切る。
+const VOICE_WITHHOLD_LIMIT_MS = 10 * 60 * 1000;
 
 /**
  * 自動再生ONの端末で、音声自動生成が終わるまで本文を伏せる対象を返す。
@@ -216,6 +212,7 @@ const VOICE_AUTO_PENDING_STALE_MS = 10 * 60 * 1000;
  * 手動生成の仕事は対象にしない。
  */
 export async function voiceAutoplayWithheldBatches(
+  ctx: Ctx,
   db: Db,
   args: {
     deviceKey?: string;
@@ -288,6 +285,7 @@ export async function voiceAutoplayWithheldBatches(
         ]
       : []),
   ];
+  const cutoff = new Date(Date.now() - VOICE_WITHHOLD_LIMIT_MS);
   const [jobs, markers] = await Promise.all([
     db
       .select({
@@ -301,6 +299,7 @@ export async function voiceAutoplayWithheldBatches(
         and(
           eq(schema.voiceJobs.priority, "auto"),
           inArray(schema.voiceJobs.status, ["pending", "running"]),
+          gt(schema.voiceJobs.createdAt, cutoff),
           or(...jobTargetConds),
         ),
       ),
@@ -314,14 +313,20 @@ export async function voiceAutoplayWithheldBatches(
       .where(
         and(
           eq(schema.replyRequests.voiceAutoPending, 1),
-          gt(
-            schema.replyRequests.finishedAt,
-            new Date(Date.now() - VOICE_AUTO_PENDING_STALE_MS),
-          ),
+          gt(schema.replyRequests.finishedAt, cutoff),
           or(...markerTargetConds),
         ),
       ),
   ]);
+
+  // ツールが使えない間は pending が進まない。SE の再生資格は残す。
+  if (jobs.length || markers.length) {
+    const tool = await ctx.executePrivileged(privileged.checkVoiceAvailability, {
+      slug: ctx.slug,
+      voice_files: [],
+    }).catch(() => null);
+    if (!tool?.tool_available) return result;
+  }
 
   const entryFor = (kind: "chat" | "group", targetId: number): VoiceWithheldBatches => {
     const map = kind === "chat" ? result.chat : result.group;
@@ -401,6 +406,7 @@ export interface VoiceWithholdMessage {
 
 /** 1チャット分の自動再生対象かどうかと、伏せる生成発言を返す。 */
 export async function voiceAutoplayWithholdForTarget(
+  ctx: Ctx,
   db: Db,
   args: {
     targetKind: "chat" | "group";
@@ -416,7 +422,7 @@ export async function voiceAutoplayWithholdForTarget(
   firstWithheldSeq: number | null;
 }> {
   const target = { id: args.targetId, voiceMode: args.voiceMode };
-  const withheld = await voiceAutoplayWithheldBatches(db, {
+  const withheld = await voiceAutoplayWithheldBatches(ctx, db, {
     deviceKey: args.deviceKey,
     chats: args.targetKind === "chat" ? [target] : [],
     groups: args.targetKind === "group" ? [target] : [],

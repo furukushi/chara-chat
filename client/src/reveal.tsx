@@ -107,14 +107,17 @@ export function TypingIndicator({ voiceGenerating = false }: { voiceGenerating?:
  * 同じ上部の位置・見た目で出し、「…」だけでは何を待っているか
  * 分からない状態にしない。
  */
-export function VoiceGeneratingBanner() {
+export function VoiceGeneratingBanner({ onShow }: { onShow: () => void }) {
   return (
     <div
-      className="mx-3 mt-2 rounded-xl px-3 py-2 text-sm"
+      className="mx-3 mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-sm"
       style={{ background: "var(--accent-soft)", color: "var(--text)" }}
       role="status"
     >
       {T.requestBanner.voiceGenerating}
+      <button type="button" className="font-bold underline" onClick={onShow}>
+        {T.requestBanner.showWithoutVoice}
+      </button>
     </div>
   );
 }
@@ -147,11 +150,44 @@ interface RevealStep {
    * 先に見せないために使う。
    */
   waitForVoice: boolean;
-  /**
-   * この時刻より後に取り直した音声状態で項目が無ければ、声が無い発言と
-   * 確定できる。開いた時点の未読は 0（初回取得で確定する）。
-   */
+  /** この時刻より古い音声キャッシュだけで「声なし」を確定しない。 */
   enqueuedAt: number;
+  wasWithheld?: boolean;
+}
+
+// 入室時も滞在時も、各返信の直前に連続する自分・なりきりの発言を
+// その返信のバッチへ含める。未返信の入力は次の取得時に改めて拾う。
+function revealSteps(
+  messages: readonly RevealMessage[],
+  candidates: readonly RevealMessage[],
+  autoplay: boolean,
+  waitForVoice: boolean,
+  enqueuedAt: number,
+  excluded = new Set<number>(),
+): RevealStep[] {
+  const ids = new Set(candidates.map((m) => m.id));
+  const steps: RevealStep[] = [];
+  let start = 0;
+  for (const [i, reply] of messages.entries()) {
+    if (reply.selfTyped) continue;
+    if (ids.has(reply.id)) {
+      for (let j = start; j <= i; j++) {
+        const m = messages[j]!;
+        if (excluded.has(m.id)) continue;
+        steps.push({
+          id: m.id,
+          body: m.body,
+          requestId: reply.requestId,
+          alreadyShown: m.selfTyped,
+          autoplay,
+          waitForVoice,
+          enqueuedAt,
+        });
+      }
+    }
+    start = i + 1;
+  }
+  return steps;
 }
 
 type StepClass = "playable" | "voiceless" | "waiting";
@@ -188,6 +224,7 @@ export function useMessageReveal(args: {
    * 上部の「音声生成中です…」バナー表示用。声の有無を判定している
    * だけの間（音声項目がまだ無い）は含めない。 */
   voiceGenerating: boolean;
+  showWithoutVoice: () => void;
   visibleCount: number;
   /** 既読にしてよい最大 seq。伏せている発言の手前で止める。 */
   visibleUptoSeq: number;
@@ -217,7 +254,6 @@ export function useMessageReveal(args: {
   // 表示済みの吹き出しを再び伏せないために使う。
   const revealedIdsRef = useRef<Set<number>>(new Set());
   const queueRef = useRef<RevealStep[]>([]);
-  const pendingTriggersRef = useRef<RevealMessage[]>([]);
   const activeRef = useRef<
     | { kind: "typewriter"; id: number }
     | { kind: "playing"; ids: number[] }
@@ -275,15 +311,23 @@ export function useMessageReveal(args: {
     // サーバ側でそのバッチの音声自動生成中と判定されている間は、
     // 声が無い発言・SE・生成済み・失敗した発言も含め、バッチ全体を
     // 伏せる。音声仕事がまだ作られていない返信保存直後もここで待つ。
-    if (serverWithheld) return "waiting";
-    if (!item) {
-      // 音声状態を取り直した後も項目が無ければ、声が割り当てられて
-      // いない発言（モブ・ナレーション未設定、自分の声OFF等）か、
-      // 音声生成ツールが無い環境の読み上げ。保留せず文字送りで出す。
-      if (latestRef.current.voiceError) return "voiceless";
-      return latestRef.current.voiceUpdatedAt > step.enqueuedAt ? "voiceless" : "waiting";
+    if (serverWithheld) {
+      step.wasWithheld = true;
+      return "waiting";
     }
-    if (item.status === "queued" || item.status === "running") return "waiting";
+    const pending = item?.status === "queued" || item?.status === "running";
+    if (step.wasWithheld) {
+      step.wasWithheld = false;
+      // 会話の保留解除が音声状態の更新より先に届くことがある。
+      if (!item || pending) step.enqueuedAt = Date.now();
+    }
+    if (latestRef.current.voiceError) return "voiceless";
+    if (latestRef.current.voiceUpdatedAt < step.enqueuedAt) {
+      // 音声状態の取得自体が停止しても、保留解除済みの本文は読めるようにする。
+      return Date.now() - step.enqueuedAt < 6000 ? "waiting" : "voiceless";
+    }
+    // 保留期限切れ・ツール停止時は、残っている仕事で本文を再び止めない。
+    if (!item || pending) return "voiceless";
     // 自動再生しない分は、生成が終わっていれば声があっても文字送り。
     if (!step.autoplay) return "voiceless";
     if (item.kind === "se") {
@@ -537,6 +581,7 @@ export function useMessageReveal(args: {
   }, [
     args.voiceData,
     args.voiceUpdatedAt,
+    args.voiceError,
     args.serverWithheldIds,
     args.serverWithheldRequestIds,
     tryAdvance,
@@ -549,6 +594,7 @@ export function useMessageReveal(args: {
     const timer = window.setInterval(() => {
       latestRef.current.refetchVoice();
       latestRef.current.refetchState();
+      if (activeRef.current?.kind === "waiting") tryAdvanceRef.current();
     }, 3000);
     return () => window.clearInterval(timer);
   }, [waitingVoice]);
@@ -628,39 +674,13 @@ export function useMessageReveal(args: {
     if (!candidates.length) return;
     // きっかけになった自分の発言（対象の直前に連続する分）も先頭で
     // 再生する。声が無ければ順番の判定で飛ばされる。
-    const first = candidates[0]!;
-    const firstIndex = messages.findIndex((m) => m.id === first.id);
-    const triggers: RevealMessage[] = [];
-    for (let i = firstIndex - 1; i >= 0; i--) {
-      const m = messages[i]!;
-      if (!m.selfTyped) break;
-      triggers.unshift(m);
+    queueRef.current = revealSteps(
+      messages, candidates, !decisionTimedOut || serverKnown, true, mountTimeRef.current,
+    );
+    if (args.voiceUpdatedAt < mountTimeRef.current && !voiceRefetchRequestedRef.current) {
+      voiceRefetchRequestedRef.current = true;
+      latestRef.current.refetchVoice();
     }
-    const autoplay = !decisionTimedOut || serverKnown;
-    queueRef.current = [
-      ...triggers.map(
-        (m): RevealStep => ({
-          id: m.id,
-          body: m.body,
-          requestId: first.requestId,
-          alreadyShown: true,
-          autoplay,
-          waitForVoice: true,
-          enqueuedAt: 0,
-        }),
-      ),
-      ...candidates.map(
-        (m): RevealStep => ({
-          id: m.id,
-          body: m.body,
-          requestId: m.requestId,
-          alreadyShown: false,
-          autoplay,
-          waitForVoice: true,
-          enqueuedAt: 0,
-        }),
-      ),
-    ];
     setHiddenIds(new Set(candidates.map((m) => m.id)));
     tryAdvance();
   }, [
@@ -696,38 +716,12 @@ export function useMessageReveal(args: {
         return next;
       });
     }
-    pendingTriggersRef.current.push(...fresh.filter((m) => m.selfTyped));
     const generated = fresh.filter((m) => !m.selfTyped && !m.topic);
     if (!generated.length) return;
     const eligibleNow = eligibleRef.current;
     const autoplay =
       eligibleNow && !(playerRef.current.currentKey !== null && !sessionRef.current);
-    const now = Date.now();
-    queueRef.current.push(
-      ...pendingTriggersRef.current.map(
-        (m): RevealStep => ({
-          id: m.id,
-          body: m.body,
-          requestId: generated[0]!.requestId,
-          alreadyShown: true,
-          autoplay,
-          waitForVoice: eligibleNow,
-          enqueuedAt: now,
-        }),
-      ),
-      ...generated.map(
-        (m): RevealStep => ({
-          id: m.id,
-          body: m.body,
-          requestId: m.requestId,
-          alreadyShown: false,
-          autoplay,
-          waitForVoice: eligibleNow,
-          enqueuedAt: now,
-        }),
-      ),
-    );
-    pendingTriggersRef.current = [];
+    queueRef.current.push(...revealSteps(messages, generated, autoplay, eligibleNow, Date.now()));
     setHiddenIds((prev) => {
       const next = new Set(prev);
       for (const m of generated) next.add(m.id);
@@ -767,40 +761,10 @@ export function useMessageReveal(args: {
         !sessionIds.has(m.id),
     );
     if (!candidates.length) return;
-    const first = candidates[0]!;
-    const firstIndex = messages.findIndex((m) => m.id === first.id);
-    const triggers: RevealMessage[] = [];
-    for (let i = firstIndex - 1; i >= 0; i--) {
-      const m = messages[i]!;
-      if (!m.selfTyped) break;
-      if (!queuedIds.has(m.id) && !sessionIds.has(m.id)) triggers.unshift(m);
-    }
     const autoplay = !(playerRef.current.currentKey !== null && !sessionRef.current);
-    const now = Date.now();
-    queueRef.current.push(
-      ...triggers.map(
-        (m): RevealStep => ({
-          id: m.id,
-          body: m.body,
-          requestId: first.requestId,
-          alreadyShown: true,
-          autoplay,
-          waitForVoice: true,
-          enqueuedAt: now,
-        }),
-      ),
-      ...candidates.map(
-        (m): RevealStep => ({
-          id: m.id,
-          body: m.body,
-          requestId: m.requestId,
-          alreadyShown: false,
-          autoplay,
-          waitForVoice: true,
-          enqueuedAt: now,
-        }),
-      ),
-    );
+    queueRef.current.push(...revealSteps(
+      messages, candidates, autoplay, true, Date.now(), new Set([...queuedIds, ...sessionIds]),
+    ));
     setHiddenIds((prev) => {
       const next = new Set(prev);
       for (const m of candidates) next.add(m.id);
@@ -835,8 +799,21 @@ export function useMessageReveal(args: {
   // 既読かどうかによらず出さない（自動再生の対象かどうか分かる前や、
   // 生成中に一度入って離れた後の再入室で一瞬見えてしまうのを防ぐ）。
   // この画面で既に出した分だけは、保留情報が少し古くても再び伏せない。
+  // 表示だけを解除する。音声仕事は後から手動再生できるよう残す。
+  const showWithoutVoice = useCallback(() => {
+    const ids = new Set(latestRef.current.serverWithheldIds);
+    for (const step of queueRef.current) {
+      if (!step.alreadyShown) ids.add(step.id);
+    }
+    queueRef.current = [];
+    if (activeRef.current?.kind === "waiting") activeRef.current = null;
+    autoplayPlayedCountRef.current = 0;
+    setWaiting(false);
+    revealIds([...ids]);
+  }, [revealIds, setWaiting]);
+
   const effectiveHidden = new Set(hiddenIds);
-  if (messagesLoaded && (!baselineDone || eligible)) {
+  if (!baselineDone || eligible) {
     const withheldIds = new Set(args.serverWithheldIds);
     for (const m of messages) {
       if (m.selfTyped || m.topic || revealedIdsRef.current.has(m.id)) continue;
@@ -867,8 +844,9 @@ export function useMessageReveal(args: {
     hiddenIds: effectiveHidden,
     enteringIds,
     showTyping,
-    voiceGenerating: voiceGenerating || (eligible && withheldHidden && !sessionRef.current),
+    voiceGenerating: voiceGenerating || (baselineDone && eligible && withheldHidden && !sessionRef.current),
     visibleCount,
-    visibleUptoSeq,
+    visibleUptoSeq: messagesLoaded ? visibleUptoSeq : 0,
+    showWithoutVoice,
   };
 }
