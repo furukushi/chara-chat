@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { TEXTS as T } from "./display-texts";
 import { useNow, elapsedSecondsSince, formatElapsed, failReasonLabel } from "./shared";
@@ -9,6 +9,79 @@ import type { RequestInfo, CharacterItem } from "./shared";
 // Avatar が作り直されても、読み込み中プレースホルダを出し直してちらつかせない。
 // 再取得でURLのクエリ（署名等）だけが変わる場合もあるため、記録は
 // クエリを除いた部分で照合する（同じ画像なのに毎回消えて見えるのを防ぐ）。
+/**
+ * 読み込み表示の退出フェード（100ms）。表示がパッと消えると目に
+ * 痛いため、アンマウント時にその場の複製をテーマの外枠へ残し、
+ * 不透明度を0へ落としてから取り除く。複製は固定配置で操作を
+ * 受け付けないため、後ろに現れた本文の操作や配置には影響しない。
+ * 登場側は .loading-fade（theme.css）が同じ100msで出す。
+ */
+export function useLoadingFadeOut<T extends HTMLElement>() {
+  const ref = useRef<T | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    return () => {
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return;
+      if (rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) return;
+      const clone = el.cloneNode(true) as HTMLElement;
+      clone.removeAttribute("role");
+      clone.removeAttribute("aria-label");
+      clone.removeAttribute("aria-busy");
+      clone.setAttribute("aria-hidden", "true");
+      clone.classList.remove("loading-fade");
+      Object.assign(clone.style, {
+        position: "fixed",
+        left: `${rect.left}px`,
+        top: `${rect.top}px`,
+        width: `${rect.width}px`,
+        height: `${rect.height}px`,
+        margin: "0",
+        pointerEvents: "none",
+        zIndex: "60",
+        opacity: window.getComputedStyle(el).opacity,
+        transition: "opacity 100ms var(--ease-out)",
+      });
+      const host = el.closest("[data-theme-color]") ?? document.body;
+      host.appendChild(clone);
+      window.requestAnimationFrame(() => {
+        clone.style.opacity = "0";
+      });
+      window.setTimeout(() => clone.remove(), 130);
+    };
+  }, []);
+  return ref;
+}
+
+/**
+ * 画面遷移の読み込み表示。生成待ちの「…」と同じ形で少し大きい
+ * ドットを画面中央に置き、下に遷移先の文言
+ * （「一覧を読み込み中…」等）を出す。配置の大きさは呼び出し側の
+ * className で決める。登場・退出とも100msのフェード。
+ */
+export function LoadingIndicator({
+  label,
+  className = "flex min-h-[50dvh] flex-col items-center justify-center gap-3",
+}: {
+  label: string;
+  className?: string;
+}) {
+  const ref = useLoadingFadeOut<HTMLDivElement>();
+  return (
+    <div ref={ref} className={`loading-fade ${className}`} role="status" aria-label={label} aria-busy="true">
+      <span className="loading-dots" aria-hidden="true">
+        <span />
+        <span />
+        <span />
+      </span>
+      <span className="text-sm font-bold" style={{ color: "var(--dim)" }}>
+        {label}
+      </span>
+    </div>
+  );
+}
+
 const loadedAvatarUrls = new Set<string>();
 function avatarUrlKey(url: string): string {
   return url.split("?")[0] ?? url;
@@ -38,6 +111,7 @@ export function Avatar({
   size,
   eager = false,
   onTapSettings,
+  thinRing = false,
 }: {
   imageUrl: string | null;
   name: string;
@@ -45,6 +119,8 @@ export function Avatar({
   size: number;
   eager?: boolean;
   onTapSettings?: () => void;
+  /** イメージカラーの枠を細くする（音声再生フッターの小さいアイコン用）。 */
+  thinRing?: boolean;
 }) {
   const ring = themeColor || "var(--accent)";
   const [errorUrl, setErrorUrl] = useState<string | null>(null);
@@ -63,7 +139,9 @@ export function Avatar({
     height: size,
     minWidth: size,
     minHeight: size,
-    boxShadow: `0 0 0 2px var(--surface), 0 0 0 4px ${ring}`,
+    boxShadow: thinRing
+      ? `0 0 0 1px var(--surface), 0 0 0 2.5px ${ring}`
+      : `0 0 0 2px var(--surface), 0 0 0 4px ${ring}`,
   } as const;
   const wrap = (frame: ReactNode) =>
     onTapSettings ? (
@@ -104,6 +182,7 @@ export function Avatar({
       <img
         src={imageUrl}
         alt={name}
+        draggable={false}
         width={size}
         height={size}
         loading={eager ? "eager" : "lazy"}
@@ -314,13 +393,18 @@ export function RequestBanner({ request, isGroup }: { request: RequestInfo; isGr
 }
 
 /** 「自動」の議題の投稿カード。利用者の発言ともキャラの発言とも
- *  区別できるよう、中央に「自動」と分かる形で表示する。 */
+ *  区別できるよう、中央に「自動」と分かる形で表示する。
+ *  枠・見出しが黄色（--gold）のため、地色も青系の --accent-soft では
+ *  なく --gold を面に混ぜた黄色寄りにし、全体を黄色でそろえる。 */
 export function TopicCard({ body, source }: { body: string; source: string }) {
   const label = T.autoTopic.sourceLabels[source];
   return (
     <div
       className="w-full max-w-[92%] rounded-2xl px-4 py-3"
-      style={{ background: "var(--accent-soft)", border: "1.5px dashed var(--gold)" }}
+      style={{
+        background: "color-mix(in srgb, var(--gold) 18%, var(--surface))",
+        border: "1.5px dashed var(--gold)",
+      }}
     >
       <p className="text-xs font-black" style={{ color: "var(--gold)" }}>
         {T.autoTopic.cardHeading(label)}

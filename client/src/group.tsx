@@ -16,7 +16,7 @@ import { CharacterSettingsEditSheet, RenameSheet } from "./settings-form";
 import { errMsg, FIELDS, sortCharactersBy, useLockBodyScroll, formatClock, loudBubbleClass, isTouchPrimary, CHAT_BOTTOM_PADDING, deviceKey } from "./shared";
 import type { CharacterSettingsTarget, GroupState, CharacterItem } from "./shared";
 import { groupIntoSegments, SegmentBand, NewMessageDivider, ExportSheet, ConfirmSheet, SheetHeader, TopActionBar } from "./sheets";
-import { Avatar, CharacterCheckList, SelectedCharacterIcons, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice } from "./widgets";
+import { Avatar, CharacterCheckList, SelectedCharacterIcons, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice, LoadingIndicator } from "./widgets";
 import { ChatVoiceSettingsSheet, VoiceAllPlayBar, VoiceBatchBar, VoiceBubbleButton, useVoiceState } from "./voice";
 import { RevealBodyText, TypingIndicator, VoiceGeneratingBanner, useMessageReveal } from "./reveal";
 
@@ -238,7 +238,7 @@ function GaugeMeter({ level, size = "md", texts }: { level: number; size?: "sm" 
           key={i}
           className={`${h} w-2 rounded-full`}
           style={{
-            background: i <= level ? "var(--accent)" : "var(--surface-alt)",
+            background: i <= level ? "var(--accent-bg)" : "var(--surface-alt)",
             border: "1px solid var(--border)",
             height: size === "sm" ? `${6 + i * 2}px` : `${8 + i * 2.5}px`,
           }}
@@ -475,7 +475,7 @@ function GroupOptionsSheet({
             onClick={() => save.mutate()}
             disabled={save.isPending}
             className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
+            style={{ background: "var(--accent-bg)" }}
           >
             {save.isPending ? T.common.saving : T.common.save}
           </button>
@@ -615,7 +615,7 @@ function GroupFriendlinessSheet({
             onClick={() => save.mutate()}
             disabled={save.isPending}
             className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
+            style={{ background: "var(--accent-bg)" }}
           >
             {save.isPending ? T.common.saving : T.common.save}
           </button>
@@ -756,7 +756,7 @@ function GroupToneSheet({
             onClick={() => save.mutate()}
             disabled={save.isPending}
             className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
+            style={{ background: "var(--accent-bg)" }}
           >
             {save.isPending ? T.common.saving : T.common.save}
           </button>
@@ -1166,13 +1166,6 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
         ? roleplayMsgs[roleplayMsgs.length - 1]!.id
         : null;
 
-  // 投稿ボタンと Enter キーで共用する投稿処理。
-  const submitDraft = () => {
-    if (post.isPending) return;
-    if (waiting) { setSendError(T.group.waitingError); return; }
-    if (!draft.trim()) { setSendError(data?.roleplay_character_id != null ? T.group.emptySpeechError : T.group.emptyTopicError); return; }
-    post.mutate(draft.trim());
-  };
   const dissolved = data?.group.status === "dissolved";
   const memberById = new Map((data?.members ?? []).map((m) => [m.character_id, m]));
   // 再生中セル（画面下）へ出す対象チャット。
@@ -1180,6 +1173,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   const voiceChatInfo = data
     ? {
         name: data.group.name || T.group.fallbackName,
+        target: { kind: "group" as const, groupId },
         icons: data.members
           .filter((m) => m.in_group)
           .slice(0, 3)
@@ -1231,7 +1225,16 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
     chatInfo: voiceChatInfo,
     requestProcessing: req?.status === "processing",
   });
-  const { hiddenIds, enteringIds, showTyping, voiceGenerating, visibleCount, visibleUptoSeq } = reveal;
+  const { hiddenIds, enteringIds, showTyping, voiceGenerating, voiceWithheld, visibleCount, visibleUptoSeq } = reveal;
+  // 投稿ボタンと Enter キーで共用する投稿処理。音声自動生成を
+  // 待って全文を伏せている間も、次の発言は投稿できない。
+  const submitDraft = () => {
+    if (post.isPending) return;
+    if (waiting) { setSendError(T.group.waitingError); return; }
+    if (voiceWithheld) { setSendError(T.group.voiceWaitingError); return; }
+    if (!draft.trim()) { setSendError(data?.roleplay_character_id != null ? T.group.emptySpeechError : T.group.emptyTopicError); return; }
+    post.mutate(draft.trim());
+  };
   // 1対1と同様、開いている間に見えた発言まで既読を明示する。
   // 音声自動生成中で伏せている返信は既読にしない。
   const markGroupRead = useMutation({
@@ -1330,7 +1333,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               className="rounded-full px-3 py-1.5 text-xs font-bold"
               style={
                 data.roleplay_character_id != null
-                  ? { background: "var(--accent)", color: "#fff" }
+                  ? { background: "var(--accent-bg)", color: "#fff" }
                   : { background: "var(--surface)", color: "var(--dim)" }
               }
             >
@@ -1377,7 +1380,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               ));
             })()}
             {roleplayMember && (
-              <span className="flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold text-white" style={{ background: "var(--accent)" }}>
+              <span className="flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold text-white" style={{ background: "var(--accent-bg)" }}>
                 {T.group.roleplayChip(roleplayMember.display_name, data.roleplay_continue ? T.roleplay.aiAlsoLabel : T.roleplay.selfOnlyLabel)}
               </span>
             )}
@@ -1387,7 +1390,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                 なりきりが優先され自参加は効かないため、その間は出さない
                 （吹き出し上の名前タグ selfNameTag と同じ優先関係）。 */}
             {data.self_join && data.roleplay_character_id == null && (
-              <span className="flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold text-white" style={{ background: "var(--accent)" }}>
+              <span className="flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold text-white" style={{ background: "var(--accent-bg)" }}>
                 {data.self_name.trim() !== "" ? T.group.selfJoinChip(data.self_name) : T.group.selfJoinChipAnon}
               </span>
             )}
@@ -1461,7 +1464,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
 
 
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-none py-3" style={{ touchAction: "pan-y" }}>
-        {state.isPending && <p className="py-8 text-center text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>}
+        {state.isPending && <LoadingIndicator label={T.common.loadingChat} className="flex h-full flex-col items-center justify-center gap-3" />}
         {state.error && <p className="py-8 text-center text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>}
         {data && data.messages.length === 0 && (
           <p className="py-8 text-center text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
@@ -1571,7 +1574,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                     )}
                     {/* 自分のテキストの再生でも1文字ずつ表示するため、本文は
                         文字送り表示にする（なりきり発言と同じ漏れ）。 */}
-                    <div className="max-w-[82%] rounded-3xl rounded-br-md px-4 py-2.5 text-base whitespace-pre-wrap text-white" style={{ background: "var(--accent)" }}>
+                    <div className="max-w-[82%] rounded-3xl rounded-br-md px-4 py-2.5 text-base whitespace-pre-wrap text-white" style={{ background: "var(--accent-bg)" }}>
                       <RevealBodyText playKey={`group:${groupId}:${m.id}`} body={m.body} />
                     </div>
                     <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{T.group.topicTime(formatClock(m.created_at))}</span>
@@ -1670,7 +1673,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                     // なりきり発言もキャラの発言として再生するため、本文は
                     // 他のキャラ吹き出しと同じ文字送り表示にする（SE再生の
                     // 1文字ずつの表示と、連続再生時のスクロール目印。素のテキストだと再生しても全文が出たままだった）。
-                    <div className="rounded-3xl rounded-bl-md px-4 py-2.5 text-base whitespace-pre-wrap text-white" style={{ background: "var(--accent)" }}>
+                    <div className="rounded-3xl rounded-bl-md px-4 py-2.5 text-base whitespace-pre-wrap text-white" style={{ background: "var(--accent-bg)" }}>
                       <RevealBodyText playKey={`group:${groupId}:${m.id}`} body={m.body} />
                     </div>
                   ) : (
@@ -1707,7 +1710,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               返信として送信される。送信待ちの間は出さない（サーバ側でも送信時に
               消去される）。候補は「押せるボタン」と分かる見た目にする:
               塗りのある面・枠・下方向の影で立体感を出し、押した時は沈む。 */}
-          {data && !dissolved && data.self_join && data.roleplay_character_id == null && data.pending_choices.length > 0 && !waiting && hiddenIds.size === 0 && (
+          {data && !dissolved && data.self_join && data.roleplay_character_id == null && data.pending_choices.length > 0 && !waiting && !voiceWithheld && hiddenIds.size === 0 && (
             <div className="px-4 pt-1 pb-2">
               <p className="mb-1.5 px-1 text-xs" style={{ color: "var(--dim)" }}>{T.group.choicesLabel}</p>
               <div className="flex flex-wrap gap-2">
@@ -1753,7 +1756,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
           <div className="flex items-end gap-2 pb-2">
             <button
               type="button"
-              disabled={waiting || !!data?.topic_pending || topic.isPending}
+              disabled={waiting || voiceWithheld || !!data?.topic_pending || topic.isPending}
               onClick={() => topic.mutate()}
               aria-label={T.autoTopic.buttonAria}
               className="shrink-0 rounded-full px-3 py-2.5 text-sm font-bold disabled:opacity-50"
@@ -1780,21 +1783,23 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               placeholder={
                 waiting
                   ? T.group.waitingPlaceholder
-                  : roleplayMember
-                    ? T.group.roleplayPlaceholder(roleplayMember.display_name)
-                    : data?.self_join
-                      ? T.group.selfJoinPlaceholder
-                      : T.group.inputPlaceholder
+                  : voiceWithheld
+                    ? T.group.voiceWaitingPlaceholder
+                    : roleplayMember
+                      ? T.group.roleplayPlaceholder(roleplayMember.display_name)
+                      : data?.self_join
+                        ? T.group.selfJoinPlaceholder
+                        : T.group.inputPlaceholder
               }
               className="min-w-0 flex-1 rounded-3xl px-4 py-2.5 text-base"
               style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
             />
             <button
               type="button"
-              disabled={post.isPending || waiting}
+              disabled={post.isPending || waiting || voiceWithheld}
               onClick={submitDraft}
               className="shrink-0 rounded-full px-5 py-2.5 font-bold text-white disabled:opacity-50"
-              style={{ background: "var(--accent)" }}
+              style={{ background: "var(--accent-bg)" }}
             >
               {roleplayMember ? T.group.speak : T.group.post}
             </button>

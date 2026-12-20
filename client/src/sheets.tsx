@@ -154,7 +154,7 @@ export function ExportSheet({
             className="shrink-0 rounded-full px-3 py-1.5 text-xs font-bold whitespace-nowrap"
             style={
               showNames
-                ? { background: "var(--accent)", color: "#fff" }
+                ? { background: "var(--accent-bg)", color: "#fff" }
                 : { background: "var(--surface-alt)", color: "var(--dim)" }
             }
           >
@@ -188,7 +188,7 @@ export function ExportSheet({
               type="button"
               onClick={copyAll}
               className="mt-3 w-full rounded-full px-4 py-2.5 font-bold text-white"
-              style={{ background: "var(--accent)" }}
+              style={{ background: "var(--accent-bg)" }}
             >
               {copied ? T.exportSheet.copied : T.exportSheet.copy}
             </button>
@@ -243,7 +243,7 @@ export function ConfirmSheet({
             className="flex-1 rounded-full px-4 py-2.5 font-bold disabled:opacity-50"
             style={
               confirmTone === "accent"
-                ? { background: "var(--accent)", color: "var(--on-accent)" }
+                ? { background: "var(--accent-bg)", color: "var(--on-accent)" }
                 : { background: "var(--danger)", color: "#fff" }
             }
           >
@@ -319,7 +319,7 @@ export function TopActionBar({
           style={
             rightDisabled
               ? { background: "var(--surface-alt)", color: "var(--dim)" }
-              : { background: "var(--accent)", color: "#fff" }
+              : { background: "var(--accent-bg)", color: "#fff" }
           }
         >
           {rightLabel}

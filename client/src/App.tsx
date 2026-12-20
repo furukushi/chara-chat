@@ -59,7 +59,7 @@ class ViewErrorBoundary extends Component<
             type="button"
             onClick={() => window.location.reload()}
             className="rounded-full px-5 py-2 font-bold"
-            style={{ background: "var(--accent)", color: "var(--on-accent)" }}
+            style={{ background: "var(--accent-bg)", color: "var(--on-accent)" }}
           >
             {T.common.reload}
           </button>
@@ -247,8 +247,35 @@ export function App() {
       )}
       </ViewErrorBoundary>
       {/* 再生中セル: 再生中はどの画面でも
-          画面下に出し、一覧では小説フッターの上に重ねる。 */}
-      <NowPlayingBar homeVisible={view.kind === "home"} />
+          画面下に出し、一覧では小説フッターの上に重ねる。
+          ボタン以外の部分を押すと対象のチャット／小説へ移動する
+          （小説は再生中の章の本文。既にその画面なら何もしない）。 */}
+      <NowPlayingBar
+        homeVisible={view.kind === "home"}
+        onOpenTarget={(target) => {
+          if (target.kind === "chat") {
+            if (view.kind === "chat" && view.characterId === target.characterId) return;
+            setView({ kind: "chat", characterId: target.characterId, unreadFromSeq: null });
+          } else if (target.kind === "group") {
+            if (view.kind === "group" && view.groupId === target.groupId) return;
+            setView({ kind: "group", groupId: target.groupId, unreadFromSeq: null });
+          } else {
+            if (
+              view.kind === "novel-read" &&
+              view.novelId === target.novelId &&
+              view.chapterNo === target.chapterNo
+            ) {
+              return;
+            }
+            setView({
+              kind: "novel-read",
+              novelId: target.novelId,
+              chapterNo: target.chapterNo,
+              from: "novel",
+            });
+          }
+        }}
+      />
       </VoicePlayerProvider>
     </div>
   );

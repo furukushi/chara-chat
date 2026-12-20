@@ -224,6 +224,12 @@ export function useMessageReveal(args: {
    * 上部の「音声生成中です…」バナー表示用。声の有無を判定している
    * だけの間（音声項目がまだ無い）は含めない。 */
   voiceGenerating: boolean;
+  /**
+   * 音声自動生成を待って全文を伏せている間 true。次の発言の送信を
+   * 止めるために使う。生成完了後の自動再生・高速文字送りで順番待ちに
+   * なっている分は含めず、「音声を待たずに表示」で解除したら false。
+   */
+  voiceWithheld: boolean;
   showWithoutVoice: () => void;
   visibleCount: number;
   /** 既読にしてよい最大 seq。伏せている発言の手前で止める。 */
@@ -845,6 +851,11 @@ export function useMessageReveal(args: {
     enteringIds,
     showTyping,
     voiceGenerating: voiceGenerating || (baselineDone && eligible && withheldHidden && !sessionRef.current),
+    // 送信禁止はバナーより広く取る。声の有無を判定している間
+    // （waitingVoice）と、自動再生・文字送りの途中で後続バッチが
+    // 音声自動生成中の間（withheldHidden）も、全文が見えていない
+    // 状態で次の発言を送れないようにする。
+    voiceWithheld: waitingVoice || withheldHidden,
     visibleCount,
     visibleUptoSeq: messagesLoaded ? visibleUptoSeq : 0,
     showWithoutVoice,

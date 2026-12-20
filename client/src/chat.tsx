@@ -14,7 +14,7 @@ import { CharacterSettingsEditSheet } from "./settings-form";
 import { useLockBodyScroll, errMsg, formatClock, loudBubbleClass, FIELDS, isTouchPrimary, CHAT_BOTTOM_PADDING, deviceKey } from "./shared";
 import type { CharacterSettingsTarget, ChatState } from "./shared";
 import { groupIntoSegments, SegmentBand, NewMessageDivider, ExportSheet, ConfirmSheet } from "./sheets";
-import { Avatar, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice } from "./widgets";
+import { Avatar, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice, LoadingIndicator } from "./widgets";
 import { ChatVoiceSettingsSheet, VoiceAllPlayBar, VoiceBatchBar, VoiceBubbleButton, useVoiceState } from "./voice";
 import { RevealBodyText, TypingIndicator, VoiceGeneratingBanner, useMessageReveal } from "./reveal";
 
@@ -206,6 +206,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   const voiceChatInfo = chatCharacter
     ? {
         name: chatCharacter.display_name,
+        target: { kind: "chat" as const, characterId },
         icons: [
           {
             imageUrl: chatCharacter.image_url,
@@ -252,7 +253,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
     chatInfo: voiceChatInfo,
     requestProcessing: req?.status === "processing",
   });
-  const { hiddenIds, enteringIds, showTyping, voiceGenerating, visibleCount, visibleUptoSeq } = reveal;
+  const { hiddenIds, enteringIds, showTyping, voiceGenerating, voiceWithheld, visibleCount, visibleUptoSeq } = reveal;
   // 開いている間に見えた発言まで既読を明示する。音声自動生成中で
   // 伏せている返信は既読にせず、生成中に離れて戻っても未読として扱う。
   const markChatRead = useMutation({
@@ -330,10 +331,12 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   const unrepliedMsgs = req?.status === "pending" && req.origin !== "auto" && req.unreplied_count > 0 ? chatUserMsgs.slice(-req.unreplied_count) : [];
   const cancelTargetId = unrepliedMsgs.length ? unrepliedMsgs[unrepliedMsgs.length - 1]!.id : null;
 
-  // 送信ボタンと Enter キーで共用する送信処理。
+  // 送信ボタンと Enter キーで共用する送信処理。音声自動生成を
+  // 待って全文を伏せている間も、次の発言は送信できない。
   const submitDraft = () => {
     if (post.isPending) return;
     if (waiting) { setSendError(T.chat.waitingError); return; }
+    if (voiceWithheld) { setSendError(T.chat.voiceWaitingError); return; }
     if (!draft.trim()) { setSendError(T.chat.emptyMessageError); return; }
     post.mutate(draft.trim());
   };
@@ -421,7 +424,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
 
 
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-none py-3" style={{ touchAction: "pan-y" }}>
-        {state.isPending && <p className="py-8 text-center text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>}
+        {state.isPending && <LoadingIndicator label={T.common.loadingChat} className="flex h-full flex-col items-center justify-center gap-3" />}
         {state.error && <p className="py-8 text-center text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>}
         {data && data.messages.length === 0 && (
           <p className="py-8 text-center text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
@@ -499,7 +502,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
               <div className={`flex flex-col items-end ${enteringIds.has(m.id) ? "bubble-enter-self" : ""}`}>
                 {/* 自分のテキストの再生でも1文字ずつ表示するため、本文は
                     文字送り表示にする。 */}
-                <div className="max-w-[82%] rounded-3xl rounded-br-md px-4 py-2.5 text-base whitespace-pre-wrap text-white" style={{ background: "var(--accent)" }}>
+                <div className="max-w-[82%] rounded-3xl rounded-br-md px-4 py-2.5 text-base whitespace-pre-wrap text-white" style={{ background: "var(--accent-bg)" }}>
                   <RevealBodyText playKey={`chat:${characterId}:${m.id}`} body={m.body} />
                 </div>
                 <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{formatClock(m.created_at)}</span>
@@ -599,7 +602,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
         <div className="flex items-end gap-2 pb-2">
           <button
             type="button"
-            disabled={waiting || !!data?.topic_pending || topic.isPending}
+            disabled={waiting || voiceWithheld || !!data?.topic_pending || topic.isPending}
             onClick={() => topic.mutate()}
             aria-label={T.autoTopic.buttonAria}
             className="shrink-0 rounded-full px-3 py-2.5 text-sm font-bold disabled:opacity-50"
@@ -623,16 +626,16 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
               }
             }}
             rows={2}
-            placeholder={waiting ? T.chat.waitingPlaceholder : T.chat.inputPlaceholder}
+            placeholder={waiting ? T.chat.waitingPlaceholder : voiceWithheld ? T.chat.voiceWaitingPlaceholder : T.chat.inputPlaceholder}
             className="min-w-0 flex-1 rounded-3xl px-4 py-2.5 text-base"
             style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
           />
           <button
             type="button"
-            disabled={post.isPending || waiting}
+            disabled={post.isPending || waiting || voiceWithheld}
             onClick={submitDraft}
             className="shrink-0 rounded-full px-5 py-2.5 font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
+            style={{ background: "var(--accent-bg)" }}
           >
             {T.chat.send}
           </button>

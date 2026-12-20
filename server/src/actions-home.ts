@@ -232,6 +232,9 @@ export const homeActions = {
           status: z.string(),
           member_names: z.array(z.string()),
           member_image_urls: z.array(z.string().nullable()),
+          // 各メンバーのイメージカラー（一覧セルのアイコン枠の色。
+          // member_names / member_image_urls と同じ並び。未設定は空文字）。
+          member_theme_colors: z.array(z.string()),
           unreplied_count: z.number(),
           unread_count: z.number(),
           request_status: z.string(),
@@ -356,6 +359,7 @@ export const homeActions = {
           member_image_urls: memberIds.map((id) =>
             charById.has(id) ? (imageUrlByCharId.get(id) ?? null) : null,
           ),
+          member_theme_colors: memberIds.map((id) => charById.get(id)?.themeColor ?? ""),
           unreplied_count: st.unrepliedCount,
           unread_count: st.unreadCount,
           request_status: homeRequestStatus(req?.active ?? null, req?.latest ?? null, req?.failAcked ?? 0),

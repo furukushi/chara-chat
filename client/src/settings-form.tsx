@@ -202,7 +202,7 @@ function ThemeColorField({
         <input
           type="color"
           aria-label={T.settingsEdit.themeColorPickAria}
-          value={valid ? value.trim().toLowerCase() : "#d95f33"}
+          value={valid ? value.trim().toLowerCase() : "#2a6baa"}
           onChange={(e) => onChange(e.target.value)}
           className="h-10 w-14 shrink-0 cursor-pointer rounded-2xl"
           style={editInputStyle}
@@ -643,7 +643,7 @@ function CharacterSettingsEditForm({
                           }
                           className="rounded-full px-2.5 py-1 text-xs font-bold"
                           style={{
-                            background: active ? "var(--accent)" : "var(--surface)",
+                            background: active ? "var(--accent-bg)" : "var(--surface)",
                             color: active ? "var(--on-accent)" : "var(--text)",
                             border: "1px solid var(--border)",
                           }}
@@ -692,7 +692,7 @@ function CharacterSettingsEditForm({
                           }
                           className="rounded-full px-2.5 py-1 text-xs font-bold disabled:opacity-40"
                           style={{
-                            background: active ? "var(--accent)" : "var(--surface)",
+                            background: active ? "var(--accent-bg)" : "var(--surface)",
                             color: active ? "var(--on-accent)" : "var(--text)",
                             border: "1px solid var(--border)",
                           }}
@@ -814,12 +814,18 @@ function CharacterSettingsEditForm({
         <button type="button" onClick={onClose} className="flex-1 rounded-full px-4 py-2.5 font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
           {T.common.cancel}
         </button>
+        {/* 新規作成で名前が空の間は押しても効果が無いため、
+            グレーアウトして押せなくする。名前を入れると色が戻る。 */}
         <button
           type="button"
           onClick={submit}
-          disabled={save.isPending}
-          className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-          style={{ background: "var(--accent)" }}
+          disabled={save.isPending || (isCreate && !name.trim())}
+          className={`flex-1 rounded-full px-4 py-2.5 font-bold ${isCreate && !name.trim() ? "" : "disabled:opacity-50"}`}
+          style={
+            isCreate && !name.trim()
+              ? { background: "var(--surface-alt)", color: "var(--dim)" }
+              : { background: "var(--accent-bg)", color: "#fff" }
+          }
         >
           {isCreate
             ? save.isPending
@@ -1075,7 +1081,7 @@ export function RenameSheet({
             onClick={submit}
             disabled={rename.isPending}
             className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
+            style={{ background: "var(--accent-bg)" }}
           >
             {rename.isPending ? T.common.saving : T.common.change}
           </button>

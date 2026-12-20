@@ -14,6 +14,7 @@ import { addAppLog } from "./app-log";
 import { deviceMetaKey, getCharacterOrThrow, getDb, getDeviceMeta, getGroupOrThrow, parseJsonRecord, setMeta, invalidateScopedQueries } from "./core";
 import type { CharacterRow, Db, GroupRow } from "./core";
 import { sha256Hex } from "./images-fetch";
+import { charImageUrl } from "./state-builders";
 import { sniffAudioKind } from "./audio-format";
 import { kickMediator } from "./mediator";
 import {
@@ -756,7 +757,7 @@ export const voiceActions = {
 
   getVoiceState: defineAction({
     description:
-      "チャット／グループの音声状態を返します。mode は保存値（inherit/off/manual/auto）、resolved_mode は全体設定を解決した実効値です。items は吹き出しごとの状態（none=未生成、queued/running=生成中、ready=再生可能、failed=失敗、stale=本文が変わった、または区切り記号の間が0.5秒でない旧前処理の音声で再生成可能、expired=保持期限切れ、skip=読まない対象）で、ready のものは audio_url を持ちます。各 item の gap_after_ms は連続再生でその吹き出しの後に空ける間（吹き出しが読点系で終わればその吹き出しで使う声の読点の間、句点系で終われば句点の間、記号が連続しても1回分で混ざる場合は句点の間、区切り記号で終わらなければ400。SE再生モードの吹き出しは既定500ミリ秒）です。吹き出し内の区切り記号の後の間（使用する声ごとの読点・句点の設定、既定どちらも500ミリ秒）は生成音声自体に入ります。SE再生モードのキャラの吹き出しは kind=se で、生成は行わず status=ready と se_url・se_play（chars=台詞の文字数分、既定／once=一回だけ）・se_count（鳴らす回数。文字数分なら間引く文字数 se_thin を反映した回数で、0なら空白・改行を除いた全文字、1なら1・3・5…文字目だけ、2なら1・4・7…文字目だけを数え、空白があると数え直します。一回だけなら1）・se_interval_ms（SE同士の再生間隔）・se_thin（間引く文字数）を持ちます。SE再生でも吹き出し内の！・？・、・。などの区切り記号（改行含む）の後は設定したSE間隔（se_interval_ms）の3倍の間を空け（記号が連続しても1回分だけ）、文字は1文字ずつ表示します（間引いた文字も同じで、鳴らさないだけです）。SE再生は音声生成ツールが無い環境（tool_available=false）でも items に出ます。ナレーションは全体ON/OFFが無く、ナレーターの声が設定されていれば items に出て手動生成・再生でき、batches（連続再生・まとめて生成）と自動生成にも入ります。声が未設定なら items に出ず、グループで narration_voice=skip（読まない）を明示した時も出ません。モブも同様に、モブの声が未設定なら items に出ません。自分の声が全体ONの時は、自分で打った発言（個人チャットの利用者発言、グループの利用者発言。議題投稿とAIが書いた続き発言を除く）も items に出ます。なりきり発言は自分の声のON/OFFによらず、そのキャラの発言として、なりきったキャラの音声設定（声・話し方・速さ・SE再生モード）で items に出ます（キャラの音声が未設定なら出ず、自分の声へは落としません）。バッチのきっかけになった直前の自分で打った発言（なりきり発言を含む）はそのバッチの先頭に入ります（連続再生・まとめて生成・自動生成の対象）。self_voice_enabled は全体の自分の声ON/OFF、self_voice_mode はこのチャットの指定（inherit=全体の声に従う／custom=個別の声。self_voice_id がその声で、空は個別だが未設定のため読まない）です。batches は生成バッチ（request_id）ごとの連続再生用まとめです。character_voice_unset は個人チャットでそのキャラの音声設定が未設定かどうかで、未設定の吹き出しには生成ボタンを出さず、個人チャットの音声設定メニューで mode が manual/auto の時にだけ「音声設定がありません」と表示します（チャット画面とグループでは表示しません）。全体OFFの時は enabled=false で items は空です。",
+      "チャット／グループの音声状態を返します。mode は保存値（inherit/off/manual/auto）、resolved_mode は全体設定を解決した実効値です。items は吹き出しごとの状態（none=未生成、queued/running=生成中、ready=再生可能、failed=失敗、stale=本文が変わった、または区切り記号の間が0.5秒でない旧前処理の音声で再生成可能、expired=保持期限切れ、skip=読まない対象）で、ready のものは audio_url を持ちます。各 item の gap_after_ms は連続再生でその吹き出しの後に空ける間（吹き出しが読点系で終わればその吹き出しで使う声の読点の間、句点系で終われば句点の間、記号が連続しても1回分で混ざる場合は句点の間、区切り記号で終わらなければ400。SE再生モードの吹き出しは既定500ミリ秒）です。吹き出し内の区切り記号の後の間（使用する声ごとの読点・句点の設定、既定どちらも500ミリ秒）は生成音声自体に入ります。SE再生モードのキャラの吹き出しは kind=se で、生成は行わず status=ready と se_url・se_play（chars=台詞の文字数分、既定／once=一回だけ）・se_count（鳴らす回数。文字数分なら間引く文字数 se_thin を反映した回数で、0なら空白・改行を除いた全文字、1なら1・3・5…文字目だけ、2なら1・4・7…文字目だけを数え、空白があると数え直します。一回だけなら1）・se_interval_ms（SE同士の再生間隔）・se_thin（間引く文字数）を持ちます。SE再生でも吹き出し内の！・？・、・。などの区切り記号（改行含む）の後は設定したSE間隔（se_interval_ms）の3倍の間を空け（記号が連続しても1回分だけ）、文字は1文字ずつ表示します（間引いた文字も同じで、鳴らさないだけです）。SE再生は音声生成ツールが無い環境（tool_available=false）でも items に出ます。ナレーションは全体ON/OFFが無く、ナレーターの声が設定されていれば items に出て手動生成・再生でき、batches（連続再生・まとめて生成）と自動生成にも入ります。声が未設定なら items に出ず、グループで narration_voice=skip（読まない）を明示した時も出ません。モブも同様に、モブの声が未設定なら items に出ません。自分の声が全体ONの時は、自分で打った発言（個人チャットの利用者発言、グループの利用者発言。議題投稿とAIが書いた続き発言を除く）も items に出ます。なりきり発言は自分の声のON/OFFによらず、そのキャラの発言として、なりきったキャラの音声設定（声・話し方・速さ・SE再生モード）で items に出ます（キャラの音声が未設定なら出ず、自分の声へは落としません）。バッチのきっかけになった直前の自分で打った発言（なりきり発言を含む）はそのバッチの先頭に入ります（連続再生・まとめて生成・自動生成の対象）。self_voice_enabled は全体の自分の声ON/OFF、self_voice_mode はこのチャットの指定（inherit=全体の声に従う／custom=個別の声。self_voice_id がその声で、空は個別だが未設定のため読まない）です。batches は生成バッチ（request_id）ごとの連続再生用まとめです。character_voice_unset は個人チャットでそのキャラの音声設定が未設定かどうかで、未設定の吹き出しには生成ボタンを出さず、個人チャットの音声設定メニューで mode が manual/auto の時にだけ「音声設定がありません」と表示します（チャット画面とグループでは表示しません）。各 item の speaker_label は話者名、speaker_image_url / speaker_theme_color はその話者キャラのアイコン画像とイメージカラー（モブ・ナレーション・自分の発言は画像なし・色なし）で、縮小した再生中セルのアイコンを再生中の話者に合わせるために使います。全体OFFの時は enabled=false で items は空です。",
     request: z.object({
       target_kind: z.enum(["chat", "group"]),
       target_id: z.number().int().positive(),
@@ -785,6 +786,8 @@ export const voiceActions = {
           duration_ms: z.number(),
           voice_id: z.string(),
           speaker_label: z.string(),
+          speaker_image_url: z.string().nullable(),
+          speaker_theme_color: z.string(),
           error_kind: z.string(),
           kind: z.enum(["tts", "se"]),
           se_url: z.string().nullable(),
@@ -884,6 +887,8 @@ export const voiceActions = {
         duration_ms: number;
         voice_id: string;
         speaker_label: string;
+        speaker_image_url: string | null;
+        speaker_theme_color: string;
         error_kind: string;
         kind: "tts" | "se";
         se_url: string | null;
@@ -893,6 +898,9 @@ export const voiceActions = {
         se_thin: number;
         gap_after_ms: number;
       }[] = [];
+      // 話者アイコンの画像URLはキャラごとに控える（吹き出しごとに
+      // 引き直さない）。
+      const speakerImageUrlByCharacterId = new Map<number, string | null>();
       // 直近1000件までを対象にする（それより古い吹き出しにはボタンを出さない）。
       for (const message of messages.slice(-1000)) {
         const resolution = await resolveSpeaker(
@@ -904,6 +912,31 @@ export const voiceActions = {
         );
         // 連続再生の吹き出し間の間は、その吹き出しで使う声ごとの
         // 読点・句点の設定に合わせる（SE再生モード等、声が無い吹き出しは既定500ms）。
+        // 縮小した再生中セルのアイコンを話者に合わせるための、
+        // その吹き出しの話者キャラの画像とイメージカラー。
+        // グループは参加者・元参加者・過去のゲスト発言のキャラ、
+        // 個人は相手キャラ。モブ・ナレーション・自分の発言は
+        // キャラが無いため画像なし・色なし（表示側で頭文字になる）。
+        const speakerCharacterId =
+          args.target_kind === "chat"
+            ? (message as typeof schema.messages.$inferSelect).speaker === "character"
+              ? target.id
+              : null
+            : ((message as typeof schema.groupMessages.$inferSelect).characterId ??
+              (message as typeof schema.groupMessages.$inferSelect).guestCharacterId);
+        const speakerCharacter =
+          speakerCharacterId != null ? characterById.get(speakerCharacterId) : undefined;
+        let speakerImageUrl: string | null = null;
+        if (speakerCharacter) {
+          if (!speakerImageUrlByCharacterId.has(speakerCharacter.id)) {
+            speakerImageUrlByCharacterId.set(
+              speakerCharacter.id,
+              await charImageUrl(ctx, speakerCharacter),
+            );
+          }
+          speakerImageUrl = speakerImageUrlByCharacterId.get(speakerCharacter.id) ?? null;
+        }
+        const speakerThemeColor = speakerCharacter?.themeColor ?? "";
         const resolutionVoice = availability.voices.find((v) => v.id === resolution.voiceId);
         let gapAfterMs = continuousGapAfterMs(
           message.body,
@@ -923,6 +956,8 @@ export const voiceActions = {
               duration_ms: 0,
               voice_id: "",
               speaker_label: resolution.speakerLabel,
+              speaker_image_url: speakerImageUrl,
+              speaker_theme_color: speakerThemeColor,
               error_kind: "",
               kind: "se",
               se_url: null,
@@ -942,6 +977,8 @@ export const voiceActions = {
             duration_ms: 0,
             voice_id: "",
             speaker_label: resolution.speakerLabel,
+            speaker_image_url: speakerImageUrl,
+            speaker_theme_color: speakerThemeColor,
             error_kind: "",
             kind: "se",
             se_url: seUrlById.get(se.id) ?? null,
@@ -964,6 +1001,8 @@ export const voiceActions = {
               duration_ms: 0,
               voice_id: resolution.voiceId,
               speaker_label: resolution.speakerLabel,
+              speaker_image_url: speakerImageUrl,
+              speaker_theme_color: speakerThemeColor,
               error_kind: "",
               kind: "tts",
               se_url: null,
@@ -1021,6 +1060,8 @@ export const voiceActions = {
           duration_ms: durationMs,
           voice_id: asset?.voiceId ?? resolution.voiceId,
           speaker_label: resolution.speakerLabel,
+          speaker_image_url: speakerImageUrl,
+          speaker_theme_color: speakerThemeColor,
           error_kind: errorKind,
           kind: "tts",
           se_url: null,

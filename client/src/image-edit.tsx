@@ -360,7 +360,7 @@ export function ImageEditSheet({
         ) : (
           currentImageUrl && (
             <div className="mt-4 flex items-center gap-3">
-              <img src={currentImageUrl} alt={T.imageEdit.currentAlt(characterName)} width={64} height={64} className="rounded-full object-cover" style={{ width: 64, height: 64 }} />
+              <img src={currentImageUrl} alt={T.imageEdit.currentAlt(characterName)} draggable={false} width={64} height={64} className="rounded-full object-cover" style={{ width: 64, height: 64 }} />
               <p className="text-sm" style={{ color: "var(--dim)" }}>{T.imageEdit.currentNote}</p>
             </div>
           )
@@ -376,7 +376,7 @@ export function ImageEditSheet({
             disabled={!img || save.isPending}
             onClick={doSave}
             className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
+            style={{ background: "var(--accent-bg)" }}
           >
             {save.isPending ? T.common.saving : T.imageEdit.saveCropped}
           </button>

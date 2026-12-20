@@ -253,15 +253,18 @@ export function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onC
         >
           {fileBusy ? T.importSheet.fileImporting : T.importSheet.fileButton}
         </button>
+        {/* JSONが空の間は押しても効果が無いため、グレーアウトして
+            押せなくする。入力されると色が戻って押せるようになる。 */}
         <button
           type="button"
-          disabled={importChar.isPending || fileBusy}
-          onClick={() => {
-            if (!json.trim()) { setError(T.importSheet.jsonRequired); return; }
-            importChar.mutate(json);
-          }}
-          className="mt-4 w-full rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-          style={{ background: "var(--accent)" }}
+          disabled={!json.trim() || importChar.isPending || fileBusy}
+          onClick={() => importChar.mutate(json)}
+          className={`mt-4 w-full rounded-full px-4 py-2.5 font-bold ${json.trim() ? "disabled:opacity-50" : ""}`}
+          style={
+            json.trim()
+              ? { background: "var(--accent-bg)", color: "#fff" }
+              : { background: "var(--surface-alt)", color: "var(--dim)" }
+          }
         >
           {T.importSheet.importButton}
         </button>

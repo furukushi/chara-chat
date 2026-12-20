@@ -173,7 +173,7 @@ export function ReviewPanel({
               onSubmit(feedback.trim(), verdict);
             }}
             className="rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
+            style={{ background: "var(--accent-bg)" }}
           >
             {busy ? T.review.sending : verdict === "bad" ? T.review.badSubmit : T.review.submit}
           </button>
@@ -464,7 +464,7 @@ export function RereviewPanel({ reviewId, revision }: { reviewId: number; revisi
                 submit.mutate(text.trim());
               }}
               className="rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
-              style={{ background: "var(--accent)" }}
+              style={{ background: "var(--accent-bg)" }}
             >
               {submit.isPending ? T.reviewHistory.rereviewSending : T.reviewHistory.rereviewSubmit}
             </button>
@@ -657,7 +657,7 @@ function ReviewHistoryEntry({ r, showCharacterName = false }: { r: ReviewHistory
                     disabled={approveReview.isPending || rejectReview.isPending}
                     onClick={() => (confirmApproval === "approve" ? approveReview.mutate(r.id) : rejectReview.mutate(r.id))}
                     className="flex-1 rounded-full px-3 py-2 text-sm font-bold text-white disabled:opacity-50"
-                    style={{ background: confirmApproval === "approve" ? "var(--accent)" : "var(--danger)" }}
+                    style={{ background: confirmApproval === "approve" ? "var(--accent-bg)" : "var(--danger)" }}
                   >
                     {confirmApproval === "approve" ? T.reviewHistory.approveDo : T.reviewHistory.rejectDo}
                   </button>
@@ -669,7 +669,7 @@ function ReviewHistoryEntry({ r, showCharacterName = false }: { r: ReviewHistory
                   type="button"
                   onClick={() => { setConfirmApproval("approve"); setApprovalError(""); }}
                   className="flex-1 rounded-full px-4 py-2 text-sm font-bold text-white"
-                  style={{ background: "var(--accent)" }}
+                  style={{ background: "var(--accent-bg)" }}
                 >
                   {T.reviewHistory.approveButton}
                 </button>
@@ -804,7 +804,7 @@ function ReviewApprovalSheet({ entry, onClose }: { entry: PendingApprovalEntry; 
         disabled={busy}
         onClick={() => { setError(""); approve.mutate(); }}
         className="flex-1 rounded-full px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"
-        style={{ background: "var(--accent)" }}
+        style={{ background: "var(--accent-bg)" }}
       >
         {approve.isPending ? T.reviewApproval.approving : T.reviewApproval.approveButton}
       </button>

@@ -18,7 +18,7 @@ import { deviceKey, sortCharactersBy, categoryOccurrencesBy, saveFile, exportFol
 import type { CharSort, CharSortDir, GroupItem, CharacterItem, SaveFileResult, View, ScheduleItem, GlobalSettings, Home, HomeTab } from "./shared";
 import { ConfirmSheet, SheetHeader, TopActionBar, useBackdropClose } from "./sheets";
 import { ReviewApprovalCells } from "./review";
-import { CharacterCheckList, SelectedCharacterIcons, autoFrameActive, Avatar, UnreadBadge, AutoRemainingBadge, CategoryChips, StatusBadge, VoiceGeneratingBadge, UnrepliedBadge, PageNav } from "./widgets";
+import { CharacterCheckList, SelectedCharacterIcons, autoFrameActive, Avatar, UnreadBadge, AutoRemainingBadge, CategoryChips, StatusBadge, VoiceGeneratingBadge, UnrepliedBadge, PageNav, LoadingIndicator } from "./widgets";
 import { CharacterVoiceSheet, VoiceGlobalSettings } from "./voice";
 
 
@@ -493,7 +493,7 @@ function CharacterExportSheet({ characters, categories, sort, sortDir, onClose }
                       type="button"
                       onClick={() => void copyFallback()}
                       className="rounded-full px-4 py-2 text-sm font-bold"
-                      style={{ background: "var(--accent)", color: "#fff" }}
+                      style={{ background: "var(--accent-bg)", color: "#fff" }}
                     >
                       {T.characterExport.exportCopyButton}
                     </button>
@@ -1013,8 +1013,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // 「お気に入りのみ表示」と追加ボタンを横並びで右寄せにする
   // （お気に入りが追加ボタンの左、という並びを保つため）。
   // 追加ボタンは両タブとも「追加」に統一し、文字色は小説タブの
-  // 「新規作成」と同じ白にする（--on-accent はダーク系テーマで
-  // 暗い色になるため使わない）。
+  // 「新規作成」と同じ白にする。
   const otherButton = (onClick: () => void, disabled: boolean = false) => (
     <button
       type="button"
@@ -1039,7 +1038,9 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           : { background: "var(--surface)", color: "var(--dim)", border: "2px solid var(--border)" }
       }
     >
-      ★ {T.home.favoritesOnly}
+      {/* ★は有効化されている時だけ黄色、通常は灰色（小説ページの
+          お気に入り★と同じ出し分け）。 */}
+      <span aria-hidden="true" style={{ color: active ? "var(--gold)" : "var(--dim)" }}>★</span> {T.home.favoritesOnly}
     </button>
   );
   const addButton = (label: string, onClick: () => void, disabled: boolean = false) => (
@@ -1048,7 +1049,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       disabled={disabled}
       onClick={onClick}
       className="shrink-0 rounded-full px-3 py-2 text-sm font-bold text-white disabled:opacity-50"
-      style={{ background: "var(--accent)" }}
+      style={{ background: "var(--accent-bg)" }}
     >
       {label}
     </button>
@@ -1124,11 +1125,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       )}
     </>
   );
-  const homeLoadingBlock = (
-    <div className="mt-4 flex h-40 items-center justify-center" role="status" aria-label={T.common.loading}>
-      <p className="text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>
-    </div>
-  );
+  const homeLoadingBlock = <LoadingIndicator label={T.common.loadingList} />;
   const importBanners = (
     <>
       {importStatus.data?.state === "running" && (
@@ -1153,10 +1150,12 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     </>
   );
   // お気に入りの印: セルの右上に★を重ねて表示する。
-  // タップは素通しさせる（pointer-events-none）。
+  // 小説一覧の★と同じ黄色（--gold）。タップは素通しさせる
+  // （pointer-events-none）。
   const renderFavoriteStar = (small: boolean = false) => (
     <span
       className={`pointer-events-none absolute leading-none ${small ? "top-1.5 right-1.5 text-xs" : "top-2 right-2 text-sm"}`}
+      style={{ color: "var(--gold)" }}
       role="img"
       aria-label={T.home.favoriteMarkAria}
     >
@@ -1637,7 +1636,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
                 onClick={() => importKick.mutate()}
                 disabled={!settingsAvatarToolAvailable || importKick.isPending || importStatus.data?.state === "running"}
                 className="rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-                style={{ background: "var(--accent)" }}
+                style={{ background: "var(--accent-bg)" }}
               >
                 {settingsAvatarToolAvailable && importStatus.data?.state === "running" ? T.importStatus.running : T.home.bulkImport}
               </button>
@@ -1737,7 +1736,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
                 >
                   <span className="flex h-10 shrink-0 -space-x-3">
                     {g.member_image_urls.slice(0, 3).map((url, i) => (
-                      <Avatar key={i} imageUrl={url} name={g.member_names[i] ?? "?"} themeColor="" size={40} />
+                      <Avatar key={i} imageUrl={url} name={g.member_names[i] ?? "?"} themeColor={g.member_theme_colors[i] ?? ""} size={40} />
                     ))}
                   </span>
                   <span className="flex h-11 min-w-0 flex-1 flex-col justify-center">

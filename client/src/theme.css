@@ -75,9 +75,15 @@
   --text: #2b2135;
   --dim: #7d7189;
   --border: #e2d7c8;
-  --accent: #d95f33;
+  --accent: #2a6baa;
+  /* 青を背景に使う時（白文字が載るボタン・吹き出し等）はこちら。
+     --accent そのままでは、特にダーク系で明るすぎて白文字が
+     読みにくいため、背景用に一段暗くする。文字色・枠線・
+     アイコンの青は --accent のまま（暗い面の上では明るさが要る）。
+     --on-accent は全テーマで白系にそろえる。 */
+  --accent-bg: #245e97;
   --on-accent: #ffffff;
-  --accent-soft: #fbe9df;
+  --accent-soft: #e4eef7;
   --info: #1d6fd1;
   --info-soft: #e1eefb;
   --auto-frame: #9cc8f5;
@@ -87,6 +93,9 @@
   --danger-soft: #fbe7e7;
   --good: #2b8a3e;
   --good-soft: #e6f4ea;
+  /* 再生中セルのシークバーの赤。動画サイトで使われる赤（#ff0000）の彩度を
+     ほんの少しだけ落とした色で、テーマカラーによらず同じにする。 */
+  --seek-red: #f20d0d;
   /* 区間フレーム（履歴の区切り）: 区間の地は通常の背景色（--bg）と同一にし、
      区間の区別は区切りの帯の裏に敷く更に暗い色（--segment-band）だけで行う。
      --segment-band は --bg から color-mix で作るため、ダークモードでも
@@ -110,9 +119,10 @@
     --text: #eceef3;
     --dim: #a6abb8;
     --border: #3e424e;
-    --accent: #ff8a5c;
-    --on-accent: #2a211c;
-    --accent-soft: #3b2d28;
+    --accent: #7aafdd;
+    --accent-bg: #2e6396;
+    --on-accent: #ffffff;
+    --accent-soft: #26384a;
     --info: #7db8ff;
     --info-soft: #22354d;
     --auto-frame: #5b87b8;
@@ -133,9 +143,10 @@
   --text: #2b2135;
   --dim: #7d7189;
   --border: #e2d7c8;
-  --accent: #d95f33;
+  --accent: #2a6baa;
+  --accent-bg: #245e97;
   --on-accent: #ffffff;
-  --accent-soft: #fbe9df;
+  --accent-soft: #e4eef7;
   --info: #1d6fd1;
   --info-soft: #e1eefb;
   --auto-frame: #9cc8f5;
@@ -157,9 +168,10 @@
   --text: #3d3125;
   --dim: #7d6a52;
   --border: #e0cda6;
-  --accent: #c25e2e;
+  --accent: #256198;
+  --accent-bg: #205586;
   --on-accent: #fffaf0;
-  --accent-soft: #f6dfc2;
+  --accent-soft: #dde8f0;
   --info: #1f639f;
   --info-soft: #e2e6d4;
   --auto-frame: #9cc8f5;
@@ -179,9 +191,10 @@
   --text: #eceef3;
   --dim: #a6abb8;
   --border: #3e424e;
-  --accent: #ff8a5c;
-  --on-accent: #2a211c;
-  --accent-soft: #3b2d28;
+  --accent: #7aafdd;
+  --accent-bg: #2e6396;
+  --on-accent: #ffffff;
+  --accent-soft: #26384a;
   --info: #7db8ff;
   --info-soft: #22354d;
   --auto-frame: #5b87b8;
@@ -202,9 +215,10 @@
   --text: #f3eee7;
   --dim: #a79bb8;
   --border: #3a3153;
-  --accent: #ff8a5c;
-  --on-accent: #2b2135;
-  --accent-soft: #3d2b33;
+  --accent: #82aede;
+  --accent-bg: #336a9f;
+  --on-accent: #ffffff;
+  --accent-soft: #2a3350;
   --info: #7db8ff;
   --info-soft: #22354d;
   --auto-frame: #5b87b8;
@@ -410,6 +424,70 @@ label[data-hatch-focus-visible="1"],
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
 }
 
+/* 再生中セルのシークバー。標準の range（accent-color）だと
+   マウスオーバーで色が変わるため、染まる割合
+   （--now-playing-seek-fill）を画面側から受けて自前で描き、
+   ホバー・押下でも同じ赤（--seek-red）のままにする。 */
+.now-playing-seek {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 2rem;
+  background:
+    linear-gradient(
+      to right,
+      var(--seek-red) var(--now-playing-seek-fill, 0%),
+      var(--border) var(--now-playing-seek-fill, 0%)
+    )
+    center / 100% 4px no-repeat;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.now-playing-seek::-webkit-slider-runnable-track {
+  height: 4px;
+  background: transparent;
+}
+.now-playing-seek::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: var(--seek-red);
+  border: none;
+  box-shadow: none;
+}
+.now-playing-seek::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border);
+}
+.now-playing-seek::-moz-range-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--seek-red);
+}
+.now-playing-seek::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--seek-red);
+  border: none;
+  box-shadow: none;
+}
+.now-playing-seek:hover::-webkit-slider-thumb,
+.now-playing-seek:active::-webkit-slider-thumb {
+  background: var(--seek-red);
+}
+.now-playing-seek:hover::-moz-range-thumb,
+.now-playing-seek:active::-moz-range-thumb {
+  background: var(--seek-red);
+}
+.now-playing-seek:hover::-moz-range-progress,
+.now-playing-seek:active::-moz-range-progress {
+  background: var(--seek-red);
+}
+
 /* メインページのタブ（個人／グループ／小説）の選択表示スライド。
 選択表示はボタン自身の背景ではなく、
    ボタン列の裏に置いた1枚の面（.home-tab-indicator）を transform で
@@ -467,6 +545,16 @@ label[data-hatch-focus-visible="1"],
 /* 引っ張り更新（プルトゥリフレッシュ）とオーバースクロールの連鎖を止める。
    チャット画面で下へ引っ張るとブラウザ更新が掛かり、画面状態が一覧へ
    戻ってしまう誤操作の原因になっていたため、文書全体で無効化する。 */
+/* アイコン等の画像は原則ドラッグで引っ張られないようにする
+   （音声再生セルのドラッグ移動が画像ドラッグに取られないため。
+   音声再生セル以外でも同様に、全画面共通）。長押しの画像メニューも
+   ドラッグの邪魔になるため出さない。 */
+img {
+  -webkit-user-drag: none;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
 html,
 body {
   overscroll-behavior: none;
@@ -540,12 +628,95 @@ body {
     opacity: 1;
   }
 }
+/* 読み込み表示の登場・退出フェード。パッと消えると目に痛いため、
+   登場はこのアニメーション、退出は widgets.tsx の
+   useLoadingFadeOut が複製をその場に残して同じ100msで消す。 */
+@keyframes loading-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+.loading-fade {
+  animation: loading-fade-in 100ms var(--ease-out);
+}
+
+/* 音声再生フッター・小説フッターの押下アニメーション。各種ボタンを押している間は
+   セル全体（画面側が scale を付ける）とそのボタンが少し大きくなり、
+   離すと戻る。ボタン共通の押下縮小（scale(0.98)）とは逆向きのため、
+   専用クラスで上書きする。速く柔らかく動くよう150ms＋ease-out。
+   動きを減らす設定では拡大を付けない。 */
+.now-playing-cell {
+  transition: transform 150ms var(--ease-out);
+}
+.now-playing-btn {
+  transition: transform 150ms var(--ease-out);
+}
+.now-playing-btn:active:not(:disabled) {
+  transform: scale(1.12);
+}
+@media (prefers-reduced-motion: reduce) {
+  .now-playing-cell,
+  .now-playing-btn {
+    transition: none;
+  }
+  .now-playing-btn:active:not(:disabled) {
+    transform: none;
+  }
+  .now-playing-press-scale {
+    transform: none !important;
+  }
+}
+
+/* 縮小セルの音量バー。バーの高さは画面側が音量から
+   scaleY（下端起点）で決める。 */
+.now-playing-eq-bar {
+  transform-origin: bottom;
+  transition: transform 70ms var(--ease-out);
+}
+
+/* 画面遷移の読み込み表示: 生成待ちの「…」と同じ形で少し大きくし、
+   画面中央に置く（文言は遷移先で変える）。 */
+.loading-dots {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  padding: 17px 21px;
+  border-radius: 999px;
+  background: var(--surface);
+}
+.loading-dots span {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--dim);
+  animation: loading-dot 900ms ease-in-out infinite;
+}
+.loading-dots span:nth-child(2) {
+  animation-delay: 150ms;
+}
+.loading-dots span:nth-child(3) {
+  animation-delay: 300ms;
+}
+@keyframes loading-dot {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.45;
+  }
+  30% {
+    transform: translateY(-7px);
+    opacity: 1;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .bubble-enter,
   .bubble-enter-self {
     animation: none;
   }
-  .typing-indicator span {
+  .typing-indicator span,
+  .loading-dots span {
     animation: none;
     opacity: 0.7;
   }

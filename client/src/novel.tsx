@@ -11,7 +11,7 @@ import { GearIcon } from "./character-menu";
 import { charMatchesFilter, CategoryFilterSelect } from "./categories";
 import type { CategoryFilter } from "./categories";
 import { deviceKey as readerDeviceKey, errMsg, FIELDS, saveFile, scrollToPageTop, sortCharactersBy, useScrollToTopOnMount, type View } from "./shared";
-import { CharacterCheckList, PageNav, SelectedCharacterIcons } from "./widgets";
+import { CharacterCheckList, PageNav, SelectedCharacterIcons, LoadingIndicator, useLoadingFadeOut } from "./widgets";
 import { ImageCropEditor, type ImageCropHandle } from "./image-edit";
 import {
 NovelVoiceControls,
@@ -259,6 +259,7 @@ function CoverImage({
       <img
         src={src}
         alt=""
+        draggable={false}
         loading="lazy"
         decoding="async"
         onLoad={(e) => {
@@ -312,6 +313,19 @@ export function LastReadNovelFooter({ go }: { go: (v: View) => void }) {
       void queryClient.invalidateQueries({ queryKey: ["last-read-novel"] });
     },
   });
+  // 音声再生フッターと同じ押下アニメーション: ボタンを押している間は
+  // セル全体が少し大きくなり、離すと戻る（×ボタン自体も大きくなる）。
+  const [cellPressed, setCellPressed] = useState(false);
+  useEffect(() => {
+    if (!cellPressed) return;
+    const reset = () => setCellPressed(false);
+    window.addEventListener("pointerup", reset);
+    window.addEventListener("pointercancel", reset);
+    return () => {
+      window.removeEventListener("pointerup", reset);
+      window.removeEventListener("pointercancel", reset);
+    };
+  }, [cellPressed]);
   const novel = lastRead.data?.novel;
   if (!novel) return null;
   const title = novel.title || T.novel.untitled;
@@ -337,12 +351,17 @@ export function LastReadNovelFooter({ go }: { go: (v: View) => void }) {
         }}
       >
         <div
-          className="pointer-events-auto mx-auto flex w-full max-w-2xl items-center gap-3 rounded-[1.75rem] py-2 pr-2 pl-3"
+          className="now-playing-cell now-playing-press-scale pointer-events-auto mx-auto flex w-full max-w-2xl items-center gap-3 rounded-[1.75rem] py-2 pr-2 pl-3"
           style={{
             // 少し透明にして背面が透ける浮いた層として見せる。枠線も
             // 通常より少し濃くして輪郭をはっきりさせる。
             background: "color-mix(in srgb, var(--surface) 85%, transparent)",
             border: "1px solid color-mix(in srgb, var(--border) 55%, var(--dim))",
+            transformOrigin: "bottom center",
+            transform: cellPressed ? "scale(1.015)" : "scale(1)",
+          }}
+          onPointerDownCapture={(e) => {
+            if ((e.target as HTMLElement).closest("button")) setCellPressed(true);
           }}
         >
           <button
@@ -359,7 +378,7 @@ export function LastReadNovelFooter({ go }: { go: (v: View) => void }) {
                 resume: true,
               })
             }
-            className="flex min-w-0 flex-1 items-center gap-3 text-left"
+            className="no-press flex min-w-0 flex-1 items-center gap-3 text-left"
           >
             <span className="block w-9 shrink-0">
               {novel.cover_url ? (
@@ -399,7 +418,7 @@ export function LastReadNovelFooter({ go }: { go: (v: View) => void }) {
             aria-label={T.novel.lastReadNovelDismissAria}
             disabled={dismiss.isPending}
             onClick={() => dismiss.mutate(novel.id)}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-lg leading-none disabled:opacity-50"
+            className="now-playing-btn flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-lg leading-none disabled:opacity-50"
             style={{
               background: "color-mix(in srgb, var(--surface-alt) 85%, transparent)",
               color: "var(--dim)",
@@ -488,12 +507,13 @@ function CoverLightbox({
         onClick={(e) => e.stopPropagation()}
       >
         {thumbSrc && thumbSrc !== src && (
-          <img src={thumbSrc} alt="" aria-hidden="true" className="absolute inset-0 h-full w-full object-cover" />
+          <img src={thumbSrc} alt="" aria-hidden="true" draggable={false} className="absolute inset-0 h-full w-full object-cover" />
         )}
         {!failed && (
           <img
             src={src}
             alt={alt}
+            draggable={false}
             decoding="async"
             onLoad={() => setLoaded(true)}
             onError={() => setFailed(true)}
@@ -611,7 +631,7 @@ export function IntervalEditor({
                   className="flex h-9 w-9 items-center justify-center rounded-full text-sm font-bold disabled:opacity-50"
                   style={
                     on
-                      ? { background: "var(--accent)", color: "#fff" }
+                      ? { background: "var(--accent-bg)", color: "#fff" }
                       : { background: "var(--surface)", color: "var(--dim)", border: "1px solid var(--border)" }
                   }
                 >
@@ -808,7 +828,7 @@ export function NovelListSection({ go }: { go: (v: View) => void }) {
             type="button"
             onClick={() => go({ kind: "novel-create" })}
             className="rounded-full px-4 py-2 text-sm font-bold text-white"
-            style={{ background: "var(--accent)" }}
+            style={{ background: "var(--accent-bg)" }}
           >
             {T.novel.createButton}
           </button>
@@ -846,23 +866,9 @@ export function NovelListSection({ go }: { go: (v: View) => void }) {
       {novels.data && items.length === 0 && (
         <p className="mt-6 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.empty}</p>
       )}
-      {/* 初回読み込み中は、表紙グリッドの骨格を明滅アニメーションで
-          出す。空欄のままだとタブが開いていないように
-          見えるため。見出し・ボタン・並び替えは先に操作できる。 */}
-      {!novels.data && !novels.isError && (
-        <div className="mt-3 grid grid-cols-3 gap-x-3 gap-y-5" role="status" aria-label={T.common.loading}>
-          {Array.from({ length: 6 }, (_, i) => (
-            <span key={i} className="block animate-pulse" aria-hidden="true">
-              <span
-                className="block aspect-[2/3] w-full rounded-md"
-                style={{ background: "var(--surface-alt)", border: "1px solid var(--border)" }}
-              />
-              <span className="mt-2 block h-3.5 w-4/5 rounded" style={{ background: "var(--surface-alt)" }} />
-              <span className="mt-1.5 block h-3 w-3/5 rounded" style={{ background: "var(--surface-alt)" }} />
-            </span>
-          ))}
-        </div>
-      )}
+      {/* 初回読み込み中は、他の一覧と同じ読み込み表示を中央に出す。
+          見出し・ボタン・並び替えは先に操作できる。 */}
+      {!novels.data && !novels.isError && <LoadingIndicator label={T.common.loadingList} />}
       {/* 一覧は Kindle のライブラリのように、縦長（2:3）の表紙を
           3列グリッドで並べる。表紙が無い作品は、本の形に白字でタイトルを
           載せた表紙風プレースホルダ（PlaceholderCover）を同じ大きさで
@@ -1031,7 +1037,7 @@ function NovelImportSheet({ onClose }: { onClose: () => void }) {
               importM.mutate(json);
             }}
             className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
+            style={{ background: "var(--accent-bg)" }}
           >
             {importM.isPending ? T.novel.importImporting : T.novel.importSubmit}
           </button>
@@ -1845,7 +1851,7 @@ function NovelWorkReviewSection({
               submitM.mutate();
             }}
             className="mt-3 rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
+            style={{ background: "var(--accent-bg)" }}
           >
             {submitM.isPending ? T.novel.workReviewSubmitting : T.novel.workReviewSubmit}
           </button>
@@ -1934,6 +1940,7 @@ function NovelCoverFrame({
       <img
         src={src}
         alt={T.novel.coverAlt(title)}
+        draggable={false}
         decoding="async"
         onLoad={(e) => {
           setLoaded(true);
@@ -1965,7 +1972,7 @@ function NovelHeaderSkeleton({ back }: { back: () => void }) {
         </button>
         <span className="h-6 w-2/5 animate-pulse rounded" style={{ background: "var(--surface-alt)" }} aria-hidden="true" />
       </div>
-      <div role="status" aria-label={T.common.loading}>
+      <div role="status" aria-label={T.common.loadingNovel}>
         <span className="mt-2 block h-4 w-3/5 animate-pulse rounded" style={{ background: "var(--surface-alt)" }} aria-hidden="true" />
         <span className="mt-1.5 block h-4 w-2/5 animate-pulse rounded" style={{ background: "var(--surface-alt)" }} aria-hidden="true" />
         <Section title={T.novel.bodyHeading}>
@@ -2327,7 +2334,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
               className="min-w-0 flex-1 rounded-full px-3 py-1.5 font-display text-lg font-black"
               style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
             />
-            <button type="button" onClick={() => titleM.mutate()} disabled={!titleDraft.trim() || titleM.isPending} className="shrink-0 rounded-full px-3 py-1.5 text-sm font-bold text-white disabled:opacity-50" style={{ background: "var(--accent)" }}>
+            <button type="button" onClick={() => titleM.mutate()} disabled={!titleDraft.trim() || titleM.isPending} className="shrink-0 rounded-full px-3 py-1.5 text-sm font-bold text-white disabled:opacity-50" style={{ background: "var(--accent-bg)" }}>
               {T.novel.titleSave}
             </button>
             <button type="button" onClick={() => setEditingTitle(false)} className="shrink-0 rounded-full px-3 py-1.5 text-sm font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
@@ -2441,7 +2448,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
                   type="button"
                   onClick={() => go({ kind: "novel-toc", novelId, from: "novel" })}
                   className="mt-3 w-full rounded-full px-4 py-3 font-display text-base font-black text-white"
-                  style={{ background: "var(--accent)" }}
+                  style={{ background: "var(--accent-bg)" }}
                 >
                   {T.novel.readBodyButton}
                 </button>
@@ -2481,7 +2488,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
                     onClick={() => blurbM.mutate()}
                     disabled={blurbM.isPending}
                     className="mt-3 rounded-full px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50"
-                    style={{ background: "var(--accent)" }}
+                    style={{ background: "var(--accent-bg)" }}
                   >
                     {T.novel.blurbGenerateButton}
                   </button>
@@ -2536,13 +2543,13 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
 
       <div className="mt-4 flex flex-wrap gap-2">
         {isReviewing && (
-          <button type="button" onClick={() => confirmPlanM.mutate()} disabled={locked || confirmPlanM.isPending} className="rounded-full px-5 py-2.5 font-bold text-white disabled:opacity-50" style={{ background: "var(--accent)" }}>
+          <button type="button" onClick={() => confirmPlanM.mutate()} disabled={locked || confirmPlanM.isPending} className="rounded-full px-5 py-2.5 font-bold text-white disabled:opacity-50" style={{ background: "var(--accent-bg)" }}>
             {confirmPlanM.isPending ? T.novel.confirming : T.novel.confirmPlanButton}
           </button>
         )}
         {(novel.status === "waiting" || novel.status === "writing") && (
           <>
-            <button type="button" onClick={() => generateNowM.mutate()} disabled={!!data.work || generateNowM.isPending} className="rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50" style={{ background: "var(--accent)" }}>
+            <button type="button" onClick={() => generateNowM.mutate()} disabled={!!data.work || generateNowM.isPending} className="rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50" style={{ background: "var(--accent-bg)" }}>
               {T.novel.generateNowButton}
             </button>
             <button type="button" onClick={() => pauseM.mutate()} disabled={pauseM.isPending} className="rounded-full px-4 py-2 text-sm font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
@@ -2556,7 +2563,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
           </button>
         )}
         {novel.status === "paused" && (
-          <button type="button" onClick={() => resumeM.mutate()} disabled={resumeM.isPending} className="rounded-full px-4 py-2 text-sm font-bold text-white" style={{ background: "var(--accent)" }}>
+          <button type="button" onClick={() => resumeM.mutate()} disabled={resumeM.isPending} className="rounded-full px-4 py-2 text-sm font-bold text-white" style={{ background: "var(--accent-bg)" }}>
             {T.novel.resumeButton}
           </button>
         )}
@@ -2624,7 +2631,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
                 onClick={() => reviewM.mutate()}
                 disabled={locked || !feedback.trim() || reviewM.isPending}
                 className="mt-2 rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
-                style={{ background: "var(--accent)" }}
+                style={{ background: "var(--accent-bg)" }}
               >
                 {locked ? T.novel.reviewLocked : T.novel.reviewSubmit}
               </button>
@@ -2757,7 +2764,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
               onClick={() => reResearchM.mutate()}
               disabled={!memoText.trim() || reResearchM.isPending || novel.status === "paused"}
               className="mt-2 rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
-              style={{ background: "var(--accent)" }}
+              style={{ background: "var(--accent-bg)" }}
             >
               {T.novel.memoReviewSubmit}
             </button>
@@ -2951,7 +2958,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
               }}
               disabled={(!rePolishText.trim() && rePolishChapter === 0) || rePolishM.isPending || data.work != null}
               className="mt-2 rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
-              style={{ background: "var(--accent)" }}
+              style={{ background: "var(--accent-bg)" }}
             >
               {rePolishChapter > 0 && !rePolishText.trim() ? T.novel.rePolishSubmitChapterOnly : T.novel.rePolishSubmit}
             </button>
@@ -3277,7 +3284,7 @@ export function NovelTocView({
   if (!data || !novel) {
     return (
       <main className="mx-auto w-full max-w-2xl px-4 pb-10">
-        <p className="mt-10 text-center text-sm" style={{ color: "var(--dim)" }}>読み込み中…</p>
+        <LoadingIndicator label={T.common.loadingNovel} className="flex min-h-[70dvh] flex-col items-center justify-center gap-3" />
       </main>
     );
   }
@@ -3335,7 +3342,7 @@ export function NovelTocView({
             go({ kind: "novel-read", novelId, chapterNo: continueUnit.chapterNo, from, resume: true })
           }
           className="mt-3 flex w-full items-center justify-between gap-3 rounded-full px-5 py-3 text-left font-bold"
-          style={{ background: "var(--accent)", color: "var(--on-accent)" }}
+          style={{ background: "var(--accent-bg)", color: "var(--on-accent)" }}
         >
           <span className="shrink-0">{T.novel.tocContinueReading}</span>
           <span className="min-w-0 truncate text-sm opacity-90">
@@ -3485,17 +3492,19 @@ const READER_FONT_FAMILY: Record<ReaderFont, string> = {
   maru: '"Zen Maru Gothic", "Hiragino Maru Gothic ProN", sans-serif',
 };
 
-/** 読み込み中表示（スピナー＋文言）。配置は呼び出し側の className / style で決める。 */
+/** 読み込み中表示（ドット＋文言）。配置は呼び出し側の className / style で決める。
+ *  登場・退出とも100msのフェード（LoadingIndicator と同じ）。 */
 function ReaderLoading({ className, style }: { className: string; style?: CSSProperties }) {
+  const ref = useLoadingFadeOut<HTMLDivElement>();
   return (
-    <div className={className} style={style} role="status" aria-label={T.common.loading} aria-busy="true">
-      <span
-        className="h-10 w-10 animate-spin rounded-full"
-        style={{ border: "4px solid var(--border)", borderTopColor: "var(--accent)" }}
-        aria-hidden="true"
-      />
+    <div ref={ref} className={`loading-fade ${className}`} style={style} role="status" aria-label={T.common.loadingNovel} aria-busy="true">
+      <span className="loading-dots" aria-hidden="true">
+        <span />
+        <span />
+        <span />
+      </span>
       <span className="text-sm font-bold" style={{ color: "var(--dim)" }}>
-        {T.common.loading}
+        {T.common.loadingNovel}
       </span>
     </div>
   );
@@ -6029,7 +6038,7 @@ export function NovelReaderView({
   if (!data || !novel) {
     return (
       <main className="mx-auto w-full max-w-2xl px-4 pb-10">
-        <p className="mt-10 text-center text-sm" style={{ color: "var(--dim)" }}>読み込み中…</p>
+        <LoadingIndicator label={T.common.loadingNovel} className="flex min-h-[70dvh] flex-col items-center justify-center gap-3" />
       </main>
     );
   }
@@ -6188,7 +6197,7 @@ export function NovelReaderView({
         )
       : "";
 
-  // 章の移動ボタン一式（本文の下部）。「次の章に進む」はオレンジで
+  // 章の移動ボタン一式（本文の下部）。「次の章に進む」は青で
   // 強調し、次章が未生成の時は「続きを生成する」に切り替わる。
   // 上部は小さいボタンで「前の章に戻る」「次の章に進む」を置くが、
   // 縦書きのヘッダーには置かない（代わりに
@@ -6230,7 +6239,7 @@ export function NovelReaderView({
     }
     go({ kind: "novel-read", novelId, chapterNo, from, atLast });
   };
-  // 章移動中のロード表示（スピナー＋文言）。本文の上に被せて出し、
+  // 章移動中のロード表示（ドット＋文言）。本文の上に被せて出し、
   // 移動後のページの準備ができたら外す。
   const chapterLoadingOverlay = chapterLoading ? (
     <ReaderLoading
@@ -6260,7 +6269,7 @@ export function NovelReaderView({
               type="button"
               onClick={() => goChapter(next.chapterNo)}
               className="flex-1 rounded-full px-4 py-3 text-sm font-bold text-white"
-              style={{ background: "var(--accent)" }}
+              style={{ background: "var(--accent-bg)" }}
             >
               {T.novel.nextChapterButton}
             </button>
@@ -6271,7 +6280,7 @@ export function NovelReaderView({
               onClick={() => generateM.mutate()}
               disabled={!!data.work || generateM.isPending}
               className="flex-1 rounded-full px-4 py-3 text-sm font-bold text-white disabled:opacity-50"
-              style={{ background: "var(--accent)" }}
+              style={{ background: "var(--accent-bg)" }}
             >
               {data.work ? T.novel.generatingScene : T.novel.generateNextSceneButton}
             </button>
@@ -6338,7 +6347,7 @@ export function NovelReaderView({
               tabIndex={immersiveVertical && !chromeVisible ? -1 : 0}
               disabled={!!data.work || generateM.isPending}
               className={`${smallNavButton} text-white`}
-              style={{ background: "var(--accent)" }}
+              style={{ background: "var(--accent-bg)" }}
             >
               {data.work ? T.novel.generatingScene : T.novel.generateNextSceneButton}
             </button>
@@ -7032,7 +7041,7 @@ export function NovelReaderView({
                       // 内側に入る）。端では画面からはみ出さないよう
                       // 左右に下限・上限を付ける。
                       left: `clamp(2.5rem, calc(${sliderThumbFromLeft * 100}% + ${10 - sliderThumbFromLeft * 20}px), calc(100% - 2.5rem))`,
-                      background: "var(--accent)",
+                      background: "var(--accent-bg)",
                       color: "var(--on-accent)",
                       boxShadow: "0 6px 18px rgba(0, 0, 0, 0.25)",
                     }}
@@ -7041,7 +7050,7 @@ export function NovelReaderView({
                     <span
                       aria-hidden="true"
                       className="absolute top-full left-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rotate-45"
-                      style={{ background: "var(--accent)" }}
+                      style={{ background: "var(--accent-bg)" }}
                     />
                   </div>
                 )}
@@ -7236,7 +7245,7 @@ function MemoEditSheet({
           onClick={() => save.mutate()}
           disabled={save.isPending}
           className="mt-4 rounded-full px-6 py-3 font-bold text-white disabled:opacity-50"
-          style={{ background: "var(--accent)" }}
+          style={{ background: "var(--accent-bg)" }}
         >
           {T.novel.saveSettings}
         </button>
@@ -7631,7 +7640,7 @@ function NovelGenSettingsSheet({
           onClick={submit}
           disabled={save.isPending}
           className="mt-4 rounded-full px-6 py-3 font-bold text-white disabled:opacity-50"
-          style={{ background: "var(--accent)" }}
+          style={{ background: "var(--accent-bg)" }}
         >
           {T.novel.saveSettings}
         </button>
@@ -7747,6 +7756,7 @@ function NovelCoverSheet({
               <img
                 src={novel.cover_thumb_url ?? novel.cover_url}
                 alt={T.novel.coverAlt(novel.title || T.novel.untitled)}
+                draggable={false}
                 className="aspect-[2/3] w-36 rounded-md object-cover"
                 style={{ border: "1px solid var(--border)" }}
                 onLoad={(e) => {
@@ -7798,7 +7808,7 @@ function NovelCoverSheet({
                     disabled={busy}
                     onClick={confirmCoverCrop}
                     className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-                    style={{ background: "var(--accent)" }}
+                    style={{ background: "var(--accent-bg)" }}
                   >
                     {uploadM.isPending ? T.novel.coverUploading : T.novel.coverCropConfirm}
                   </button>
@@ -7811,7 +7821,7 @@ function NovelCoverSheet({
                   disabled={busy}
                   onClick={() => fileInputRef.current?.click()}
                   className="w-full rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-                  style={{ background: "var(--accent)" }}
+                  style={{ background: "var(--accent-bg)" }}
                 >
                   {T.novel.coverUploadButton}
                 </button>
@@ -7867,7 +7877,7 @@ function NovelCoverSheet({
                   disabled={busy || data.work != null}
                   onClick={() => generateM.mutate()}
                   className="mt-2 rounded-full px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"
-                  style={{ background: "var(--accent)" }}
+                  style={{ background: "var(--accent-bg)" }}
                 >
                   {T.novel.coverGenerateButton}
                 </button>

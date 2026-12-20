@@ -246,7 +246,7 @@ export function CategoryManageSheet({ categories, onClose }: { categories: Categ
           onClick={submit}
           disabled={create.isPending}
           className="mt-3 w-full rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-          style={{ background: "var(--accent)" }}
+          style={{ background: "var(--accent-bg)" }}
         >
           {create.isPending ? T.categoryManage.adding : T.categoryManage.add}
         </button>
@@ -301,7 +301,7 @@ export function CategoryManageSheet({ categories, onClose }: { categories: Categ
                       onClick={submitEdit}
                       disabled={update.isPending}
                       className="flex-1 rounded-full px-3 py-2 text-sm font-bold text-white disabled:opacity-50"
-                      style={{ background: "var(--accent)" }}
+                      style={{ background: "var(--accent-bg)" }}
                     >
                       {update.isPending ? T.common.saving : T.common.save}
                     </button>
@@ -494,7 +494,7 @@ export function CategoryAssignSheet({
             onClick={() => assign.mutate(selectedIds)}
             disabled={assign.isPending || !isDirty}
             className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
+            style={{ background: "var(--accent-bg)" }}
           >
             {assign.isPending ? T.common.saving : T.common.save}
           </button>

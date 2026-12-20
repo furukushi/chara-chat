@@ -140,7 +140,7 @@ export function LogsView({ back, openQueue }: { back: () => void; openQueue: () 
   };
   const chipStyle = (active: boolean) =>
     active
-      ? { background: "var(--accent)", color: "#fff" }
+      ? { background: "var(--accent-bg)", color: "#fff" }
       : { background: "var(--surface)", color: "var(--dim)" };
   return (
     <main className="mx-auto w-full max-w-2xl px-4 pb-10">
@@ -189,7 +189,7 @@ export function LogsView({ back, openQueue }: { back: () => void; openQueue: () 
                 type="button"
                 onClick={() => void copyFallback()}
                 className="rounded-full px-4 py-2 text-sm font-bold"
-                style={{ background: "var(--accent)", color: "#fff" }}
+                style={{ background: "var(--accent-bg)", color: "#fff" }}
               >
                 {T.logs.exportCopyButton}
               </button>

@@ -244,7 +244,7 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
                     className="rounded-full px-3 py-1.5 text-xs font-bold"
                     style={
                       friendlinessRandom
-                        ? { background: "var(--accent)", color: "#fff", border: "1px solid var(--accent)" }
+                        ? { background: "var(--accent-bg)", color: "#fff", border: "1px solid var(--accent)" }
                         : { background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }
                     }
                   >
@@ -277,7 +277,7 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
                     className="rounded-full px-3 py-1.5 text-xs font-bold"
                     style={
                       toneRandom
-                        ? { background: "var(--accent)", color: "#fff", border: "1px solid var(--accent)" }
+                        ? { background: "var(--accent-bg)", color: "#fff", border: "1px solid var(--accent)" }
                         : { background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }
                     }
                   >

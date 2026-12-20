@@ -267,7 +267,7 @@ export function RegenSheet({ target, onClose }: { target: RegenTarget; onClose: 
             start.mutate();
           }}
           className="mt-4 w-full rounded-full px-4 py-3 font-bold text-white disabled:opacity-50"
-          style={{ background: "var(--accent)" }}
+          style={{ background: "var(--accent-bg)" }}
         >
           {start.isPending ? T.regen.starting : T.regen.start}
         </button>
@@ -354,7 +354,7 @@ export function RegenHistorySheet({ target, onClose }: { target: RegenTarget; on
                       {cand.seq_no === 0 ? T.regen.originalLabel : T.regen.regenLabel(cand.seq_no)}
                     </span>
                     {cand.adopted && (
-                      <span className="rounded-full px-2 py-0.5 text-xs font-bold text-white" style={{ background: "var(--accent)" }}>{T.regen.adoptedBadge}</span>
+                      <span className="rounded-full px-2 py-0.5 text-xs font-bold text-white" style={{ background: "var(--accent-bg)" }}>{T.regen.adoptedBadge}</span>
                     )}
                     {cand.orphaned && (
                       <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--surface)", color: "var(--danger)", border: "1px solid var(--danger)" }}>{T.regen.orphanedBadge}</span>
@@ -413,7 +413,7 @@ export function RegenHistorySheet({ target, onClose }: { target: RegenTarget; on
                       disabled={!!data?.running || adopt.isPending}
                       onClick={() => tryAdopt(cand.id)}
                       className="mt-3 w-full rounded-full px-4 py-2 font-bold text-white disabled:opacity-50"
-                      style={{ background: "var(--accent)" }}
+                      style={{ background: "var(--accent-bg)" }}
                     >
                       {T.regen.adopt}
                     </button>

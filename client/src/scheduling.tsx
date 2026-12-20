@@ -375,7 +375,7 @@ export function ScheduleEditSheet({
                   className="h-10 w-10 rounded-full text-sm font-bold"
                   style={
                     on
-                      ? { background: "var(--accent)", color: "#fff" }
+                      ? { background: "var(--accent-bg)", color: "#fff" }
                       : { background: "var(--surface-alt)", color: "var(--text)" }
                   }
                 >
@@ -576,7 +576,7 @@ export function ScheduleEditSheet({
                 className="shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold"
                 style={
                   friendlinessRandom
-                    ? { background: "var(--accent)", color: "#fff", border: "1px solid var(--accent)" }
+                    ? { background: "var(--accent-bg)", color: "#fff", border: "1px solid var(--accent)" }
                     : { background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }
                 }
               >
@@ -607,7 +607,7 @@ export function ScheduleEditSheet({
                 className="shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold"
                 style={
                   toneRandom
-                    ? { background: "var(--accent)", color: "#fff", border: "1px solid var(--accent)" }
+                    ? { background: "var(--accent-bg)", color: "#fff", border: "1px solid var(--accent)" }
                     : { background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }
                 }
               >
@@ -689,7 +689,7 @@ export function ScheduleEditSheet({
                     setShowAutomationSettings(false);
                   }}
                   className="flex-1 rounded-full px-4 py-2.5 font-bold text-white"
-                  style={{ background: "var(--accent)" }}
+                  style={{ background: "var(--accent-bg)" }}
                 >
                   {T.common.save}
                 </button>

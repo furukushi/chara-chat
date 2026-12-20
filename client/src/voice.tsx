@@ -19,6 +19,44 @@ import { deviceKey, FIELDS } from "./shared";
 import { SheetHeader, useBackdropClose } from "./sheets";
 import { Avatar } from "./widgets";
 
+/** 再生・停止ボタンの記号。文字の ▶ / ⏹ は端末によって絵文字として
+ *  色付きで描かれるため、他のアイコンに合わせた単色のSVGにする。
+ *  色はボタンの文字色（currentColor）に合わせる。 */
+function PlayGlyph() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      style={{
+        display: "inline-block",
+        width: "0.85em",
+        height: "0.85em",
+        marginRight: "0.35em",
+        verticalAlign: "-0.08em",
+      }}
+    >
+      <path d="M7 4.5v15l13-7.5z" fill="currentColor" />
+    </svg>
+  );
+}
+function StopGlyph() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      style={{
+        display: "inline-block",
+        width: "0.85em",
+        height: "0.85em",
+        marginRight: "0.35em",
+        verticalAlign: "-0.08em",
+      }}
+    >
+      <rect x="5.5" y="5.5" width="13" height="13" rx="2" fill="currentColor" />
+    </svg>
+  );
+}
+
 export type VoiceSettings = ApiResponse<typeof api, "getVoiceSettings">;
 export type VoiceState = ApiResponse<typeof api, "getVoiceState">;
 export type VoiceItem = VoiceState["items"][number];
@@ -130,9 +168,41 @@ interface SePlayback {
  * グループは参加キャラのアイコンを重ねて出す。サンプル再生など
  * チャットでない再生には付けない（セルも出ない）。
  */
+/** 再生中セルのボタン以外の部分を押した時の移動先。 */
+export type PlayTarget =
+  | { kind: "chat"; characterId: number }
+  | { kind: "group"; groupId: number }
+  | { kind: "novel"; novelId: number; chapterNo: number | null };
+
 export interface PlayChatInfo {
   name: string;
   icons: { imageUrl: string | null; name: string; themeColor: string }[];
+  /**
+   * 今再生している吹き出しの話者のアイコン（縮小セルの表示用）。
+   * 連続再生では吹き出しごとに付け替え、話者が変わるたびに縮小
+   * セルの人物も変わる。モブ・ナレーション・自分の発言は画像なしで
+   * 話者名の頭文字になる。小説など話者が無い再生では付けず、
+   * icons の先頭（表紙）を使う。
+   */
+  speakerIcon?: { imageUrl: string | null; name: string; themeColor: string };
+  /** 移動先（個人・グループ・小説の再生中の章）。 */
+  target?: PlayTarget;
+}
+
+/** 対象チャットの表示情報に、その吹き出しの話者アイコンを付けた複製を返す。 */
+function withSpeakerIcon(
+  chat: PlayChatInfo | undefined,
+  item: VoiceItem,
+): PlayChatInfo | undefined {
+  if (!chat || !item.speaker_label) return chat;
+  return {
+    ...chat,
+    speakerIcon: {
+      imageUrl: item.speaker_image_url,
+      name: item.speaker_label,
+      themeColor: item.speaker_theme_color,
+    },
+  };
 }
 
 interface PlayItem {
@@ -490,6 +560,72 @@ function subscribeSeek(listener: () => void) {
   };
 }
 
+// 今鳴っている音の音量（その音声の中での相対値、0〜1）。縮小セルの
+// 音量バーに使う。再生器の
+// React 状態にすると刻みごとに画面全体が描き直されるため、
+// 外部ストアにして縮小セルだけが描き直される形にする。
+// 音量は再生経路へ割り込まず、取得済み音声をデコードして作った
+// 音量の包絡（envelope）を再生位置で引いて求める（iOSの自動再生を
+// AudioContext 経由に変えて壊さないため）。
+let voiceLevel = 0;
+const voiceLevelListeners = new Set<() => void>();
+function setVoiceLevel(next: number) {
+  const quantized = Math.round(next * 200) / 200;
+  if (quantized === voiceLevel) return;
+  voiceLevel = quantized;
+  for (const listener of voiceLevelListeners) listener();
+}
+function subscribeVoiceLevel(listener: () => void) {
+  voiceLevelListeners.add(listener);
+  return () => {
+    voiceLevelListeners.delete(listener);
+  };
+}
+
+/** 音量の包絡。bucketSec ごとの RMS を、その音声の上位の区間
+ *  （90パーセンタイル）を1として正規化したもの。音声ファイルごとの
+ *  録音レベルの違い（生成音声は全体に小さい等）や、一瞬の大きな
+ *  音に閾値が左右されないようにする。 */
+interface LevelEnvelope {
+  bucketSec: number;
+  rms: Float32Array;
+}
+function envelopeFromBuffer(buffer: AudioBuffer): LevelEnvelope {
+  // 長い音声でも包絡が際限なく大きくならないよう、区間の数を抑える。
+  const bucketSec = Math.max(0.04, buffer.duration / 20000);
+  const bucketCount = Math.max(1, Math.ceil(buffer.duration / bucketSec));
+  const rms = new Float32Array(bucketCount);
+  const samplesPerBucket = Math.max(1, Math.floor(buffer.sampleRate * bucketSec));
+  const channels: Float32Array[] = [];
+  for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+    channels.push(buffer.getChannelData(ch));
+  }
+  for (let b = 0; b < bucketCount; b++) {
+    const start = b * samplesPerBucket;
+    const end = Math.min(buffer.length, start + samplesPerBucket);
+    if (end <= start) break;
+    let sum = 0;
+    for (const data of channels) {
+      for (let i = start; i < end; i++) {
+        const v = data[i] ?? 0;
+        sum += v * v;
+      }
+    }
+    rms[b] = Math.sqrt(sum / ((end - start) * channels.length));
+  }
+  const sorted = Float32Array.from(rms).sort();
+  const reference = sorted[Math.floor(sorted.length * 0.9)] ?? 0;
+  // 無音に近い音声でノイズだけが最大になるのを防ぐ下限。
+  const scale = 1 / Math.max(0.008, reference * 0.85);
+  for (let b = 0; b < rms.length; b++) rms[b] = Math.min(1, (rms[b] ?? 0) * scale);
+  return { bucketSec, rms };
+}
+function envelopeAt(env: LevelEnvelope, positionSec: number): number {
+  if (positionSec < 0) return 0;
+  const idx = Math.floor(positionSec / env.bucketSec);
+  return idx < env.rms.length ? (env.rms[idx] ?? 0) : 0;
+}
+
 // 今再生中の項目の中の位置。小説本文が
 // 再生中の場所へ追随するために使う。シークバー用の全体位置とは別に、
 // 項目キーと項目内の位置・長さを持つ。描き直しを抑えるため
@@ -707,6 +843,16 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
   // 二重に押されても1回だけ処理するための印。
   const chapterCrossingRef = useRef(false);
   const seBufferCacheRef = useRef(new Map<string, Promise<AudioBuffer>>());
+  // 音量表示（縮小セルの音量バー）用。
+  // 読み上げは今の項目の包絡、SEはSE自体の包絡と鳴る刻みの位置を持つ。
+  const levelEnvelopeRef = useRef<{ key: string; env: LevelEnvelope } | null>(null);
+  const seLevelRef = useRef<{
+    env: LevelEnvelope;
+    soundOffsetsSec: number[];
+    bufferDurationSec: number;
+  } | null>(null);
+  const envelopeCacheRef = useRef(new Map<string, Promise<LevelEnvelope | null>>());
+  const decodeCtxRef = useRef<AudioContext | null>(null);
   // SEが鳴り終わった時に連続再生の次へ進む処理（onEnded と共用）。
   const advanceRef = useRef<() => void>(() => undefined);
   const lastTimeRef = useRef(0);
@@ -871,8 +1017,40 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
     seSourcesRef.current = [];
     seActiveRef.current = false;
     seStartedAtRef.current = null;
+    seLevelRef.current = null;
   }, []);
   useEffect(() => stopSe, [stopSe]);
+
+  // 音量の包絡を取得する（URLごとに控える）。デコードできない
+  // 形式では null になり、音量表示は再生中として扱う側へ倒れる。
+  const loadEnvelope = useCallback((url: string, blob: Blob): Promise<LevelEnvelope | null> => {
+    const cache = envelopeCacheRef.current;
+    const hit = cache.get(url);
+    if (hit) return hit;
+    const promise = (async (): Promise<LevelEnvelope | null> => {
+      try {
+        const ctx =
+          audioCtxRef.current ??
+          decodeCtxRef.current ??
+          new (window.AudioContext ??
+            (window as unknown as { webkitAudioContext: typeof AudioContext })
+              .webkitAudioContext)();
+        decodeCtxRef.current = ctx;
+        const bytes = await blob.arrayBuffer();
+        const buffer = await ctx.decodeAudioData(bytes);
+        return envelopeFromBuffer(buffer);
+      } catch {
+        return null;
+      }
+    })();
+    cache.set(url, promise);
+    while (cache.size > 24) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+    return promise;
+  }, []);
 
   // 文字送り表示の控え（今の吹き出しは指定位置まで、連続再生で
   // 待つ分は0）。再生開始・SEの一時停止で共用する。再開・シークで
@@ -916,6 +1094,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
       // （間のタイマー自身から呼ばれた場合もここで消える）。
       clearGap();
       stopSe();
+      levelEnvelopeRef.current = null;
       // 別の項目へ移る時は、前のSEの一時停止位置の控えを捨てる。
       if (sePausedRef.current && sePausedRef.current.key !== item.key) {
         sePausedRef.current = null;
@@ -1014,6 +1193,12 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
               sources.push(source);
             }
             seSourcesRef.current = sources;
+            // 音量表示用に、SE自体の包絡と鳴る刻みの位置を控える。
+            seLevelRef.current = {
+              env: envelopeFromBuffer(buffer),
+              soundOffsetsSec: steps.filter((s) => s.sound).map((s) => s.offsetMs / 1000),
+              bufferDurationSec: buffer.duration,
+            };
             seActiveRef.current = true;
             seStartedAtRef.current = { perfMs: performance.now(), resumeAtSec: resumeAt };
             loadingRef.current = false;
@@ -1090,6 +1275,12 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
           return;
         }
         if (tokenRef.current !== token) return;
+        // 音量表示用の包絡は再生を待たせず裏で用意する。
+        void loadEnvelope(item.url, blob).then((env) => {
+          if (env && tokenRef.current === token) {
+            levelEnvelopeRef.current = { key: item.key, env };
+          }
+        });
         const objectUrl = URL.createObjectURL(blob);
         const previous = objectUrlRef.current;
         objectUrlRef.current = objectUrl;
@@ -1155,7 +1346,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
         if (previous) URL.revokeObjectURL(previous);
       })();
     },
-    [fetchBlob, clearGap, stopSe, publishSeek, scheduleTtsReveal, setPausedBoth, revealEntriesFor, markPlaybackEnd],
+    [fetchBlob, clearGap, stopSe, publishSeek, scheduleTtsReveal, setPausedBoth, revealEntriesFor, markPlaybackEnd, loadEnvelope],
   );
 
   const play = useCallback(
@@ -1226,6 +1417,8 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
     playlistIndexRef.current = 0;
     setSeekState(null);
     setItemProgress(null);
+    levelEnvelopeRef.current = null;
+    setVoiceLevel(0);
   }, [clearGap, stopSe, setPausedBoth, markPlaybackEnd]);
 
   const toggle = useCallback(
@@ -1631,6 +1824,57 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
     [fetchBlob],
   );
 
+  // 音量表示用のレベル更新。再生中だけ50msごとに包絡を再生位置で
+  // 引く。包絡がまだ無い（デコード中・デコード不可）間は、鳴って
+  // いる間だけ中程度の値にして音量バーを出す側へ倒す。
+  // 一時停止・間の待ち・取得中は0へ落とす（減衰で柔らかく消える）。
+  useEffect(() => {
+    if (!currentItem || paused) {
+      setVoiceLevel(0);
+      return;
+    }
+    const tick = () => {
+      let raw = 0;
+      const seLevel = seLevelRef.current;
+      if (seActiveRef.current && seLevel && seStartedAtRef.current) {
+        const pos =
+          seStartedAtRef.current.resumeAtSec +
+          (performance.now() - seStartedAtRef.current.perfMs) / 1000;
+        // pos 以前で最後に鳴った刻みを探す（二分探索）。
+        const offsets = seLevel.soundOffsetsSec;
+        let lo = 0;
+        let hi = offsets.length - 1;
+        let last = -1;
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          if ((offsets[mid] ?? 0) <= pos) {
+            last = mid;
+            lo = mid + 1;
+          } else {
+            hi = mid - 1;
+          }
+        }
+        if (last >= 0) {
+          const t = pos - (offsets[last] ?? 0);
+          if (t < seLevel.bufferDurationSec) raw = envelopeAt(seLevel.env, t);
+        }
+      } else {
+        const audio = audioRef.current;
+        if (audio && !audio.paused && !audio.ended) {
+          const env = levelEnvelopeRef.current?.env;
+          // 包絡がまだ無い間は、鳴っている間だけ中程度の値にして
+          // 音量バーを出す側へ倒す。
+          raw = env ? envelopeAt(env, audio.currentTime) : 0.45;
+        }
+      }
+      // 立ち上がりは即時、落ちは減衰させて点滅を抑える。
+      setVoiceLevel(raw > voiceLevel ? raw : Math.max(raw, voiceLevel * 0.68));
+    };
+    tick();
+    const timer = window.setInterval(tick, 50);
+    return () => window.clearInterval(timer);
+  }, [currentItem, paused, playing]);
+
   const value = useMemo<PlayerState>(() => {
     // 小説の番号表示と「次へ」の有無は、音声設定の「小説の再生表示」の単位で
     // 切り替える。シーン分け（既定）は
@@ -1720,14 +1964,26 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
  * 再生中セル。音声を再生中に一覧へ戻ると
  * 止める方法が無くなってしまうため、再生中はどの画面でも画面下に
  * 対象チャットのアイコンと名前を出し、連続再生の時だけ「次へ」
- * アイコン、×で停止（セルも消える）を出す。再生・一時停止ボタンも
+ * アイコン、停止ボタン（セルも消える）を出す。再生・一時停止ボタンも
  * 出し（小説の読み上げに加え、普通のチャットの音声再生でも。
  * SE再生含む）、一時停止中もセルは
  * 出したままにする。一覧の小説再開枠
  * （LastReadNovelFooter）と同じ浮いたセルの形で、小説フッターと
  * 被る時（一覧で小説フッターが出ている時）はその上に配置する。
  * 下端は小説フッターと同じく端末のセーフエリア分だけ空け、
- * ホスト側フッターは無視する。
+ * ホスト側フッターは無視する。シークバーより上の部分は画面下の
+ * 操作を塞がないよう従来の約80%に縮め、アイコンのイメージカラーの
+ * 枠も細くした。閉じるボタンの左の縮小ボタンで小さなセル
+ * （アイコン＋音量バー＋割合だけの細い線）にもできる。小さな
+ * セルは本文カラムの左端に置き（横幅の広い画面で外側へ寄らない）、
+ * ドラッグで場所を変えられ、タップで元のセルへ戻る。右上には枠を
+ * またぐ×ボタンを置き、通常の閉じるボタンと同じく停止しながら
+ * 閉じる。縮小したまま再生が終わったら、次の再生も縮小した状態
+ * （同じ位置）で表示する。再生中である
+ * ことは音量バーで示し、セルの外側の色は変えない。各種ボタン
+ * を押している間はセル全体とそのボタンが少し大きくなり、離すと
+ * 戻る。各種ボタンとシークバー以外の部分を押すと、対象の
+ * チャット／小説の画面へ移動する。
  */
 // 小説本文にフォーカスしている間（ヘッダー等が出ていない間）は、
 // 小説の読み上げの再生中セルを出さない
@@ -1756,12 +2012,258 @@ function fmtSeekTime(sec: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
 
-export function NowPlayingBar({ homeVisible }: { homeVisible: boolean }) {
+/** 縮小セル。今再生している話者のアイコン＋音量バー＋割合だけの
+ *  細い線で、話者が変わればアイコン（と音量バーの色）もその人物へ
+ *  変わる。タップで元のセルへ戻り、ドラッグで場所を変えられる。既定の位置は本文
+ *  カラム（max-w-2xl）の左端・画面下で、横幅の広い画面でも
+ *  外側へ寄らない。再生中であることは音量バーで示し、セルの
+ *  外側の色は音量で変えない。拡大縮小はセルの中心を基準にする。
+ *  右上にはセルの枠をまたぐ×ボタンを置き、通常セルの閉じる
+ *  ボタンと同じく停止しながら閉じる（×のタップでは拡大しない）。 */
+function MinimizedNowPlayingCell({
+  name,
+  icon,
+  seekRatio,
+  bottom,
+  cellStyle,
+  pos,
+  onPosChange,
+  onExpand,
+  onClose,
+}: {
+  name: string;
+  icon: { imageUrl: string | null; name: string; themeColor: string } | undefined;
+  seekRatio: number;
+  bottom: string;
+  cellStyle: React.CSSProperties;
+  pos: { x: number; y: number } | null;
+  onPosChange: (pos: { x: number; y: number }) => void;
+  onExpand: () => void;
+  onClose: () => void;
+}) {
+  const level = useSyncExternalStore(
+    subscribeVoiceLevel,
+    () => voiceLevel,
+    () => voiceLevel,
+  );
+  const cellRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    width: number;
+    height: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+  const [pressed, setPressed] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const clampPos = useCallback((x: number, y: number, width: number, height: number) => {
+    // 右上の×ボタンがセルの枠から10pxはみ出す分、上と右は
+    // 余白を広く取り、×が画面外へ出ないようにする。
+    return {
+      x: Math.min(Math.max(8, x), Math.max(8, window.innerWidth - width - 18)),
+      y: Math.min(Math.max(18, y), Math.max(18, window.innerHeight - height - 8)),
+    };
+  }, []);
+  // 画面回転・リサイズでセルが画面外へ出たら中へ戻す。
+  useEffect(() => {
+    if (!pos) return;
+    const onResize = () => {
+      const rect = cellRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const next = clampPos(pos.x, pos.y, rect.width, rect.height);
+      if (next.x !== pos.x || next.y !== pos.y) onPosChange(next);
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [pos, clampPos, onPosChange]);
+  const themeColor = icon?.themeColor || "var(--accent)";
+  const eqFactors = [0.55, 0.9, 1, 0.75, 0.45];
+  return (
+    <div
+      ref={cellRef}
+      className="popover-menu now-playing-cell now-playing-press-scale fixed z-40 w-16"
+      style={{
+        ...(pos
+          ? { left: pos.x, top: pos.y }
+          : {
+              // 本文カラム（max-w-2xl＋左右余白）の左端に合わせる。
+              left: "max(0.75rem, calc((100vw - 42rem) / 2 + 0.75rem))",
+              bottom,
+            }),
+        // 拡大縮小はセルの中心を基準にする（左下基準だと左下へ
+        // 寄って見える）。外側の色は音量で変えない。
+        transformOrigin: "center",
+        transform: pressed || dragging ? "scale(1.06)" : "scale(1)",
+        transition: "transform 150ms var(--ease-out)",
+      }}
+    >
+      <button
+        type="button"
+        aria-label={T.voice.nowPlayingExpand(name)}
+        onClick={() => {
+          if (suppressClickRef.current) {
+            suppressClickRef.current = false;
+            return;
+          }
+          onExpand();
+        }}
+        onPointerDown={(e) => {
+          if (e.button > 0) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          dragRef.current = {
+            pointerId: e.pointerId,
+            startX: e.clientX,
+            startY: e.clientY,
+            originX: rect.left,
+            originY: rect.top,
+            width: rect.width,
+            height: rect.height,
+            moved: false,
+          };
+          setPressed(true);
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          const drag = dragRef.current;
+          if (!drag || drag.pointerId !== e.pointerId) return;
+          const dx = e.clientX - drag.startX;
+          const dy = e.clientY - drag.startY;
+          if (!drag.moved && Math.hypot(dx, dy) < 6) return;
+          drag.moved = true;
+          setDragging(true);
+          onPosChange(clampPos(drag.originX + dx, drag.originY + dy, drag.width, drag.height));
+        }}
+        onPointerUp={(e) => {
+          const drag = dragRef.current;
+          if (drag && drag.pointerId === e.pointerId && drag.moved) {
+            suppressClickRef.current = true;
+          }
+          dragRef.current = null;
+          setPressed(false);
+          setDragging(false);
+        }}
+        onPointerCancel={() => {
+          dragRef.current = null;
+          setPressed(false);
+          setDragging(false);
+        }}
+        className="flex w-full flex-col items-center gap-1.5 rounded-[1.25rem] px-2 py-2"
+        style={{
+          ...cellStyle,
+          touchAction: "none",
+          cursor: dragging ? "grabbing" : "grab",
+        }}
+      >
+        {icon && (
+          <Avatar
+            key={`${icon.name}:${icon.imageUrl ?? ""}`}
+            imageUrl={icon.imageUrl}
+            name={icon.name}
+            themeColor={icon.themeColor}
+            size={36}
+            thinRing
+          />
+        )}
+        {/* 音量バー: 音量に合わせてバーが上下する。 */}
+        <span aria-hidden="true" className="flex h-3 items-end gap-[3px]">
+          {eqFactors.map((factor, i) => (
+            <span
+              key={i}
+              className="now-playing-eq-bar block h-3 w-[3px] rounded-full"
+              style={{
+                background: themeColor,
+                transform: `scaleY(${Math.min(1, Math.max(0.12, 0.12 + 0.88 * level * factor))})`,
+              }}
+            />
+          ))}
+        </span>
+        {/* 割合だけを示す細い線。シークはできない。 */}
+        <span
+          aria-hidden="true"
+          className="relative block h-[3px] w-full overflow-hidden rounded-full"
+          style={{ background: "var(--border)" }}
+        >
+          <span
+            className="absolute inset-y-0 left-0 rounded-full"
+            style={{ width: `${seekRatio * 100}%`, background: "var(--seek-red)" }}
+          />
+        </span>
+      </button>
+      {/* 閉じる: セルの右上の角をまたぐ位置に置く。通常セルの
+          閉じるボタンと同じく、停止しながら閉じる。押している間は
+          セル全体も少し大きくなる（他のボタンと同じ）。見た目の
+          丸は直径14px（以前の28pxの半分）。中心を右上角そのものに
+          置くと、セルの丸みで角が欠けて丸が離れて見えるため、
+          中心は角から左下へ4pxずつ寄せ、枠をまたいだままセルに
+          くっついて見える位置にする。タップできる範囲は透明な
+          外側を含めて以前と同じ28px四方に保ち、小さくしても
+          押しにくくならないようにする。 */}
+      <button
+        type="button"
+        aria-label={T.voice.nowPlayingStop(name)}
+        onClick={onClose}
+        onPointerDown={() => setPressed(true)}
+        onPointerUp={() => setPressed(false)}
+        onPointerCancel={() => setPressed(false)}
+        onPointerLeave={() => setPressed(false)}
+        className="now-playing-btn absolute -top-2.5 -right-2.5 flex h-7 w-7 min-h-0 items-center justify-center rounded-full"
+        // 透明な外側はホバー・押下でも色を付けない（見た目の丸だけが
+        // ボタンに見えるようにする）。
+        style={{ color: "var(--dim)", background: "transparent" }}
+      >
+        <span
+          aria-hidden="true"
+          className="flex h-3.5 w-3.5 items-center justify-center rounded-full"
+          style={{
+            background: "var(--surface)",
+            border: cellStyle.border,
+            boxShadow: "0 1px 4px rgba(0, 0, 0, 0.25)",
+          }}
+        >
+          <svg width="7" height="7" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" aria-hidden="true">
+            <path d="M6 6l12 12M18 6L6 18" />
+          </svg>
+        </span>
+      </button>
+    </div>
+  );
+}
+
+export function NowPlayingBar({
+  homeVisible,
+  onOpenTarget,
+}: {
+  homeVisible: boolean;
+  /** ボタン以外の部分を押した時の移動先を開く。 */
+  onOpenTarget: (target: PlayTarget) => void;
+}) {
   const player = useVoicePlayer();
   // シークバーの位置。ドラッグ中は
   // 指の位置を表示し、離した時にその場所へ移る。
   const seek = useSyncExternalStore(subscribeSeek, () => seekState, () => seekState);
   const [scrubSec, setScrubSec] = useState<number | null>(null);
+  // 縮小表示（小さなセル）かどうかと、ドラッグで移した位置。
+  // 縮小したまま再生が終わったら（×で閉じた場合も含む）、次の
+  // 再生も縮小した状態・同じ位置で表示する。元の大きさに戻して
+  // から終われば、次の再生は通常の大きさで表示する。
+  const [minimized, setMinimized] = useState(false);
+  const [miniPos, setMiniPos] = useState<{ x: number; y: number } | null>(null);
+  // 各種ボタンを押している間、セル全体を少し大きくする。
+  const [cellPressed, setCellPressed] = useState(false);
+  useEffect(() => {
+    if (!cellPressed) return;
+    const reset = () => setCellPressed(false);
+    window.addEventListener("pointerup", reset);
+    window.addEventListener("pointercancel", reset);
+    return () => {
+      window.removeEventListener("pointerup", reset);
+      window.removeEventListener("pointercancel", reset);
+    };
+  }, [cellPressed]);
   // 小説フッターが出ているかどうかは、一覧画面の時だけ同じ
   // クエリで確かめる（フッター自身の取得と共有される）。
   const lastRead = useQuery({
@@ -1780,23 +2282,49 @@ export function NowPlayingBar({ homeVisible }: { homeVisible: boolean }) {
   if (!nowPlaying) return null;
   if (suppressed && nowPlaying.novel) return null;
   const aboveNovelFooter = homeVisible && !!lastRead.data?.novel;
+  // 縮小表示でも小説フッターより上に出す（下端の決め方は同じ）。
+  const bottom = aboveNovelFooter
+    ? // 小説フッター（下余白0.75rem＋セル高さ約4.375rem）の上に
+      // 0.5rem空けて重ねる。
+      "calc(var(--twsa-safe-area-inset-bottom, 0px) + 5.625rem)"
+    : "calc(var(--twsa-safe-area-inset-bottom, 0px) + 0.75rem)";
+  const cellStyle = {
+    background: "color-mix(in srgb, var(--surface) 85%, transparent)",
+    border: "1px solid color-mix(in srgb, var(--border) 55%, var(--dim))",
+  };
+  const seekRatio =
+    seek && seek.durationSec > 0
+      ? Math.min(1, Math.max(0, (scrubSec ?? seek.positionSec) / seek.durationSec))
+      : 0;
+  if (minimized) {
+    return (
+      <MinimizedNowPlayingCell
+        name={nowPlaying.chat.name}
+        icon={nowPlaying.chat.speakerIcon ?? nowPlaying.chat.icons[0]}
+        seekRatio={seekRatio}
+        bottom={bottom}
+        cellStyle={cellStyle}
+        pos={miniPos}
+        onPosChange={setMiniPos}
+        onExpand={() => setMinimized(false)}
+        onClose={() => player.stop()}
+      />
+    );
+  }
+  const openTarget = () => {
+    if (nowPlaying.chat.target) onOpenTarget(nowPlaying.chat.target);
+  };
   return (
-    <div
-      className="pointer-events-none fixed inset-x-0 z-40 px-3"
-      style={{
-        bottom: aboveNovelFooter
-          ? // 小説フッター（下余白0.75rem＋セル高さ約4.375rem）の上に
-            // 0.5rem空けて重ねる。
-            "calc(var(--twsa-safe-area-inset-bottom, 0px) + 5.625rem)"
-          : "calc(var(--twsa-safe-area-inset-bottom, 0px) + 0.75rem)",
-      }}
-    >
+    <div className="pointer-events-none fixed inset-x-0 z-40 px-3" style={{ bottom }}>
       <div
-        className="popover-menu pointer-events-auto mx-auto flex w-full max-w-2xl flex-col gap-1 rounded-[1.75rem] px-3 py-2"
+        className="popover-menu now-playing-cell now-playing-press-scale pointer-events-auto mx-auto flex w-full max-w-2xl flex-col gap-1 rounded-[1.75rem] px-3 py-1.5"
         style={{
-          background: "color-mix(in srgb, var(--surface) 85%, transparent)",
-          border: "1px solid color-mix(in srgb, var(--border) 55%, var(--dim))",
+          ...cellStyle,
           transformOrigin: "bottom center",
+          // 各種ボタンを押している間はセル全体が少し大きくなり、
+          // 離すと戻る（ボタン自体も .now-playing-btn で大きくなる）。
+          transform: cellPressed ? "scale(1.015)" : "scale(1)",
+          cursor: nowPlaying.chat.target ? "pointer" : undefined,
         }}
         role="status"
         aria-label={
@@ -1804,39 +2332,61 @@ export function NowPlayingBar({ homeVisible }: { homeVisible: boolean }) {
             ? T.voice.nowPlayingPausedAria(nowPlaying.chat.name)
             : T.voice.nowPlayingAria(nowPlaying.chat.name)
         }
+        onPointerDownCapture={(e) => {
+          if ((e.target as HTMLElement).closest("button")) setCellPressed(true);
+        }}
+        onClick={(e) => {
+          // 各種ボタンとシークバー以外の部分で対象の画面へ移動する。
+          if ((e.target as HTMLElement).closest("button, input, [data-now-playing-seek]")) return;
+          openTarget();
+        }}
       >
-        <div className="flex w-full items-center gap-3">
-        <span className="flex shrink-0 -space-x-2">
-          {nowPlaying.chat.icons.slice(0, 3).map((icon, i) => (
-            <Avatar
-              key={i}
-              imageUrl={icon.imageUrl}
-              name={icon.name}
-              themeColor={icon.themeColor}
-              size={36}
-            />
-          ))}
-        </span>
-        <span
-          className="font-display min-w-0 flex-1 truncate text-base leading-6 font-black"
-          style={{ color: "var(--text)" }}
+        <div className="flex w-full items-center gap-2">
+        {/* アイコン・名前・番号の部分も移動の入口にする
+            （キーボードでも開けるようボタンにする）。 */}
+        <button
+          type="button"
+          aria-label={T.voice.nowPlayingOpen(nowPlaying.chat.name)}
+          onClick={(e) => {
+            e.stopPropagation();
+            openTarget();
+          }}
+          className="no-press flex min-w-0 flex-1 items-center gap-2.5 text-left"
+          style={{ background: "transparent" }}
         >
-          {nowPlaying.chat.name}
-        </span>
-        {/* 今再生中の番号: まとめて再生で
-            8個ある場合は1/8の様に表示する。 */}
-        {nowPlaying.total > 1 && (
-          <span
-            className="shrink-0 rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums"
-            style={{
-              background: "color-mix(in srgb, var(--surface-alt) 85%, transparent)",
-              color: "var(--dim)",
-            }}
-            aria-label={T.voice.nowPlayingPosition(nowPlaying.index, nowPlaying.total)}
-          >
-            {T.voice.nowPlayingPosition(nowPlaying.index, nowPlaying.total)}
+          <span className="flex shrink-0 -space-x-1.5">
+            {nowPlaying.chat.icons.slice(0, 3).map((icon, i) => (
+              <Avatar
+                key={i}
+                imageUrl={icon.imageUrl}
+                name={icon.name}
+                themeColor={icon.themeColor}
+                size={29}
+                thinRing
+              />
+            ))}
           </span>
-        )}
+          <span
+            className="font-display min-w-0 flex-1 truncate text-sm leading-5 font-black"
+            style={{ color: "var(--text)" }}
+          >
+            {nowPlaying.chat.name}
+          </span>
+          {/* 今再生中の番号: まとめて再生で
+              8個ある場合は1/8の様に表示する。 */}
+          {nowPlaying.total > 1 && (
+            <span
+              className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold tabular-nums"
+              style={{
+                background: "color-mix(in srgb, var(--surface-alt) 85%, transparent)",
+                color: "var(--dim)",
+              }}
+              aria-label={T.voice.nowPlayingPosition(nowPlaying.index, nowPlaying.total)}
+            >
+              {T.voice.nowPlayingPosition(nowPlaying.index, nowPlaying.total)}
+            </span>
+          )}
+        </button>
         {/* 再生・一時停止（小説の読み上げに
             加え、普通のチャットの音声再生でも出す。SE再生含む）。
             一時停止中は再生アイコンになり、押すと止めた場所から再開する。 */}
@@ -1844,18 +2394,18 @@ export function NowPlayingBar({ homeVisible }: { homeVisible: boolean }) {
           type="button"
           aria-label={player.paused ? T.voice.nowPlayingResume : T.voice.nowPlayingPause}
           onClick={() => player.togglePause()}
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full"
+          className="now-playing-btn flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
           style={{
             background: "color-mix(in srgb, var(--surface-alt) 85%, transparent)",
             color: "var(--text)",
           }}
         >
           {player.paused ? (
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <path d="M7 5.5v13l11-6.5-11-6.5Z" />
             </svg>
           ) : (
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <rect x="6" y="5" width="4" height="14" rx="1" />
               <rect x="14" y="5" width="4" height="14" rx="1" />
             </svg>
@@ -1874,36 +2424,53 @@ export function NowPlayingBar({ homeVisible }: { homeVisible: boolean }) {
                     : T.voice.nowPlayingNext
             }
             onClick={() => player.next()}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full"
+            className="now-playing-btn flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
             style={{
               background: "color-mix(in srgb, var(--surface-alt) 85%, transparent)",
               color: "var(--text)",
             }}
           >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <path d="M6 5.5v13l8.5-6.5L6 5.5Z" />
               <rect x="16" y="5" width="2.6" height="14" rx="1" />
             </svg>
           </button>
         )}
+        {/* 縮小: 左下の小さなセルへ移す（タップで戻る）。 */}
         <button
           type="button"
-          aria-label={T.voice.nowPlayingStop(nowPlaying.chat.name)}
-          onClick={() => player.stop()}
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-lg leading-none"
+          aria-label={T.voice.nowPlayingMinimize}
+          onClick={() => setMinimized(true)}
+          className="now-playing-btn flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
           style={{
             background: "color-mix(in srgb, var(--surface-alt) 85%, transparent)",
             color: "var(--dim)",
           }}
         >
-          ×
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" aria-hidden="true">
+            <path d="M5 12h14" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          aria-label={T.voice.nowPlayingStop(nowPlaying.chat.name)}
+          onClick={() => player.stop()}
+          className="now-playing-btn flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
+          style={{
+            background: "color-mix(in srgb, var(--surface-alt) 85%, transparent)",
+            color: "var(--dim)",
+          }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" aria-hidden="true">
+            <path d="M6 6l12 12M18 6L6 18" />
+          </svg>
         </button>
         </div>
         {/* シークバー: 長い音声や連続再生で
             好きな場所へ移れる。連続再生では全体の中の位置で、前の
             吹き出し・小説の塊へも戻れる。 */}
         {seek && seek.durationSec > 0 && (
-          <div className="flex w-full items-center gap-2 px-1">
+          <div data-now-playing-seek className="flex w-full items-center gap-2 px-1">
             <span
               className="w-11 shrink-0 text-right text-xs tabular-nums"
               style={{ color: "var(--dim)" }}
@@ -1914,8 +2481,12 @@ export function NowPlayingBar({ homeVisible }: { homeVisible: boolean }) {
               type="range"
               aria-label={T.voice.nowPlayingSeek}
               aria-valuetext={`${fmtSeekTime(scrubSec ?? seek.positionSec)} / ${fmtSeekTime(seek.durationSec)}`}
-              className="min-w-0 flex-1"
-              style={{ accentColor: "var(--accent)" }}
+              className="now-playing-seek min-w-0 flex-1"
+              style={
+                {
+                  "--now-playing-seek-fill": `${seekRatio * 100}%`,
+                } as React.CSSProperties
+              }
               min={0}
               max={seek.durationSec}
               step={seek.durationSec > 600 ? 1 : 0.1}
@@ -2006,6 +2577,8 @@ export function VoiceBubbleButton({
   if (!item || voiceOff) return null;
   const key = `${targetKind}:${targetId}:${messageId}`;
   const isCurrent = player.currentKey === key;
+  // 縮小セルのアイコンは、この吹き出しの話者にする。
+  const chatWithSpeaker = withSpeakerIcon(chat, item);
   const wrapClass =
     align === "center"
       ? "mt-1 flex justify-center"
@@ -2066,11 +2639,11 @@ export function VoiceBubbleButton({
                 thin: item.se_thin,
               },
               undefined,
-              chat,
+              chatWithSpeaker,
             )
           }
         >
-          {isCurrent && (player.playing || player.paused) ? `⏹ ${T.voice.stop}` : `▶ ${T.voice.play}`}
+          {isCurrent && (player.playing || player.paused) ? <><StopGlyph />{T.voice.stop}</> : <><PlayGlyph />{T.voice.play}</>}
         </button>
       </div>
     );
@@ -2088,9 +2661,9 @@ export function VoiceBubbleButton({
                 ? T.voice.stopAria(item.speaker_label)
                 : T.voice.playAria(item.speaker_label)
             }
-            onClick={() => player.toggle(key, item.audio_url!, undefined, body, chat)}
+            onClick={() => player.toggle(key, item.audio_url!, undefined, body, chatWithSpeaker)}
           >
-            {isCurrent && (player.playing || player.paused) ? `⏹ ${T.voice.stop}` : `▶ ${T.voice.play}`}
+            {isCurrent && (player.playing || player.paused) ? <><StopGlyph />{T.voice.stop}</> : <><PlayGlyph />{T.voice.play}</>}
           </button>
           {/* 音声生成だった場合のみ、再生ボタンの横にリロード
               アイコンを出し、押すと再生成できる。SE再生には生成が無いため出さない。
@@ -2167,7 +2740,9 @@ export function VoiceBubbleButton({
   );
 }
 
-/** 音声状態の項目列から再生キューを組む（生成済み・SE再生分だけ）。 */
+/** 音声状態の項目列から再生キューを組む（生成済み・SE再生分だけ）。
+ *  各項目の対象チャット表示には、その吹き出しの話者アイコンを付ける
+ *  （縮小セルの人物が話者の切り替わりに追随する）。 */
 export function voicePlayItems(
   targetKind: "chat" | "group",
   targetId: number,
@@ -2201,7 +2776,7 @@ export function voicePlayItems(
           },
           gapAfterMs: i.gap_after_ms,
           durationMs,
-          chat,
+          chat: withSpeakerIcon(chat, i),
         },
       ];
     }
@@ -2213,7 +2788,7 @@ export function voicePlayItems(
           text: bodies?.get(i.message_id),
           gapAfterMs: i.gap_after_ms,
           durationMs: i.duration_ms,
-          chat,
+          chat: withSpeakerIcon(chat, i),
         },
       ];
     }
@@ -2330,8 +2905,8 @@ function VoiceAllPlayButtons({
           {waiting
             ? `⏳ ${T.voice.playAfterGeneration}（${readyItems.length}/${items.length}）`
             : allPlaying
-              ? `⏹ ${T.voice.batchStop}`
-              : `▶ ${T.voice.allPlay}（${readyItems.length}/${items.length}）`}
+              ? <><StopGlyph />{T.voice.batchStop}</>
+              : <><PlayGlyph />{T.voice.allPlay}（{readyItems.length}/{items.length}）</>}
         </button>
       )}
       {generatable && (
@@ -2463,8 +3038,8 @@ export function VoiceBatchBar({
           {waiting
             ? `⏳ ${T.voice.playAfterGeneration}（${readyItems.length}/${batch.total_count}）`
             : batchPlaying
-              ? `⏹ ${T.voice.batchStop}`
-              : `▶ ${T.voice.batchPlay}（${readyItems.length}/${batch.total_count}）`}
+              ? <><StopGlyph />{T.voice.batchStop}</>
+              : <><PlayGlyph />{T.voice.batchPlay}（{readyItems.length}/{batch.total_count}）</>}
         </button>
       )}
       {generatable && (
@@ -2985,7 +3560,7 @@ function VoiceEditForm({
         <button
           type="button"
           className="rounded-full px-4 py-1.5 text-sm font-bold disabled:opacity-60"
-          style={{ background: "var(--accent)", color: "var(--on-accent)" }}
+          style={{ background: "var(--accent-bg)", color: "var(--on-accent)" }}
           disabled={
             !displayName.trim() ||
             !fileName.trim() ||
@@ -3157,7 +3732,7 @@ function VoiceRoleEditSheet({
           <button
             type="button"
             className="rounded-full px-5 py-2 text-sm font-bold disabled:opacity-60"
-            style={{ background: "var(--accent)", color: "var(--on-accent)" }}
+            style={{ background: "var(--accent-bg)", color: "var(--on-accent)" }}
             disabled={save.isPending}
             onClick={() => save.mutate()}
           >
@@ -3621,7 +4196,7 @@ function SeImportEditor({
     const width = canvas.width;
     const height = canvas.height;
     const style = getComputedStyle(canvas);
-    const accent = style.getPropertyValue("--accent").trim() || "#d95f33";
+    const accent = style.getPropertyValue("--accent").trim() || "#2a6baa";
     const dim = style.getPropertyValue("--dim").trim() || "#888888";
     ctx.clearRect(0, 0, width, height);
     const startX = (start / duration) * width;
@@ -3781,7 +4356,7 @@ function SeImportEditor({
           aria-label={T.voice.seEditPreviewAria}
           onClick={togglePreview}
         >
-          {previewing ? `⏹ ${T.voice.stop}` : `▶ ${T.voice.seEditPreview}`}
+          {previewing ? <><StopGlyph />{T.voice.stop}</> : <><PlayGlyph />{T.voice.seEditPreview}</>}
         </button>
         <button
           type="button"
@@ -4015,7 +4590,7 @@ function SoundEffectsSection({
                         player.toggle(key, se.url!, { count: 1, intervalMs: 0 })
                       }
                     >
-                      {isPlaying ? `⏹ ${T.voice.stop}` : `▶ ${T.voice.play}`}
+                      {isPlaying ? <><StopGlyph />{T.voice.stop}</> : <><PlayGlyph />{T.voice.play}</>}
                     </button>
                   )}
                   {/* 内蔵SE「デフォルト(電子音)」は名前の編集も削除も
@@ -4076,7 +4651,7 @@ function SoundEffectsSection({
                   <button
                     type="button"
                     className="shrink-0 rounded-full px-4 py-1.5 text-sm font-bold disabled:opacity-60"
-                    style={{ background: "var(--accent)", color: "var(--on-accent)" }}
+                    style={{ background: "var(--accent-bg)", color: "var(--on-accent)" }}
                     disabled={!editName.trim() || update.isPending}
                     onClick={() =>
                       update.mutate({
@@ -4157,7 +4732,7 @@ function SoundEffectsSection({
           <button
             type="button"
             className="rounded-full px-4 py-1.5 text-sm font-bold disabled:opacity-60"
-            style={{ background: "var(--accent)", color: "var(--on-accent)" }}
+            style={{ background: "var(--accent-bg)", color: "var(--on-accent)" }}
             disabled={!file || !name.trim() || add.isPending || decoding}
             onClick={() => add.mutate()}
           >
@@ -4340,11 +4915,11 @@ function VoicesSection({
                 >
                   {v.sample_url
                     ? player.currentKey === `sample:${v.id}` && player.playing
-                      ? `⏹ ${T.voice.stop}`
-                      : `▶ ${T.voice.samplePlay}`
+                      ? <><StopGlyph />{T.voice.stop}</>
+                      : <><PlayGlyph />{T.voice.samplePlay}</>
                     : samples.preparing
                       ? T.voice.samplePreparing
-                      : `▶ ${T.voice.samplePlay}`}
+                      : <><PlayGlyph />{T.voice.samplePlay}</>}
                 </button>
                 {!v.sample_url && !samples.preparing && samples.failed && (
                     <span className="text-xs" style={{ color: "var(--danger)" }}>
@@ -4444,7 +5019,7 @@ function VoicesSection({
                     <button
                       type="button"
                       className="shrink-0 rounded-full px-4 py-1.5 text-sm font-bold disabled:opacity-60"
-                      style={{ background: "var(--accent)", color: "var(--on-accent)" }}
+                      style={{ background: "var(--accent-bg)", color: "var(--on-accent)" }}
                       aria-label={T.voice.registerFileAria(file)}
                       disabled={!name.trim() || register.isPending}
                       onClick={() => register.mutate({ name, file })}
@@ -4482,7 +5057,7 @@ function VoicesSection({
             <button
               type="button"
               className="rounded-full px-4 py-1.5 text-sm font-bold disabled:opacity-60"
-              style={{ background: "var(--accent)", color: "var(--on-accent)" }}
+              style={{ background: "var(--accent-bg)", color: "var(--on-accent)" }}
               disabled={!regName.trim() || !regFile.trim() || register.isPending}
               onClick={() => register.mutate({ name: regName, file: regFile })}
             >
@@ -5401,8 +5976,8 @@ export function CharacterVoiceSheet({
                     }
                   >
                     {player.currentKey === sePreviewKey && player.playing
-                      ? `⏹ ${T.voice.stop}`
-                      : `▶ ${T.voice.sePreviewPlay}`}
+                      ? <><StopGlyph />{T.voice.stop}</>
+                      : <><PlayGlyph />{T.voice.sePreviewPlay}</>}
                   </button>
                 </div>
               </div>
@@ -5447,11 +6022,11 @@ export function CharacterVoiceSheet({
               >
                 {currentVoice.sample_url
                   ? player.currentKey === `sample:${currentVoice.id}` && player.playing
-                    ? `⏹ ${T.voice.stop}`
-                    : `▶ ${T.voice.samplePlay}`
+                    ? <><StopGlyph />{T.voice.stop}</>
+                    : <><PlayGlyph />{T.voice.samplePlay}</>
                   : samples.preparing
                     ? T.voice.samplePreparing
-                    : `▶ ${T.voice.samplePlay}`}
+                    : <><PlayGlyph />{T.voice.samplePlay}</>}
               </button>
               {!currentVoice.sample_url && !samples.preparing && samples.failed && (
                 <span className="text-xs" style={{ color: "var(--danger)" }}>
@@ -5532,8 +6107,8 @@ export function CharacterVoiceSheet({
                   }
                 >
                   {player.currentKey === speedSampleKey && player.playing
-                    ? `⏹ ${T.voice.stop}`
-                    : `▶ ${T.voice.speedSamplePlay(currentSpeed.toFixed(2))}`}
+                    ? <><StopGlyph />{T.voice.stop}</>
+                    : <><PlayGlyph />{T.voice.speedSamplePlay(currentSpeed.toFixed(2))}</>}
                 </button>
               </div>
             )}
@@ -5652,6 +6227,7 @@ function novelPlayItems(
           chat: {
             name: novelTitle,
             icons: [{ imageUrl: coverUrl, name: novelTitle, themeColor: "" }],
+            target: { kind: "novel", novelId, chapterNo: chapter.chapter_no },
           },
           novel: true,
           position: { index: offset + chunk.index + 1, total },
@@ -5769,7 +6345,7 @@ function novelChunkBadge(
   }
   return {
     label: T.voice.novelVoiceChunkPlanned,
-    style: { background: "var(--accent)", color: "var(--on-accent)" },
+    style: { background: "var(--accent-bg)", color: "var(--on-accent)" },
   };
 }
 
@@ -5971,7 +6547,7 @@ function NovelVoiceGenerateSheet({
         <button
           type="button"
           className="mt-4 w-full shrink-0 rounded-full py-3 font-bold disabled:opacity-60"
-          style={{ background: "var(--accent)", color: "var(--on-accent)" }}
+          style={{ background: "var(--accent-bg)", color: "var(--on-accent)" }}
           disabled={!toolAvailable || starting || planned === 0}
           onClick={onGenerate}
         >
@@ -6098,8 +6674,8 @@ export function NovelVoiceControls({
           onClick={() => (playingThis ? player.stop() : player.playQueue(playItems))}
         >
           {playingThis
-            ? `⏹ ${T.voice.novelVoiceStop}`
-            : `▶ ${chapter ? T.voice.novelVoicePlay : T.voice.novelVoicePlayAll}`}
+            ? <><StopGlyph />{T.voice.novelVoiceStop}</>
+            : <><PlayGlyph />{chapter ? T.voice.novelVoicePlay : T.voice.novelVoicePlayAll}</>}
         </button>
       )}
       {queued > 0 ? (
@@ -6381,11 +6957,11 @@ export function NovelVoiceSheet({
                   >
                     {currentVoice.sample_url
                       ? player.currentKey === `sample:${currentVoice.id}` && player.playing
-                        ? `⏹ ${T.voice.stop}`
-                        : `▶ ${T.voice.samplePlay}`
+                        ? <><StopGlyph />{T.voice.stop}</>
+                        : <><PlayGlyph />{T.voice.samplePlay}</>
                       : samples.preparing
                         ? T.voice.samplePreparing
-                        : `▶ ${T.voice.samplePlay}`}
+                        : <><PlayGlyph />{T.voice.samplePlay}</>}
                   </button>
                   {!currentVoice.sample_url && !samples.preparing && samples.failed && (
                     <span className="text-xs" style={{ color: "var(--danger)" }}>
@@ -6461,8 +7037,8 @@ export function NovelVoiceSheet({
                       }
                     >
                       {player.currentKey === speedSampleKey && player.playing
-                        ? `⏹ ${T.voice.stop}`
-                        : `▶ ${T.voice.speedSamplePlay(currentSpeed.toFixed(2))}`}
+                        ? <><StopGlyph />{T.voice.stop}</>
+                        : <><PlayGlyph />{T.voice.speedSamplePlay(currentSpeed.toFixed(2))}</>}
                     </button>
                   </div>
                 )}

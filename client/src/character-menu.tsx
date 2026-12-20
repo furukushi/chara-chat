@@ -180,10 +180,13 @@ export const popoverIcons = {
       <circle cx="12" cy="12" r="3" />
     </PopoverIcon>
   ),
+  // お気に入りの★は小説ページと同じ黄色（--gold）で出す。
   favorite: (
-    <PopoverIcon>
-      <path d="m12 3 2.7 5.6 6.1.8-4.5 4.3 1.1 6.1-5.4-2.9-5.4 2.9 1.1-6.1L3.2 9.4l6.1-.8L12 3Z" />
-    </PopoverIcon>
+    <span className="flex shrink-0" style={{ color: "var(--gold)" }}>
+      <PopoverIcon>
+        <path d="m12 3 2.7 5.6 6.1.8-4.5 4.3 1.1 6.1-5.4-2.9-5.4 2.9 1.1-6.1L3.2 9.4l6.1-.8L12 3Z" />
+      </PopoverIcon>
+    </span>
   ),
   exportText: (
     <PopoverIcon>
@@ -423,12 +426,12 @@ export function ActiveSettingBadges({
   return (
     <>
       {autoEnabled && (
-        <span className={badgeClass} style={{ background: "var(--accent)" }}>
+        <span className={badgeClass} style={{ background: "var(--accent-bg)" }}>
           {T.autoTopic.headerBadge}
         </span>
       )}
       {flavorCount > 0 && (
-        <span className={badgeClass} style={{ background: "var(--accent)" }}>
+        <span className={badgeClass} style={{ background: "var(--accent-bg)" }}>
           {T.flavors.buttonWithCount(flavorCount)}
         </span>
       )}
@@ -578,7 +581,7 @@ function SettingsReviewSection({ characterId, characterName }: { characterId: nu
               submitSettingsReview.mutate(reviewText.trim());
             }}
             className="rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
+            style={{ background: "var(--accent-bg)" }}
           >
             {submitSettingsReview.isPending ? T.characterSettings.reviewSending : T.characterSettings.reviewSubmit}
           </button>
@@ -648,7 +651,7 @@ function SettingsReviewSection({ characterId, characterName }: { characterId: nu
             disabled={submitTidyReview.isPending}
             onClick={() => submitTidyReview.mutate()}
             className="rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
+            style={{ background: "var(--accent-bg)" }}
           >
             {submitTidyReview.isPending ? T.characterSettings.tidySending : T.characterSettings.tidyButton}
           </button>

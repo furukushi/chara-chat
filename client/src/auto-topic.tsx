@@ -237,7 +237,7 @@ export function AutoTopicSheet({
             onClick={() => save.mutate()}
             disabled={save.isPending}
             className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
+            style={{ background: "var(--accent-bg)" }}
           >
             {save.isPending ? T.common.saving : T.common.save}
           </button>
