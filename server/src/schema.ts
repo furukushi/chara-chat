@@ -1,6 +1,6 @@
-// キャラクターチャット — データモデル（設計書 v1.3 7章）
+// キャラクターチャット — データモデル
 //
-// categories: キャラのカテゴリ分類。1キャラに複数カテゴリを設定できる（v1.25）。
+// categories: キャラのカテゴリ分類。1キャラに複数カテゴリを設定できる。
 // character_categories: キャラとカテゴリの多対多の中間テーブル。
 // characters: 取り込んだキャラクター。設定本文と「関係・呼び方」は分離して保持する。
 // messages: 1対1の会話ログ。seq はキャラごとの単調増加連番（カウンタは characters.next_seq）。
@@ -21,7 +21,7 @@ import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "driz
 const nextSeqCol = () => integer("next_seq").notNull().default(1);
 const lastReadSeqCol = () => integer("last_read_seq").notNull().default(0);
 const useHistoryCol = () => integer("use_history").notNull().default(1);
-// お気に入り（2026-12-04）: 1 の時、そのチャット（1対1は characters 行そのもの、
+// お気に入り: 1 の時、そのチャット（1対1は characters 行そのもの、
 // グループは groups 行）はお気に入り。一覧のセルの右上に⭐️が付き、並び替えでは
 // 非お気に入りより常に前に並ぶ（お気に入り同士の中では既存の並び順に従う）。
 // characters / groups で共用する。
@@ -33,13 +33,13 @@ const isFavoriteCol = () => integer("is_favorite").notNull().default(0);
 const flavorsCol = () => text("flavors").notNull().default("[]");
 const historyBoundarySeqCol = () => integer("history_boundary_seq").notNull().default(0);
 const currentSegmentNoCol = () => integer("current_segment_no").notNull().default(1);
-// Web検索（2026-12-13）: 1 の時、そのチャット／グループの返信生成で、
+// Web検索: 1 の時、そのチャット／グループの返信生成で、
 // 生成するAIが必要に応じてWeb検索して調べられる。既定は 0（従来通り
 // 検索なし）。検索は返信が遅くなり使用量枠も余分に消費するため、
 // チャット／グループごとに利用者が明示的にオンにする。characters /
 // groups / schedules（新規チャット型のみ意味を持つ）で共用する。
 const webSearchEnabledCol = () => integer("web_search_enabled").notNull().default(0);
-// 音声読み上げ（2026-12-18、音声読み上げ設計書 §13）:
+// 音声読み上げ:
 // voice_mode はチャット／グループ毎の音声モード。inherit = 全体に従う
 // （既定。全体の「自動生成をオンにする」が ON なら自動（返信が生成された時に生成）、
 // OFF なら手動）/ off / manual / auto。characters / groups で共用する。
@@ -53,7 +53,7 @@ const voiceActionDescCol = () =>
   text("voice_action_desc", { enum: ["read", "skip"] });
 const autoTopicEnabledCol = () => integer("auto_topic_enabled").notNull().default(0);
 const autoTopicCountCol = () => integer("auto_topic_count").notNull().default(0);
-// 関係ない話題の頻度（2026-11-29）: 「自動」の議題生成で、会話の流れと
+// 関係ない話題の頻度: 「自動」の議題生成で、会話の流れと
 // 無関係な議題を出す頻度。none = 出さない / sometimes = 時々（従来の
 // 約2割と同等）/ often = 多め / always = 常に無関係な議題にする。
 // 既定は sometimes（従来の挙動）。characters / groups で共用する。
@@ -61,12 +61,12 @@ const autoTopicUnrelatedCol = () =>
   text("auto_topic_unrelated", { enum: ["none", "sometimes", "often", "always"] })
     .notNull()
     .default("sometimes");
-// リクエスト（2026-11-29）: 「自動」で生成する文章について、どういう物を
+// リクエスト: 「自動」で生成する文章について、どういう物を
 // 生成してほしいかを自由文で指定する。空は指定なし。characters / groups /
 // schedules で共用する（schedules は議題を自動投稿する時の上書き用）。
 const autoTopicRequestCol = () => text("auto_topic_request").notNull().default("");
 const noHistoryCol = () => integer("no_history").notNull().default(0);
-// 大声の発言（2026-11-30）: キャラクターが大声で叫ぶ短い発言に付く印。
+// 大声の発言: キャラクターが大声で叫ぶ短い発言に付く印。
 // 生成出力ではセリフ先頭の「【大声】」マーカーで示され、取り込み時に
 // マーカーを取り除いてこのフラグへ移す。表示側は、このフラグが付いていて
 // 本文が10文字以内の発言だけを太字・大きめで表示する。利用者の発言と
@@ -99,7 +99,7 @@ export const characters = sqliteTable("characters", {
   // 「変更あり」として一度だけ取り込み直し、その際に記録される。
   sourceUpdatedAt: text("source_updated_at"),
   imageBlobKey: text("image_blob_key"),
-  // 画像の sha256（PR #12 取り込み、2026-11-30）: 現在の画像バイト列の
+  // 画像の sha256: 現在の画像バイト列の
   // ハッシュ（16進64字）。画像を保存する全経路（取り込み・
   // updateCharacterImage・分割転送 commit）で記録する。分割転送の
   // beginImageUpload はこの値と送り手のハッシュを照合し、未記録の既存
@@ -108,29 +108,29 @@ export const characters = sqliteTable("characters", {
   imageSha256: text("image_sha256"),
   themeColor: text("theme_color").notNull().default(""),
   nextSeq: nextSeqCol(),
-  // 未読管理（設計書 v1.5 / 4.5章）: 利用者がこの会話を最後に開いた時点で
+  // 未読管理: 利用者がこの会話を最後に開いた時点で
   // 既読になった最大 seq。seq がこれより大きいキャラ発言が未読。
   lastReadSeq: lastReadSeqCol(),
-  // 履歴の使用設定（設計書 v3.2）: 1 = 生成の文脈に過去の履歴を含める（従来通り）、
+  // 履歴の使用設定: 1 = 生成の文脈に過去の履歴を含める（従来通り）、
   // 0 = 一切含めない。グループにも同じ3カラムがある。
   useHistory: useHistoryCol(),
   // フレーバー: このキャラとの1対1チャットで指定されたフレーバー一式
   // （JSON配列文字列）。生成時は全件が絶対のルールとして含まれる。
   flavors: flavorsCol(),
-  // 履歴の境界（設計書 v3.2）: 「使わない」へ切り替えた時点の最大 seq。
+  // 履歴の境界: 「使わない」へ切り替えた時点の最大 seq。
   // 「使う」の時でも、参照できるのは seq がこれより大きい発言だけ。
   // 「使う」へ戻しても境界は動かず、再度「使わない」にした時だけ更新される。
   historyBoundarySeq: historyBoundarySeqCol(),
-  // 区間（設計書 v3.2 追補）: 現在の区間番号。チャット作成時は 1 で、
+  // 区間: 現在の区間番号。チャット作成時は 1 で、
   // 「使わない」へ切り替えるたびに +1 され新しい区間が始まる（「使う」へ
   // 戻しても区間は分かれない）。各発言は segment_no に所属区間を保持する。
   currentSegmentNo: currentSegmentNoCol(),
-  // 旧カテゴリ分類（v1.8）: 単一カテゴリ時代のカラム。v1.25 で多対多へ移行し、
+  // 旧カテゴリ分類: 単一カテゴリ時代のカラム。
   // 正は character_categories 側になった。読み側の旧カラムフォールバックと
   // 書き側の先頭カテゴリ同期は廃止済み（実データの一致を検証した上で停止）。
   // このカラムは移行元として値を保持するだけで、読み書きは一切されない。
   // 旧カラムの扱いは schedules.use_history と統一し、どちらも「スキーマ定義に
-  // 残して保持のみ」とする（冗長性レビュー B-13）。
+  // 残して保持のみ」とする。
   categoryId: integer("category_id"),
   // 自動議題: 会話が一区切りして
   // 入力待ちのまま30分動きが無い時、ランダムな議題を自動投稿する設定
@@ -138,33 +138,30 @@ export const characters = sqliteTable("characters", {
   // （上限3回で停止し、利用者が発言すると0に戻る）。
   autoTopicEnabled: autoTopicEnabledCol(),
   autoTopicCount: autoTopicCountCol(),
-  // 関係ない話題の頻度（2026-11-29）: 「自動設定」でチャットごとに保存する。
+  // 関係ない話題の頻度: 「自動設定」でチャットごとに保存する。
   autoTopicUnrelated: autoTopicUnrelatedCol(),
-  // リクエスト（2026-11-29）: 「自動設定」でチャットごとに保存する自由文。
+  // リクエスト: 「自動設定」でチャットごとに保存する自由文。
   autoTopicRequest: autoTopicRequestCol(),
-  // 【廃止・未使用】自動レビュー（2026-11-27）: 旧・キャラごとの ON/OFF。
-  // 2026-11-28 の起動方式変更で起動判定には使われなくなった（カラムのみ
-  // 残置。リファクタリング計画書 v0.3.1 の棚卸しにより未使用を明記。削除は
-  // 別計画）。自動レビューの詳細は reviews.review_kind = "auto" の行を参照。
+  // 【廃止・未使用】自動レビュー: 旧・キャラごとの ON/OFF。削除は
+  // 別計画。自動レビューの詳細は reviews.review_kind = "auto" の行を参照。
   // このテーブルでしか使わないため、共通ファクトリへは寄せずここへ直接書く。
   autoReview: integer("auto_review").notNull().default(0),
-  // レビューモードの保持（2026-11-28）: チャット画面のレビューモード ON/OFF を
+  // レビューモードの保持: チャット画面のレビューモード ON/OFF を
   // チャットごとに保持する。一度 ON にしたら、利用者が OFF にするまで ON の
   // まま（画面を離れて戻っても維持される）。レビューモードは再生成・バッチ
-  // 削除などの表示条件に使う（送信時の自動レビューは 2026-12-03 に廃止し、
-  // 送信は ON/OFF に関係なく通常送信と同じ扱い）。groups にも同じカラムが
+  // 削除などの表示条件に使う。groups にも同じカラムが
   // あるため、共通ファクトリへは寄せず両テーブルへ同じ定義を直接書く。
   reviewMode: integer("review_mode").notNull().default(0),
-  // お気に入り（2026-12-04）: このキャラとの1対1チャットのお気に入り印。
+  // お気に入り: このキャラとの1対1チャットのお気に入り印。
   isFavorite: isFavoriteCol(),
-  // Web検索（2026-12-13）: このキャラとの1対1チャットの返信生成で
+  // Web検索: このキャラとの1対1チャットの返信生成で
   // Web検索を許可するか。既定オフ。
   webSearchEnabled: webSearchEnabledCol(),
-  // 音声読み上げ（2026-12-18）: このキャラとの1対1チャットの音声
+  // 音声読み上げ: このキャラとの1対1チャットの音声
   // モード（既定 inherit）と、括弧内の動作描写の読み上げ上書き。
   voiceMode: voiceModeCol(),
   voiceActionDesc: voiceActionDescCol(),
-  // 自分の声（2026-12-20、利用者要望）: このチャットで自分で打った
+  // 自分の声: このチャットで自分で打った
   // テキストを読み上げる声の個別指定。null = 全体設定の自分の声に
   // 従う、"" = 個別設定だが声未設定（読まない）、それ以外は声のID。
   // 全体設定で自分の声がONの時だけ効く。groups にも同じカラムがある。
@@ -180,13 +177,13 @@ export const characters = sqliteTable("characters", {
 export const categories = sqliteTable("categories", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   name: text("name").notNull(),
-  // 階層化（v1.26）: 親カテゴリのID。null は最上位。深さは無制限。
+  // 階層化: 親カテゴリのID。null は最上位。深さは無制限。
   // 自分自身や自分の子孫を親にすることはできない（循環防止、サーバ側で検証）。
   parentId: integer("parent_id"),
   createdAt: createdAtCol(),
 });
 
-// キャラとカテゴリの多対多（v1.25）: 1キャラが複数カテゴリに属せる。
+// キャラとカテゴリの多対多: 1キャラが複数カテゴリに属せる。
 // カテゴリA・B両方に登録されたキャラは、Aで絞り込んでもBで絞り込んでも現れる。
 export const characterCategories = sqliteTable(
   "character_categories",
@@ -212,15 +209,15 @@ export const messages = sqliteTable("messages", {
   // 通常発言は ""。
   isTopic: integer("is_topic").notNull().default(0),
   topicSource: text("topic_source").notNull().default(""),
-  // 大声の発言（2026-11-30）: キャラの発言（speaker="character"）だけに付く。
+  // 大声の発言: キャラの発言（speaker="character"）だけに付く。
   isLoud: isLoudCol(),
   seq: integer("seq").notNull(),
   requestId: integer("request_id"),
-  // 区切り線（設計書 v3.2）: 履歴を使わずに生成された返信は 1。その発言の
+  // 区切り線: 履歴を使わずに生成された返信は 1。その発言の
   // 直前に区切り線（その区間で最初に生成された掛け合いの生成日つき）を表示する。
   // 生成バッチの先頭発言だけに付き、後から設定を変えても変わらない。
   noHistory: noHistoryCol(),
-  // 区間（設計書 v3.2 追補）: この発言が属する区間番号（characters.current_segment_no
+  // 区間: この発言が属する区間番号（characters.current_segment_no
   // の発言時点の値）。将来の区間ごとの表示・非表示切り替えのために保持する。
   // 例外: 履歴なし生成のきっかけになった利用者発言は、生成の保存時に返信と
   // 同じ区間へ付け替える（区切りはその発言の前に置かれる）。
@@ -228,7 +225,7 @@ export const messages = sqliteTable("messages", {
   createdAt: createdAtCol(),
 }, (t) => [
   // 一覧の逐次表示・未読集計はキャラ単位で発言を読むため、キャラ＋seq の
-  // 索引でそのキャラ分だけに絞れるようにする（2026-12-11）。
+  // 索引でそのキャラ分だけに絞れるようにする。
   index("messages_character_seq_idx").on(t.characterId, t.seq),
 ]);
 
@@ -239,18 +236,18 @@ export const groups = sqliteTable("groups", {
     .notNull()
     .default("active"),
   nextSeq: nextSeqCol(),
-  // 未読管理（設計書 v1.5 / 4.5章）: characters.last_read_seq と同じ意味。
+  // 未読管理: characters.last_read_seq と同じ意味。
   lastReadSeq: lastReadSeqCol(),
-  // なりきり（v1.19）: 利用者がなりきる参加キャラのID。未設定は null。
+  // なりきり: 利用者がなりきる参加キャラのID。未設定は null。
   roleplayCharacterId: integer("roleplay_character_id"),
-  // 「なりきりキャラの台詞」設定（v1.19 で追加、v1.20 で意味を再定義）:
+  // 「なりきりキャラの台詞」設定:
   // 1 = 「AIも演じる」（AIが返信し、なりきりキャラの台詞もAIが書いて続ける）、
   // 0 = 「自分だけが演じる」（AIは他のキャラだけで返信し、なりきりキャラの
   // 台詞は書かない）。どちらの値でも、利用者が発言したらAIは返信する。
   // 旧値の対応: 旧「会話を続ける」(1) → 「AIも演じる」、旧「入力を待つ」(0)
   // → 「自分だけが演じる」。値そのものは従来通りで、そのまま引き継がれる。
   roleplayContinue: integer("roleplay_continue").notNull().default(0),
-  // 旧ゲスト許可（ゲスト機能は2026-12-20に削除）。列は過去データ保持と
+  // 旧ゲスト許可。列は過去データ保持と
   // 旧DB互換のため残すが、読み書きはしない（常に0。移行で0へ戻す）。
   allowGuests: integer("allow_guests").notNull().default(0),
   // モブ: 1 の時、生成で名前のない一般の人々が場面に応じて会話に
@@ -260,40 +257,40 @@ export const groups = sqliteTable("groups", {
   // 連続自動投稿は上限3回で停止し、利用者が発言すると0に戻る。
   autoTopicEnabled: autoTopicEnabledCol(),
   autoTopicCount: autoTopicCountCol(),
-  // 関係ない話題の頻度（2026-11-29）: characters 側と同じ意味。
+  // 関係ない話題の頻度: characters 側と同じ意味。
   autoTopicUnrelated: autoTopicUnrelatedCol(),
-  // リクエスト（2026-11-29）: characters 側と同じ意味。
+  // リクエスト: characters 側と同じ意味。
   autoTopicRequest: autoTopicRequestCol(),
-  // ナレーション（設計書 v3.1）: 1 の時、生成で会話の背景説明・場面転換・
+  // ナレーション: 1 の時、生成で会話の背景説明・場面転換・
   // 時間経過の説明（ナレーション）が入ることがある。誰かの台詞ではなく、
   // 次の会話までに起きた事をただ記載する。既定は 0（従来通り入れない）。
   allowNarration: integer("allow_narration").notNull().default(0),
-  // Web検索（2026-12-13）: 1 の時、このグループの返信生成で生成するAIが
+  // Web検索: 1 の時、このグループの返信生成で生成するAIが
   // 必要に応じてWeb検索して調べられる。既定は 0（従来通り検索なし）。
   webSearchEnabled: webSearchEnabledCol(),
   // 名前おまかせ: 1 の時、返信が生成されるたびに、その掛け合いの内容を
   // 要約したタイトルがグループ名として代入され直す。作成時とグループ設定
   // （名前変更シート）で切り替える。既定は 0（従来通り名前は固定）。
   autoTitle: integer("auto_title").notNull().default(0),
-  // レビューモードの保持（2026-11-28）: characters.review_mode と同じ意味。
+  // レビューモードの保持: characters.review_mode と同じ意味。
   // グループごとに保持し、ON のまま画面を離れて戻っても維持される。
   reviewMode: integer("review_mode").notNull().default(0),
-  // お気に入り（2026-12-04）: characters.is_favorite と同じ意味。
+  // お気に入り: characters.is_favorite と同じ意味。
   isFavorite: isFavoriteCol(),
-  // 友好度（2026-12-07）: グループ全体の雰囲気レベル 1〜5（整数）。
+  // 友好度: グループ全体の雰囲気レベル 1〜5（整数）。
   // 1=殺伐（ギスギス）〜3=ふつう（既定・従来どおり）〜5=和気あいあい。
   // 生成時は、各メンバーの実効レベル（メンバー別上書き ?? この全体値）に
   // 応じた雰囲気の指示をシステムプロンプトへ含める。1対1チャットには
   // 対応する設定は無く、影響しない。
   friendlinessLevel: integer("friendliness_level").notNull().default(3),
-  // トーン（2026-12-07）: グループ全体のシリアス⇔コメディレベル 1〜5（整数）。
+  // トーン: グループ全体のシリアス⇔コメディレベル 1〜5（整数）。
   // 1=シリアス〜3=ふつう（既定・従来どおり）〜5=コメディ。友好度とは完全に
   // 独立した第2のゲージで、片方を変えてももう片方には影響しない。生成時は、
   // 各メンバーの実効レベル（メンバー別上書き ?? この全体値）に応じた運びの
   // 指示を、友好度とは別のセクションとしてシステムプロンプトへ含める。
   // 1対1チャットには対応する設定は無く、影響しない。
   toneLevel: integer("tone_level").notNull().default(3),
-  // 自分も会話に入る（2026-11-30）: なりきり設定シートで設定する参加方法。
+  // 自分も会話に入る: なりきり設定シートで設定する参加方法。
   // self_join = 1 の間（なりきりキャラ未選択の時だけ有効。なりきりが優先）、
   // 利用者の発言は話題・指示ではなく会話の参加者の発言として扱われ、生成
   // プロンプトでも参加者として提示される。self_name は参加者としての名前
@@ -302,30 +299,29 @@ export const groups = sqliteTable("groups", {
   // （JSON配列文字列、最大2件）で、利用者が何か送信した時点で消去され、
   // 次の生成で新しい候補に置き換わる。選択肢が効くのは手動送信の返信生成
   // だけで、スケジュールや「自動」の自動生成では生成されない。
-  // self_continuation は旧「自分の続きの返事をAIが考える」（2026-11-30 に
-  // 追加され、同日に利用者指示で廃止）のカラム。機能は撤去済みで、この
+  // self_continuation は旧「自分の続きの返事をAIが考える」のカラム。機能は撤去済みで、この
   // カラムは移行時点の値を保持するだけで読み書きは一切されない
   // （characters.category_id と同じ扱い）。
   selfJoin: integer("self_join").notNull().default(0),
   selfName: text("self_name").notNull().default(""),
-  // あなたの設定（2026-11-30）: 自参加時の利用者自身の短い設定（1行）。
+  // あなたの設定: 自参加時の利用者自身の短い設定（1行）。
   // 名前と同じくグループごとに保持し、生成プロンプトでは参加者の情報として
   // 名前と一緒に提示され、キャラクターの返事に影響する。空は設定なし。
   selfProfile: text("self_profile").notNull().default(""),
   selfContinuation: integer("self_continuation").notNull().default(0),
   pendingChoices: text("pending_choices").notNull().default("[]"),
-  // 旧「背景情報」（設計書 v2.0 / C）: フレーバー化に伴い、値は
+  // 旧「背景情報」: フレーバー化に伴い、値は
   // フレーバー化の移行で flavors の1件目へ移行済み。このカラムは移行時点の値を保持する
   // だけで、読み書きは一切されない（characters.category_id と同じ扱い）。
   backgroundText: text("background_text").notNull().default(""),
   // フレーバー: このグループで指定されたフレーバー一式（JSON配列文字列）。
   // 生成（通常・自動の両方）では全件が絶対のルールとして含まれる。
   flavors: flavorsCol(),
-  // 履歴の使用設定・境界・区間（設計書 v3.2）: characters と同じ意味。
+  // 履歴の使用設定・境界・区間: characters と同じ意味。
   useHistory: useHistoryCol(),
   historyBoundarySeq: historyBoundarySeqCol(),
   currentSegmentNo: currentSegmentNoCol(),
-  // 音声読み上げ（2026-12-18、設計書 §13.2・§13.3）: 音声モード
+  // 音声読み上げ: 音声モード
   // （既定 inherit）と、モブ・ナレーション・動作描写の読み上げ上書き
   // （null = 全体に従う / read / skip。「読まない」では手動ボタンも
   // 出さない）。voice_overrides_json はモブの声割当の明示上書き
@@ -335,7 +331,7 @@ export const groups = sqliteTable("groups", {
   mobVoice: text("mob_voice", { enum: ["read", "skip"] }),
   narrationVoice: text("narration_voice", { enum: ["read", "skip"] }),
   voiceActionDesc: voiceActionDescCol(),
-  // 自分の声の個別指定（2026-12-20、利用者要望）。意味は characters の
+  // 自分の声の個別指定。意味は characters の
   // self_voice_id と同じ（null = 全体に従う、"" = 個別だが未設定）。
   selfVoiceId: text("self_voice_id"),
   voiceOverridesJson: text("voice_overrides_json").notNull().default("{}"),
@@ -347,11 +343,11 @@ export const groupMembers = sqliteTable("group_members", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   groupId: integer("group_id").notNull(),
   characterId: integer("character_id").notNull(),
-  // 友好度のメンバー別上書き（2026-12-07）: 1〜5、または null（未設定）。
+  // 友好度のメンバー別上書き: 1〜5、または null（未設定）。
   // 未設定ならグループ全体の friendliness_level に従う。実効レベルは
   // friendliness_override ?? groups.friendliness_level で決まる。
   friendlinessOverride: integer("friendliness_override"),
-  // トーンのメンバー別上書き（2026-12-07）: 1〜5、または null（未設定）。
+  // トーンのメンバー別上書き: 1〜5、または null（未設定）。
   // 未設定ならグループ全体の tone_level に従う。実効レベルは
   // tone_override ?? groups.tone_level で決まる。友好度の上書きとは独立。
   toneOverride: integer("tone_override"),
@@ -360,13 +356,12 @@ export const groupMembers = sqliteTable("group_members", {
 export const groupMessages = sqliteTable("group_messages", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   groupId: integer("group_id").notNull(),
-  // kind="narration"（設計書 v3.1）: ナレーション。発言者（キャラ）を持たず
+  // kind="narration": ナレーション。発言者（キャラ）を持たず
   // character_id は null、speaker_name は空。表示は吹き出しではなく中央揃えの
   // システムメッセージ形式。未読・新着の扱いは character と同じ。
   kind: text("kind", { enum: ["user", "character", "raw", "narration"] }).notNull(),
   characterId: integer("character_id"),
-  // 過去のゲスト発言のアイコン表示用（ゲスト機能は2026-12-20に削除し、
-  // 新規発言では常に null）。過去発言では登録キャラのIDを持ち、表示側は
+  // 過去のゲスト発言のアイコン表示用。過去発言では登録キャラのIDを持ち、表示側は
   // そのキャラの画像・テーマカラーでアバターを出す。キャラ削除時は
   // null へ切り離し、名前だけを残す。
   guestCharacterId: integer("guest_character_id"),
@@ -374,11 +369,11 @@ export const groupMessages = sqliteTable("group_messages", {
   body: text("body").notNull(),
   seq: integer("seq").notNull(),
   requestId: integer("request_id"),
-  // なりきり発言（v1.19）: kind="character" でも利用者本人が書いた発言は 1。
+  // なりきり発言: kind="character" でも利用者本人が書いた発言は 1。
   // AI生成の発言と区別して色を変えて表示するために使う。
   userAuthored: integer("user_authored").notNull().default(0),
-  // AIが書いた利用者の続き発言（2026-11-30）: 旧「自分の続きの返事を
-  // AIが考える」機能（同日に利用者指示で廃止）が ON の生成で、AIが利用者の
+  // AIが書いた利用者の続き発言: 旧「自分の続きの返事を
+  // AIが考える」機能が ON の生成で、AIが利用者の
   // 発言の続きとして書いた行は kind="user" のまま、この印を 1 にして
   // 保存していた。機能の廃止後は新規に付くことは無いが、過去に保存された
   // 行のために印と判定側の除外（未返信判定・返信対象の収集から外す）は
@@ -389,10 +384,10 @@ export const groupMessages = sqliteTable("group_messages", {
   // topic_source の意味は messages 側と同じ。通常の話題・指示は ""。
   isTopic: integer("is_topic").notNull().default(0),
   topicSource: text("topic_source").notNull().default(""),
-  // 大声の発言（2026-11-30）: messages 側と同じ意味。kind="character" の
+  // 大声の発言: messages 側と同じ意味。kind="character" の
   // 発言だけに付く（利用者の発言・ナレーションには付かない）。
   isLoud: isLoudCol(),
-  // 区切り線と区間（設計書 v3.2）: messages と同じ意味（履歴なし生成の
+  // 区切り線と区間: messages と同じ意味（履歴なし生成の
   // きっかけになった利用者発言の区間付け替えを含む）。no_history は
   // 履歴を使わずに生成された掛け合いの先頭の発言だけ 1。
   noHistory: noHistoryCol(),
@@ -411,22 +406,22 @@ export const replyRequests = sqliteTable("reply_requests", {
   targetKind: text("target_kind", { enum: ["chat", "group"] }).notNull(),
   targetId: integer("target_id").notNull(),
   uptoSeq: integer("upto_seq").notNull(),
-  // 発生源（設計書 v2.0 / B）: manual = 利用者の発言への通常返信、
+  // 発生源: manual = 利用者の発言への通常返信、
   // auto = スケジューリングの自動生成。auto は送信取り消し・戻し下書きの
   // 対象外で、生成の優先順位は manual の後（getWorkItems の並びで末尾）。
   origin: text("origin", { enum: ["manual", "auto"] }).notNull().default("manual"),
   // auto の時、発火したスケジュールのID（schedules.id）。成功時に
   // schedules.last_group_id の更新や自動生成ログの記録に使う。
   scheduleId: integer("schedule_id"),
-  // 履歴なし生成（設計書 v3.2）: getWorkItems が材料を組み立てた時点で、
+  // 履歴なし生成: getWorkItems が材料を組み立てた時点で、
   // その生成が過去の履歴を含まない場合は 1 を記録する。completeRequest は
   // これを見て、保存する発言群の先頭に区切り線の印（no_history）を付ける。
   noHistory: noHistoryCol(),
-  // auth_wait（2026-12-02）: Claude のログイン切れ（auth_error）で保留中の
+  // auth_wait: Claude のログイン切れ（auth_error）で保留中の
   // 状態。失敗として確定せず、再ログイン後に自動で再開する。保留の開始
-  // 時刻は finished_at へ記録する（記録用。2026-12-04 の修正で再開は
+  // 時刻は finished_at へ記録する（記録用。修正で再開は
   // 経過時間によらず signalAll のたびに行うため、判定には使わない）。
-  // rate_wait（2026-12-08）: Claude の使用量上限（rate_limited）で保留中の
+  // rate_wait: Claude の使用量上限（rate_limited）で保留中の
   // 状態。auth_wait と同じく失敗として確定せず、失敗の詳細から求めた
   // リセット時刻（再開予定時刻）を過ぎたら自動で再開する（rate-limit.ts）。
   status: text("status", {
@@ -445,7 +440,7 @@ export const replyRequests = sqliteTable("reply_requests", {
   // ここに記録し、上限まで叩き直しても始まらなければ failed に確定する。
   kickCount: kickCountCol(),
   lastKickAt: lastKickAtCol(),
-  // 生成後の推敲（2026-12-20、利用者要望）: 全体設定「生成後に推敲する」が
+  // 生成後の推敲: 全体設定「生成後に推敲する」が
   // ON の時、生成結果はまず polish_draft へ預かり、リクエストは pending へ
   // 戻る。getWorkItems が推敲用の item（polish=true）を出し、同じ生成
   // エンジンで推敲した最終文が completeRequest で書き戻されて初めて
@@ -472,7 +467,7 @@ export const meta = sqliteTable("meta", {
   value: text("value").notNull().default(""),
 });
 
-// レビュー（設計書 v1.5 / 4.4章）: 特定のキャラ発言への指摘。状態は
+// レビュー: 特定のキャラ発言への指摘。状態は
 // pending / processing / awaiting_approval（承認待ち）/ done（承認して
 // 適用済み）/ no_change（変更なし）/ rejected（却下）/ failed。
 // message_body は発言が削除されても履歴が読めるよう登録時の複写を保持する。
@@ -482,16 +477,15 @@ export const meta = sqliteTable("meta", {
 export const reviews = sqliteTable("reviews", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   characterId: integer("character_id").notNull(),
-  // 種別（2026-11-27）: manual = 利用者が登録した手動レビュー（従来通り）、
+  // 種別: manual = 利用者が登録した手動レビュー（従来通り）、
   // auto = 自動レビュー（返信生成の前に、その回に送られた利用者の
-  // メッセージだけを材料として自動登録されていたもの。2026-12-03 に廃止し、
-  // 新規登録はされない。過去の記録は履歴として残る）。見直し・差分記録・
-  // 承認待ち・適用・取り消しの流れは全種別で同一（2026-12-16）。
-  // rereview = 再レビュー（2026-11-30）: 終了したレビューの結果が意図通りで
+  // メッセージだけを材料として自動登録されていたもの。過去の記録は履歴として残る）。見直し・差分記録・
+  // 承認待ち・適用・取り消しの流れは全種別で同一。
+  // rereview = 再レビュー: 終了したレビューの結果が意図通りで
   // 無かった時に、そのレビューを親として登録される。材料は親レビューの
   // レスポンス・改訂の意図・変更内容・対象の発言だけで、その他のチャット
   // 履歴は渡さない。親は parent_review_id で指す。
-  // tidy = 指示書に沿って整理（2026-12-16）: キャラ設定の指示書
+  // tidy = 指示書に沿って整理: キャラ設定の指示書
   // （settings-guide.ts）に沿って全欄の整理（削除・移動・圧縮・重複排除・
   // 関係の一元化）を行う見直し。対象は設定全体（target_kind = "settings"）。
   // 結果は他のレビューと同じく自動適用せず、status = "awaiting_approval"
@@ -512,7 +506,7 @@ export const reviews = sqliteTable("reviews", {
   messageId: integer("message_id"),
   messageBody: text("message_body").notNull(),
   feedback: text("feedback").notNull(),
-  // グッド／バッドの区別（2026-12-04）: 手動レビュー（review_kind = "manual"、
+  // グッド／バッドの区別: 手動レビュー（review_kind = "manual"、
   // 発言対象のもの）で、送信前に利用者が選んだ評価。"good" = 良かった
   // （理由は feedback へ任意で入り、設定の見直しは行わず status = "good" で
   // 即完了する記録専用レビュー）、"bad" = 従来の改善点の指摘（見直しを行う）。
@@ -545,18 +539,18 @@ export const reviews = sqliteTable("reviews", {
   // 変更なし（no_change）の場合も、変更しなかった理由として残る。
   // この機能より前のレビューや、意図が出力されなかった場合は空。
   intent: text("intent").notNull().default(""),
-  // JSON形式の自動修正（2026-12-11）: 見直し結果が形式違反だった時、その
+  // JSON形式の自動修正: 見直し結果が形式違反だった時、その
   // 出力と違反理由を {output, error} のJSON文字列で保持し、レビューを
   // pending へ戻して修正指示を1回だけ自動実行する。空なら未実行。
   // 修正後も形式違反なら従来通り failed に確定する。ログイン待ち・
   // 制限待ちの間も保持され、再開後は修正指示から続ける。
   jsonFixJson: text("json_fix_json").notNull().default(""),
-  // auth_wait（2026-12-02）: reply_requests と同じログイン切れ保留。
-  // rate_wait（2026-12-08）: reply_requests と同じ使用量上限の制限待ち。
-  // cancelled（2026-12-02）: キュー画面から利用者が取りやめた状態。
-  // good（2026-12-04）: グッド評価の記録専用レビューの完了状態。登録時点で
+  // auth_wait: reply_requests と同じログイン切れ保留。
+  // rate_wait: reply_requests と同じ使用量上限の制限待ち。
+  // cancelled: キュー画面から利用者が取りやめた状態。
+  // good: グッド評価の記録専用レビューの完了状態。登録時点で
   // この状態になり、見直し処理の対象にはならない（pending を経由しない）。
-  // awaiting_approval / rejected（2026-12-16）: レビュー結果の承認待ち／
+  // awaiting_approval / rejected: レビュー結果の承認待ち／
   // 却下。差分があった見直しは種別（手動・設定全体・再レビュー・小説・
   // 指示書整理）によらず承認待ちになる。承認待ちの間、結果は
   // setting_revisions に記録済みだが設定へは未適用。承認で done、
@@ -579,7 +573,7 @@ export const reviews = sqliteTable("reviews", {
   finishedAt: finishedAtCol(),
 });
 
-// 設定改訂（設計書 v1.5）: レビュー見直しの結果の記録（承認待ちの間も
+// 設定改訂: レビュー見直しの結果の記録（承認待ちの間も
 // ここに保持され、承認で適用される）。変更前JSONを保持し、
 // 取り消し（reverted_at）でその改訂の変更前JSONへ戻せる。diff は
 // [{ path, before, after }] のJSON文字列（値は表示用に文字列化済みの場合がある）。
@@ -594,7 +588,7 @@ export const settingRevisions = sqliteTable("setting_revisions", {
   revertedAt: integer("reverted_at", { mode: "timestamp_ms" }),
 });
 
-// スケジューリング（設計書 v2.0 / B・E）: 自動生成のスケジュール。複数作成でき、
+// スケジューリング: 自動生成のスケジュール。複数作成でき、
 // それぞれ名前を持つ。対象は既存グループ（target_type="existing"、そのグループの
 // 設定を参照して会話を生成・更新する）か、毎回新規チャット（target_type="new"、
 // カテゴリからランダム抽選してグループを作成する）。
@@ -618,26 +612,26 @@ export const schedules = sqliteTable("schedules", {
   // 旧ゲスト許可（機能削除済み）。列だけ残し読み書きしない（常に0）。
   allowGuests: integer("allow_guests").notNull().default(0),
   allowMobs: integer("allow_mobs").notNull().default(0),
-  // ナレーション（設計書 v3.1）: 新規チャット型でのみ意味を持ち、作成される
+  // ナレーション: 新規チャット型でのみ意味を持ち、作成される
   // グループの allow_narration へ引き継ぐ。既存グループ型はグループ側の設定に従う。
   allowNarration: integer("allow_narration").notNull().default(0),
-  // Web検索（2026-12-13）: 新規チャット型でのみ意味を持ち、作成される
+  // Web検索: 新規チャット型でのみ意味を持ち、作成される
   // グループの web_search_enabled へ引き継ぐ。既存グループ型はグループ側の
   // 設定に従う。既定は 0（検索なし）。
   webSearchEnabled: webSearchEnabledCol(),
-  // 友好度（2026-12-07 追加要望）: 新規チャット型でのみ意味を持ち、作成される
+  // 友好度: 新規チャット型でのみ意味を持ち、作成される
   // グループの friendliness_level へ引き継ぐ全体レベル（1〜5）。既定は 3
   // （ふつう）で、既存スケジュールも 3 のまま（従来どおり）。既存グループ型は
   // グループ側の設定に従うため使わない。メンバー別上書きはスケジュール側では
   // 決まらないため持たない。
   friendlinessLevel: integer("friendliness_level").notNull().default(3),
-  // トーン（2026-12-07）: 新規チャット型でのみ意味を持ち、作成される
+  // トーン: 新規チャット型でのみ意味を持ち、作成される
   // グループの tone_level へ引き継ぐ全体レベル（1〜5）。既定は 3（ふつう）で、
   // 既存スケジュールも 3 のまま（従来どおり）。友好度の全体レベルとは独立。
   // 既存グループ型はグループ側の設定に従うため使わない。メンバー別上書きは
   // スケジュール側では決まらないため持たない。
   toneLevel: integer("tone_level").notNull().default(3),
-  // ゲージのランダム設定（2026-12-07 変更）: 新規チャット型でのみ意味を持つ。
+  // ゲージのランダム設定: 新規チャット型でのみ意味を持つ。
   // 1 の時、そのゲージは「ランダム」という設定自体を保持し、発火して
   // グループを作るたびに 1〜5 を振り直す（friendliness_level / tone_level の
   // 固定値は保持されるが、ランダム有効中は使われない。ランダムを解除した
@@ -646,24 +640,21 @@ export const schedules = sqliteTable("schedules", {
   // 保存しない（グループ作成時は作成時点で振って具体値を保存する）。
   friendlinessRandom: integer("friendliness_random").notNull().default(0),
   toneRandom: integer("tone_random").notNull().default(0),
-  // 冒頭に議題を自動投稿（PR #6 取り込み、2026-11-27）: 1 の時、発火時は
+  // 冒頭に議題を自動投稿: 1 の時、発火時は
   // 通常の冒頭生成（origin=auto の返信リクエスト作成）の代わりに、「自動」
   // ボタンと同じ議題の処理（kickTopic）を行い、議題の投稿から掛け合いを
   // 始める。既存グループ型・新規チャット型のどちらにも効く。既定は 0
   // （従来通り通常の冒頭生成）。
   autoTopicStart: integer("auto_topic_start").notNull().default(0),
-  // 議題の自動投稿用の自動化設定（2026-11-29）: auto_topic_start が 1 の時、
+  // 議題の自動投稿用の自動化設定: auto_topic_start が 1 の時、
   // そのスケジュールが議題を生成する時に使う頻度とリクエスト。スケジュール
   // ごとに保存し、対象チャット／グループ側の設定より優先する。
   autoTopicUnrelated: autoTopicUnrelatedCol(),
   autoTopicRequest: autoTopicRequestCol(),
-  // 旧「履歴を使う」設定（v2.0）: 設計書 v3.2 でスケジュール側の選択肢は廃止され、
-  // 履歴の使用設定はチャット／グループ側へ移った（新規チャット型は毎回まっさら、
-  // 既存グループ型はグループ自身の設定に従う）。use_history カラムは DB
+  // use_history カラムは DB
   // （スケジュール・全体ログ追加の移行で作成）に存在し、移行時点の値を保持するだけで読み書きは
   // 一切されない。旧カラムの扱いは characters.category_id と統一し、どちらも
-  // 「スキーマ定義に残して保持のみ」とする（冗長性レビュー B-13: 以前は
-  // use_history だけ定義が欠落し、DB と定義のどちらを信じるべきか曖昧だった）。
+  // 「スキーマ定義に残して保持のみ」とする。
   useHistory: integer("use_history").notNull().default(0),
   // 旧「背景情報」: フレーバー化に伴いフレーバー化の移行で flavors へ移行済み。
   // groups.background_text と同じく、保持するだけで読み書きはされない。
@@ -679,7 +670,7 @@ export const schedules = sqliteTable("schedules", {
     .$defaultFn(() => new Date()),
 });
 
-// 全体ログ（設計書 v2.0 / D）: 利用者の送信・生成のプロンプトと生レスポンス・
+// 全体ログ: 利用者の送信・生成のプロンプトと生レスポンス・
 // レビュー・キャラ設定変更・自動生成の記録。保持は全種別合算で最新500件
 // （挿入時に超過分を古い順に削除する）。一覧は見出しのみを返し、本文は
 // 開閉時に個別取得する。
@@ -693,7 +684,7 @@ export const appLogs = sqliteTable("app_logs", {
   createdAt: createdAtCol(),
 });
 
-// 画像取得の失敗記録（PR #12 取り込み、2026-11-30）: 取り込み時にキャラ
+// 画像取得の失敗記録: 取り込み時にキャラ
 // 画像を取得できなかった場合に、1キャラ1件（character_id は UNIQUE）で
 // 理由つきで記録する。新しい試行で上書きするが、stage2_notes（二段目の
 // 対応メモ。reportImageFetchFailure が追記する）は保持する。画像の
@@ -714,7 +705,7 @@ export const imageFetchFailures = sqliteTable("image_fetch_failures", {
     .$defaultFn(() => new Date()),
 });
 
-// 検証つき分割転送のステージング（PR #12 取り込み、2026-11-30）: 大きな
+// 検証つき分割転送のステージング: 大きな
 // 画像を base64 文字列のチャンク列で受け取るための中継行。chunks は
 // {index: data} の JSON 文字列。expires_at は作成から24時間で、
 // begin / status / commit の呼び出し時に期限切れ行を掃除する。
@@ -732,7 +723,7 @@ export const imageUploads = sqliteTable("image_uploads", {
   expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
 });
 
-// 文脈スナップショット（再生成機能 設計書 v0.2）: 元の生成のプロンプト組み立て時に
+// 文脈スナップショット: 元の生成のプロンプト組み立て時に
 // 捕捉した、文脈の凍結材料。snapshot_json はシステム／ユーザープロンプト全文、
 // 設定ブロック（キャラID・設定本文・関係本文）、履歴に使った発言（IDと本文）、
 // 今回の対象発言、フレーバー、参加キャラID一覧、生成モード情報（自参加・
@@ -751,7 +742,7 @@ export const contextSnapshots = sqliteTable("context_snapshots", {
   createdAt: createdAtCol(),
 });
 
-// 再生成の記録（再生成機能 設計書 v0.2）: 生成バッチ（reply_requests）ごとの
+// 再生成の記録: 生成バッチ（reply_requests）ごとの
 // 候補列。seq_no = 0 が元の生成（1回目）で、1以降が再生成の各段。
 // session_id は「生成」ボタン1押下分をまとめる識別子（連番0は空）。
 // settings_json はキャラごとの設定スナップショット（全文・ハッシュ・出どころ
@@ -776,7 +767,7 @@ export const regenerations = sqliteTable("regenerations", {
   model: text("model").notNull().default(""),
   modelLabel: text("model_label").notNull().default(""),
   nonIsolated: integer("non_isolated").notNull().default(0),
-  // Web検索（2026-12-13）: 元の生成の文脈スナップショットに凍結された
+  // Web検索: 元の生成の文脈スナップショットに凍結された
   // Web検索ON/OFFを、そのまま引き継ぐ（再生成でも同じ条件で生成する）。
   // スナップショットが無い既存バッチ（ログ復元）は 0。
   webSearch: integer("web_search").notNull().default(0),
@@ -791,9 +782,9 @@ export const regenerations = sqliteTable("regenerations", {
   rawResponse: text("raw_response").notNull().default(""),
   parsedJson: text("parsed_json").notNull().default("[]"),
   choicesJson: text("choices_json").notNull().default("[]"),
-  // auth_wait / cancelled（2026-12-02）: reply_requests と同じログイン切れ
+  // auth_wait / cancelled: reply_requests と同じログイン切れ
   // 保留と、キュー画面からの取りやめ。
-  // rate_wait（2026-12-08）: reply_requests と同じ使用量上限の制限待ち。
+  // rate_wait: reply_requests と同じ使用量上限の制限待ち。
   status: text("status", { enum: ["pending", "processing", "done", "failed", "auth_wait", "rate_wait", "cancelled"] })
     .notNull()
     .default("pending"),
@@ -808,7 +799,7 @@ export const regenerations = sqliteTable("regenerations", {
   createdAt: createdAtCol(),
 });
 
-// 破棄記録（再生成機能 設計書 v0.2）: 選び直しの適用で破棄した「続き」の発言を、
+// 破棄記録: 選び直しの適用で破棄した「続き」の発言を、
 // 削除前に JSON 化して残す記録。適用した再生成候補（regeneration_id）と
 // 対象バッチ（request_id）、破棄した発言数・バッチ数をあわせて保持する。
 export const discardRecords = sqliteTable("discard_records", {
@@ -823,7 +814,7 @@ export const discardRecords = sqliteTable("discard_records", {
   createdAt: createdAtCol(),
 });
 
-// ------------------------------------------------------- 小説機能（設計書 v0.5）
+// ------------------------------------------------------- 小説機能
 //
 // 作品（novels）を中心に、構想の版（novel_plans）・登場キャラ（novel_plan_characters）・
 // 構想レビュー（novel_plan_reviews）・章（novel_chapters）・シーン（novel_scenes）・
@@ -876,7 +867,7 @@ export const novels = sqliteTable("novels", {
   nextRunAt: integer("next_run_at", { mode: "timestamp_ms" }),
   currentPlanId: integer("current_plan_id"),
   confirmedPlanId: integer("confirmed_plan_id"),
-  // 作品メモの確定前／確定後の分離（2026-12-08）: 構想確定の時点で、その
+  // 作品メモの確定前／確定後の分離: 構想確定の時点で、その
   // 時点の最新メモ版番号をここへ記録して「確定前メモ」として凍結する
   // （その版の行は以後上書きしない）。同時に全内容をコピーした次の版を
   // 「確定後メモ」とし、確定後の参照・書き換えは全て最新版（確定後メモ）
@@ -887,7 +878,7 @@ export const novels = sqliteTable("novels", {
   // 執筆用資料（作品メモの要約）。material_memo_version は生成元のメモ版番号。
   materialText: text("material_text").notNull().default(""),
   materialMemoVersion: integer("material_memo_version").notNull().default(0),
-  // 文体見本（P2 文体アンカー、2026-12-07）: 利用者が用意した文章を
+  // 文体見本（P2 文体アンカー）: 利用者が用意した文章を
   // シーン生成プロンプトにだけ「文体の手本」として渡す（先頭1,200字まで）。
   // 要約・構想・推敲のプロンプトには入れない。空欄が既定。
   styleSample: text("style_sample").notNull().default(""),
@@ -902,7 +893,7 @@ export const novels = sqliteTable("novels", {
   coverBlobKey: text("cover_blob_key"),
   // 表紙の縮小版（360×540 JPEG）の実体キー。一覧と作品ページの表示は
   // こちらを使い、原寸（生成表紙は数MBになる）は保存・書き出しの時だけ
-  // 読む（2026-12-11、小説タブ高速化）。縮小版は画面側が原寸を読み込んだ
+  // 読む（小説タブ高速化）。縮小版は画面側が原寸を読み込んだ
   // 時に作って setNovelCoverThumb で登録する（サーバに画像縮小の手段が
   // 無いため）。表紙を差し替えたら null に戻し、作り直させる。
   coverThumbBlobKey: text("cover_thumb_blob_key"),
@@ -920,16 +911,16 @@ export const novels = sqliteTable("novels", {
   needsAttention: integer("needs_attention").notNull().default(0),
   isFavorite: isFavoriteCol(),
   lastViewedAt: integer("last_viewed_at", { mode: "timestamp_ms" }),
-  // 最後に本文ページで開いた章の番号（2026-12-08）。作品ページの本文欄に
+  // 最後に本文ページで開いた章の番号。作品ページの本文欄に
   // 「最後に読んだ章」を出すために、本文ページを開くたびに記録する。
   // 章の無い作品（シーン級など）や未読の作品は null。
   lastReadChapterNo: integer("last_read_chapter_no"),
-  // 最後に本文ページを開いた時刻（2026-12-12）。目次ページの
+  // 最後に本文ページを開いた時刻。目次ページの
   // 「続きから読む」ボタンを、一度でも章を読んだ作品にだけ出すための
   // 判定に使う（章の無い作品は last_read_chapter_no が null のままに
   // なるため、読んだ事自体はこの時刻で表す）。未読は null。
   lastReadAt: integer("last_read_at", { mode: "timestamp_ms" }),
-  // 縦書きで最後に見ていたページの位置（2026-12-12）。ページ数は
+  // 縦書きで最後に見ていたページの位置。ページ数は
   // 画面寸法・文字サイズ等で変わるため、復帰用には「そのページの
   // 始まりの文がどこだったか」を JSON で記録する
   // （{ chapter_no, item_index, char_offset, global_offset, snippet,
@@ -944,13 +935,13 @@ export const novels = sqliteTable("novels", {
     .notNull()
     .$defaultFn(() => new Date()),
   finishedAt: finishedAtCol(),
-  // 完成通知の未表示の印（2026-12-17、利用者要望）。finishNovel で完成
+  // 完成通知の未表示の印。finishNovel で完成
   // した時に 1 にし、メインページの一覧上部に「小説「名前」が完成
   // しました！」の通知セルを出す。セルを押して作品へ遷移した時、または
   // 小説タブを一度開いた時に 0 へ戻し、その後は再表示しない。取り込みで
   // 完成済みとして入った作品は 0 のまま（通知しない）。
   completionNotice: integer("completion_notice").notNull().default(0),
-  // 小説の読み上げ設定（2026-12-19、利用者要望）: 本文ページの設定から
+  // 小説の読み上げ設定: 本文ページの設定から
   // 選ぶ声・話し方・速さ・seed・読み辞書・感情付けのJSON
   // （voice.ts の NovelVoiceProfile）。空・声未設定なら読み上げは
   // 無効で、生成・再生ボタンは出ない。SEは指定できない。
@@ -982,10 +973,10 @@ export const novelPlans = sqliteTable("novel_plans", {
   scenesJson: text("scenes_json").notNull().default("[]"),
   viewpointName: text("viewpoint_name").notNull().default(""),
   viewpointPerson: text("viewpoint_person", { enum: ["first", "third"] }).notNull().default("third"),
-  // なぜこの話にしたか（2026-12-10）: 構想生成の思考を利用者が読むための
+  // なぜこの話にしたか: 構想生成の思考を利用者が読むための
   // 表示専用欄。シーン生成・要約・推敲のプロンプトには渡さない。
   reasoning: text("reasoning").notNull().default(""),
-  // 開示時期の設計（2026-12-10）: 物語の仕組みごとの開示設計の JSON 配列。
+  // 開示時期の設計: 物語の仕組みごとの開示設計の JSON 配列。
   // 各要素: { topic, known_from, false_belief }。シーン生成が前提にできる
   // 情報の範囲を決めるため、シーン生成プロンプトへ渡す。
   disclosuresJson: text("disclosures_json").notNull().default("[]"),
@@ -1084,7 +1075,7 @@ export const novelScenes = sqliteTable("novel_scenes", {
   generatedAt: integer("generated_at", { mode: "timestamp_ms" }),
 }, (t) => [
   // 小説一覧の進捗集計（作品ごとのシーン数・生成済み数・本文文字数）専用の
-  // カバリング索引（2026-12-11）。索引が無いと集計のたびに novel_scenes
+  // カバリング索引。索引が無いと集計のたびに novel_scenes
   // 全行（本文・プロンプト・生レスポンス込みで数十MB）を走査していた。
   // length(body) まで索引に含めることで、集計は索引だけ（数KB）で済む。
   index("novel_scenes_list_agg_idx").on(t.novelId, t.status, sql`length(${t.body})`),
@@ -1097,7 +1088,7 @@ export const novelScenes = sqliteTable("novel_scenes", {
 // 項目では欠けていることがあり、読み側で空文字列に補う。
 // origin: plan（構想の提案）/ research（リサーチ）/ user（直接編集）。
 // AI の提案では origin=user の項目を上書きしない。
-// 確定前／確定後の分離（2026-12-08）: novels.frozen_memo_version が指す版が
+// 確定前／確定後の分離: novels.frozen_memo_version が指す版が
 // 確定前メモ（凍結・読み取り専用）、それより大きい版が確定後メモ。
 // change_kind = "confirm" の版は、確定時に凍結した版の全内容をコピーして
 // 作った確定後メモの初版。
@@ -1185,7 +1176,7 @@ export const novelWorkItems = sqliteTable("novel_work_items", {
     ],
   }).notNull(),
   payloadJson: text("payload_json").notNull().default("{}"),
-  // rate_wait（2026-12-08）: reply_requests と同じ使用量上限の制限待ち。
+  // rate_wait: reply_requests と同じ使用量上限の制限待ち。
   status: text("status", {
     enum: ["pending", "processing", "done", "failed", "auth_wait", "rate_wait", "cancelled"],
   })
@@ -1200,7 +1191,7 @@ export const novelWorkItems = sqliteTable("novel_work_items", {
   finishedAt: finishedAtCol(),
 });
 
-// 戻し下書き（設計書 v1.4）: リクエストが failed に確定した時、対象だった利用者発言を
+// 戻し下書き: リクエストが failed に確定した時、対象だった利用者発言を
 // ログから削除し、その本文（時系列順・改行連結）と失敗理由を対象ごとに最大1件保持する。
 // 新しい発言が投稿された時点で消去される。
 export const drafts = sqliteTable(
@@ -1215,9 +1206,7 @@ export const drafts = sqliteTable(
   (t) => [primaryKey({ columns: [t.targetKind, t.targetId] })],
 );
 
-// ------------------------------------------------------- 音声読み上げ（2026-12-18）
-//
-// 音声読み上げ設計書（§13 が最優先）に基づく。吹き出し1個＝1仕事（voice_jobs）＝1 MP3
+// 吹き出し1個＝1仕事（voice_jobs）＝1 MP3
 // （voice_assets）。全体設定は meta（voice_* キー、voice.ts 参照）、
 // チャット／グループ毎は characters / groups の voice_mode 等、
 // キャラの声設定は characters.voice_profile_json。
@@ -1226,16 +1215,14 @@ export const drafts = sqliteTable(
 
 // 声の登録簿。デフォルトの項目は用意せず、各環境で任意に登録した
 // 声だけを持つ。声自体に種類（汎用／専用／ナレーター）や性別感は
-// 持たせない（2026-12-18、利用者要望）。どの場面でどの声を使うかは
+// 持たせない。どの場面でどの声を使うかは
 // 別枠の役割（voice_roles）で決める。file_name は声フォルダからの
 // 相対名。caption は声の説明で、声の特徴の正本（使い分けはこれを
 // 読んで判断する）。出所は掲載しない
 // （同意を取っていることは前提のため）。
 // comma_pause_ms / period_pause_ms はチャット読み上げで読点・句点の
 // 後に空ける間（ms、0〜2000、既定どちらも500）。声ごとに設定し、
-// キャラ毎には設定できない（2026-12-20、利用者要望。当初全体設定
-// だったものを声別へ移し、声別ポーズ設定への移行時に全体設定の
-// 値を全ての声へ引き継いだ）。生成時は使用する声の値を
+// キャラ毎には設定できない。生成時は使用する声の値を
 // 使い、生成済み音声は作り直さない。小説側の間には効かない。
 export const voices = sqliteTable("voices", {
   id: text("id").primaryKey(),
@@ -1249,8 +1236,8 @@ export const voices = sqliteTable("voices", {
   createdAt: createdAtCol(),
 });
 
-// 声の役割（2026-12-18、利用者要望）: モブ（mob）／ナレーター
-// （narrator）／自分の声（self。2026-12-20、利用者要望。自分で打った
+// 声の役割: モブ（mob）／ナレーター
+// （narrator）／自分の声（self。自分で打った
 // テキストの読み上げ用で、全体設定のON/OFFは meta の
 // voice_self_enabled、チャット毎の個別指定は characters / groups の
 // self_voice_id）といった場面ごとに、使う声（voice_id）を選ぶ枠。
@@ -1261,7 +1248,7 @@ export const voices = sqliteTable("voices", {
 // 使い分けの対象にならない。未設定キャラ用の枠は無い（未設定の
 // キャラは読み上げを生成しない。未設定キャラ用役割の廃止移行）。
 // style・speed_x100・emotion はキャラの音声設定と同じく枠ごとに
-// 指定できる（2026-12-19、利用者要望。編集は別画面）。
+// 指定できる（編集は別画面）。
 // speed_x100 は速さ×100（既定130=1.30。読み上げの速さの既定は
 // 1.00だと遅いため1.30へ変更）。emotion は感情付けで、inherit は
 // 全体設定に従う。
@@ -1365,7 +1352,7 @@ export const mobVoiceAssignments = sqliteTable(
   (t) => [primaryKey({ columns: [t.groupId, t.speakerName] })],
 );
 
-// 声ごとのサンプル音源（2026-12-18、利用者要望）: キャラ音声設定で
+// 声ごとのサンプル音源: キャラ音声設定で
 // 選んだ声をその場で聴けるよう、固定文「ボイスのサンプルです」を
 // 声ごとに1回だけ合成して blobs に固定保存する（保持期限なし。
 // voice_assets の14日掃除の対象にしない）。voice_file は合成時の
@@ -1380,7 +1367,7 @@ export const voiceSamples = sqliteTable("voice_samples", {
   createdAt: createdAtCol(),
 });
 
-// 声ごとの速度別サンプル音源（2026-12-18、利用者要望）: キャラ音声
+// 声ごとの速度別サンプル音源: キャラ音声
 // 設定の速さ（0.70〜1.40、0.05刻み）で選べる全速度について、
 // 「速度nの読み上げです」をその速度で合成して blobs に固定保存する
 // （保持期限なし）。speed_x100 は浮動小数の誤差を避けるため速度を
@@ -1402,7 +1389,7 @@ export const voiceSpeedSamples = sqliteTable(
   (t) => [primaryKey({ columns: [t.voiceId, t.speedX100] })],
 );
 
-// SE（効果音）の登録簿（2026-12-18、利用者要望）: キャラの音声設定で
+// SE（効果音）の登録簿: キャラの音声設定で
 // 読み上げの代わりにSE再生モードを選べるようにするためのもの。SEの
 // 追加は全体設定の音声で読み上げとは別枠で行い、実体ファイルは
 // blobs（sound-effect/<id>.<ext>）に置く（保持期限なし）。キャラ毎の

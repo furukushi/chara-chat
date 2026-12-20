@@ -10,14 +10,14 @@ import type { ChatState } from "./shared";
 import { SheetHeader } from "./sheets";
 
 
-// ------------------------------------------------------------------ 再生成（設計書 v0.2）
+// ------------------------------------------------------------------ 再生成
 
 export type RegenBatch = ChatState["regen_batches"][number];
 type RegenHistoryData = ApiResponse<typeof api, "getRegenerationHistory">;
 type RegenTarget = { kind: "chat" | "group"; id: number; requestId: number };
 type RegenSlot = {
   engine: "claude" | "muse" | "copilot" | "codex" | "gemini";
-  // モデルは選択肢の値に加え自由入力の文字列も入る（2026-12-12）。
+  // モデルは選択肢の値に加え自由入力の文字列も入る。
   model: string;
 };
 

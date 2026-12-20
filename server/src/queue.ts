@@ -10,7 +10,7 @@ import { rateLimitResumeAt } from "./rate-limit";
 import { VOICE_JOB_TERMINAL_SCRUB } from "./voice";
 
 
-// ------------------------------------------------------- 生成待ちキュー（2026-12-02）
+// ------------------------------------------------------- 生成待ちキュー
 //
 // キュー画面（listQueue / cancelQueueItem / cancelAllQueueItems）で共用する
 // 一覧の組み立てとキャンセル処理。待ちの正は既存の各テーブル・meta で、
@@ -19,13 +19,13 @@ import { VOICE_JOB_TERMINAL_SCRUB } from "./voice";
 // - review: reviews の pending / processing / auth_wait / rate_wait（自動レビュー含む）
 // - regen: regenerations の pending / processing / auth_wait / rate_wait（候補 seq>=1）
 // - topic: meta の topic_pending が立っている対象（保留は topic_auth_wait、
-//   制限待ちは topic_rate_wait）
+// 制限待ちは topic_rate_wait）
 //
-// auth_wait（2026-12-02）: 生成AI（Claude / GitHub Copilot / Codex CLI / Gemini）のログイン切れ（auth_error）で失敗と
+// auth_wait: 生成AI（Claude / GitHub Copilot / Codex CLI / Gemini）のログイン切れ（auth_error）で失敗と
 // せず保留している状態。キュー画面では「ログイン待ち」として通常の
 // 待機中・処理中と区別して表示する。再開は runSignalAll の保留再開判定
 // （releaseAuthHeld*）が担い、ここでは表示と取りやめだけを行う。
-// rate_wait（2026-12-08）: 生成AIの使用量上限（rate_limited）で失敗と
+// rate_wait: 生成AIの使用量上限（rate_limited）で失敗と
 // せず保留している状態。キュー画面では「制限待ち」として区別し、再開
 // 予定時刻（resume_at）も示す。再開は releaseRateHeld* が担う。
 
@@ -206,11 +206,11 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
   for (const w of novelWorks) {
     const nrows = await db.select().from(schema.novels).where(eq(schema.novels.id, w.novelId));
     const n = nrows[0];
-    // シーン生成はまとまり単位（2026-12-11、改善案2）: 対象シーンの
+    // シーン生成はまとまり単位: 対象シーンの
     // 範囲が分かるよう detail へ範囲を添える。
     let detail = novelKindLabels[w.kind] ?? w.kind;
     // JSON形式の自動修正中（payload に json_fix がある仕事）はその旨を
-    // 添える。自動再生成（2026-12-17）の仕事はその回数を添える。
+    // 添える。自動再生成の仕事はその回数を添える。
     // シーン生成の detail 上書きで消えないよう、接尾辞として最後に付ける。
     let detailSuffix = "";
     try {
@@ -251,16 +251,14 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
     });
   }
 
-  // 音声読み上げ（2026-12-18）: voice_jobs の pending / running。
-  // 件数が多くなり得るため、画面では別セクションに折りたたんで件数だけ
-  // 出す（設計書 §6）。detail は話者名、origin は手動／自動。
+  // 音声読み上げ: voice_jobs の pending / running。detail は話者名、origin は手動／自動。
   const voiceJobs = await db
     .select()
     .from(schema.voiceJobs)
     .where(inArray(schema.voiceJobs.status, ["pending", "running"]))
     .orderBy(asc(schema.voiceJobs.id));
   for (const j of voiceJobs) {
-    // 小説の読み上げ（2026-12-19）は作品名を出し、detail は章名。
+    // 小説の読み上げは作品名を出し、detail は章名。
     let voiceTargetLabel: string;
     if (j.targetType === "novel") {
       const nrows = await db.select().from(schema.novels).where(eq(schema.novels.id, j.targetId));

@@ -6,7 +6,7 @@ import { readReplyAiSettings, replyAiLabel } from "./reply-ai";
 import type { ReplyAiChoice } from "./reply-ai";
 
 
-// ------------------------------------------------------- 全体ログ（設計書 v2.0 / D）
+// ------------------------------------------------------- 全体ログ
 
 // 全体ログの種別の値集合の正（スキーマの enum と同じ値）。型と検証（zod enum）はここを参照する。
 export const APP_LOG_KINDS = ["user_send", "generation", "regeneration", "review", "settings", "auto", "import", "novel"] as const;
@@ -82,12 +82,8 @@ export async function findGenerationLog(db: Db, requestId: number) {
 }
 
 /**
- * 生成ログ（プロンプト）をリクエスト単位で1回だけ記録する（v2.1）。
- * プロンプトは getWorkItems が材料を組み立てた時点でサーバ側が記録する。
- * 従来は仲介が beginRequest へプロンプトを渡して記録していたが、仲介（LLM
- * エージェント）が巨大なプロンプト文字列を転送する際に落としたり切り詰めたり
- * することがあり、特に参加キャラが多くプロンプトが大きいスケジューリングの
- * 自動生成で「AIへ送信した内容」が履歴に残らない事象があった。組み立てた
+ * 生成ログ（プロンプト）をリクエスト単位で1回だけ記録する。
+ * プロンプトは getWorkItems が材料を組み立てた時点でサーバ側が記録する。組み立てた
  * サーバ自身が記録することで、手動・自動を問わず確実に残す。
  */
 export async function ensureGenerationPromptLog(
@@ -99,7 +95,7 @@ export async function ensureGenerationPromptLog(
 ) {
   if (await findGenerationLog(db, req.id)) return;
   const name = known?.targetName ?? (await requestTargetName(db, req));
-  // 使ったAIの記録（設計書 v3.5）: 生成時点の全体設定（返信を考えるAI）を
+  // 使ったAIの記録: 生成時点の全体設定（返信を考えるAI）を
   // 見出しへ併記し、履歴の一覧でそのまま見える形にする。呼び出し側が
   // 組み立て時点の設定を持っている場合はそれを使う（再読しない）。
   const ai = known?.ai ?? (await readReplyAiSettings(db));
@@ -138,9 +134,7 @@ export async function findRegenerationLog(db: Db, regenerationId: number) {
 }
 
 /**
- * 再生成ログ（プロンプト）を段ごとに1回だけ記録する（2026-12-03 追加）。
- * 再生成は通常生成と違い、従来は全体ログへ一切記録が無く「返答は来ている
- * のに全体ログに残っていない」事象になっていた。通常生成と同じく、材料が
+ * 再生成ログ（プロンプト）を段ごとに1回だけ記録する。通常生成と同じく、材料が
  * 組み上がった時点（startRegeneration で promptText が確定した時点）に
  * サーバ側で記録し、結果は appendRegenerationLog で同じログへ足す。
  */
@@ -171,10 +165,7 @@ export async function appendRegenerationLog(db: Db, regen: RegenLogSource, secti
 }
 
 /**
- * 推敲の履歴を全体ログへ独立した1件として記録する（2026-12-20、利用者報告）。
- * 以前は推敲前の原文だけが生成ログの末尾へ節として埋まり、推敲が実行された
- * か・結果がどうだったか（変更あり／なし／失敗で原文のまま）が全体ログの
- * 一覧からは分からなかった。related_type は生成ログ（"request"）と分けて
+ * 推敲の履歴を全体ログへ独立した1件として記録する。related_type は生成ログ（"request"）と分けて
  * "polish_request" にし、appendGenerationLog の追記先（生成ログ）を
  * 奪わないようにする。ai は推敲に使ったエンジン・モデル（スナップショット
  * 由来。渡されなければ現在の全体設定で代用する）。

@@ -18,7 +18,7 @@ export const reviewActions = {
       target_kind: z.enum(["chat", "group"]),
       target_id: z.number().int().positive(),
       message_id: z.number().int().positive(),
-      // グッド／バッドの二択（2026-12-04）: 送信前に利用者が選ぶ評価。
+      // グッド／バッドの二択: 送信前に利用者が選ぶ評価。
       verdict: z.enum(["good", "bad"]),
       // バッドでは改善点の指摘、グッドでは良かった理由。どちらも必須で、
       // ハンドラで検証する（グッドの理由は後から集計できるよう必ず残す）。
@@ -74,7 +74,7 @@ export const reviewActions = {
           ...(isGood ? { finishedAt: new Date() } : {}),
         })
         .returning({ id: schema.reviews.id });
-      // 全体ログ（設計書 v2.0 / D）: レビューの登録を、グッド／バッドの
+      // 全体ログ: レビューの登録を、グッド／バッドの
       // 区別が分かる形で記録する。
       await addAppLog(
         db,
@@ -213,7 +213,7 @@ export const reviewActions = {
     },
   }),
 
-  // レビュー結果の承認・却下（2026-12-16）: レビューによる設定変更は
+  // レビュー結果の承認・却下: レビューによる設定変更は
   // 経路によらず全て承認待ち（status=awaiting_approval）になり、承認
   // して初めて設定へ適用される。手動レビュー・設定全体レビュー・
   // 再レビュー・小説からのレビュー・指示書に沿って整理で共通。

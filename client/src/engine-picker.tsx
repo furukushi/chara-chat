@@ -3,7 +3,7 @@ import type { CSSProperties, InputHTMLAttributes } from "react";
 import { CLAUDE_MODEL_OPTIONS, CODEX_MODEL_OPTIONS, COPILOT_MODEL_OPTIONS, GEMINI_MODEL_OPTIONS, TEXTS as T } from "./display-texts";
 import type { GlobalSettings } from "./shared";
 
-// -------------------------------------------------- 生成AIの選択部品（2026-12-12）
+// -------------------------------------------------- 生成AIの選択部品
 //
 // 全体設定・小説の作品別AI指定・再生成で共用する、モデル選択と
 // 実行可否の赤色警告。
@@ -188,7 +188,7 @@ export function ModelPicker({
  * 実行可能（または判定結果がまだ無い／Muse）なら何も出さない。
  * 選択自体は禁止しないため、警告文だけを表示する。
  * 呼び出し側は選択中のエンジンだけを渡すこと（選択していないAIの
- * 未設定警告は出さない。2026-12-20 利用者要望）。
+ * 未設定警告は出さない）。
  */
 export function EngineWarning({
   status,

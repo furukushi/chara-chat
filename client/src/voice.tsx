@@ -1,13 +1,12 @@
-// 音声読み上げ（2026-12-18、設計書 voice-reading-design.md）。
+// 音声読み上げ。
 // 全体設定ウィンドウ内の音声ページ・キャラ声設定シート・チャット毎設定シート・
 // 吹き出し下の再生ボタン・連続再生をここに集約する。
 // 再生は画面全体で1つの <audio> を共有する（同時に2つ鳴らさない）。
 // 全体OFFの環境では吹き出しのボタンを出さない。SE再生モードのキャラは
-// 読み上げの代わりに指定SEを再生し、ツール無しの環境でも再生できる
-// （2026-12-18、利用者要望）。単体再生中に押すと一時停止ではなく
-// 停止して最初まで戻る。読み上げを設定している台詞も、再生時は
-// SEと同じように1文字ずつ表示する（間隔は音声にかかわらず70ms。
-// 2026-12-19、利用者要望）。
+// 読み上げの代わりに指定SEを再生し、ツール無しの環境でも再生できる。
+// 単体再生中に押すと一時停止ではなく停止して最初まで戻る。
+// 読み上げを設定している台詞も、再生時はSEと同じように1文字ずつ
+// 表示する（間隔は音声にかかわらず70ms）。
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -34,7 +33,7 @@ export function useVoiceSettings() {
 }
 
 /**
- * 声ごとの固定サンプル「ボイスのサンプルです」の用意（2026-12-18）。
+ * 声ごとの固定サンプル「ボイスのサンプルです」の用意。
  * 実体ファイルがあるのに sample_url が無い声があれば、画面を開いた
  * 時点で裏で用意を依頼する（声ごとに1回だけ合成され、以降は即時
  * 再生）。同じ不足分への再依頼はこのマウント中1回までで、失敗時の
@@ -79,8 +78,8 @@ function usePrepareVoiceSamples(
 /**
  * チャット／グループ画面の音声状態。生成待ち・生成中がある間だけ
  * 短い間隔で取り直し、完成したら再生ボタンへ切り替わる。
- * 自動生成は返信が生成されたタイミングでサーバ側が行うため
- * （2026-12-20、利用者要望）、開いた時には依頼しない。
+ * 自動生成は返信が生成されたタイミングでサーバ側が行うため、
+ * 開いた時には依頼しない。
  */
 export function useVoiceState(targetKind: "chat" | "group", targetId: number) {
   const query = useQuery({
@@ -111,22 +110,22 @@ interface SePlayback {
   /**
    * 台詞本文。渡すと文字数分の刻みを本文から組み、区切り記号の後に
    * 設定したSE間隔の3倍の間を空けて、文字を1文字ずつ表示する
-   * （間引く文字数があっても、間引いた文字も同じ様に1文字ずつ出す）
-   * （2026-12-18・19、利用者要望）。渡さない場合は従来通り
+   * （間引く文字数があっても、間引いた文字も同じ様に1文字ずつ出す）。
+   * 渡さない場合は
    * 一定間隔で count 回鳴らすだけ（SE一覧の試聴など）。
    */
   text?: string;
   /** 一回だけ再生（text があっても1回鳴らして全文を一度に出す）。 */
   once?: boolean;
   /**
-   * 間引く文字数（2026-12-19、利用者要望）。0=全文、1=1・3・5…文字目
+   * 間引く文字数。0=全文、1=1・3・5…文字目
    * だけ、2=1・4・7…文字目だけ鳴らす。空白があると数え直す。
    */
   thin?: number;
 }
 
 /**
- * 再生中セル（画面下に常時出す。2026-12-19、利用者要望）へ出す
+ * 再生中セル（画面下に常時出す）へ出す
  * 対象チャットの名前とアイコン。個人チャットはそのキャラ1人分、
  * グループは参加キャラのアイコンを重ねて出す。サンプル再生など
  * チャットでない再生には付けない（セルも出ない）。
@@ -145,14 +144,13 @@ interface PlayItem {
   se?: SePlayback;
   /**
    * 読み上げの吹き出し本文。渡すと再生時にSEと同じように1文字ずつ
-   * 表示する（間隔は音声の長さ・再生速度にかかわらず70ms固定。
-   * 2026-12-19、利用者要望）。サンプル再生など吹き出しでない
+   * 表示する（間隔は音声の長さ・再生速度にかかわらず70ms固定）。サンプル再生など吹き出しでない
    * 読み上げには渡さない。
    */
   text?: string;
   /**
    * 連続再生の1件か。連続再生で再生が始まったら、その吹き出しの
-   * 場所までスクロールする（2026-12-19、利用者要望。SEで始め、
+   * 場所までスクロールする（SEで始め、
    * 読み上げの文字送りでも同じにする）。単体再生では付けない。
    */
   continuous?: boolean;
@@ -170,7 +168,7 @@ interface PlayItem {
    */
   durationMs?: number;
   /**
-   * 再生中セルへ出す番号（2026-12-19、利用者要望）。小説の塊の様に
+   * 再生中セルへ出す番号。小説の塊の様に
    * 全体の何番目かが決まっている場合に渡す。渡さない連続再生は
    * キューの並びから数える（8個なら1/8、2/8…）。
    */
@@ -180,7 +178,7 @@ interface PlayItem {
   /**
    * 小説のシーン番号（再生範囲の中の何番目のシーン／全シーン数）。
    * 音声設定の「小説の再生表示」がシーン分け（既定）の時、再生中セルの番号は
-   * 塊番号（position）ではなくこちらを出す（2026-12-19、利用者要望）。
+   * 塊番号（position）ではなくこちらを出す。
    */
   scenePosition?: { index: number; total: number };
   /**
@@ -191,7 +189,7 @@ interface PlayItem {
    */
   sceneGroup?: string;
   /**
-   * 小説を章単位で再生している時の次の章（2026-12-19、利用者要望）。
+   * 小説を章単位で再生している時の次の章。
    * 章の終わり（シーン分けでは最後のシーン、塊分けでは最後の塊）でも
    * 「次へ」を出し、押すと次の章へ移る。次の章に再生できる音声が
    * あればその章の再生に切り替え、無ければ本文表示だけ次の章へ
@@ -212,7 +210,7 @@ interface PlayerState {
   currentKey: string | null;
   playing: boolean;
   /**
-   * 一時停止中か（2026-12-19、利用者要望。再生中セルの再生・
+   * 一時停止中か（再生中セルの再生・
    * 一時停止ボタン用。小説の読み上げに加え、普通のチャットの
    * 音声再生（SE再生含む）でも使う）。一時停止中も再生中セルは
    * 出したままにし、位置・キューを保って再開できる。
@@ -245,18 +243,17 @@ interface PlayerState {
    * 音声設定の「小説の再生表示」がシーン分け（既定）の時は次のシーンの
    * 分かれ目の塊へ、塊分けの時は従来通り次の塊へ移る。章単位再生の
    * 章の終わりでは次の章へ移り、次の章に音声があれば再生し、
-   * 無ければ本文表示だけ移して再生を止める（2026-12-19、利用者要望）。
+   * 無ければ本文表示だけ移して再生を止める。
    */
   next: () => void;
   /**
-   * 再生中セルのシークバーで任意の場所へ移る（2026-12-19、
-   * 利用者要望）。連続再生では全体の中の位置（秒）、単体再生では
+   * 再生中セルのシークバーで任意の場所へ移る。連続再生では全体の中の位置（秒）、単体再生では
    * その音声の中の位置。前の吹き出し・塊へも戻れる。
    */
   seekTo: (positionSec: number) => void;
   /**
    * 一時停止と再開を切り替える（再生中セル。小説・チャット共通で、
-   * SE再生も含む。2026-12-19、利用者要望）。
+   * SE再生も含む）。
    * 取得中・連続再生の間の待ちでも効き、次へ・シークで移っても
    * 一時停止したままになる。再開するまで音は出ない。
    */
@@ -287,8 +284,7 @@ export function useVoicePlayer(): PlayerState {
 }
 
 /**
- * 連続再生で吹き出しと吹き出しの間に空ける間の既定（2026-12-18、
- * 利用者要望）。前の吹き出しが区切り記号で終わっている時は、
+ * 連続再生で吹き出しと吹き出しの間に空ける間の既定。前の吹き出しが区切り記号で終わっている時は、
  * サーバが渡す gap_after_ms（使う声ごとの読点・句点の設定に合わせた値。
  * 記号が連続しても1回分）を使う。吹き出し内の区切り記号の後の
  * 間は生成音声自体に入っている。
@@ -296,14 +292,14 @@ export function useVoicePlayer(): PlayerState {
 const CONTINUOUS_GAP_MS = 400;
 
 /**
- * SE再生で区切り記号の後に空ける間は、設定したSE間隔の3倍
- * （2026-12-19、利用者要望）。記号が連続しても間は1回分だけ空ける。
- * 読み上げの間は声ごとの設定（読点・句点）で、SE側は従来通り。
+ * SE再生で区切り記号の後に空ける間は、設定したSE間隔の3倍。
+ * 記号が連続しても間は1回分だけ空ける。
+ * 読み上げの間は声ごとの設定（読点・句点）で、SE側は間隔設定による。
  */
 const SE_DELIMITER_PAUSE_MULTIPLIER = 3;
 
 /**
- * 読み上げ再生時の文字表示間隔（2026-12-19、利用者要望）。
+ * 読み上げ再生時の文字表示間隔。
  * SEと同じように1文字ずつ表示し、間隔は音声の長さ・再生速度に
  * かかわらず70ms固定にする。区切り記号（改行含む）の後の間も
  * SEと同じく間隔の3倍（210ms）を1回分だけ空ける。
@@ -321,8 +317,7 @@ interface SeStep {
   revealUpTo: number;
   /**
    * この刻みでSEを鳴らすか。文字表示の刻みは間引く文字数があっても
-   * 全文字分あり、鳴らすのは間引きで残った文字の刻みだけ
-   * （2026-12-19、利用者要望）。
+   * 全文字分あり、鳴らすのは間引きで残った文字の刻みだけ。
    */
   sound: boolean;
 }
@@ -331,7 +326,7 @@ interface SeStep {
  * SE再生で鳴らす回数（最低1回）。サーバ（sePlayCount）と同じ数え方:
  * 間引く文字数 thin が0なら空白・改行を除いた全文字、1なら
  * 1・3・5…文字目だけ、2なら1・4・7…文字目だけ数え、空白があると
- * 数え直す（2026-12-19、利用者要望）。
+ * 数え直す。
  */
 function seSoundCount(text: string, thin: number): number {
   const step = Math.max(0, Math.round(thin)) + 1;
@@ -349,13 +344,12 @@ function seSoundCount(text: string, thin: number): number {
 }
 
 /**
- * SE再生の刻みを台詞本文から組む（2026-12-18、利用者要望）。
+ * SE再生の刻みを台詞本文から組む。
  * 空白・改行を除く1文字ごとに刻みを作り、その文字を表示する。
- * 間引く文字数 thin（2026-12-19、利用者要望）が1なら1・3・5…文字目
+ * 間引く文字数 thinが1なら1・3・5…文字目
  * だけ、2なら1・4・7…文字目だけ鳴らし、空白があると数え直す。
  * 間引いた文字も、間引かなかった時と同じ様に1文字ずつ表示する
- * （鳴らさないだけで、文字送りの速さと刻みは変わらない。
- * 2026-12-19、利用者要望）。
+ * （鳴らさないだけで、文字送りの速さと刻みは変わらない）。
  * ！・？・、・。などの区切り記号（改行含む）の後は次の文字まで、
  * 設定したSE間隔の3倍空ける。記号が連続しても（！？、……）間は
  * 1回分だけで、記号の直後の閉じ括弧（「行くよ！」の 」）は記号側に
@@ -431,7 +425,7 @@ function buildSeSteps(
 }
 
 // 再生に合わせた文字送り表示の状態（吹き出しキー→表示済み文字数）。
-// SE再生と読み上げ再生で共通（読み上げは70ms間隔。2026-12-19）。
+// SE再生と読み上げ再生で共通（読み上げは70ms間隔。）。
 // 再生器の React 状態にすると刻みごとに画面全体が描き直されるため、
 // 外部ストアにして該当の吹き出しだけが描き直される形にする。
 // キーが無い吹き出しは全文表示、0 はまだ1文字も出ていない状態
@@ -458,7 +452,7 @@ function subscribeSeReveal(listener: () => void) {
   };
 }
 
-// 再生中セルのシークバー用の位置（2026-12-19、利用者要望）。
+// 再生中セルのシークバー用の位置。
 // 連続再生では全体（吹き出し・小説の塊の並び＋間の合計）の中の
 // 位置と長さ、単体再生ではその音声の中の位置と長さ。再生器の
 // React 状態にすると位置が進むたび画面全体が描き直されるため、
@@ -488,7 +482,7 @@ function subscribeSeek(listener: () => void) {
   };
 }
 
-// 今再生中の項目の中の位置（2026-12-19、利用者要望）。小説本文が
+// 今再生中の項目の中の位置。小説本文が
 // 再生中の場所へ追随するために使う。シークバー用の全体位置とは別に、
 // 項目キーと項目内の位置・長さを持つ。描き直しを抑えるため
 // 0.25秒未満の変化では通知しない。
@@ -539,7 +533,7 @@ export function useVoiceItemProgress(): VoiceItemProgress | null {
 export function SeTypewriterText({ playKey, body }: { playKey: string; body: string }) {
   // 自分の吹き出しの表示文字数だけを購読する。全体の版数を購読すると
   // 70msごとの刻みで画面内の全吹き出しが描き直され、iOSでは再生中の
-  // 処理を圧迫して音の途切れの一因になる（2026-12-20）。
+  // 処理を圧迫して音の途切れの一因になる。
   const upTo = useSyncExternalStore(
     subscribeSeReveal,
     () => seRevealMap.get(playKey),
@@ -560,7 +554,7 @@ export function SeTypewriterText({ playKey, body }: { playKey: string; body: str
 
 /**
  * 連続再生で再生が始まった吹き出しの場所までスクロールする
- * （2026-12-19、利用者要望。SEで始め、読み上げの文字送りでも
+ * （SEで始め、読み上げの文字送りでも
  * 同じにする）。既にチャット画面から離れている場合は
  * 吹き出しが画面に無いため何もしない。吹き出しが既に全部見えている
  * 時も動かさない。scrollIntoView は文書を含む全ての祖先スクロールを
@@ -599,8 +593,8 @@ function scrollToPlayingBubble(key: string) {
 }
 
 /**
- * 小説本文ページが登録する「次の章へ表示を移す」受け口
- * （2026-12-19、利用者要望）。章単位再生の章の終わりで「次へ」を
+ * 小説本文ページが登録する「次の章へ表示を移す」受け口。
+ * 章単位再生の章の終わりで「次へ」を
  * 押し、次の章に再生できる音声が無い時は、再生を止めて本文表示
  * だけ次の章へ移す。本文ページを開いていない時は登録が無く、
  * 再生を止めるだけになる（別の画面から本文へ引き込まない。
@@ -619,8 +613,8 @@ export function setNovelChapterMoveHandler(
  * アプリ全体で1つの再生器。次の音声は先読みしておく。
  *
  * 再生は URL を直接 <audio> へ渡さず、先に全体を取得してから
- * オブジェクトURLで再生する（2026-12-18、利用者報告: PCで途中で
- * 止まる・再生されないことがあるが iOS では問題ない）。吹き出し1件の
+ * オブジェクトURLで再生する（PCでは途中で止まる・再生されない
+ * ことがあるが iOS では問題ない）。吹き出し1件の
  * MP3 は数十KBしかないため全体取得で十分速く、PCブラウザの
  * ストリーミング再生（Range取得の途中で止まる等）の不安定さに
  * 左右されなくなる。取得は失敗時に2回まで自動でやり直し、取得済みは
@@ -632,7 +626,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
   const rate = settings.data?.playback_rate ?? 1;
   const rateRef = useRef(rate);
   rateRef.current = rate;
-  // 小説の「小説の再生表示」の単位（2026-12-19、利用者要望）。既定は
+  // 小説の「小説の再生表示」の単位。既定は
   // シーン分けで、フッターの番号と「次へ」の行き先がシーン単位に
   // なる。塊分けでは従来通り塊単位。再生中に設定を変えても
   // その場で表示と移動が切り替わる。
@@ -645,7 +639,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
   // 描き直しを引き起こさないため）。
   const [currentItem, setCurrentItem] = useState<PlayItem | null>(null);
   const [playing, setPlaying] = useState(false);
-  // 一時停止（2026-12-19、利用者要望。小説の読み上げフッター用）。
+  // 一時停止（小説の読み上げフッター用）。
   // 取得完了・間のタイマーなど非同期の続きからも見るため ref でも持つ。
   const [paused, setPaused] = useState(false);
   const pausedRef = useRef(false);
@@ -659,13 +653,13 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
   const [queue, setQueue] = useState<PlayItem[]>([]);
   const queueRef = useRef(queue);
   queueRef.current = queue;
-  // 連続再生の番号（2026-12-19、利用者要望）: 再生中セルへ
+  // 連続再生の番号: 再生中セルへ
   // 1/8 の様に出す。単体再生では null。
   const [queuePos, setQueuePos] = useState<{ index: number; total: number } | null>(null);
   const queuePosRef = useRef(queuePos);
   queuePosRef.current = queuePos;
-  // シークバー用に再生リスト全体と現在位置を保持する（2026-12-19、
-  // 利用者要望）。queue は残りだけを持つため、前の吹き出し・塊へ
+  // シークバー用に再生リスト全体と現在位置を保持する。
+  // queue は残りだけを持つため、前の吹き出し・塊へ
   // 戻るには全体が要る。
   const playlistRef = useRef<PlayItem[]>([]);
   const playlistIndexRef = useRef(0);
@@ -685,7 +679,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
   // SEの刻みに合わせて文字を出すタイマー群。
   const seRevealTimersRef = useRef<number[]>([]);
   const seActiveRef = useRef(false);
-  // SE再生の一時停止（2026-12-19、利用者要望）。予約済みの音源は
+  // SE再生の一時停止。予約済みの音源は
   // その場で止められないため、一時停止では音源とタイマーを止めて
   // 位置を控え、再開ではその位置から残りの刻みを予約し直す。
   // seStartedAtRef は鳴り始めた時刻と開始位置（一時停止位置の計算用）、
@@ -715,7 +709,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
   }, []);
   useEffect(() => clearGap, [clearGap]);
 
-  // シークバーの位置計算（2026-12-19、利用者要望）。全項目の長さが
+  // シークバーの位置計算。全項目の長さが
   // 分かれば連続再生全体の中の位置を出し、分からなければ今の音声の
   // 中の位置だけを出す。項目と項目の間（gapAfterMs）も全体に含める。
   const playlistTiming = useCallback((): { starts: number[]; totalSec: number } | null => {
@@ -922,18 +916,18 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
       lastTimeRef.current = resumeAt;
       setCurrentKey(item.key);
       // 一時停止中に次へ・シークで移った場合は、取得が終わっても
-      // 鳴らさず一時停止のままにする（2026-12-19、利用者要望）。
+      // 鳴らさず一時停止のままにする。
       setPlaying(!pausedRef.current);
       publishSeek(resumeAt, (item.durationMs ?? 0) / 1000);
       // 次の3件まで先に取得しておく（連続再生の継ぎ目を無くす）。
       // 次の1件だけだと、短い吹き出し（1〜2秒）の間に取得が終わらず
       // 継ぎ目の無音が延びて途切れて聞こえることがあったため、先読みを
-      // 深くして取得に数吹き出し分の猶予を持たせる（2026-12-20）。
+      // 深くして取得に数吹き出し分の猶予を持たせる。
       for (const upcoming of queueRef.current.slice(0, 3)) {
         void fetchBlob(upcoming.url).catch(() => undefined);
       }
       if (item.se) {
-        // SE再生（2026-12-18、利用者要望）: 読み上げの代わりに指定SEを
+        // SE再生: 読み上げの代わりに指定SEを
         // 台詞の文字数分、または一回だけ、間隔を空けて鳴らす。間隔が
         // SEの長さより短い場合に重ねて鳴らせるよう WebAudio で予約する。
         audio.pause();
@@ -982,7 +976,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
             if (pausedRef.current) {
               // 取得中に一時停止された、または一時停止中に次へ・シークで
               // SEの項目へ移った場合は、鳴らさず位置だけ控える。
-              // 再開ボタンでこの位置から鳴らし直す（2026-12-19、利用者要望）。
+              // 再開ボタンでこの位置から鳴らし直す。
               sePausedRef.current = { key: item.key, positionSec: resumeAt };
               loadingRef.current = false;
               setPlaying(false);
@@ -1008,7 +1002,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
             loadingRef.current = false;
             setPlaying(true);
             // 連続再生では、SEが鳴り始めたらその吹き出しの場所まで
-            // スクロールする（2026-12-19、利用者要望）。取得・デコード
+            // スクロールする。取得・デコード
             // の間ではなく、実際に鳴り始めるこの時点で動かす。既に
             // チャット画面から離れていれば吹き出しが無く何もしない。
             // 一時停止からの再開ではスクロールし直さない。
@@ -1099,7 +1093,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
           if (pausedRef.current) {
             // 取得中に一時停止された、または一時停止中に次へ・シークで
             // 移った場合は、読み込んで位置だけ合わせて鳴らさない。
-            // 再開ボタンでこの位置から再生する（2026-12-19、利用者要望）。
+            // 再開ボタンでこの位置から再生する。
             if (tokenRef.current === token) {
               loadingRef.current = false;
               setPlaying(false);
@@ -1111,7 +1105,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
             if (tokenRef.current === token) {
               loadingRef.current = false;
               // 連続再生では、読み上げが始まったらその吹き出しの場所
-              // までスクロールする（SEと同じ。2026-12-19）。
+              // までスクロールする（SEと同じ。）。
               if (item.continuous && item.text !== undefined) {
                 scrollToPlayingBubble(item.key);
               }
@@ -1119,7 +1113,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
               if (item.text !== undefined) {
                 // 読み上げもSEと同じように1文字ずつ表示する。間隔は
                 // 音声の長さ・再生速度にかかわらず70ms固定で、区切り
-                // 記号の後はその3倍空ける（2026-12-19、利用者要望）。
+                // 記号の後はその3倍空ける。
                 // 取得待ちの間ではなく、実際に再生が始まった時点から
                 // 送る。異常復帰・シーク（resumeAt>0）では再生位置の
                 // 分だけ進んだ所から送り直す。音声が先に終われば終了
@@ -1192,7 +1186,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
     const audio = audioRef.current;
     if (audio) {
       audio.pause();
-      // 停止は最初まで戻す（2026-12-18、利用者要望）。
+      // 停止は最初まで戻す。
       try {
         audio.currentTime = 0;
       } catch {
@@ -1215,7 +1209,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
   const toggle = useCallback(
     (key: string, url: string, se?: SePlayback, text?: string, chat?: PlayChatInfo) => {
       // 単体のセリフの再生中に押したら、一時停止ではなく停止して
-      // 最初まで戻す（2026-12-18、利用者要望）。取得中・連続再生の
+      // 最初まで戻す。取得中・連続再生の
       // 間の再タップも停止として扱う。
       if (currentKey === key) {
         stop();
@@ -1226,7 +1220,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
     [currentKey, play, stop],
   );
 
-  // 再生中セルの「次へ」（2026-12-19、利用者要望）。今の会話（SE・
+  // 再生中セルの「次へ」。今の会話（SE・
   // 読み上げ・連続再生の間の待ち）を止めて、連続再生の次の会話を
   // 間を空けずに再生する。次が無ければ何もしない。一時停止中は
   // 次の塊の頭へ移るだけで、再開するまで鳴らさない。
@@ -1236,8 +1230,8 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
   // 塊分けの時は従来通り次の塊へ移る。自動で次へ進む連続再生
   // 自体はどちらの設定でも塊を順に再生する。
   // 章単位再生の章の終わり（シーン分けでは最後のシーン、塊分けでは
-  // 最後の塊）では「次へ」を消さず、次の章へ移る（2026-12-19、
-  // 利用者要望）。次の章に再生できる音声があればその章の再生に
+  // 最後の塊）では「次へ」を消さず、次の章へ移る。
+  // 次の章に再生できる音声があればその章の再生に
   // 切り替え（本文表示も追随する）、無ければ本文表示だけ次の章へ
   // 移して再生を止める。章が自然に終わった時は従来通りそこで
   // 止まり、自動では次の章へ進まない。
@@ -1334,7 +1328,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
     })();
   }, [clearGap, stopSe, startItem, stop]);
 
-  // 再生中セルのシークバー（2026-12-19、利用者要望）。連続再生では
+  // 再生中セルのシークバー。連続再生では
   // 全体の中の位置から対象の吹き出し・塊とその中の位置を求め、
   // 前へも戻れる。同じ音声の中の移動は読み直さず位置だけ変える。
   const seekTo = useCallback(
@@ -1443,7 +1437,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
   const onEnded = useCallback(() => {
     const next = queueRef.current[0];
     if (next) {
-      // 会話と会話の間に間を空ける（2026-12-18、利用者要望）。
+      // 会話と会話の間に間を空ける。
       // 前の吹き出しが区切り記号で終わっていれば読点・句点の
       // 設定値（記号が連続しても1回分）、そうでなければ0.4秒。間が
       // 空いている間は次をキューに残し、再生中表示のままにする
@@ -1479,7 +1473,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
   }, [fetchBlob, clearGap, advanceAfterGap, setPausedBoth]);
   advanceRef.current = onEnded;
 
-  // 再生中セルの再生・一時停止（2026-12-19、利用者要望。小説の
+  // 再生中セルの再生・一時停止（小説の
   // 読み上げに加え、普通のチャットの音声再生でも使う）。
   // 再生中・取得中・連続再生の間の待ちのいずれでも一時停止でき、
   // 位置とキューを保ったまま再開できる。SE再生は予約済みの音源を
@@ -1565,11 +1559,10 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
   // 進行が止まったまま再生中表示になる状態を見張る（4秒進まなければ復帰）。
   // 判定は「同じ項目の再生位置が前回の確認から進んだか」で行い、項目が
   // 変わった時・位置が戻った時（次の吹き出し・シーク・再開）・間や
-  // 取得待ちで止まっている時は基準を取り直す。以前は前の吹き出しの
-  // 終わり位置を基準に残したまま次の吹き出しを判定していたため、長い
-  // 吹き出しの後に短い吹き出しが続くと、正常に再生中でも位置が基準を
-  // 超えず「止まった」と誤判定し、4秒ほどで読み直して音が一瞬途切れて
-  // いた（2026-12-20 利用者報告: iOSのグループ連続再生で途切れる）。
+  // 取得待ちで止まっている時は基準を取り直す。前の吹き出しの
+  // 終わり位置を基準に残したまま次の吹き出しを判定すると、長い
+  // 吹き出しの後に短い吹き出しが続いた時に、正常に再生中でも位置が
+  // 基準を超えず「止まった」と誤判定し、読み直して音が途切れる。
   useEffect(() => {
     if (!playing) return;
     let lastKey: string | null = null;
@@ -1617,11 +1610,11 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<PlayerState>(() => {
     // 小説の番号表示と「次へ」の有無は、音声設定の「小説の再生表示」の単位で
-    // 切り替える（2026-12-19、利用者要望）。シーン分け（既定）は
+    // 切り替える。シーン分け（既定）は
     // シーン番号を出し、次のシーンが残っている時に「次へ」を出す。
     // 塊分けは従来通り塊番号と次の塊の有無。章単位再生の章の終わり
     // （次のシーン・塊が無い時）は、次の章がある限り「次へ」を
-    // 消さず、次の章への移動にする（2026-12-19、利用者要望）。
+    // 消さず、次の章への移動にする。
     const sceneMode =
       currentItem?.novel === true &&
       novelPlaybackUnit === "scene" &&
@@ -1700,12 +1693,12 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
 }
 
 /**
- * 再生中セル（2026-12-19、利用者要望）。音声を再生中に一覧へ戻ると
+ * 再生中セル。音声を再生中に一覧へ戻ると
  * 止める方法が無くなってしまうため、再生中はどの画面でも画面下に
  * 対象チャットのアイコンと名前を出し、連続再生の時だけ「次へ」
  * アイコン、×で停止（セルも消える）を出す。再生・一時停止ボタンも
  * 出し（小説の読み上げに加え、普通のチャットの音声再生でも。
- * SE再生含む。2026-12-19、利用者要望）、一時停止中もセルは
+ * SE再生含む）、一時停止中もセルは
  * 出したままにする。一覧の小説再開枠
  * （LastReadNovelFooter）と同じ浮いたセルの形で、小説フッターと
  * 被る時（一覧で小説フッターが出ている時）はその上に配置する。
@@ -1713,8 +1706,8 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
  * ホスト側フッターは無視する。
  */
 // 小説本文にフォーカスしている間（ヘッダー等が出ていない間）は、
-// 小説の読み上げの再生中セルを出さない（2026-12-19、利用者要望。
-// ヘッダーなどが出ている状態なら出す）。本文ページがこの印を切り替える。
+// 小説の読み上げの再生中セルを出さない
+// （ヘッダーなどが出ている状態なら出す）。本文ページがこの印を切り替える。
 let novelBarSuppressed = false;
 const novelBarListeners = new Set<() => void>();
 export function setNovelNowPlayingSuppressed(suppressed: boolean) {
@@ -1741,7 +1734,7 @@ function fmtSeekTime(sec: number): string {
 
 export function NowPlayingBar({ homeVisible }: { homeVisible: boolean }) {
   const player = useVoicePlayer();
-  // シークバーの位置（2026-12-19、利用者要望）。ドラッグ中は
+  // シークバーの位置。ドラッグ中は
   // 指の位置を表示し、離した時にその場所へ移る。
   const seek = useSyncExternalStore(subscribeSeek, () => seekState, () => seekState);
   const [scrubSec, setScrubSec] = useState<number | null>(null);
@@ -1806,7 +1799,7 @@ export function NowPlayingBar({ homeVisible }: { homeVisible: boolean }) {
         >
           {nowPlaying.chat.name}
         </span>
-        {/* 今再生中の番号（2026-12-19、利用者要望）: まとめて再生で
+        {/* 今再生中の番号: まとめて再生で
             8個ある場合は1/8の様に表示する。 */}
         {nowPlaying.total > 1 && (
           <span
@@ -1820,7 +1813,7 @@ export function NowPlayingBar({ homeVisible }: { homeVisible: boolean }) {
             {T.voice.nowPlayingPosition(nowPlaying.index, nowPlaying.total)}
           </span>
         )}
-        {/* 再生・一時停止（2026-12-19、利用者要望。小説の読み上げに
+        {/* 再生・一時停止（小説の読み上げに
             加え、普通のチャットの音声再生でも出す。SE再生含む）。
             一時停止中は再生アイコンになり、押すと止めた場所から再開する。 */}
         <button
@@ -1882,7 +1875,7 @@ export function NowPlayingBar({ homeVisible }: { homeVisible: boolean }) {
           ×
         </button>
         </div>
-        {/* シークバー（2026-12-19、利用者要望）: 長い音声や連続再生で
+        {/* シークバー: 長い音声や連続再生で
             好きな場所へ移れる。連続再生では全体の中の位置で、前の
             吹き出し・小説の塊へも戻れる。 */}
         {seek && seek.durationSec > 0 && (
@@ -1945,7 +1938,7 @@ function chipStyle(active: boolean): React.CSSProperties {
  * 吹き出し下の音声ボタン。状態に応じて生成／生成中／再生／再試行を出す。
  * 全体OFF・ツール無し・対象外（item 無し）では何も出さない。
  * このチャットの音声モードがオフの時も、生成・再生のボタンは
- * 出さない（2026-12-18、利用者要望。生成済み音声があっても出さない）。
+ * 出さない（生成済み音声があっても出さない）。
  */
 export function VoiceBubbleButton({
   targetKind,
@@ -1961,7 +1954,7 @@ export function VoiceBubbleButton({
   targetId: number;
   messageId: number;
   item: VoiceItem | undefined;
-  /** 対象チャット（再生中セルの表示用。2026-12-19、利用者要望）。 */
+  /** 対象チャット（再生中セルの表示用）。 */
   chat?: PlayChatInfo;
   /** 吹き出し本文。SE再生の刻み（区切り記号の後はSE間隔の3倍・文字送り）と、読み上げ再生の文字送り（70ms間隔）に使う。 */
   body?: string;
@@ -2021,7 +2014,7 @@ export function VoiceBubbleButton({
     );
   }
   if (item.kind === "se" && item.status === "ready" && item.se_url) {
-    // SE再生モード（2026-12-18、利用者要望）: 生成は無く、指定SEを
+    // SE再生モード: 生成は無く、指定SEを
     // 台詞の文字数分（既定）、または一回だけ再生する。文字数分では区切り
     // 記号の後にSE間隔の3倍空け、文字をSEに合わせて表示する。
     // 再生中に押すと停止する。
@@ -2076,8 +2069,7 @@ export function VoiceBubbleButton({
             {isCurrent && (player.playing || player.paused) ? `⏹ ${T.voice.stop}` : `▶ ${T.voice.play}`}
           </button>
           {/* 音声生成だった場合のみ、再生ボタンの横にリロード
-              アイコンを出し、押すと再生成できる（2026-12-19、
-              利用者要望）。SE再生には生成が無いため出さない。
+              アイコンを出し、押すと再生成できる。SE再生には生成が無いため出さない。
               再生中の音声を作り直す時は先に止める。 */}
           <button
             type="button"
@@ -2206,8 +2198,8 @@ function voicePlayItems(
 }
 
 /**
- * チャットの全部を最初から最後まで連続再生するボタン
- * （2026-12-19、利用者要望）。チャット欄の一番下に置き、連続再生
+ * チャットの全部を最初から最後まで連続再生するボタン。
+ * チャット欄の一番下に置き、連続再生
  * ボタンがある場合はその右側に配置する（VoiceBatchBar の trailing）。
  * 未生成分がある時は「全て生成」も並べる。
  */
@@ -2302,7 +2294,7 @@ export function VoiceAllPlayBar(props: {
 /**
  * 生成分（request_id 単位）の連続再生・まとめて生成ボタン。
  * 対象が2件以上の生成分にだけ出す。このチャットの音声モードが
- * オフの時は出さない（2026-12-18、利用者要望）。
+ * オフの時は出さない。
  */
 export function VoiceBatchBar({
   targetKind,
@@ -2317,12 +2309,12 @@ export function VoiceBatchBar({
   targetId: number;
   state: VoiceState | undefined;
   requestId: number | null;
-  /** 対象チャット（再生中セルの表示用。2026-12-19、利用者要望）。 */
+  /** 対象チャット（再生中セルの表示用）。 */
   chat?: PlayChatInfo;
   /** message_id→本文。SE再生の刻み（区切り記号の後はSE間隔の3倍・文字送り）と、読み上げ再生の文字送り（70ms間隔）に使う。 */
   bodies?: ReadonlyMap<number, string>;
   /**
-   * 連続再生ボタンの右側に並べるもの（2026-12-19、利用者要望）。
+   * 連続再生ボタンの右側に並べるもの。
    * チャット欄の一番下の生成分に「最初から全て連続再生」を付ける。
    * この生成分自体のボタンが出ない場合も trailing は出す。
    */
@@ -2457,7 +2449,7 @@ function SelectRow({
   return (
     <label className={`flex items-center justify-between gap-3 py-2 ${disabled ? "opacity-50" : ""}`}>
       {/* 説明文が長い行でも選択欄が縮んで「シーン分け」が切れないよう、
-          左側を伸縮側にして説明文を折り返す（2026-12-19）。 */}
+          左側を伸縮側にして説明文を折り返す。 */}
       <span className="min-w-0 flex-1">
         <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>
           {label}
@@ -2486,8 +2478,7 @@ function SelectRow({
 }
 
 /**
- * 声ごとの読点・句点の間のスライダー（2026-12-20、利用者要望。
- * 当初全体設定だったものを声の編集欄へ移した）。
+ * 声ごとの読点・句点の間のスライダー（声の編集欄に置く）。
  * 値はミリ秒で保持し、表示は秒。声の編集欄の保存ボタンで他の
  * 項目と一緒に保存する。範囲はサーバ側スキーマ（FIELDS）から取る。
  */
@@ -2540,7 +2531,7 @@ function PauseSliderRow({
 type VoiceEntry = VoiceSettings["voices"][number];
 
 /**
- * 声の一覧の並び（2026-12-20、利用者要望）。表示名のあいうえお順
+ * 声の一覧の並び。表示名のあいうえお順
  * （日本語ロケールの照合。キャラ一覧の五十音順と同じ）にし、同名の
  * 場合は識別子順で安定させる。対象は全体設定の声の一覧だけで、
  * 声やSEを選ぶ選択欄の並びは従来通り変えない。
@@ -2556,7 +2547,7 @@ function sortByDisplayName<T extends { id: string; display_name: string }>(
 }
 
 /**
- * SEの一覧の並び（2026-12-20、利用者要望）。内蔵SE「デフォルト
+ * SEの一覧の並び。内蔵SE「デフォルト
  * (電子音)」だけはあいうえお順を無視して一番上に置き、残りは
  * 表示名のあいうえお順（同名は識別子順）にする。対象は全体設定の
  * SEの一覧だけで、SEを選ぶ選択欄の並びは従来通り変えない。
@@ -2573,19 +2564,18 @@ function sortSoundEffects<
 }
 
 /**
- * 全体設定の音声ページに置く一覧への入口（2026-12-20、利用者要望）。
+ * 全体設定の音声ページに置く一覧への入口。
  * 声の一覧とSEの一覧はページ内に並べず、ここからそれぞれ別ウィンドウを
  * 開いて管理する。入口には名前と件数だけを出す。
  */
 /**
- * 声一覧の操作（登録・編集・削除）の失敗表示（2026-12-20、
- * レビュー指摘）。一覧ウィンドウではなく親（VoiceGlobalSettings）が
+ * 声一覧の操作（登録・編集・削除）の失敗表示。一覧ウィンドウではなく親（VoiceGlobalSettings）が
  * 持つため、処理中に一覧を閉じても音声設定ページで失敗が分かり、
  * 再度一覧を開いた時も残る。voiceId は操作対象の声（登録は対象が
  * 無いため null）、fromEditForm は編集フォームの保存失敗かどうか
  * （登録・削除の失敗は一覧の下部に出す）。対象を持つのは、声Aの
  * 保存中に声Bの編集を開いた場合に、Aの失敗をBのフォーム内へ
- * 出さないため（2026-12-20、レビュー指摘）。エラーの対象と
+ * 出さないため。エラーの対象と
  * 編集中の声が一致する場合のみフォーム内に出し、一致しない場合は
  * 一覧下部（閉じていれば音声設定ページ側）に出す。成功時の
  * エラー消去も対象が一致する分だけに限る（別の操作の成功で
@@ -2603,7 +2593,7 @@ type VoiceListError = {
  * 名前編集の失敗かどうか（fromEditForm）を持つ。SEの失敗は
  * 編集欄内ではなく一覧下部に出すため表示位置の判定には使わないが、
  * 別の操作の成功で未確認の失敗表示を消さないための対象判定に使う
- * （2026-12-20、レビュー指摘への対応で声側と揃えた）。
+ * （への対応で声側と揃えた）。
  */
 type SeListError = {
   message: string;
@@ -2673,7 +2663,7 @@ function VoiceListEntryRow({
 }
 
 /**
- * 声・SEの一覧を管理する別ウィンドウ（2026-12-20、利用者要望）。
+ * 声・SEの一覧を管理する別ウィンドウ。
  * 全体設定ウィンドウの上に重ねて開き、声とSEで別々に使う。見出しと
  * 下部の閉じるボタンは固定し、一覧だけをスクロールさせる。下余白は
  * 他のウィンドウと同じく Muse のフッター分を避ける（sheet-overlay）。
@@ -2733,10 +2723,9 @@ function voiceOptionLabel(v: { display_name: string; available: boolean }): stri
 }
 
 /**
- * 声の設定編集（2026-12-18、利用者要望）。表示名・ファイル名・
+ * 声の設定編集。表示名・ファイル名・
  * 声の説明・seed・読点／句点の間を変更できる。間は声ごとに設定し、
- * キャラ毎には設定できない（2026-12-20、利用者要望。当初全体設定
- * だったものをここへ移した）。声自体に種類や性別感の設定は無く、
+ * キャラ毎には設定できない。声自体に種類や性別感の設定は無く、
  * 声の説明が特徴の正本。id は識別子として変更せず表示だけする
  * （表示名を変えても Muse は id で識別できる）。
  */
@@ -2832,7 +2821,7 @@ function VoiceEditForm({
           onChange={(e) => setSeed(e.target.value)}
         />
       </label>
-      {/* 読点・句点の間（2026-12-20、利用者要望）。声ごとに設定し、
+      {/* 読点・句点の間。声ごとに設定し、
           次に生成する音声から反映される。生成済み音声は作り直さない。
           小説側は対象外。 */}
       <PauseSliderRow
@@ -2886,12 +2875,12 @@ function VoiceEditForm({
 type VoiceRoleEntry = VoiceSettings["voice_roles"][number];
 
 /**
- * モブ・ナレーター枠の設定編集画面（2026-12-19、利用者要望）。
+ * モブ・ナレーター枠の設定編集画面。
  * キャラの音声設定と同じく、使う声・話し方・速さ・感情付けを
  * 枠ごとに指定できる。速さの既定は1.30、感情付けの「全体に従う」は
  * 全体設定の感情付けを使う。
  * 下余白は音声設定の各ウィンドウ共通で Muse のフッター分を避ける
- * （2026-12-20 利用者要望。theme.css の sheet-overlay 参照）。
+ * （theme.css の sheet-overlay 参照）。
  */
 function VoiceRoleEditSheet({
   data,
@@ -3052,12 +3041,12 @@ function VoiceRoleEditSheet({
 }
 
 /**
- * 自分の声（2026-12-20、利用者要望）。モブ・ナレーターの一つ上に置く。
+ * 自分の声。モブ・ナレーターの一つ上に置く。
  * ON/OFFと使う声を全体設定で指定し、話し方・速さ・感情付けは
  * モブ・ナレーター枠と同じ編集画面で指定する。ONの時は自分で打った
  * テキストも生成して読み上げられ、各チャットの音声設定では全体に
  * 従うか個別の声へ変更するかを選べる。なりきり発言は対象外で、
- * なりきったキャラの音声設定で生成・再生する（2026-12-20）。
+ * なりきったキャラの音声設定で生成・再生する。
  */
 function SelfVoiceSection({
   data,
@@ -3182,13 +3171,13 @@ function SelfVoiceSection({
 }
 
 /**
- * モブ・ナレーターの声（2026-12-18、利用者要望）。声自体に種類や
+ * モブ・ナレーターの声。声自体に種類や
  * 性別感の設定は無く、別枠の役割ごとに使う声を選ぶ。特徴の
  * 選択肢は作らず、選んだ声の説明文を参照表示する（特徴の正本は
  * 声の説明で、使い分けはそれを読んで判断する）。ナレーターは
  * 1枠だけ。モブは枠を増やせる。未設定キャラ用の枠は無い
  * （未設定のキャラは読み上げを生成しないため）。
- * 音声設定画面ではSEより下に置く（2026-12-19、利用者要望）。
+ * 音声設定画面ではSEより下に置く。
  * 話し方・速さ・感情付けは枠ごとの編集画面（「設定」）で指定する。
  */
 function VoiceRolesSection({
@@ -3358,7 +3347,7 @@ function VoiceRolesSection({
 type SoundEffectEntry = VoiceSettings["sound_effects"][number];
 
 // ------------------------------------------------------------ SE取り込み編集
-// SEを取り込む時のトリミングとピッチ変更（2026-12-18、利用者要望）。
+// SEを取り込む時のトリミングとピッチ変更。
 // 選んだファイルをブラウザでデコードし、波形で取り込む範囲を決め、
 // ピッチ（半音単位）を変えてから追加できる。調整した場合は調整結果を
 // WAVに書き出して取り込むため、再生側は従来通りでよい。ピッチは
@@ -3677,16 +3666,16 @@ function SeImportEditor({
 }
 
 /**
- * SEの一覧と追加（2026-12-18、利用者要望）。全体設定の音声ページから
- * 開くSE専用の別ウィンドウの中身で、声の一覧とは分けて管理する
- * （2026-12-20、利用者要望）。並びは表示名のあいうえお順。キャラの
+ * SEの一覧と追加。全体設定の音声ページから
+ * 開くSE専用の別ウィンドウの中身で、声の一覧とは分けて管理する。
+ * 並びは表示名のあいうえお順。キャラの
  * 音声設定でSE再生モードを選ぶと、読み上げの代わりにここで追加した
  * SEを再生する。音声生成ツールが無い環境でも、全体OFFの間でも
  * 追加・試聴できる。失敗は親（VoiceGlobalSettings）が持ち、
- * 一覧を閉じた後でも音声設定ページに表示する（2026-12-20、レビュー指摘）。
+ * 一覧を閉じた後でも音声設定ページに表示する。
  * 名前編集の保存が返った時は、今も同じSEを編集中の場合のみ編集欄を
  * 閉じる（保存中に別のSEの編集を開いていたら、そちらの未保存変更を
- * 勝手に閉じない。2026-12-20、レビュー指摘。声側と同じ干渉が
+ * 勝手に閉じない。声側と同じ干渉が
  * SE側にもあった）。
  */
 function SoundEffectsSection({
@@ -3703,7 +3692,7 @@ function SoundEffectsSection({
   const player = useVoicePlayer();
   const [name, setName] = useState("");
   const [file, setFile] = useState<File | null>(null);
-  // 取り込み時のトリミング・ピッチ調整（2026-12-18、利用者要望）。
+  // 取り込み時のトリミング・ピッチ調整。
   // 選んだファイルをデコードできたら調整欄を出し、調整した場合は
   // 調整結果のWAVを取り込む。デコードできない形式はそのまま取り込む。
   const [editBuffer, setEditBuffer] = useState<AudioBuffer | null>(null);
@@ -3864,7 +3853,7 @@ function SoundEffectsSection({
                     </button>
                   )}
                   {/* 内蔵SE「デフォルト(電子音)」は名前の編集も削除も
-                      できない（2026-12-20、利用者要望）。試聴だけ出す。 */}
+                      できない。試聴だけ出す。 */}
                   {!se.builtin && (
                     <>
                   <button
@@ -4002,12 +3991,12 @@ function SoundEffectsSection({
 }
 
 /**
- * 声の一覧と登録（2026-12-18、利用者要望）。全体設定の音声ページから
- * 開く声専用の別ウィンドウの中身で、SEの一覧とは分けて管理する
- * （2026-12-20、利用者要望）。並びは表示名のあいうえお順。編集・削除・
+ * 声の一覧と登録。全体設定の音声ページから
+ * 開く声専用の別ウィンドウの中身で、SEの一覧とは分けて管理する。
+ * 並びは表示名のあいうえお順。編集・削除・
  * サンプル再生・未登録ファイルの登録・手動登録をここで行う。失敗は
  * 親（VoiceGlobalSettings）が持ち、一覧を閉じた後でも音声設定ページに
- * 表示する（2026-12-20、レビュー指摘）。表示条件（全体ONでツールが
+ * 表示する。表示条件（全体ONでツールが
  * ある時だけ入口を出す）は従来通り。
  */
 function VoicesSection({
@@ -4060,8 +4049,7 @@ function VoicesSection({
   const sortedVoices = sortByDisplayName(data.voices);
   return (
     <>
-      {/* 声ファイルの置き場所の正式なパス（2026-12-19、利用者要望。
-          他の環境でも同じ場所に .voice.gguf を置いて登録すれば使える）。 */}
+      {/* 声ファイルの置き場所の正式なパス（他の環境でも同じ場所に .voice.gguf を置いて登録すれば使える）。 */}
       <p className="mt-1 text-xs break-all" style={{ color: "var(--dim)" }}>
         {T.voice.voiceDirDesc(data.voice_dir)}
       </p>
@@ -4108,7 +4096,7 @@ function VoicesSection({
               </span>
             </div>
             {/* 判別用に説明と識別子（id・ファイル名）を常時出す
-                （2026-12-18、利用者要望）。 */}
+                。 */}
             {v.caption && (
               <p className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>
                 {v.caption}
@@ -4119,7 +4107,7 @@ function VoicesSection({
               {v.file_name ? `・${v.file_name}` : ""}
             </p>
             {/* 声の一覧からも固定サンプルを聴けるようにする
-                （2026-12-20、利用者要望）。再生・用意中・失敗時の
+                。再生・用意中・失敗時の
                 再試行はキャラ音声設定のサンプルボタンと同じ扱い。 */}
             {v.available && (
               <div className="mt-1.5 flex flex-wrap items-center gap-2">
@@ -4288,9 +4276,9 @@ function VoicesSection({
 }
 
 /**
- * 全体設定ウィンドウ内の音声ページ（2026-12-18、利用者要望で別ページ化）。
+ * 全体設定ウィンドウ内の音声ページ。
  * 声の一覧とSEの一覧はページ内に並べず、入口からそれぞれ別ウィンドウを
- * 開いて管理する（2026-12-20、利用者要望）。
+ * 開いて管理する。
  */
 export function VoiceGlobalSettings() {
   const queryClient = useQueryClient();
@@ -4298,12 +4286,12 @@ export function VoiceGlobalSettings() {
   const [error, setError] = useState("");
   const [openList, setOpenList] = useState<"voices" | "soundEffects" | null>(null);
   // 声・SE一覧の操作（声の登録・編集・削除、SEの追加・編集・削除）の
-  // 失敗は一覧ウィンドウではなくここで持つ（2026-12-20、レビュー
-  // 指摘）。処理中に一覧を閉じてもこのページの入口の下に表示され、
+  // 失敗は一覧ウィンドウではなくここで持つ。処理中に一覧を閉じても
+  // このページの入口の下に表示され、
   // 再度一覧を開いた時も一覧内に残る。同じ操作が成功するか、表示を
   // 閉じると消える。失敗には操作対象（声／SEのID）を持たせ、別の
   // 声・SEを編集中に返ってきた結果が今の編集へ干渉しないようにする
-  // （2026-12-20、レビュー指摘。空メッセージは成功時の消去で、
+  // （空メッセージは成功時の消去で、
   // 対象が一致する失敗表示だけを消す）。
   const [voiceListError, setVoiceListError] = useState<VoiceListError>({
     message: "",
@@ -4351,8 +4339,8 @@ export function VoiceGlobalSettings() {
       setError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
   });
   // サンプル音源は音声ページを開いた時点で裏で用意しておく（声の
-  // 一覧とキャラ音声設定で即時再生できるように。2026-12-18、
-  // 一覧での再生は2026-12-20利用者要望）。
+  // 一覧とキャラ音声設定で即時再生できるように。、
+  // 一覧での再生は）。
   const samples = usePrepareVoiceSamples(
     settings.data?.voices,
     !!settings.data?.enabled && !!settings.data?.tool_available,
@@ -4386,12 +4374,10 @@ export function VoiceGlobalSettings() {
         </p>
       )}
       {/* 詳細（感情付け・自動生成等）は展開に閉じず、音声ページに
-          そのまま出す（2026-12-18、利用者要望で別ページ化に合わせて
-          展開を撤去）。声の一覧だけは入口から別ウィンドウで開く
-          （2026-12-20、利用者要望）。「モブを読み上げる」
-          「ナレーションを読み上げる」は削除した（2026-12-19、
-          利用者要望。モブ・ナレーターの声が未設定なら読まないため）。
-          感情付けは自動生成の1つ上に置く（同日要望）。 */}
+          そのまま出す。声の一覧だけは入口から別ウィンドウで開く。
+          モブ・ナレーションの全体ON/OFFは無く、モブ・ナレーターの
+          声が未設定なら読まない。
+          感情付けは自動生成の1つ上に置く。 */}
       {data.enabled && !toolMissing && (
         <div className="mt-1">
           <SelectRow
@@ -4423,8 +4409,7 @@ export function VoiceGlobalSettings() {
             checked={data.autoplay}
             onChange={(v) => save.mutate({ autoplay: v })}
           />
-          {/* 小説のフッター表示・「次へ」移動の単位（2026-12-19、
-              利用者要望）。既定はシーン分けで、塊分けは従来通り。 */}
+          {/* 小説のフッター表示・「次へ」移動の単位。既定はシーン分けで、塊分けは従来通り。 */}
           <SelectRow
             label={T.voice.novelPlaybackUnit}
             desc={T.voice.novelPlaybackUnitDesc}
@@ -4457,9 +4442,9 @@ export function VoiceGlobalSettings() {
         </div>
       )}
       {/* SEの一覧は声の一覧とは別のウィンドウで管理する
-          （2026-12-20、利用者要望）。入口は読み上げとは別枠で、
+          。入口は読み上げとは別枠で、
           全体OFF・ツール無しの間でも開いて追加・試聴できる
-          （2026-12-18、利用者要望）。 */}
+          。 */}
       <VoiceListEntryRow
         label={T.voice.seHeading}
         count={data.sound_effects.length}
@@ -4486,9 +4471,8 @@ export function VoiceGlobalSettings() {
             }
           />
         )}
-      {/* 自分の声はモブ・ナレーターの一つ上に置く（2026-12-20、
-          利用者要望）。モブ・ナレーターの声はSEより下に置く
-          （2026-12-19、利用者要望）。全体ONでツールがある時だけ
+      {/* 自分の声はモブ・ナレーターの一つ上に置く。モブ・ナレーターの声はSEより下に置く
+          。全体ONでツールがある時だけ
           出す（従来の表示条件のまま）。 */}
       {data.enabled && !toolMissing && (
         <>
@@ -4537,10 +4521,10 @@ export function VoiceGlobalSettings() {
 /**
  * チャット／グループ毎の音声設定シート。
  * 参加キャラの「キャラ名の音声設定」ボタンも置き、押すとそのキャラの
- * 音声設定へ遷移する（2026-12-19、利用者要望）。個人チャットは1人分、
+ * 音声設定へ遷移する。個人チャットは1人分、
  * グループチャットは現在の参加キャラの数だけ並ぶ。
  * 下余白は Muse のフッター分を避ける
- * （2026-12-20 利用者要望。theme.css の sheet-overlay 参照）。
+ * （theme.css の sheet-overlay 参照）。
  */
 export function ChatVoiceSettingsSheet({
   targetKind,
@@ -4558,7 +4542,7 @@ export function ChatVoiceSettingsSheet({
   const backdropClose = useBackdropClose(onClose);
   const queryClient = useQueryClient();
   const player = useVoicePlayer();
-  // 自分の声の全体設定と声の一覧（2026-12-20）。全体がONの時だけ
+  // 自分の声の全体設定と声の一覧。全体がONの時だけ
   // このチャットの指定（全体に従う／個別に変更する）を出す。
   const voiceSettings = useVoiceSettings();
   const [error, setError] = useState("");
@@ -4599,13 +4583,12 @@ export function ChatVoiceSettingsSheet({
   // 「全体に従う（現在: …）」の括弧内は全体設定の自動生成既定で決める。
   // resolved_mode は現在の保存値（手動／自動）を解決した実効値なので、
   // それで表示すると手動のチャットでは全体が自動でも「手動」と出て、
-  // 全体に従うへ切り替えた途端に自動生成が始まってしまう
-  // （2026-12-18 利用者報告）。
+  // 全体に従うへ切り替えた途端に自動生成が始まってしまう。
   const inheritModeLabel = state.global_auto_default
     ? T.voice.modeAuto
     : T.voice.modeManual;
-  // モブ・ナレーションの全体設定は削除した（2026-12-19、利用者
-  // 要望）。「全体に従う」は声の設定に従う意味で、モブ・ナレーターの
+  // モブ・ナレーションの全体設定は無い。「全体に従う」は声の設定に
+  // 従う意味で、モブ・ナレーターの
   // 声が未設定なら読まない。
   const overrideOptions = () => [
     { value: "inherit", label: T.voice.overrideInheritRole },
@@ -4651,7 +4634,7 @@ export function ChatVoiceSettingsSheet({
             }
           />
           {/* 未設定の表示はチャット画面ではなくこのメニューに出す
-              （2026-12-18、利用者要望）。個人チャットでモードが
+              。個人チャットでモードが
               手動・自動の時だけ「音声設定がありません」と表示し、
               全体に従う・オフの時とグループでは出さない。 */}
           {targetKind === "chat" &&
@@ -4831,7 +4814,7 @@ export function ChatVoiceSettingsSheet({
  * グループチャットの音声設定から）。チャット内から遷移した時は
  * onBack で元の音声設定へ戻れる。
  * 下余白は Muse のフッター分を避ける
- * （2026-12-20 利用者要望。theme.css の sheet-overlay 参照。
+ * （theme.css の sheet-overlay 参照。
  * 読み込み中表示も同じ）。
  */
 export function CharacterVoiceSheet({
@@ -4858,7 +4841,7 @@ export function CharacterVoiceSheet({
   const [speed, setSpeed] = useState<number | null>(null);
   const [seed, setSeed] = useState<string | null>(null);
   const [readingText, setReadingText] = useState<string | null>(null);
-  // SE再生モード（2026-12-18、利用者要望）の編集中の値。保存前でも
+  // SE再生モードの編集中の値。保存前でも
   // プレビューで実際に再生した時の結果を確認できるよう手元に持つ。
   const [mode, setMode] = useState<"unset" | "tts" | "se" | null>(null);
   const [seId, setSeId] = useState<string | null>(null);
@@ -4881,7 +4864,7 @@ export function CharacterVoiceSheet({
       setError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
   });
   // 速度別サンプルは「全サンプル生成」で選べる全速度分をまとめて
-  // 用意する（2026-12-18、利用者要望）。生成済みの速度は、速さを
+  // 用意する。生成済みの速度は、速さを
   // その値にした時にサンプルボタンで再生できる。
   const speedSamples = useMutation({
     mutationFn: (voiceId: string) => api.prepareVoiceSpeedSamples({ voice_id: voiceId }),
@@ -4894,7 +4877,7 @@ export function CharacterVoiceSheet({
   });
   const player = useVoicePlayer();
   // 選んだ声のサンプルは開いた時点で用意しておき、タップで即時再生
-  // する（2026-12-18、利用者要望）。
+  // する。
   const samples = usePrepareVoiceSamples(
     data?.voices,
     !!data?.enabled && !!data?.tool_available,
@@ -4972,7 +4955,7 @@ export function CharacterVoiceSheet({
   const previewValue = previewText ?? T.voice.sePreviewDefault;
   // 文字数と鳴らす回数の数え方はサーバ（sePlayCount）と同じ。
   // 間引く文字数が1なら1・3・5…文字目だけ、2なら1・4・7…文字目
-  // だけ鳴らし、空白があると数え直す（2026-12-19、利用者要望）。
+  // だけ鳴らし、空白があると数え直す。
   const previewTextLength = Math.max(
     1,
     Array.from(previewValue.replace(/\s/g, "")).length,
@@ -5029,7 +5012,7 @@ export function CharacterVoiceSheet({
             label={T.voice.characterMode}
             value={currentMode}
             options={[
-              // 未設定が一番上でデフォルト（2026-12-19、利用者要望）。
+              // 未設定が一番上でデフォルト。
               { value: "unset", label: T.voice.characterModeUnset },
               { value: "tts", label: T.voice.characterModeTts },
               { value: "se", label: T.voice.characterModeSe },
@@ -5064,7 +5047,7 @@ export function CharacterVoiceSheet({
                 </p>
               )}
               {/* 台詞の文字数分再生を1番目にし、デフォルトにする
-                  （2026-12-19、利用者要望）。 */}
+                  。 */}
               <SelectRow
                 label={T.voice.sePlayMode}
                 value={currentSePlay}
@@ -5099,7 +5082,7 @@ export function CharacterVoiceSheet({
                       seInterval != null && saveProfile({ se_interval_ms: seInterval })
                     }
                   />
-                  {/* 間引く文字数（2026-12-19、利用者要望）: 0=全文、
+                  {/* 間引く文字数: 0=全文、
                       1=1・3・5…文字目だけ、2=1・4・7…文字目だけ
                       鳴らす。空白があると数え直す。 */}
                   <p className="mt-2 text-sm font-bold" style={{ color: "var(--text)" }}>
@@ -5354,28 +5337,28 @@ export function CharacterVoiceSheet({
   );
 }
 
-// ------------------------------------------------------------ 小説の読み上げ（2026-12-19）
+// ------------------------------------------------------------ 小説の読み上げ
 //
 // 本文ページの設定欄の「音声設定」から開く設定ウィンドウで、未設定か
 // 生成するボイスを選ぶ（SEは指定できない。速さなどは通常のキャラと
 // 同じ）。有効化している状態では、本文ヘッダーにその章の音声生成・
 // 再生ボタン、目次の各章セルと上部に全章の音声生成ボタンが出る。
 // 生成ボタン（再生成アイコン・生成中表示を含む）はすぐには生成せず、
-// 生成ウィンドウを開く（2026-12-19、利用者要望）。生成予定・済みの
+// 生成ウィンドウを開く。生成予定・済みの
 // 塊の見出し（1行だけ表示し残りは省略）と行数をセルで並べ、どこが
 // 生成されるのかが分かり、ウィンドウの「まとめて生成する」を押すと
 // 生成が始まる。まとめて生成はまだ生成していない分（未生成・失敗・
-// 旧形式）だけが対象で、生成済みの塊は作り直さない（2026-12-19、
-// 利用者要望。再生成予定のタグも出さない）。生成済みの塊を作り直す
+// 旧形式）だけが対象で、生成済みの塊は作り直さない
+// （再生成予定のタグも出さない）。生成済みの塊を作り直す
 // のは各セルの再生成だけ。
 // 再生ボタンは従来通りすぐ再生する。
 // 章本文は文や段落の区切りで約500字の塊に小分けして生成し（シーンの
-// 境目では必ず塊を分ける。2026-12-19、利用者要望）、出来た塊から順に
+// 境目では必ず塊を分ける）、出来た塊から順に
 // 連続再生する。フッターの番号と「次へ」は音声設定の「小説の再生表示」で
 // シーン分け（既定。次のシーンの分かれ目の塊へ移る）／塊分け
 // （従来通り次の塊へ移る）を選べる。章単位再生の章の終わりでも
 // 「次へ」は消えず、次の章に音声があれば移って再生し、無ければ
-// 本文表示だけ次の章へ移して止まる（2026-12-19、利用者要望）。
+// 本文表示だけ次の章へ移して止まる。
 // 再生中セルはフッターに出るが、
 // 本文にフォーカスしている間（ヘッダー等が出ていない間）は出ない
 // （setNovelNowPlayingSuppressed）。
@@ -5453,7 +5436,7 @@ function novelPlayItems(
 }
 
 /**
- * 章単位再生の再生リスト（2026-12-19、利用者要望）。その章の
+ * 章単位再生の再生リスト。その章の
  * 再生できる塊だけを並べ、各項目に次の章（本文のある次の章。
  * 未生成の章は飛ばす）の情報を付ける。章の終わりでもフッターの
  * 「次へ」が消えず、押すと次の章へ移る。次の章の項目にもその
@@ -5501,7 +5484,7 @@ type NovelVoiceChunk = NovelVoiceChapter["chunks"][number];
 /**
  * その塊が「まとめて生成する」で生成される予定か。まだ生成して
  * いない分（未生成・失敗・旧形式）だけが対象で、生成済みは
- * 作り直さない（2026-12-19、利用者要望）。
+ * 作り直さない。
  */
 function novelChunkPlanned(chunk: NovelVoiceChunk): boolean {
   return chunk.job_status === "none" && chunk.status !== "ready";
@@ -5542,14 +5525,14 @@ function novelChunkBadge(
 }
 
 /**
- * 小説の音声生成ウィンドウ（2026-12-19、利用者要望）。生成ボタンでは
+ * 小説の音声生成ウィンドウ。生成ボタンでは
  * すぐ生成せずこのウィンドウを開き、生成予定・済みの塊の見出し
  * （1行だけ表示し残りは省略）と行数をセルで並べて、どこが生成
  * されるのかが分かるようにする。「まとめて生成する」を押すと生成が
  * 始まり、ウィンドウは開いたまま各塊の状態が生成待ち・生成中・
  * 生成済みへ移っていく（閉じても生成は続く）。まとめて生成はまだ
  * 生成していない分だけが対象で、生成済みは作り直さない。各セルの
- * 再生成を押すと、その塊だけ再生成される（2026-12-19、利用者要望）。
+ * 再生成を押すと、その塊だけ再生成される。
  */
 function NovelVoiceGenerateSheet({
   label,
@@ -5781,7 +5764,7 @@ export function NovelVoiceControls({
   const queryClient = useQueryClient();
   const player = useVoicePlayer();
   const [error, setError] = useState("");
-  // 生成ウィンドウ（2026-12-19、利用者要望）。生成ボタンでは開くだけで、
+  // 生成ウィンドウ。生成ボタンでは開くだけで、
   // 生成はウィンドウの「まとめて生成する」で始まる。まとめて生成は
   // まだ生成していない分だけが対象で、生成済みの塊は作り直さない
   // （force は付けない。再生成アイコンから開いても同じで、生成済みの
@@ -5831,7 +5814,7 @@ export function NovelVoiceControls({
   const queued = chapters.reduce((sum, c) => sum + c.queued_count, 0);
   const label = chapter ? chapter.label : novelTitle;
   // 章単位再生では次の章の情報も付ける（章の終わりの「次へ」で
-  // 次の章へ移れるように。2026-12-19、利用者要望）。全章再生は
+  // 次の章へ移れるように）。全章再生は
   // キュー自体が章をまたぐため従来通り。
   const chapterIndex = chapter
     ? data.chapters.findIndex((c) => c.chapter_no === chapter.chapter_no)
@@ -5973,11 +5956,11 @@ export function NovelVoiceControls({
 }
 
 /**
- * 小説の音声設定ウィンドウ（2026-12-19、利用者要望）。本文ページの
+ * 小説の音声設定ウィンドウ。本文ページの
  * 設定欄の「音声設定」から開く。未設定か生成するボイスを選び、SEは
  * 指定できない。声の速さなどは通常のキャラと同じように決められる。
  * 下余白は Muse のフッター分を避ける
- * （2026-12-20 利用者要望。theme.css の sheet-overlay 参照。
+ * （theme.css の sheet-overlay 参照。
  * 読み込み中表示も同じ）。
  */
 export function NovelVoiceSheet({

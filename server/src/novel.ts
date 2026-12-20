@@ -10,14 +10,14 @@ import { rateLimitResumeAt } from "./rate-limit";
 import { JsonFormatError } from "./json-fix";
 
 
-// ------------------------------------------------------- 小説機能（設計書 v0.5）の中核
+// ------------------------------------------------------- 小説機能の中核
 //
 // 状態遷移・キュー投入・失敗処理・構想の版管理・作品メモの版管理・確定時の
 // 実体化とスナップショット・推敲の進行をここへ寄せる。生成そのものは仲介が
 // 行い、結果の取り込みは actions-novel-mediator.ts の completeNovelWork が
 // ここで定義した完了ハンドラ（applyWorkResult）を呼ぶ。
 //
-// キュー規則（設計書 10.3）: 1作品につき未完了の仕事は最大1件。投入は
+// キュー規則: 1作品につき未完了の仕事は最大1件。投入は
 // enqueueNovelWork が一手に担い、未完了があれば投入しない。
 
 export type NovelRow = typeof schema.novels.$inferSelect;
@@ -55,13 +55,12 @@ instruction: "情景描写と感情の機微を豊かに描く感情的・叙情
 subjective: {
 label: "主観的・一人称的",
 description: "視点キャラの内面と感覚に密着した文章。そのキャラがどう感じ、どう受け取ったかを中心に進む",
-// 文体指示の書き換え（2026-12-07、Claude レビューの修正文案）: 内面・感覚への
-// 密着と受け取り方の中心化を求める旧指示が、身体感覚の多用・推測の濁し・
-// 意味の解説を誘発していたため、注目と発話へ寄せた文面へ置き換えた。
-// 基本指示の書き換え（2026-12-10、消失比較の改善案1）: 「何に引っかかり」と
-// いう語自体が伏線への注目サイン（「引っかかった」の多発）の発生源になって
-// いたため、その語を外し、偏りの出し方（文句・見くびり・取り違え）を明示した
-// 文面へ置き換えた。
+// 文体指示: 内面・感覚への密着と受け取り方の中心化を求めると、
+// 身体感覚の多用・推測の濁し・意味の解説を誘発するため、注目と発話へ
+// 寄せた文面にする。
+// 基本指示: 「何に引っかかり」という語自体が伏線への注目サイン
+// （「引っかかった」の多発）の発生源になるため、その語を使わず、
+// 偏りの出し方（文句・見くびり・取り違え）を明示した文面にする。
 instruction: "視点キャラの一人称で書くこと。そのキャラの目に何が入り、何を言いたくなったかを、そのキャラの口調と偏りのまま書くこと。偏りは、何に文句をつけ、何を見くびり、何を取り違えるかに出すこと。感情は説明するより、何に注目し何を言うかで滲ませること。",
 },
 minimal: {
@@ -103,7 +102,7 @@ characters: string[];
 place_time: string;
 turning_point: string;
 target_chars: number;
-// 作中の内側の欄（2026-12-11、改善案1）: シーン生成へ渡すのは設計意図
+// 作中の内側の欄: シーン生成へ渡すのは設計意図
 // （目的・結末・開示の真相など）ではなく、その時点で語り手が信じている
 // こと・まだ済んでいない用事・今目の前にあるもの、という作中の事実だけに
 // する。その材料を構想のシーン設計に持たせる欄。既存の構想（この欄が
@@ -122,11 +121,11 @@ reason: string;
 profile: string;
 };
 export type MemoProposal = { op: "add" | "change" | "delete"; heading: string; body: string; source: string};
-// 開示時期の設計（2026-12-10、消失比較の改善案3）: 物語の仕組みごとに、
+// 開示時期の設計: 物語の仕組みごとに、
 // 語り手がそれを知る時期と、それまで語り手が信じている誤った理解を
 // 構想で決める。真相と知る時期は検査側（構想の練り直し・推敲の全体
-// チェックなど）だけが持ち、シーン生成へは渡さない（2026-12-11、
-// 改善案1）。シーン生成へは、シーン設計の narrator_belief（その時点で
+// チェックなど）だけが持ち、シーン生成へは渡さない。
+// シーン生成へは、シーン設計の narrator_belief（その時点で
 // 語り手が信じていること）だけが変換形として渡る。
 export type PlanDisclosure = {
 topic: string;
@@ -141,7 +140,7 @@ chapters: PlanChapter[];
 scenes: PlanScene[];
 characters: PlanChar[];
 viewpoint: { name: string; person: "first" | "third"};
-// なぜこの話にしたか（2026-12-10）: AI の思考を利用者が読むための表示専用。
+// なぜこの話にしたか: AI の思考を利用者が読むための表示専用。
 // シーン生成・要約・推敲のプロンプトには渡さない。
 reasoning: string;
 disclosures: PlanDisclosure[];
@@ -304,7 +303,7 @@ return parseJsonRecord(text) ?? {};
 
 export type PlanDiffEntry = { item: string; change: "追加" | "変更" | "削除"; before: string; after: string};
 
-/** 構想の項目単位差分を機械的に計算する（設計書 9.4: 文章単位の差分は出さない）。 */
+/** 構想の項目単位差分を機械的に計算する（文章単位の差分は出さない）。 */
 export function diffPlans(before: PlanData, after: PlanData): PlanDiffEntry[] {
 const diffs: PlanDiffEntry[] = [];
 const scalar = (item: string, b: string, a: string) => {
@@ -445,14 +444,18 @@ return true;
 })
 .join("\n");
 // 出典を示す括弧書きを切り離す。括弧の中に別の括弧が入っている場合
-// （例: 「（出典：…Wikipedia『項目名（補足）』ほか…）」）でも途中で切れない
+// （例: 「（出典：…情報源名『項目名（補足）』ほか…）」）でも途中で切れない
 // よう、入れ子の深さを数えて対応する閉じ括弧までを1つの括弧書きとする。
 const isSourceParenthetical = (inner: string): boolean => {
 const t = inner.trim();
 if (t.length > 200) return false;
 if (/^出典\s*[:：]/.test(t)) return true;
 if (/^\d{4}-\d{2}-\d{2}\s*調査$/.test(t)) return true;
-if (!t.includes("。") && /(ニコニコ大百科|ピクシブ百科事典|Wikipedia|netkeiba|Game8|Gamerch|攻略Wiki|大百科)/.test(t)) return true;
+// 特定の情報源名に依存しない一般判定: 出典・調査・百科・Wiki等の語を
+// 含む括弧書きと、情報源名だけからなる英数字の括弧書き（例: サイト名）を
+// 出典とみなす。
+if (!t.includes("。") && /(出典|情報源|参照|参考資料|調査|百科|Wiki|wiki|公式サイト|公式ページ|ウェブサイト|ホームページ|https?:\/\/)/.test(t)) return true;
+if (/^[A-Za-z][A-Za-z0-9._-]{3,40}$/.test(t)) return true;
 return false;
 };
 {
@@ -487,7 +490,7 @@ i = j;
 }
 cleaned = out;
 }
-// 末尾に単独で残った「（2026-12-05調査）」形式は上の正規表現で処理済み。
+// 末尾に単独で残った「（日付＋調査）」形式は上の正規表現で処理済み。
 // 取り除いた跡の体裁を整える（句読点前の空白・空行の連続を除く）。
 cleaned = cleaned
 .replace(/[ \t]+([。、])/g, "$1")
@@ -526,7 +529,7 @@ const model = isValidModelName(novel.model)
 return { engine, model, claudeModel: global.claudeModel, copilotModel: global.copilotModel, codexModel: global.codexModel, geminiModel: global.geminiModel };
 }
 
-/** 確定済み作品ではスナップショットのAIを使う（設計書 10.7）。 */
+/** 確定済み作品ではスナップショットのAIを使う。 */
 export async function snapshotAi(db: Db, novel: NovelRow): Promise<ReplyAiChoice | null> {
 const rows = await db.select().from(schema.novelSnapshots).where(eq(schema.novelSnapshots.novelId, novel.id));
 const s = rows[0];
@@ -534,7 +537,7 @@ if (!s) return null;
 return normalizeReplyAi(s.engine, s.model);
 }
 
-// ------------------------------------------------------- 削除キャラの検出（設計書 10.7）
+// ------------------------------------------------------- 削除キャラの検出
 
 /**
 * 確定前に削除された登録キャラ（メイン／AI追加）を検出する。
@@ -581,7 +584,7 @@ return rows[0]?? null;
 }
 
 /**
- * 使用量上限の制限待ち（rate_wait、2026-12-08）中の小説の仕事のうち、
+ * 使用量上限の制限待ち（rate_wait）中の小説の仕事のうち、
  * 再開予定時刻（失敗の詳細のリセット時刻。解釈できなければ保留から
  * 60分後）を過ぎたものを pending へ戻す。signal.ts の見張り
  * （sweepNovels）と仲介の仕事取得（getNovelWorkItems）の両方から呼び、
@@ -946,8 +949,8 @@ await db
  * リサーチを省略せず、research の仕事を投入する（仕事の engine は
  * buildWorkPrompt が research の時だけ muse に固定する）。
  * 検索が本当に失敗した場合は、finishResearch が作品メモを変更せず、
- * 記録を全体ログにだけ残して先へ進める（非結果をメモ項目にしない、
- * 2026-12-08）。 */
+ * 記録を全体ログにだけ残して先へ進める
+ * （非結果をメモ項目にしない）。 */
 export async function startResearchOrAdvance(db: Db, novel: NovelRow, opts: { phase: "initial" | "revert"}) {
 const plan = await getPlanById(db, novel.currentPlanId);
 const missing = plan? parseJsonArraySafe<string>(plan.missingInfoJson): [];
@@ -1039,7 +1042,7 @@ designJson: JSON.stringify(s),
 status: "pending",
 });
 }
-// 作品メモの確定前／確定後分離（2026-12-08）: この時点の最新メモを
+// 作品メモの確定前／確定後分離: この時点の最新メモを
 // 確定前メモとして凍結し（版番号を frozen_memo_version に記録。以後その
 // 版は上書きしない）、全内容をコピーした新しい版を確定後メモとして作る。
 // 以後の生成・執筆用資料・表示編集・リサーチ追記は全て最新版（確定後
@@ -1122,7 +1125,7 @@ return db
 }
 
 /**
- * 次に生成するシーンのまとまり（2026-12-11、改善案2）。
+ * 次に生成するシーンのまとまり。
  * 未執筆の連続するシーンを、同じ章の中で最大3シーンまで1回の生成で書く。
  * 章の残りが4シーンの場合は2＋2に分け、残りが1シーンの場合だけ
  * 1シーンで生成する（章をまたがない）。章が無い作品（短編・シーン級）は
@@ -1281,7 +1284,7 @@ const nextSceneId = fresh.fix_queue[0];
 if (nextSceneId == null) {
 // 推敲の完了時には、修正段で保存し直されなかったシーンも含め、
 // 全シーンの本文から字下げを機械的に除去してから完成にする
-// （stripAllSceneIndents のコメント参照、2026-12-09）。
+// （stripAllSceneIndents のコメント参照）。
 await stripAllSceneIndents(db, novel.id);
 await finishNovel(db, novel);
 return;
@@ -1296,7 +1299,7 @@ if (stage === "done") return;
 }
 
 /**
- * 段落頭の全角スペース（字下げ）を機械的に除去する（2026-12-08、利用者要望）。
+ * 段落頭の全角スペース（字下げ）を機械的に除去する。
  * 字下げへの対処は生成・推敲のプロンプトではなくこの機械処理で行う方針の
  * ため、プロンプトには字下げに関する文言を一切入れない。行頭の全角スペース
  * （U+3000）の連続だけを対象にし、行頭以外の全角スペースや半角スペースには
@@ -1312,10 +1315,9 @@ return body
 
 /**
  * 作品の全シーン本文へ stripParagraphIndents を適用し、変わったシーンだけ
- * 保存し直す（2026-12-09）。推敲の修正段が保存するのは修正対象になった
+ * 保存し直す。推敲の修正段が保存するのは修正対象になった
  * シーンだけで、「修正なし」と判定されたシーンや修正キューに入らなかった
- * シーンは保存し直されず、字下げが残り続けた（小説 id 12 の再推敲後に
- * 366段落の字下げが残った実測への対策）。推敲の完了時に全シーンへ機械的
+ * シーンは保存し直されず、字下げが残り続ける。推敲の完了時に全シーンへ機械的
  * 除去を通すことで、どの経路で推敲が進んでも完了時点で字下げが残らない
  * ようにする。本文以外の項目（要約・状態など）には触らない。
  */
@@ -1331,7 +1333,7 @@ await db.update(schema.novelScenes).set({ body: stripped }).where(eq(schema.nove
 }
 
 export async function finishNovel(db: Db, novel: NovelRow) {
-// 完成通知（2026-12-17、利用者要望）: メインページの一覧上部に
+// 完成通知: メインページの一覧上部に
 // 「小説「名前」が完成しました！」を出すための未表示の印を立てる。
 // 消すのは、通知セルを押して作品へ遷移した時と、小説タブを一度
 // 開いた時（dismissNovelCompletionNotices）。再推敲で再完成した
@@ -1367,10 +1369,10 @@ const nextAt = computeNextRunAt(fresh, Date.now());
 await updateNovel(db, fresh.id, { status: "waiting", nextRunAt: nextAt? new Date(nextAt): null});
 }
 
-// ------------------------------------------------------- 失敗処理（設計書 6章）
+// ------------------------------------------------------- 失敗処理
 
 /**
-* 失敗した工程を自動で再生成する上限（2026-12-17、利用者要望）。
+* 失敗した工程を自動で再生成する上限。
 * 初回の生成が失敗したら、停止（要対応）にする前に最大でこの回数まで
 * 自動で再生成する。JSON形式の工程では、再生成のたびに形式違反への
 * 修正指示（json_fix）が改めて1回入る（修正指示自体はこの回数に
@@ -1426,7 +1428,7 @@ return retryCount;
 /**
 * 仕事の失敗を工程ごとの規則で処理する（auth_error / rate_limited は
 * 呼び出し側で保留にする）。失敗してもすぐには停止せず、最大
-* NOVEL_AUTO_RETRY_MAX 回まで自動で再生成する（2026-12-17）。
+* NOVEL_AUTO_RETRY_MAX 回まで自動で再生成する。
 * 戻り値は、即時の自動再生成を投入した時のその回数（呼び出し側が
 * 仲介を即時に蹴るための合図）。間隔指定の遅延再試行・リサーチの
 * 先行・上限到達による要対応では null。
@@ -1470,7 +1472,7 @@ return null;
 case "material":
 case "scene":
 case "summary": {
-// シーン生成はまとまり全体を1件の仕事として扱う（改善案2）:
+// シーン生成はまとまり全体を1件の仕事として扱う:
 // 試行回数はまとまりの全シーンへ同じく加算し、上限判定もまとまり
 // 単位で行う。資料・要約の失敗は従来通り対象シーン1件分。回数は
 // payload ではなくシーンの attempts で数える（間隔指定の遅延再試行
@@ -1546,9 +1548,9 @@ return null;
  * ケースとして扱い、作品メモは変更せず、記録を全体ログ（その回のリサーチ
  * 報告）にだけ残して先へ進める。
  * 「調べられなかった／確認できなかった」という非結果は作品メモの項目に
- * しない（2026-12-08）: 従来は成功時の note が「リサーチで調べ切れなかった
- * 点」、失敗時に「不足情報（未調査）」という項目としてメモに残り、執筆用
- * 資料へ流れ続けていた。note は成功時にメモ版の履歴要約（diffSummary）へ
+ * しない: 成功時の note「リサーチで調べ切れなかった点」や、失敗時の
+ * 「不足情報（未調査）」をメモ項目に残すと、執筆用資料へ流れ続ける。
+ * note は成功時にメモ版の履歴要約（diffSummary）へ
  * 含める形でのみ残す。
  * failureDetail には失敗理由（あれば）を、note には調べ切れなかった点を渡す。 */
 export async function finishResearch(

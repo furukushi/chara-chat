@@ -46,8 +46,7 @@ export async function chatRequestTargets(db: Db, req: RequestRow, doneUpto: numb
 }
 
 /**
- * 保存済みナレーション本文の行頭「▼」除去（2026-12-03、12/2の日次分析の
- * 改善案1）: 「▼」付きの裸行が narration として保存されると、履歴に
+ * 保存済みナレーション本文の行頭「▼」除去: 「▼」付きの裸行が narration として保存されると、履歴に
  * 「【ナレーション】▼…」の行が残り、次の生成がその形を真似て▼裸行を
  * 再発させる（履歴汚染）。履歴を組み立てる時にナレーション行だけ行頭の
  * 「▼」（前後の空白ごと）を取り除き、汚染の連鎖を断つ。台詞行には触らない。
@@ -102,22 +101,22 @@ has_image: z.boolean(),
 // 初期値として使い、「URLから取得」を押すと入力中のURLで上書き保存される。
 source_image_url: z.string().nullable(),
 theme_color: z.string(),
-// お気に入り（2026-12-04）: 一覧の⭐️表示と、お気に入り優先の並び替えに使う。
+// お気に入り: 一覧の⭐️表示と、お気に入り優先の並び替えに使う。
 is_favorite: z.boolean(),
 unreplied_count: z.number(),
 unread_count: z.number(),
 request_status: z.string(),
-// カテゴリ分類（v1.25）: そのキャラが属する全カテゴリのID。複数可。未分類は空配列。
+// カテゴリ分類: そのキャラが属する全カテゴリのID。複数可。未分類は空配列。
 // 正は character_categories 結合テーブルのみ。旧カラム（characters.category_id）由来の
 // 互換項目 category_id は撤去済み（カラム自体は移行時点の値を保持するだけで読み書きしない）。
 category_ids: z.array(z.number()),
-// カテゴリ順の区画（2026-12-17）: 逐次表示（listHomeCharacters）で
+// カテゴリ順の区画: 逐次表示（listHomeCharacters）で
 // カテゴリ順の時、この出現が属する区画のカテゴリID（未分類は null）。
 // 複数カテゴリのキャラは区画ごとに1件ずつ現れるため、出現ごとに値が
 // 変わる。カテゴリ順でない時と全件取得（listHome）では常に null で、
 // 画面側は category_ids とカテゴリ一覧から区画を組み立てる。
 category_section_id: z.number().nullable(),
-// 「新着」区切り（設計書 v1.8 / 4.9章）: 現時点の未読の先頭キャラ発言の seq。
+// 「新着」区切り: 現時点の未読の先頭キャラ発言の seq。
 // 会話を開く直前に一覧が計算した値をチャット画面へ渡し、区切り位置を固定する。
 // 未読が無ければ null。
 first_unread_seq: z.number().nullable(),
@@ -160,7 +159,7 @@ origin: z.string(),
 
 export const draftOut = z.object({ body: z.string(), fail_reason: z.string() }).nullable();
 
-// 再生成のバッチ情報（再生成機能 設計書 v0.2）: 会話画面が、レビューモード中に
+// 再生成のバッチ情報: 会話画面が、レビューモード中に
 // バッチ先頭へ「再生成」ボタン（can_regenerate の時）と「再生成履歴」ボタン
 // （has_regen の時＝実際に再生成した記録がある時だけ）を出すための、
 // request_id 単位の情報。has_history は連番0（元の生成）を含む履歴の有無で、
@@ -181,7 +180,7 @@ export const regenCandidateOut = z.object({
   model: z.string(),
   model_label: z.string(),
   non_isolated: z.boolean(),
-  // Web検索（2026-12-13）: その段の生成でWeb検索がオンだったか
+  // Web検索: その段の生成でWeb検索がオンだったか
   // （元の生成のスナップショットから引き継いだ値）。
   web_search: z.boolean(),
   status: z.string(),
@@ -211,7 +210,7 @@ return null;
 }
 }
 
-/** 全キャラのカテゴリ割り当てを Map<characterId, categoryId[]> で返す（v1.25・複数カテゴリ）。
+/** 全キャラのカテゴリ割り当てを Map<characterId, categoryId[]> で返す（複数カテゴリ）。
  * characterIds を渡すと、そのキャラ分だけに絞る（逐次表示の小単位取得用）。 */
 export async function categoryIdsByCharacter(db: Db, characterIds?: readonly number[]): Promise<Map<number, number[]>> {
   if (characterIds && characterIds.length === 0) return new Map();
@@ -226,10 +225,9 @@ export async function categoryIdsByCharacter(db: Db, characterIds?: readonly num
     arr.push(r.categoryId);
     map.set(r.characterId, arr);
   }
-  // 旧カラム（characters.category_id）にだけ残っている割り当てを拾うフォールバックは
-  // 廃止した。正は character_categories のみ（カテゴリ複数割り当てへの移行で完了済み）。
+  // 正は character_categories のみ（カテゴリ複数割り当てへの移行で完了済み）。
   // フォールバック除去の前後で全キャラの割り当てが一致することも実データで
-  // 確認済み（2026-11-25、除去前後の listHome 比較で37キャラ全件一致）。
+  // 確認済み（除去前後の listHome 比較で37キャラ全件一致）。
   return map;
 }
 
@@ -245,7 +243,7 @@ export async function allCategoryRows(db: Db): Promise<CategoryRow[]> {
 // 一本化）。CategoryRow は { id, parentId } の形がそのまま渡せる。
 
 /**
- * 全キャラの割り当てへ祖先除外ルールを適用し直す（v1.27・設計書 v1.7.1）。
+ * 全キャラの割り当てへ祖先除外ルールを適用し直す。
  * カテゴリの親子関係が変わった時に呼び、親子で重なった割り当てを子だけに整理する。
  * 変更があったキャラだけ書き直す。
  */
@@ -355,7 +353,7 @@ export async function applyProfileCategories(db: Db, profile: Record<string, unk
 // ------------------------------------------------------- 未返信・未読・最終活動の共通計算
 //
 // 一覧（listHome）では対象ごとに発言を読むと、キャラ・グループの数だけ
-// クエリが直列に積み重なって初回表示が遅くなる（2026-12-11、個人タブの
+// クエリが直列に積み重なって初回表示が遅くなる（個人タブの
 // 高速化）。そのため一覧用の集計は homeStatsBulk が全対象分をまとめて
 // 定数回のクエリで済ませる: 発言は本文を含まない軽い列だけを全件読み、
 // 未返信・未読・先頭未読・最終活動を JS 側で数え、最後の発言の本文
@@ -395,10 +393,7 @@ function previewText(body: string): string {
 /**
  * 一覧用: 全キャラ・全グループの未返信数・未読数・先頭未読・最終活動・
  * 最後の発言プレビューを、対象数によらない定数回のクエリでまとめて算出する
- * （2026-12-11、個人タブの高速化）。以前は対象ごとに「発言全件（本文込み）＋
- * 最後に完了したリクエスト」を直列に読んでおり、キャラ59人・グループ数十件で
- * 何百回ものクエリと全会話本文の読み込みが初回表示と20秒ごとの再取得の
- * たびに走っていた。判定規則は従来と同一:
+ * （個人タブの高速化）。判定規則は従来と同一:
  * - 未返信 = 最後に done になった upto_seq より後の利用者発言
  *   （グループでは AI が書いた利用者の続き発言 ai_authored=1 を除く）。
  * - 未読 = 既読位置より後のキャラ発言（グループではナレーションも含む）。
@@ -408,7 +403,7 @@ function previewText(body: string): string {
  * 戻り値の Map は全キャラ・全グループ分の項目を持つ（発言が無い対象は
  * ゼロ値）。削除済み対象の発言行は無視する。
  *
- * scope（2026-12-11、個人タブの逐次表示）: chatIds / groupIds を渡すと、
+ * scope（個人タブの逐次表示）: chatIds / groupIds を渡すと、
  * その対象分だけに絞って集計する。逐次表示の小単位取得では、表示する
  * 数人分の発言だけを読めば済むため、全会話の走査を避けられる。
  * 省略した側は従来通り全件（listHome は両方省略）。
@@ -576,7 +571,7 @@ export async function homeStatsBulk(
     if (m.kind === "user" && m.aiAuthored !== 1 && m.seq > (doneUpto.get(`group:${m.groupId}`) ?? 0)) {
       stats.unrepliedCount++;
     }
-    // ナレーション（v3.1）も通常発言と同じく未読に数える。
+    // ナレーションも通常発言と同じく未読に数える。
     if ((m.kind === "character" || m.kind === "narration") && m.seq > (groupReadSeq.get(m.groupId) ?? 0)) {
       noteUnread(stats, m.seq);
     }
@@ -635,7 +630,7 @@ const rows = await db
 return unrepliedFromRows(rows, doneUpto);
 }
 
-// ------------------------------------------------------- 未読（設計書 v1.5 / 4.5章）
+// ------------------------------------------------------- 未読
 //
 // 未読 = 利用者が最後にその会話を開いてから到着したキャラ発言の数。
 // 既読位置は characters.last_read_seq / groups.last_read_seq に保持し、
@@ -651,7 +646,7 @@ return links.map((link) => ({ characterId: link.characterId, character: byId.get
 }
 
 /**
- * 生成の文脈に含める履歴の範囲（設計書 v3.2）: 対象（キャラ／グループ）の
+ * 生成の文脈に含める履歴の範囲: 対象（キャラ／グループ）の
  * 「過去の履歴を使う」設定と境界から決まる。使わない設定なら常に空。
  * 使う設定なら、境界（history_boundary_seq）より後の発言だけが範囲で、
  * その中から直近 HISTORY_LIMIT 件。自動生成（auto）でも同じ規則で、
@@ -664,7 +659,7 @@ export function historyRange<T extends { seq: number }>(useHistory: boolean, bou
 }
 
 /**
- * 区間の生成日時ラベル（設計書 v3.2 追補 / v3.3 改訂）: 区間ごとに、その区間で
+ * 区間の生成日時ラベル: 区間ごとに、その区間で
  * 最初に生成された掛け合い（no_history の先頭発言）の生成日時を JST の
  * "YYYY/MM/DD HH:MM" で返す。戻り値は segment_no → 日時ラベルの Map。
  * no_history の発言が無い区間は含まない。

@@ -127,9 +127,7 @@ async function buildCharacterItems(
   });
 }
 
-/** 保存済みの一覧表示設定（並び替え・向き）を meta から読む。
- * 表示形式は一覧表示のみで、グリッド表示の保存値（pref_char_compact）は
- * 2026-12-20に廃止した（残っていても読まない）。 */
+/** 保存済みの一覧表示設定（並び替え・向き）を meta から読む。 */
 async function readListPrefs(db: Db): Promise<{ sort: CharSort; dir: CharSortDir }> {
   const prefs = await getMetaMany(db, ["pref_char_sort", "pref_char_sort_dir"]);
   const savedSortRaw = prefs.get("pref_char_sort") ?? "";
@@ -168,7 +166,7 @@ export const homeActions = {
           unreplied_count: z.number(),
           unread_count: z.number(),
           request_status: z.string(),
-          // お気に入り（2026-12-04）: 一覧の⭐️表示と、お気に入り優先の
+          // お気に入り: 一覧の⭐️表示と、お気に入り優先の
           // 並び替えに使う（characters 側と同じ意味）。
           is_favorite: z.boolean(),
           // 「自動設定」（自動投稿）が有効かどうか。一覧で有効なグループの
@@ -186,7 +184,7 @@ export const homeActions = {
           // 枠色を優先し、バッジは両方付ける）。
           scheduled: z.boolean(),
           first_unread_seq: z.number().nullable(),
-          // 一覧の更新順ソート用（設計書 v2.0 / A）: 最終発言時刻（自動生成分も
+          // 一覧の更新順ソート用: 最終発言時刻（自動生成分も
           // 含む）。発言が無い場合はグループ作成時刻で代用する。
           last_activity_at: z.string(),
           // 最後の発言のプレビュー（一覧用、LINE風）: 最後の発言本文（空白・
@@ -200,10 +198,7 @@ export const homeActions = {
     async handler(ctx) {
       const db = getDb(ctx);
       await sweepTimeouts(db);
-      // 一覧表示の速さ（2026-12-11、個人タブの高速化）: 以前はキャラ・
-      // グループごとに発言全件（本文込み）・リクエスト状態・失敗表示済み
-      // 位置・画像URLを直列に取得し、キャラ行も設定本文・保持JSON込みの
-      // 全列を読んでいた。キャラ59人・グループ数十件では何百回もの
+      // キャラ59人・グループ数十件では何百回もの
       // クエリが初回表示と20秒ごとの再取得のたびに走るため、必要な列と
       // 集計だけを定数回のクエリで並行取得する形に変えた。返却項目と
       // 判定規則（未読・未返信・リクエスト状態・自動タグ等）は従来と同一。
@@ -298,7 +293,7 @@ export const homeActions = {
     },
   }),
 
-  // 個人タブの逐次表示（2026-12-11、利用者要望）: キャラ一覧を最終表示順
+  // 個人タブの逐次表示: キャラ一覧を最終表示順
   // （検索・カテゴリ絞り込み・並び替え・お気に入り優先を適用済み）のまま
   // 小さな単位に切って返す。画面は先頭の単位から順に取得して上から追加
   // 表示するため、一括取得（listHome）の完了を待たずに上位のキャラから
@@ -319,7 +314,7 @@ export const homeActions = {
       search: z.string().max(200).optional(),
       // "all" = 全員 / "none" = 未分類のみ / 数値 = そのカテゴリ（子孫含む）。
       category_filter: z.union([z.literal("all"), z.literal("none"), z.number().int().positive()]).optional(),
-      // お気に入りのみ表示（2026-12-17、個人タブにも追加）。
+      // お気に入りのみ表示（個人タブにも追加）。
       favorites_only: z.boolean().optional(),
     }),
     response: z.object({
@@ -498,7 +493,7 @@ export const homeActions = {
       const parentId = args.parent_id ?? null;
       if (parentId !== null && !rows.some((r) => r.id === parentId)) throw new Error("親カテゴリが見つかりません");
       const ins = await db.insert(schema.categories).values({ name: args.name, parentId }).returning({ id: schema.categories.id });
-      // 親を指定して作った場合も、既存の全割り当てへ祖先除外ルールを適用し直す（v1.27）。
+      // 親を指定して作った場合も、既存の全割り当てへ祖先除外ルールを適用し直す。
       if (parentId !== null) await normalizeAllCharacterCategories(db);
       ctx.invalidateQueries();
       return { id: ins[0]!.id, name: args.name, parent_id: parentId };
@@ -535,7 +530,7 @@ export const homeActions = {
       }
       const parentChanged = nextParent !== (target.parentId ?? null);
       await db.update(schema.categories).set({ name: nextName, parentId: nextParent }).where(eq(schema.categories.id, target.id));
-      // 親子関係が変わったら、既存の全割り当てを子だけに整理し直す（v1.27）。
+      // 親子関係が変わったら、既存の全割り当てを子だけに整理し直す。
       if (parentChanged) await normalizeAllCharacterCategories(db);
       ctx.invalidateQueries();
       return { id: target.id, name: nextName, parent_id: nextParent };
@@ -557,7 +552,7 @@ export const homeActions = {
       // 旧カラム（characters.category_id）の再同期は行わない（同期自体を停止済み。
       // 読み側は character_categories のみを参照する）。
       await db.delete(schema.categories).where(eq(schema.categories.id, args.category_id));
-      // 子の付け替えで親子関係が変わるため、残った割り当ても子だけに整理し直す（v1.27）。
+      // 子の付け替えで親子関係が変わるため、残った割り当ても子だけに整理し直す。
       await normalizeAllCharacterCategories(db);
       ctx.invalidateQueries();
       return { ok: true };
@@ -600,7 +595,7 @@ export const homeActions = {
       if (uniq.length > 0 && uniq.some((id) => !catRows.some((c) => c.id === id))) {
         throw new Error("カテゴリが見つかりません");
       }
-      // 祖先除外（v1.27）: 子と祖先が両方含まれていたら祖先側を落としてから保存する。
+      // 祖先除外: 子と祖先が両方含まれていたら祖先側を落としてから保存する。
       const pruned = pruneAncestorCategoryIds(catRows, uniq);
       await replaceCharacterCategories(db, args.character_id, pruned);
       const catNames = pruned.map((id) => catRows.find((c) => c.id === id)?.name).filter(Boolean);

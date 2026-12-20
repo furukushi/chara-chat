@@ -1,6 +1,7 @@
 import { defineAction, z } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
 import { and, asc, desc, eq, gt, inArray, isNotNull, or, sql } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import { deviceKeyArg, okResponse } from "./action-shared";
 import { addAppLog } from "./app-log";
@@ -41,7 +42,7 @@ import { runSignalAll } from "./signal";
 import { rateLimitResumeAt } from "./rate-limit";
 import { validImageMime } from "./images-fetch";
 // 作品ごとのAI指定のモデル。空文字は「全体設定のそのエンジン用モデル」。
-// 自由入力のモデル名も受ける（2026-12-12。検証の正は reply-ai.ts の
+// 自由入力のモデル名も受ける（検証の正は reply-ai.ts の
 // isValidModelName と同じ形）。
 const novelModelSchema = z.union([
   z.literal(""),
@@ -61,14 +62,14 @@ const novelIdArg = z.number().int().positive();
 
 // 本文ページの読み方設定（表示オプション・文字の向き・フォント・
 // 文字サイズ・行間）の保存先（meta）。デバイスごとに別々の値を保持する
-// （2026-12-12 利用者要望: PCとスマホで別々に）。localStorage は埋め込み
+// （PCとスマホで別々に）。localStorage は埋め込み
 // 表示で保持されないため、端末側で作ったデバイス識別子のハッシュ
 // （device_key。端末の種類・画面寸法などから作り、個人を特定する値は
 // 含まない）をキーに含めてサーバ側へ保存する。デバイス別の値がまだ無い
 // 端末は、従来の全体共通の値を引き継いで表示し、その端末で変更した時
 // からデバイス別の値として保存される（他の端末には影響しない）。
 // フォント・文字サイズ・行間は更に文字の向き（横書き／縦書き）ごとに
-// 別々の値を保持する（2026-12-12 利用者要望: デバイス×向きの組み合わせ
+// 別々の値を保持する（デバイス×向きの組み合わせ
 // ごと）。向き別の値がまだ無い組み合わせは、向き分け前の値（デバイス別
 // →全体共通の順）を両向きの初期値として引き継ぎ、その向きで変更した
 // 時から向き別の値として保存される（もう一方の向きには影響しない）。
@@ -171,8 +172,6 @@ function readerTypographyFromMeta(
 /**
  * 本文ページの読み方設定一式（表示オプション・文字の向き・両向き分の
  * フォント・文字サイズ・行間）を、meta の1回の取得でまとめて読む。
- * 以前は項目ごとに最大4キーまで順に問い合わせていたため、getNovel の
- * たびに十数回の取得が直列に走っていた。
  */
 async function getReaderSettings(
   db: Db,
@@ -227,8 +226,7 @@ async function setReaderTypographyMeta(
   await setMeta(db, deviceMetaKey(base, deviceKey), value);
 }
 
-// 縦書きで最後に見ていたページの位置（novels.last_read_anchor の JSON。
-// 2026-12-12 利用者要望）。ページ数は画面寸法・文字サイズ等で変わる
+// 縦書きで最後に見ていたページの位置（novels.last_read_anchor の JSON）。ページ数は画面寸法・文字サイズ等で変わる
 // ため、ページ先頭の文が本文のどこだったかを記録し、目次ページの
 // 「続きから読む」では snippet（ページ先頭付近の本文の抜粋）を本文中
 // から探してその位置のページへ戻る。item_index / char_offset /
@@ -236,7 +234,7 @@ async function setReaderTypographyMeta(
 // の大体の復帰先として併せて持つ。横書きのスクロール位置は記録しない。
 // page / total_pages は、そのページを見ていた時の章内のページ数で、
 // 一覧下部の「最後に読んだ小説」の進捗％（作品全体に対する割合）を
-// 割り出すために持つ（同日要望）。progress_known は、そのページ位置が
+// 割り出すために持つ。progress_known は、そのページ位置が
 // 最後に読んだ位置として使えるかどうか。横書きやJSON表示で読んだ後は
 // 位置が分からないため false にし、％表示を出さない（復帰用の
 // snippet 等は残す）。この欄が無い旧記録は、端末の向き設定が縦書きの
@@ -337,7 +335,7 @@ missing_info: z.array(z.string()),
 
 // ------------------------------------------------------- 作品ページ表示用の軽い取得
 //
-// 作品ページの初回表示を速くするため（2026-12-11、利用者要望）、表示に
+// 作品ページの初回表示を速くするため、表示に
 // 使う列だけを読み、キャラの存在確認・名前引きも settings_text 等の重い
 // 列を読まずにまとめて行う。構想の prompt_text / raw_response、メモの
 // prompt_text / raw_response、シーン本文、推敲の before_body のような
@@ -613,7 +611,7 @@ if (!/^\d{1,2}:\d{2}$/.test(args.weekly_time)) throw new Error("曜日・時刻�
 }
 }
 
-// 一覧ページ下部の「最後に読んだ小説」セル（2026-12-12 利用者要望）。
+// 一覧ページ下部の「最後に読んだ小説」セル。
 // ×で閉じた時は、その時点の読み位置（作品ID＋最後に本文を開いた時刻＋
 // 章番号）を meta へ記録し、同じ読み位置の間は出さない。再度その小説
 // （または別の小説）の本文を開くと last_read_at が進んで記録と一致し
@@ -708,8 +706,8 @@ async function lastReadNovelCandidate(db: Db): Promise<LastReadNovelCandidate | 
   return null;
 }
 
-/** 最後に読んだ位置から、作品全体に対する進捗％を割り出す
- *  （2026-12-12 利用者要望）。縦書きで見ていたページ（章内の
+/** 最後に読んだ位置から、作品全体に対する進捗％を割り出す。
+ *縦書きで見ていたページ（章内の
  *  page / total_pages）を、その章の本文量に換算し、前の章までの
  *  本文量と合わせて、生成済み本文全体に対する割合にする。
  *  横書き・JSON表示で読んだ後（progress_known=false）や、位置の
@@ -930,15 +928,14 @@ main_character_names: z.array(z.string()),
 }),
 async handler(ctx, args) {
 const db = getDb(ctx);
-// 一覧表示の速さ（2026-12-11）: 以前は作品ごとにシーン全件（本文込み）・
-// メインキャラ・未完了の仕事を直列に取得していた。完成した長編では本文
+// 完成した長編では本文
 // だけで数十万字あり、一覧を開くたび・15秒ごとの再取得のたびにそれを
 // 全部読んでいたのが「小説タブが遅い」主因。必要な集計だけを SQL 側で
 // 済ませ、作品数によらない定数回のクエリで返す。
 // body_chars は length(body)（SQLite の文字数）で数える。従来の JS の
 // 文字列長（UTF-16 コードユニット数）と違い、絵文字等のサロゲートペアも
 // 1文字として数えるため、表示される「n文字」としてはこちらが正確。
-// 続く軽量化（2026-12-11、その2）: 集計は novel_scenes_list_agg_idx
+// 続く軽量化: 集計は novel_scenes_list_agg_idx
 // （novel_id / status / length(body) のカバリング索引）だけで済ませ、
 // 本文・プロンプト・生レスポンスの実体には触れない。novels 行も一覧に
 // 出す列だけを読む（seed・執筆用資料・文体見本・紹介文・推敲データ等の
@@ -1082,7 +1079,7 @@ length_tier: z.enum(["scene", "short", "medium", "long"]),
 target_chars: z.number().int().positive().max(10000000).nullable(),
 theme: z.string().max(50),
 seed: z.string().trim().max(4000),
-// 文体見本（2026-12-09、利用者要望）: 作成フォームの設定ステップでも
+// 文体見本: 作成フォームの設定ステップでも
 // 入力できるようにし、作成時点から保存する。これまでは作品設定シートで
 // しか入れられず、レビュー中に保存すると構造項目も一緒に送られて構想が
 // 作り直されていた。保存先は updateNovelSettings と同じ style_sample 列。
@@ -1144,7 +1141,7 @@ return { novel_id: novelId};
 },
 }),
 
-// 作品ページの段階表示（2026-12-11、利用者要望）: 作品ページを開いた時、
+// 作品ページの段階表示: 作品ページを開いた時、
 // 全部の読み込みを待たず、まず上部（タイトル・状態・本文への導線・表紙の
 // 枠）を表示して操作できるようにし、構想・作品メモ・執筆用資料・推敲・
 // レビューなど残りは読み込み次第その下へ表示する。そのため取得を
@@ -1875,7 +1872,7 @@ kind: z.string(),
 status: z.string(),
 created_at: z.string(),
 resume_at: z.string(),
-// シーン生成の対象シーン番号（まとまりの範囲表示用、2026-12-11）。
+// シーン生成の対象シーン番号（まとまりの範囲表示用）。
 scene_nos: z.array(z.number()),
 })
 .nullable(),
@@ -2340,7 +2337,7 @@ interval_minutes: z.number().int().positive().max(10080).nullable().optional(),
 weekly_weekdays: z.array(z.number().int().min(0).max(6)).max(7).optional(),
 weekly_time: z.string().max(5).optional(),
 style_preset: z.enum(["objective", "emotional", "subjective", "minimal"]).optional(),
-// 文体見本（P2、2026-12-07）: 構造変更ではないためレビュー中以外でも変更でき、
+// 文体見本: 構造変更ではないためレビュー中以外でも変更でき、
 // 次のシーン生成から反映される。空文字で見本を消せる。
 style_sample: z.string().max(20000).optional(),
 engine: z.string().max(20).optional(),
@@ -2379,9 +2376,7 @@ if (merged.interval_kind === "immediate") patch.status = "writing";
 }
 if (args.style_preset!== undefined) patch.stylePreset = args.style_preset;
 if (args.style_sample!== undefined) {
-// 文体見本は完成した作品でも変更できる（2026-12-08、利用者要望で制限を解除）。
-// 同日に一度入れた「完成後は変更不可」の制限を外し、他の設定項目と同様に
-// 状態によらず保存する。変更は次のシーン生成・再推敲から反映される。
+// 文体見本は完成した作品でも変更できる。変更は次のシーン生成・再推敲から反映される。
 patch.styleSample = args.style_sample;
 }
 if (args.engine!== undefined || args.model!== undefined) {
@@ -2644,7 +2639,7 @@ const last = failed[failed.length - 1];
 if (last) {
 // 失敗した仕事の指摘内容は引き継ぐが、JSON形式の修正状態と自動
 // 再生成の回数は引き継がない（手動の再試行は新規生成からで、
-// 自動再生成の上限も改めて数え直す。2026-12-17）。
+// 自動再生成の上限も改めて数え直す）。
 const payload = JSON.parse(last.payloadJson || "{}") as Record<string, unknown>;
 delete payload.json_fix;
 delete payload.auto_retry;
@@ -2682,8 +2677,7 @@ delete payload.json_fix;
 delete payload.auto_retry;
 await enqueueNovelWork(db, novel.id, "cover", payload);
 // 表紙の入れ直しも、投入しただけでは仲介が拾うのは定期 sweep 任せに
-// なるため、共通経路で即時に合図する（requestNovelCover と同じ対策。
-// 2026-12-06 の表紙放置事象への対策）。
+// なるため、共通経路で即時に合図する（requestNovelCover と同じ対策。表紙放置事象への対策）。
 await runSignalAll(ctx, db);
 } else {
 throw new Error("再試行できる失敗がありません");
@@ -2812,14 +2806,32 @@ const db = getDb(ctx);
 const novel = await getNovelOrThrow(db, args.novel_id);
 if (novel.coverBlobKey) await ctx.blobs.delete(novel.coverBlobKey).catch(() => {});
 if (novel.coverThumbBlobKey) await ctx.blobs.delete(novel.coverThumbBlobKey).catch(() => {});
-// 小説の読み上げ音声（2026-12-19）も作品と一緒に消す。
+// 小説の読み上げ音声も作品と一緒に消す。
 const novelVoiceAssets = await db.select().from(schema.voiceAssets).where(and(eq(schema.voiceAssets.targetType, "novel"), eq(schema.voiceAssets.targetId, novel.id)));
 for (const a of novelVoiceAssets) await ctx.blobs.delete(a.blobKey).catch(() => {});
-await db.delete(schema.voiceAssets).where(and(eq(schema.voiceAssets.targetType, "novel"), eq(schema.voiceAssets.targetId, novel.id)));
-await db.delete(schema.voiceJobs).where(and(eq(schema.voiceJobs.targetType, "novel"), eq(schema.voiceJobs.targetId, novel.id)));
-if (novel.coverBlobKey || novel.coverThumbBlobKey) {
-await updateNovel(db, novel.id, { coverBlobKey: null, coverThumbBlobKey: null});
-}
+const plans = await db.select({ id: schema.novelPlans.id}).from(schema.novelPlans).where(eq(schema.novelPlans.novelId, novel.id));
+// DBの削除は batch で原子的に行う（blob実体はDB外なので先に消している）。
+// 未完了仕事の取り消し（cancelUnfinishedWork 相当）も同じ batch に含める。
+const deleteStmts: BatchItem<"sqlite">[] = [
+db.delete(schema.voiceAssets).where(and(eq(schema.voiceAssets.targetType, "novel"), eq(schema.voiceAssets.targetId, novel.id))),
+db.delete(schema.voiceJobs).where(and(eq(schema.voiceJobs.targetType, "novel"), eq(schema.voiceJobs.targetId, novel.id))),
+db.update(schema.novelWorkItems).set({ status: "cancelled", finishedAt: new Date()}).where(and(eq(schema.novelWorkItems.novelId, novel.id), inArray(schema.novelWorkItems.status, ["pending", "processing", "auth_wait", "rate_wait"]))),
+...plans.map((plan) => db.delete(schema.novelPlanCharacters).where(eq(schema.novelPlanCharacters.planId, plan.id))),
+db.delete(schema.novelPlans).where(eq(schema.novelPlans.novelId, novel.id)),
+db.delete(schema.novelPlanReviews).where(eq(schema.novelPlanReviews.novelId, novel.id)),
+db.delete(schema.novelWorkReviews).where(eq(schema.novelWorkReviews.novelId, novel.id)),
+db.delete(schema.novelMainCharacters).where(eq(schema.novelMainCharacters.novelId, novel.id)),
+db.delete(schema.novelChapters).where(eq(schema.novelChapters.novelId, novel.id)),
+db.delete(schema.novelScenes).where(eq(schema.novelScenes.novelId, novel.id)),
+db.delete(schema.novelMemos).where(eq(schema.novelMemos.novelId, novel.id)),
+db.delete(schema.novelPolishRecords).where(eq(schema.novelPolishRecords.novelId, novel.id)),
+db.delete(schema.novelDiscards).where(eq(schema.novelDiscards.novelId, novel.id)),
+db.delete(schema.novelSnapshots).where(eq(schema.novelSnapshots.novelId, novel.id)),
+db.delete(schema.novelWorkItems).where(eq(schema.novelWorkItems.novelId, novel.id)),
+db.delete(schema.novels).where(eq(schema.novels.id, novel.id)),
+];
+const [firstDelete, ...restDelete] = deleteStmts;
+if (firstDelete) await db.batch([firstDelete, ...restDelete]);
 ctx.invalidateQueries();
 return { ok: true};
 },
@@ -2868,8 +2880,7 @@ if (await unfinishedWork(db, novel.id)) throw new Error("生成中です。終�
 await enqueueNovelWork(db, novel.id, "cover", { request_text: args.request_text});
 // 投入しただけでは仲介への合図が1分間隔の定期 sweep 任せになり、その
 // 通常キックは処理中の仲介タスクへの重複排除で吸収されると、見張りの
-// 強制キック（3分経過後）まで pending のまま残ることがある（2026-12-06
-// ある作品の表紙生成では作成から開始まで約5分半かかった）。他の生成開始と同じく
+// 強制キック（3分経過後）まで pending のまま残ることがある（ある作品の表紙生成では作成から開始まで約5分半かかった）。他の生成開始と同じく
 // 共通経路（runSignalAll）で即時に合図し、拾われる機会を増やす。
 await runSignalAll(ctx, db);
 ctx.invalidateQueries();
@@ -3065,7 +3076,7 @@ await db.delete(schema.novelScenes).where(eq(schema.novelScenes.novelId, novel.i
 await db.delete(schema.novelChapters).where(eq(schema.novelChapters.novelId, novel.id));
 await db.delete(schema.novelPolishRecords).where(eq(schema.novelPolishRecords.novelId, novel.id));
 await db.delete(schema.novelSnapshots).where(eq(schema.novelSnapshots.novelId, novel.id));
-// 作品メモの分離の巻き戻し（2026-12-08）: 確定後メモの版（凍結版より
+// 作品メモの分離の巻き戻し: 確定後メモの版（凍結版より
 // 大きい版番号）を全て破棄し、凍結を解除する。これで確定前メモが最新版＝
 // 作業用メモに戻る。再確定時は confirmPlan が改めて凍結と複製を行う。
 if (novel.frozenMemoVersion != null) {
@@ -3212,7 +3223,7 @@ diffJson: r.diffJson,
 createdAt: r.createdAt,
 });
 }
-// 作品メモは確定前メモだけを引き継ぐ（2026-12-08）: 凍結した版までの
+// 作品メモは確定前メモだけを引き継ぐ: 凍結した版までの
 // 履歴を複製側の（確定前の、編集可能な）作品メモとし、確定後メモは
 // 引き継がない。凍結情報が無い作品（移行前のデータ等）では従来通り
 // 全ての版を引き継ぐ。
@@ -3948,7 +3959,7 @@ const db = getDb(ctx);
 const novel = await getNovelOrThrow(db, args.novel_id);
 if (novel.coverBlobKey) await ctx.blobs.delete(novel.coverBlobKey).catch(() => {});
 if (novel.coverThumbBlobKey) await ctx.blobs.delete(novel.coverThumbBlobKey).catch(() => {});
-// 小説の読み上げ音声（2026-12-19）も作品と一緒に消す。
+// 小説の読み上げ音声も作品と一緒に消す。
 const novelVoiceAssets = await db.select().from(schema.voiceAssets).where(and(eq(schema.voiceAssets.targetType, "novel"), eq(schema.voiceAssets.targetId, novel.id)));
 for (const a of novelVoiceAssets) await ctx.blobs.delete(a.blobKey).catch(() => {});
 await db.delete(schema.voiceAssets).where(and(eq(schema.voiceAssets.targetType, "novel"), eq(schema.voiceAssets.targetId, novel.id)));

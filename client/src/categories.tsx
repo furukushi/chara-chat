@@ -10,14 +10,14 @@ import { SheetHeader } from "./sheets";
 import { Avatar } from "./widgets";
 
 
-// ------------------------------------------------------------------ categories (v1.10 / 設計書 4.11)
+// ------------------------------------------------------------------ categories
 
 export type CategoryItem = Home["categories"][number];
 
 type CategoryTreeEntry = { cat: CategoryItem; depth: number };
 
 /**
- * カテゴリを階層（ツリー）順に並べた一覧を返す（v1.26・階層化）。
+ * カテゴリを階層（ツリー）順に並べた一覧を返す。
  * 親→子の順に辿り、各項目に深さ（最上位=0）を持たせる。兄弟の並びは登録順。
  * 親が存在しないカテゴリは最上位として扱い、循環などで辿れなかったものも
  * 表示から消えないよう最上位として末尾に置く。
@@ -50,31 +50,31 @@ export function categoryTreeEntries(categories: CategoryItem[]): CategoryTreeEnt
 
 // カテゴリ木ロジック（子孫展開・祖先集合・祖先除外）の実体は、サーバと共用の
 // 純粋関数モジュール（server/src/category-tree）が正（冗長性レビュー B-6 で
-// 一本化。以前は両側にほぼ逐語の二重実装があった）。ここでは応答の形
+// 一本化）。ここでは応答の形
 // （parent_id）を共用モジュールの形（parentId）へ写して委譲するだけにする。
 function toCategoryTreeNodes(categories: CategoryItem[]): CategoryTreeNode[] {
   return categories.map((c) => ({ id: c.id, parentId: c.parent_id ?? null }));
 }
 
-/** カテゴリ id の子孫ID集合（自分自身を含む）。絞り込みの共通判定に使う（v1.26）。 */
+/** カテゴリ id の子孫ID集合（自分自身を含む）。絞り込みの共通判定に使う。 */
 function categoryDescendantIdSet(categories: CategoryItem[], id: number): Set<number> {
   return categoryDescendantIds(toCategoryTreeNodes(categories), id);
 }
 
-/** カテゴリ id の祖先ID集合（親・祖父…。自分自身は含まない）（v1.27・設計書 v1.7.1）。 */
+/** カテゴリ id の祖先ID集合（親・祖父…。自分自身は含まない）。 */
 function categoryAncestorIdSet(categories: CategoryItem[], id: number): Set<number> {
   return categoryAncestorIds(toCategoryTreeNodes(categories), id);
 }
 
 /**
- * 割り当て集合から祖先側を落として子だけを残す（v1.27・設計書 v1.7.1）。
+ * 割り当て集合から祖先側を落として子だけを残す。
  * サーバ側の強制と同じ規則を、割り当てシートの初期表示・操作にも適用する。
  */
 function pruneAncestorCategoryIds(categories: CategoryItem[], ids: number[]): number[] {
   return pruneAncestorCategoryIdsShared(toCategoryTreeNodes(categories), ids);
 }
 
-/** キャラがカテゴリ filterId（その子孫カテゴリを含む）に属するか（v1.26）。 */
+/** キャラがカテゴリ filterId（その子孫カテゴリを含む）に属するか。 */
 function charMatchesCategory(c: CharacterItem, categories: CategoryItem[], filterId: number): boolean {
   const set = categoryDescendantIdSet(categories, filterId);
   return c.category_ids.some((cid) => set.has(cid));
@@ -94,7 +94,7 @@ export function charMatchesFilter(c: CharacterItem, categories: CategoryItem[], 
  * カテゴリ絞り込みセレクト（ラベル＋セレクト）。値の相互変換もここで担う。
  * fixedWidth の時は幅を固定し、読み込み前（選択肢がまだ無い状態）から
  * 読み込み完了後まで、周りのコントロールの位置がずれないようにする
- * （2026-12-11、チカつき対策。ホームの個人タブで使う）。
+ * （ホームの個人タブで使う）。
  */
 export function CategoryFilterSelect({
   id,
@@ -400,7 +400,7 @@ export function CategoryAssignSheet({
   const toggle = (id: number) => {
     setSelectedIds((prev) => {
       if (prev.includes(id)) return prev.filter((x) => x !== id);
-      // 子カテゴリを付けたら、付いていた祖先カテゴリは自動で外す（v1.27）。
+      // 子カテゴリを付けたら、付いていた祖先カテゴリは自動で外す。
       const ancestors = categoryAncestorIdSet(categories, id);
       return [...prev.filter((x) => !ancestors.has(x)), id];
     });
@@ -437,7 +437,7 @@ export function CategoryAssignSheet({
         <div className="mt-4 flex flex-col gap-2" role="group" aria-label={T.common.categoryFilterGroupAria}>
           {categoryTreeEntries(categories).map(({ cat, depth }) => {
             const selected = selectedIds.includes(cat.id);
-            // 子孫カテゴリが選択中なら、この祖先カテゴリは選択できない（v1.27）。
+            // 子孫カテゴリが選択中なら、この祖先カテゴリは選択できない。
             const blockedBy = selected ? null : blockingChildName(cat.id);
             const disabled = blockedBy !== null;
             return (

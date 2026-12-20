@@ -15,9 +15,9 @@ import type { ScheduleItem, SchedulesData } from "./shared";
 import { ConfirmSheet, SheetHeader, TopActionBar } from "./sheets";
 
 
-// ------------------------------------------------------------------ scheduling (v2.0 / B)
+// ------------------------------------------------------------------ scheduling
 
-// 曜日ラベルは display-texts.ts に集約（設計書 v3.3）。
+// 曜日ラベルは display-texts.ts に集約。
 
 function scheduleSummary(s: ScheduleItem): string {
   const freq = s.frequency === "weekly"
@@ -209,16 +209,16 @@ export function ScheduleEditSheet({
   const [allowMobs, setAllowMobs] = useState(initial?.allow_mobs ?? false);
   const [allowNarration, setAllowNarration] = useState(initial?.allow_narration ?? false);
   const [webSearch, setWebSearch] = useState(initial?.web_search ?? false);
-  // 友好度（2026-12-07 追加要望）: 新規チャット型で作成されるグループ全体の
+  // 友好度: 新規チャット型で作成されるグループ全体の
   // 友好度レベル。既定は 3（ふつう）。メンバーはスケジュール側では決まらない
   // ため、メンバー別上書きは持たない。
   const [friendlinessLevel, setFriendlinessLevel] = useState(initial?.friendliness_level ?? 3);
-  // ゲージのランダム設定（2026-12-07 変更）: ランダムボタンは有効化のトグル。
+  // ゲージのランダム設定: ランダムボタンは有効化のトグル。
   // 有効のまま保存すると、スケジュールには「ランダム」という設定自体が
   // 保存され、発火してグループを作るたびに値が振り直される。レベル側は
   // ランダム解除時に戻る固定値として保持される。既定はどちらも無効。
   const [friendlinessRandom, setFriendlinessRandom] = useState(initial?.friendliness_random ?? false);
-  // トーン（2026-12-07）: 友好度とは独立した第2のゲージ。全体レベルのみ
+  // トーン: 友好度とは独立した第2のゲージ。全体レベルのみ
   // （メンバー別はスケジュール側では決まらない）。既定は 3（ふつう）。
   const [toneLevel, setToneLevel] = useState(initial?.tone_level ?? 3);
   const [toneRandom, setToneRandom] = useState(initial?.tone_random ?? false);
@@ -469,8 +469,7 @@ export function ScheduleEditSheet({
 
         {targetType === "new" && (
           <div className="mt-3 flex flex-col gap-3">
-            {/* 新規チャット型の設定は4つの開閉枠にまとめる（2026-12-08、
-                利用者要望）: 抽選するカテゴリ／モブ・ナレーション／
+            {/* 新規チャット型の設定は4つの開閉枠にまとめる: 抽選するカテゴリ／モブ・ナレーション／
                 友好度・トーン／フレーバー。初期状態は全て閉じている。 */}
             <CollapsibleFrame title={T.scheduleEdit.drawCategoriesTitle}>
             <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
@@ -560,9 +559,9 @@ export function ScheduleEditSheet({
             </p>
             </CollapsibleFrame>
             <CollapsibleFrame title={T.scheduleEdit.gaugesTitle}>
-            {/* 友好度（2026-12-07 追加要望）: 新規作成時に全体レベルをスライダーで
+            {/* 友好度: 新規作成時に全体レベルをスライダーで
                 設定でき、作成されるグループへそのまま引き継がれる。既定は 3。
-                ランダムボタンは有効化のトグル（2026-12-07 変更）: 有効のまま
+                ランダムボタンは有効化のトグル: 有効のまま
                 保存すると「ランダム」という設定自体がスケジュールに保存され、
                 発火してグループを作るたびに 1〜5 が振り直される。有効中は
                 スライダー側のバッジが「ランダム」になり、特定の数字は出ない。
@@ -595,7 +594,7 @@ export function ScheduleEditSheet({
                 isRandom={friendlinessRandom}
               />
             </div>
-            {/* トーン（2026-12-07）: 友好度と対称に、新規作成時に全体レベルを
+            {/* トーン: 友好度と対称に、新規作成時に全体レベルを
                 スライダーで設定でき、作成されるグループへ引き継がれる。既定3。
                 ランダムボタンも友好度と同じ有効化トグル。 */}
             <div className="mt-4 flex items-center justify-between gap-2">

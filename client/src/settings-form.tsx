@@ -257,7 +257,7 @@ type ElementDraft = { key: string; value: string };
 /** 設定の編集フォーム本体。初期値は取得済みのフォームデータから作る。
  * character が null の場合は新規作成モードで、同じ項目フォーマットのまま
  * createCharacter へ送る（レビューボタンは出さない）。
- * 項目の並び（2026-12-16、利用者要望）: 生成（出力）に使う項目は常時表示し、
+ * 項目の並び: 生成（出力）に使う項目は常時表示し、
  * フレーバー（量・特性）は「フレーバー」、テーマカラーは「詳細設定」、
  * 生成に使わない項目（関連リンク・参考動画URL）は「メモ」の折りたたみへ
  * 入れる。見た目の要素は同日に生成へ含める形へ改めたため、「メモ」から
@@ -830,8 +830,8 @@ function CharacterSettingsEditForm({
               : T.common.save}
         </button>
       </div>
-      {/* 保存の注記は保存ボタンの下に、未保存の変更がある時だけ出す
-          （2026-12-17、利用者要望）。新規作成には出さない。 */}
+      {/* 保存の注記は保存ボタンの下に、未保存の変更がある時だけ出す。
+新規作成には出さない。 */}
       {!isCreate && isDirty && (
         <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.settingsEdit.saveNote}
@@ -849,12 +849,10 @@ function CharacterSettingsEditForm({
  * フォームには置かず、保存ボタンの上の「レビュー」ボタンからレビューの
  * 画面（CharacterReviewSheet）へ移動して扱う。
  * 下余白は他のウィンドウと同じく Muse のフッター分を避ける
- * （2026-12-20 利用者要望。theme.css の sheet-overlay 参照。
- * レビュー画面も同じ）。
+ * （theme.css の sheet-overlay 参照。レビュー画面も同じ）。
  * 入口は一覧セルの設定メニューのほか、チャット画面のキャラ
- * アイコンのタップ（2026-12-20、利用者要望。1対1・グループ共通）。
- * ウィンドウの外（背景）を押しても閉じる（2026-12-17、利用者要望。
- * ×と同じく未保存の入力は破棄される。閉じる判定は useBackdropClose）。
+ * アイコンのタップ（1対1・グループ共通）。
+ * ウィンドウの外（背景）を押しても閉じる（×と同じく未保存の入力は破棄される。閉じる判定は useBackdropClose）。
  * レビュー画面を開いている間はレビュー側の背景が上に重なるため、
  * 外側を押してもこのシートは閉じない。 */
 export function CharacterSettingsEditSheet({ character, onClose }: { character: CharacterSettingsTarget; onClose: () => void }) {
@@ -978,9 +976,9 @@ export function CharacterSettingsEditSheet({ character, onClose }: { character: 
  * 「設定を編集する」と同じ項目フォーマットのフォームを使い、名前だけ
  * 必須で作成できる。作成したキャラは取り込みで追加したキャラと同じ扱い。
  * 下余白は設定編集シートと同じく Muse のフッター分を避ける
- * （2026-12-20 利用者要望。theme.css の sheet-overlay 参照）。
+ * （theme.css の sheet-overlay 参照）。
  * 欄を選択した時の色変えは全画面共通で無くしてある
- * （2026-12-20 利用者要望。theme.css 参照）。 */
+ * （theme.css 参照）。 */
 export function CharacterCreateSheet({ onClose }: { onClose: () => void }) {
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.createCharacter.sheetAria}>

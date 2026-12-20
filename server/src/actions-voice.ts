@@ -1,4 +1,4 @@
-// 音声読み上げのアクション（2026-12-18、利用者要望）。
+// 音声読み上げのアクション。
 // 音声読み上げの設計に基づく。コア処理は voice.ts。
 // 仲介向けは getVoiceWorkItems / completeVoiceJob / failVoiceJob で、
 // 音声データは completeVoiceJob へファイルとして渡す直接転送
@@ -14,6 +14,7 @@ import { addAppLog } from "./app-log";
 import { deviceMetaKey, getCharacterOrThrow, getDb, getDeviceMeta, getGroupOrThrow, parseJsonRecord, setMeta, invalidateScopedQueries } from "./core";
 import type { CharacterRow, Db, GroupRow } from "./core";
 import { sha256Hex } from "./images-fetch";
+import { sniffAudioKind } from "./audio-format";
 import { kickMediator } from "./mediator";
 import {
 BUILTIN_SE_ID,
@@ -71,7 +72,7 @@ const voiceOut = z.object({
   file_name: z.string(),
   caption: z.string(),
   seed: z.number().nullable(),
-  // 声ごとの読点・句点の間（ms。2026-12-20、利用者要望）。
+  // 声ごとの読点・句点の間（ms）。
   comma_pause_ms: z.number(),
   period_pause_ms: z.number(),
   // 声ファイルが実在するか。無い声は一覧・選択欄で
@@ -110,8 +111,7 @@ const voiceRoleOut = z.object({
   // 選んだ声の説明文（特徴の正本）。枠側に特徴の選択肢は無い。
   voice_caption: z.string(),
   available: z.boolean(),
-  // 枠ごとの話し方・速さ・感情付け（2026-12-19、利用者要望。
-  // キャラの音声設定と同じ指定で、編集は別画面）。
+  // 枠ごとの話し方・速さ・感情付け（キャラの音声設定と同じ指定で、編集は別画面）。
   // speed の既定は1.30、emotion の inherit は全体設定に従う。
   style: z.string(),
   speed: z.number(),
@@ -136,7 +136,7 @@ function voiceRolesOut(availability: VoiceAvailability) {
   });
 }
 
-// SE（効果音）の登録簿の応答形（2026-12-18、利用者要望）。全体設定の
+// SE（効果音）の登録簿の応答形。全体設定の
 // 音声で読み上げとは別枠で追加し、キャラ音声設定のSE再生モードで選ぶ。
 const soundEffectOut = z.object({
   id: z.string(),
@@ -144,7 +144,7 @@ const soundEffectOut = z.object({
   mime: z.string(),
   byte_size: z.number(),
   // 内蔵SE「デフォルト(電子音)」は true。どの環境でも常時在り、
-  // 削除も名前の編集もできない（2026-12-20、利用者要望）。
+  // 削除も名前の編集もできない。
   builtin: z.boolean(),
   url: z.string().nullable(),
 });
@@ -157,11 +157,11 @@ const readingEntry = z.object({
 export const voiceActions = {
   getVoiceSettings: defineAction({
     description:
-      "音声読み上げの全体設定を返します。enabled は全体ON/OFF（既定OFF。OFFの間は再生ボタン・音声設定項目を出さない）、self_voice_enabled は自分の声（自分で打ったテキストも読み上げる。なりきり発言は対象外で、なりきったキャラの音声設定で読み上げます）の全体ON/OFF（既定OFF。画面ではモブ・ナレーターの一つ上に置き、ONの時だけ各チャットの音声設定で全体に従うか個別の声へ変更するかを選べます）、モブ・ナレーションの全体ON/OFFは無く、モブ・ナレーターの声（voice_roles）が未設定なら読まず、設定されていれば読みます（グループで「読まない」を明示した場合を除く）、auto_generate_default は自動生成をオンにするか（既定OFF。返信が生成されたタイミングでその返信の音声を自動生成し、既にある返信は自動生成されません）、音声が設定されていないキャラは手動・自動とも読み上げを生成しません。emotion_level は感情付け（off/weak/standard、既定weak）、retention_days は保持期間（既定14日）、quota_mb は総量上限（既定500MB）です。tool_available は音声生成ツール（irodori-cpu＋同梱アダプタ、または CHARA_CHAT_TTS_CMD のアダプタ）がこの環境で使えるかで、false の時は項目をグレーアウトし「音声生成ツールが必要です」と表示します。voices は登録済み声の一覧で、声自体に種類や性別感の設定はありません。各声の comma_pause_ms / period_pause_ms はチャット読み上げで読点（、など）／句点（。！？…など）の後に空ける間（ミリ秒、0〜2000、既定どちらも500）で、声ごとに設定し、キャラ毎には設定できません（画面では声の編集欄の「読点の間」「句点の間」スライダー。生成時は使用する声の値を使い、次回生成分から効きます。生成済み音声は作り直されません。小説側の間には効きません。updateVoice で変更できます）。id が声の識別子（表示名や設定内容を updateVoice で変えても id は変わらないため、声を指す時は表示名ではなく id で識別してください）、available は実体ファイルが声ファイルの置き場所（voice_dir）に在るか、sample_url は固定サンプル「ボイスのサンプルです」の再生URL（用意前は null。prepareVoiceSamples で用意）です。voice_roles は別枠の役割設定で、purpose=mob（モブ）/ narrator（ナレーター、1つだけ）/ self（自分の声、1つだけ。self_voice_enabled がONの時に自分で打ったテキストをこの声で読みます。なりきり発言はこの枠ではなく、なりきったキャラの音声設定で読みます）ごとに使う声 voice_id と、話し方 style・速さ speed（既定1.30）・感情付け emotion（inherit=全体設定に従う）を指定できます（画面ではSEより下に置き、枠ごとの編集画面で指定します）。特徴の選択肢は無く、声の説明文（caption）が特徴の正本です。モブは複数用意でき、話者に合う声の説明を持つ枠が自動で使い分けられます。役割へ声を選ぶ時やキャラへ声を割り当てる時は、声の説明文を読んで判断してください（saveVoiceRole / deleteVoiceRole で編集）。voice_dir は声ファイル（.voice.gguf）の置き場所の正式なパスで、環境変数 CHARA_CHAT_VOICE_DIR、無ければ既存の ~/workspace/irodori-voice（在る場合）、無ければ ~/.local/share/chara-chat/voices です。unregistered_files は voice_dir に在るのに未登録の声ファイル（.voice.gguf）の一覧で、その環境で既に読み上げに使っている声などは registerVoice で任意の表示名を付けて登録するとキャラ音声設定で選べるようになります（声は環境ごとの登録で、コードには埋め込まれていません。他の環境でも、音声生成ツール（irodori-cpu＋同梱アダプタ、または CHARA_CHAT_TTS_CMD のアダプタ）を用意し、.voice.gguf を voice_dir に置いて登録すれば同じように使えます）。auto_target_count は自動生成の対象になるチャット数（生成量の見込み表示用）。autoplay / playback_rate はデバイス別の自動再生と再生速度です。novel_playback_unit は小説読み上げの「小説の再生表示」の単位で、scene（シーン分け、既定）はフッターの番号表示と「次へ」移動がシーン単位、chunk（塊分け）は従来通り塊単位です（生成の塊自体はどちらでもシーンの境目で分かれます）。sound_effects はSE（効果音）の一覧で、全体設定の音声で読み上げとは別枠で追加します（addSoundEffect / updateSoundEffect / deleteSoundEffect）。内蔵SE「デフォルト(電子音)」（builtin=true、id は builtin_default_electronic）はどの環境でも常時先頭に在り、削除も名前の編集もできません。キャラの音声設定でSE再生モード（saveCharacterVoice の mode=se）を選ぶと、読み上げの代わりに指定したSEを再生します。SE再生は音声生成ツールが無い環境でも使えます。",
+      "音声読み上げの全体設定を返します。enabled は全体ON/OFF（既定OFF。OFFの間は再生ボタン・音声設定項目を出さない）、self_voice_enabled は自分の声（自分で打ったテキストも読み上げる。なりきり発言は対象外で、なりきったキャラの音声設定で読み上げます）の全体ON/OFF（既定OFF。画面ではモブ・ナレーターの一つ上に置き、ONの時だけ各チャットの音声設定で全体に従うか個別の声へ変更するかを選べます）、モブ・ナレーションの全体ON/OFFは無く、モブ・ナレーターの声（voice_roles）が未設定なら読まず、設定されていれば読みます（グループで「読まない」を明示した場合を除く）、auto_generate_default は自動生成をオンにするか（既定OFF。返信が生成されたタイミングでその返信の音声を自動生成し、既にある返信は自動生成されません）、音声が設定されていないキャラは手動・自動とも読み上げを生成しません。emotion_level は感情付け（off/weak/standard、既定weak）、retention_days は保持期間（既定14日）、quota_mb は総量上限（既定500MB）です。tool_available は音声生成ツール（irodori-cpu＋同梱アダプタ、または CHARA_CHAT_TTS_CMD のアダプタ）がこの環境で使えるかで、false の時は項目をグレーアウトし「音声生成ツールが必要です」と表示します。voices は登録済み声の一覧で、声自体に種類や性別感の設定はありません。各声の comma_pause_ms / period_pause_ms はチャット読み上げで読点（、など）／句点（。！？…など）の後に空ける間（ミリ秒、0〜2000、既定どちらも500）で、声ごとに設定し、キャラ毎には設定できません（画面では声の編集欄の「読点の間」「句点の間」スライダー。生成時は使用する声の値を使い、次回生成分から効きます。生成済み音声は作り直されません。小説側の間には効きません。updateVoice で変更できます）。id が声の識別子（表示名や設定内容を updateVoice で変えても id は変わらないため、声を指す時は表示名ではなく id で識別してください）、available は実体ファイルが声ファイルの置き場所（voice_dir）に在るか、sample_url は固定サンプル「ボイスのサンプルです」の再生URL（用意前は null。prepareVoiceSamples で用意）です。voice_roles は別枠の役割設定で、purpose=mob（モブ）/ narrator（ナレーター、1つだけ）/ self（自分の声、1つだけ。self_voice_enabled がONの時に自分で打ったテキストをこの声で読みます。なりきり発言はこの枠ではなく、なりきったキャラの音声設定で読みます）ごとに使う声 voice_id と、話し方 style・速さ speed（既定1.30）・感情付け emotion（inherit=全体設定に従う）を指定できます（画面ではSEより下に置き、枠ごとの編集画面で指定します）。特徴の選択肢は無く、声の説明文（caption）が特徴の正本です。モブは複数用意でき、話者に合う声の説明を持つ枠が自動で使い分けられます。役割へ声を選ぶ時やキャラへ声を割り当てる時は、声の説明文を読んで判断してください（saveVoiceRole / deleteVoiceRole で編集）。voice_dir は声ファイル（.voice.gguf）の置き場所の正式なパスで、環境変数 CHARA_CHAT_VOICE_DIR、無ければ既存の声フォルダ（在る場合）、無ければ ~/.local/share/chara-chat/voices です。unregistered_files は voice_dir に在るのに未登録の声ファイル（.voice.gguf）の一覧で、その環境で既に読み上げに使っている声などは registerVoice で任意の表示名を付けて登録するとキャラ音声設定で選べるようになります（声は環境ごとの登録で、コードには埋め込まれていません。他の環境でも、音声生成ツール（irodori-cpu＋同梱アダプタ、または CHARA_CHAT_TTS_CMD のアダプタ）を用意し、.voice.gguf を voice_dir に置いて登録すれば同じように使えます）。auto_target_count は自動生成の対象になるチャット数（生成量の見込み表示用）。autoplay / playback_rate はデバイス別の自動再生と再生速度です。novel_playback_unit は小説読み上げの「小説の再生表示」の単位で、scene（シーン分け、既定）はフッターの番号表示と「次へ」移動がシーン単位、chunk（塊分け）は従来通り塊単位です（生成の塊自体はどちらでもシーンの境目で分かれます）。sound_effects はSE（効果音）の一覧で、全体設定の音声で読み上げとは別枠で追加します（addSoundEffect / updateSoundEffect / deleteSoundEffect）。内蔵SE「デフォルト(電子音)」（builtin=true、id は builtin_default_electronic）はどの環境でも常時先頭に在り、削除も名前の編集もできません。キャラの音声設定でSE再生モード（saveCharacterVoice の mode=se）を選ぶと、読み上げの代わりに指定したSEを再生します。SE再生は音声生成ツールが無い環境でも使えます。",
     request: z.object({ device_key: deviceKeyArg }),
     response: z.object({
       enabled: z.boolean(),
-      // 自分の声（2026-12-20）: 自分で打ったテキストも読み上げるかの
+      // 自分の声: 自分で打ったテキストも読み上げるかの
       // 全体ON/OFF。声は voice_roles の purpose=self 枠で指定する。
       self_voice_enabled: z.boolean(),
       auto_generate_default: z.boolean(),
@@ -234,8 +234,7 @@ export const voiceActions = {
     privileged: [privileged.checkVoiceAvailability, privileged.resolveMediatorPaths],
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       const db = getDb(ctx);
-      // 音声生成ツールが無い環境でも有効化できる（SE再生モード用。
-      // 2026-12-18）。読み上げの生成はツールが無い間は行われない。
+      // 音声生成ツールが無い環境でも有効化できる（SE再生モード用）。読み上げの生成はツールが無い間は行われない。
       const setBool = async (key: string, v: boolean | undefined) => {
         if (v !== undefined) await setMeta(db, key, v ? "1" : "0");
       };
@@ -423,7 +422,7 @@ export const voiceActions = {
         .set({ voiceId: "" })
         .where(eq(schema.voiceRoles.voiceId, args.id));
       // チャット毎の自分の声の個別指定も未設定へ戻す（全体の声へ
-      // 黙って置き換えない。2026-12-20）。
+      // 黙って置き換えない）。
       await db
         .update(schema.characters)
         .set({ selfVoiceId: "" })
@@ -535,20 +534,8 @@ export const voiceActions = {
       const bytes = new Uint8Array(Buffer.from(args.audio_base64, "base64"));
       if (bytes.length === 0) throw new Error("SEの音声ファイルを読み取れませんでした");
       if (bytes.length > 5 * 1024 * 1024) throw new Error("SEのファイルが大きすぎます（約5MBまで）");
-      const isMp3 =
-        bytes.length > 3 &&
-        ((bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) ||
-          (bytes[0] === 0xff && (bytes[1]! & 0xe0) === 0xe0));
-      const isWav =
-        bytes.length > 12 &&
-        bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46;
-      const isOgg =
-        bytes.length > 4 &&
-        bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53;
-      const isM4a =
-        bytes.length > 12 &&
-        bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70;
-      const kind = isMp3 ? "mp3" : isWav ? "wav" : isOgg ? "ogg" : isM4a ? "m4a" : "";
+      // ADTS 形式の AAC を MP3 と誤判定しないよう、共通の形式判定を使う。
+      const kind = sniffAudioKind(bytes);
       if (!kind) {
         throw new Error("SEはMP3・WAV・M4A・AAC・OGGの音声ファイルで追加してください");
       }
@@ -559,7 +546,9 @@ export const voiceActions = {
             ? "audio/wav"
             : kind === "ogg"
               ? "audio/ogg"
-              : "audio/mp4";
+              : kind === "aac"
+                ? "audio/aac"
+                : "audio/mp4";
       const id = `se_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
       const blobKey = `sound-effect/${id}.${kind}`;
       await ctx.blobs.put(blobKey, bytes, { contentType: mime });
@@ -586,7 +575,7 @@ export const voiceActions = {
     response: okResponse,
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       const db = getDb(ctx);
-      // 内蔵SEは名前を編集できない（2026-12-20、利用者要望）。
+      // 内蔵SEは名前を編集できない。
       if (args.id === BUILTIN_SE_ID) {
         throw new Error(`「${BUILTIN_SE_NAME}」の名前は変更できません`);
       }
@@ -611,7 +600,7 @@ export const voiceActions = {
     response: okResponse,
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       const db = getDb(ctx);
-      // 内蔵SEは削除できない（2026-12-20、利用者要望）。
+      // 内蔵SEは削除できない。
       if (args.id === BUILTIN_SE_ID) {
         throw new Error(`「${BUILTIN_SE_NAME}」は削除できません`);
       }
@@ -681,7 +670,7 @@ export const voiceActions = {
         se_id: profile?.se.id ?? "",
         // SE未選択のキャラはまだ鳴らし方を選んでいないため、保存値に
         // 旧既定の一回だけが焼き付いていても既定の文字数分を初期選択に
-        // する（2026-12-19、利用者要望）。SE選択済みで一回だけを選んだ
+        // する。SE選択済みで一回だけを選んだ
         // キャラはそのまま。
         se_play: profile?.se.id ? profile.se.play : SE_PLAY_DEFAULT,
         se_interval_ms: profile?.se.interval_ms ?? SE_INTERVAL_DEFAULT_MS,
@@ -782,7 +771,7 @@ export const voiceActions = {
       mob_voice: z.enum(["inherit", "read", "skip"]),
       narration_voice: z.enum(["inherit", "read", "skip"]),
       voice_action_desc: z.enum(["inherit", "read", "skip"]),
-      // 自分の声（2026-12-20）: 全体ON/OFFと、このチャットの指定。
+      // 自分の声: 全体ON/OFFと、このチャットの指定。
       self_voice_enabled: z.boolean(),
       self_voice_mode: z.enum(["inherit", "custom"]),
       self_voice_id: z.string(),
@@ -864,8 +853,8 @@ export const voiceActions = {
         return { ...base, tool_available: false, items: [], batches: [] };
       }
       const availability = await checkVoiceAvailability(ctx, db);
-      // 音声生成ツールが無い環境でもSE再生モードの吹き出しは出す
-      // （2026-12-18）。読み上げの吹き出しは従来通り出さない。
+      // 音声生成ツールが無い環境でもSE再生モードの吹き出しは出す。
+      // 読み上げの吹き出しは従来通り出さない。
       const targetType = args.target_kind === "chat" ? "dm" : "group";
       const assets = await db
         .select()
@@ -914,15 +903,14 @@ export const voiceActions = {
           characterById,
         );
         // 連続再生の吹き出し間の間は、その吹き出しで使う声ごとの
-        // 読点・句点の設定に合わせる（2026-12-20、利用者要望。
-        // SE再生モード等、声が無い吹き出しは既定500ms）。
+        // 読点・句点の設定に合わせる（SE再生モード等、声が無い吹き出しは既定500ms）。
         const resolutionVoice = availability.voices.find((v) => v.id === resolution.voiceId);
         let gapAfterMs = continuousGapAfterMs(
           message.body,
           resolutionVoice ? voicePauses(resolutionVoice) : undefined,
         );
         if (resolution.kind === "se") {
-          // SE再生モード（2026-12-18）: 生成は行わず、指定SEを
+          // SE再生モード: 生成は行わず、指定SEを
           // 台詞の文字数分（既定）、または一回だけ再生できる状態で返す。
           if (!resolution.eligible) continue;
           const se = seById.get(resolution.seId);
@@ -1044,10 +1032,10 @@ export const voiceActions = {
         });
       }
       // バッチ（連続再生・まとめて生成のまとめ）を組み立てる。
-      // ナレーションも入れる（2026-12-19、利用者要望）。バッチの
+      // ナレーションも入れる。バッチの
       // きっかけになった直前の自分で打った発言（request_id を持たず
       // 連続する分。なりきり発言を含む）は、そのバッチの先頭に入れる
-      // （2026-12-20、自分の声。items に出ている分だけ）。
+      // （items に出ている分だけ）。
       const itemByMessage = new Map(items.map((i) => [i.message_id, i]));
       const batchMap = new Map<number, { message_ids: number[]; ready_count: number }>();
       let pendingSelf: number[] = [];
@@ -1107,7 +1095,7 @@ export const voiceActions = {
       const db = getDb(ctx);
       const override = (v: "inherit" | "read" | "skip" | undefined) =>
         v === undefined ? undefined : v === "inherit" ? null : v;
-      // 自分の声の個別指定（2026-12-20）: inherit は null（全体に
+      // 自分の声の個別指定: inherit は null（全体に
       // 従う）、custom は self_voice_id（空は個別だが未設定）。
       // self_voice_id だけ渡された場合は custom として保存する。
       let selfVoiceId: string | null | undefined;
@@ -1169,7 +1157,7 @@ export const voiceActions = {
       message_id: z.number().int().positive().optional(),
       request_id: z.number().int().positive().optional(),
       force: z.boolean().optional(),
-      // チャットの全部（最初から最後まで）を対象にする（2026-12-19）。
+      // チャットの全部（最初から最後まで）を対象にする。
       all: z.boolean().optional(),
     }),
     response: z.object({
@@ -1304,10 +1292,10 @@ export const voiceActions = {
       }
       // 生成中にキャラが未設定へ戻された場合とSE再生モードへ
       // 切り替えられた場合は結果を破棄する（読み上げを発生させない）。
-      // 自分の声の仕事（自分で打った発言。2026-12-20）はキャラの
+      // 自分の声の仕事（自分で打った発言）はキャラの
       // 音声設定と無関係なので、この判定の対象にしない。ただし
       // なりきり発言はキャラの声で生成する仕事なので、AIが書いた
-      // 台詞と同じく判定の対象にする（2026-12-20、利用者要望）。
+      // 台詞と同じく判定の対象にする。
       let speakerCharacterId: number | null = null;
       if (job.targetType === "dm") {
         const dm = await db
@@ -1357,13 +1345,9 @@ export const voiceActions = {
         return { ok: false, discarded: true };
       }
       const bytes = new Uint8Array(Buffer.from(args.audio_base64, "base64"));
-      const isMp3 =
-        bytes.length > 3 &&
-        ((bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) ||
-          (bytes[0] === 0xff && (bytes[1]! & 0xe0) === 0xe0));
-      const isWav =
-        bytes.length > 12 &&
-        bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46;
+      const audioKind = sniffAudioKind(bytes);
+      const isMp3 = audioKind === "mp3";
+      const isWav = audioKind === "wav";
       if (!isMp3 && !isWav) throw new Error("音声ファイルの形式が確認できません");
       if (args.sha256 && (await sha256Hex(bytes)) !== args.sha256.toLowerCase()) {
         throw new Error("音声ファイルのチェックサムが一致しません");
@@ -1395,7 +1379,7 @@ export const voiceActions = {
         emotionLevel: payload.emotion_level,
         styleLabel: payload.style_label,
         createdAt: now,
-        // 小説の音声は保持期限で消さない（2026-12-19。全章分は生成に
+        // 小説の音声は保持期限で消さない（全章分は生成に
         // 時間が掛かるため）。掃除側でも対象外にしている。
         expiresAt:
           job.targetType === "novel"

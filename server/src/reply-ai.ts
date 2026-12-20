@@ -2,66 +2,66 @@ import { getMetaMany, setMeta } from "./core";
 import type { Db } from "./core";
 
 
-// ------------------------------------------------------- 返信を考えるAI（設計書 v3.5）
+// ------------------------------------------------------- 返信を考えるAI
 //
 // 全体設定で、返信生成とレビューの見直しを担うAIを全チャット・グループ共通で切り替える。
 // - "claude": 分離した Claude Code プロセスが生成・見直しする。
-//   モデルは "sonnet"（既定）/ "opus" / "haiku" / "auto" から選べ、
-//   "auto" 以外は仲介が生成コマンドへ --model として渡す。"auto" は
-//   --model 自体を付けず、Claude Code 側の既定のモデル選択に任せる。
+// モデルは "sonnet"（既定）/ "opus" / "haiku" / "auto" から選べ、
+// "auto" 以外は仲介が生成コマンドへ --model として渡す。"auto" は
+// --model 自体を付けず、Claude Code 側の既定のモデル選択に任せる。
 // - "muse"（未保存時の既定）: 返信の見張り・仲介をしている Muse（エージェント）自身が、
-//   getWorkItems の材料（システム/ユーザープロンプト）に従って返信文を
-//   考え、completeRequest へそのまま代入する。レビューも同様に、
-//   getReviewWorkItems の材料に従って見直し結果を考え、completeReview へ
-//   そのまま代入する。エージェント側のモデルは
-//   実行環境で固定されていて、アプリからは選べない（そのため muse 選択時は
-//   モデル欄自体を出さない）。
-// - "copilot"（2026-12-12 追加、利用者要望）: 分離した GitHub Copilot CLI の
-//   非対話実行が生成・見直しする。課金中の Copilot 枠を使い、モデルも
-//   選べる（既定は "auto" で、Copilot 側の自動選択に任せる）。
-//   Copilot CLI にはシステムプロンプトを分離して渡す手段が無いため、
-//   仲介がシステムプロンプトとユーザープロンプトを区切り付きで連結して
-//   標準入力へ渡す（mediator.ts の手順文参照）。その分、キャラ設定より
-//   会話履歴に引っ張られやすくなる可能性がある。利用量は月次AIクレジットを
-//   消費し、小説のような長文生成は消費が重い。認証は Claude とは別に
-//   Copilot CLI へのログインが必要で、認証切れはログイン待ち（auth_wait）、
-//   クレジット枯渇・レート制限は制限待ち（rate_wait）に載せる。
-// - "gemini"（2026-12-20 追加、利用者要望）: Gemini APIキー方式。
-//   同梱アダプタ tools/gemini-generate.py が Gemini API
-//   （generateContent）を直接呼び、システムプロンプトは
-//   systemInstruction へ分離して渡す（連結しない）。モデルは
-//   "auto"（既定モデル gemini-3.8-flash）/ 公式価格ページで
-//   確認できた現行ID / 自由入力から選べる。課金はトークン課金で、
-//   無料枠は使えるモデル・上限が限られ、送信内容と返答が製品改善に
-//   使われる。呼び出しは接続ヘルパー（環境変数
-//   CHARA_CHAT_GEMINI_HELPER_PATH で指定。既定パスは無く、
-//   未指定時は直接API経路）が在る環境
-//   ではそれを優先し、無い環境では環境変数 GEMINI_API_KEY か
-//   キーファイル（~/.config/chara-chat/gemini-api-key、環境変数
-//   CHARA_CHAT_GEMINI_API_KEY_PATH で上書き可）のキーで直接APIを
-//   呼ぶ（別の環境でも同じ手順で設定できる汎用形。環境固有のキー・
-//   個人情報は埋め込まない）。キーや代理トークンはコード・ログ・
-//   プロンプトに入れない。キー未設定・無効はログイン待ち
-//   （auth_wait）、レート制限・quota は制限待ち（rate_wait）。
-//   Web検索オンの item では Google 検索グラウンディングを付ける
-//   （直接API経路でのみ効き、ヘルパーしか無い環境では検索なし）。
-// - "codex"（2026-12-12 追加、利用者要望）: 分離した Codex CLI の
-//   非対話実行（codex exec）が生成・見直しする。ChatGPT の契約枠
-//   （Plus 等）で GPT 系モデルを使える（既定は "auto" で、
-//   -m 自体を付けず Codex 側の既定モデルに任せる）。Copilot と違い
-//   システムプロンプトは model_instructions_file で分離して渡せる
-//   （Claude の --system-prompt-file と同じ形）ため、キャラ設定が
-//   会話履歴に引っ張られにくい。利用量は ChatGPT の使用量枠を消費し、
-//   小説のような長文生成は消費が重い。認証は Claude / Copilot とは別に
-//   Codex CLI へのログインが必要で、認証切れはログイン待ち（auth_wait）、
-//   使用量上限・レート制限は制限待ち（rate_wait）に載せる。
+// getWorkItems の材料（システム/ユーザープロンプト）に従って返信文を
+// 考え、completeRequest へそのまま代入する。レビューも同様に、
+// getReviewWorkItems の材料に従って見直し結果を考え、completeReview へ
+// そのまま代入する。エージェント側のモデルは
+// 実行環境で固定されていて、アプリからは選べない（そのため muse 選択時は
+// モデル欄自体を出さない）。
+// - "copilot": 分離した GitHub Copilot CLI の
+// 非対話実行が生成・見直しする。課金中の Copilot 枠を使い、モデルも
+// 選べる（既定は "auto" で、Copilot 側の自動選択に任せる）。
+// Copilot CLI にはシステムプロンプトを分離して渡す手段が無いため、
+// 仲介がシステムプロンプトとユーザープロンプトを区切り付きで連結して
+// 標準入力へ渡す（mediator.ts の手順文参照）。その分、キャラ設定より
+// 会話履歴に引っ張られやすくなる可能性がある。利用量は月次AIクレジットを
+// 消費し、小説のような長文生成は消費が重い。認証は Claude とは別に
+// Copilot CLI へのログインが必要で、認証切れはログイン待ち（auth_wait）、
+// クレジット枯渇・レート制限は制限待ち（rate_wait）に載せる。
+// - "gemini": Gemini APIキー方式。
+// 同梱アダプタ tools/gemini-generate.py が Gemini API
+// （generateContent）を直接呼び、システムプロンプトは
+// systemInstruction へ分離して渡す（連結しない）。モデルは
+// "auto"（既定モデル gemini-3.8-flash）/ 公式価格ページで
+// 確認できた現行ID / 自由入力から選べる。課金はトークン課金で、
+// 無料枠は使えるモデル・上限が限られ、送信内容と返答が製品改善に
+// 使われる。呼び出しは接続ヘルパー（環境変数
+// CHARA_CHAT_GEMINI_HELPER_PATH で指定。既定パスは無く、
+// 未指定時は直接API経路）が在る環境
+// ではそれを優先し、無い環境では環境変数 GEMINI_API_KEY か
+// キーファイル（~/.config/chara-chat/gemini-api-key、環境変数
+// CHARA_CHAT_GEMINI_API_KEY_PATH で上書き可）のキーで直接APIを
+// 呼ぶ（別の環境でも同じ手順で設定できる汎用形。環境固有のキー・
+// 個人情報は埋め込まない）。キーや代理トークンはコード・ログ・
+// プロンプトに入れない。キー未設定・無効はログイン待ち
+// （auth_wait）、レート制限・quota は制限待ち（rate_wait）。
+// Web検索オンの item では Google 検索グラウンディングを付ける
+// （直接API経路でのみ効き、ヘルパーしか無い環境では検索なし）。
+// - "codex": 分離した Codex CLI の
+// 非対話実行（codex exec）が生成・見直しする。ChatGPT の契約枠
+// （Plus 等）で GPT 系モデルを使える（既定は "auto" で、
+// -m 自体を付けず Codex 側の既定モデルに任せる）。Copilot と違い
+// システムプロンプトは model_instructions_file で分離して渡せる
+// （Claude の --system-prompt-file と同じ形）ため、キャラ設定が
+// 会話履歴に引っ張られにくい。利用量は ChatGPT の使用量枠を消費し、
+// 小説のような長文生成は消費が重い。認証は Claude / Copilot とは別に
+// Codex CLI へのログインが必要で、認証切れはログイン待ち（auth_wait）、
+// 使用量上限・レート制限は制限待ち（rate_wait）に載せる。
 // 対象は返信生成とレビューの見直し（手動・自動・再レビューの全て）に加え、
 // 再生成の各段と小説の生成（作品ごとのAI指定を含む）。「自動」の議題作成と
 // 小説のリサーチ・表紙だけは対象外で、この設定にかかわらず従来通り
 // 仲介エージェントが担う。
 // 使ったAIは、生成の全体ログの見出しへ併記する（ensureGenerationPromptLog）。
 //
-// モデル名の自由入力と実行可否の赤色表示（2026-12-12、利用者要望）:
+// モデル名の自由入力と実行可否の赤色表示:
 // モデル選択肢はコード内固定のため、新しいモデルが出ても一覧は更新
 // されない。そこで Claude / Copilot / Codex のモデル選択に「その他
 // （モデル名を直接入力）」を足し、自由入力したモデル文字列をそのまま
@@ -89,13 +89,13 @@ export const GEMINI_MODEL_KEY = "pref_gemini_model";
 // 返信AIの値集合の正はこの定数群。検証（zod enum）もフォールバック判定もここを参照する。
 // 並びは画面の選択肢と同じ: Muse が一番上（未保存時のデフォルト）、
 // 他は表示名のアルファベット順（Claude / Codex CLI / Gemini /
-// GitHub Copilot。2026-12-20、利用者要望）。
+// GitHub Copilot）。
 export const REPLY_ENGINES = ["muse", "claude", "codex", "gemini", "copilot"] as const;
 export type ReplyEngine = (typeof REPLY_ENGINES)[number];
 export const CLAUDE_MODEL_LABELS: Record<string, string> = { sonnet: "Sonnet", opus: "Opus", haiku: "Haiku", auto: "自動" };
 // Copilot のモデル文字列は、導入済み Copilot CLI（1.0.114）の /model 一覧に
 // 出た表示名から組み立て、--model へ実際に渡して生成できることを
-// 2026-12-12 に全件確認したもの。利用可能モデルは契約プランや時期で
+// 全件確認したもの。利用可能モデルは契約プランや時期で
 // 変わるため、選べなくなったモデルは生成時にエラーになる（その場合は
 // 「自動」へ切り替える）。画面側の選択肢（display-texts.ts の
 // COPILOT_MODEL_OPTIONS）と表示名を揃えること。
@@ -116,7 +116,7 @@ export const COPILOT_MODEL_LABELS: Record<string, string> = {
 
 // Codex のモデル文字列は、導入済み Codex CLI（0.164.0-alpha.9、
 // ChatGPT アカウント認証）へ -m で実際に渡して生成できることを
-// 2026-12-12 に確認したものだけを載せる（既定モデル gpt-6.1-terra、
+// 確認したものだけを載せる（既定モデル gpt-6.1-terra、
 // gpt-6-astra、gpt-6.1-sol。"auto" は -m 自体を付けず Codex 側の
 // 既定モデルに任せる）。利用可能モデルは契約プランや時期で変わるため、
 // 選べなくなったモデルは生成時にエラーになる（その場合は「自動」へ

@@ -15,8 +15,8 @@ export type Home = ApiResponse<typeof api, "listHome">;
 export type CharacterItem = Home["characters"][number];
 /** キャラ設定ウィンドウを開くのに必要な最小限のキャラ情報。
  * 一覧のセル（CharacterItem）だけでなく、チャット画面のアイコン
- * （IDと表示名だけ分かる）からも同じウィンドウを開けるようにする
- * （2026-12-20、利用者要望）。 */
+ * （IDと表示名だけ分かる）からも同じウィンドウを開けるようにする。
+ * */
 export type CharacterSettingsTarget = { id: number; display_name: string };
 export type GroupItem = Home["groups"][number];
 export type ChatState = ApiResponse<typeof api, "getChatState">;
@@ -26,12 +26,12 @@ export type GlobalSettings = ApiResponse<typeof api, "getGlobalSettings">;
 
 export type View =
   | { kind: "home" }
-  // unreadFromSeq: 開く直時点での未読の先頭キャラ発言の seq（設計書 v1.8 / 4.9章）。
+  // unreadFromSeq: 開く直時点での未読の先頭キャラ発言の seq。
   // 一覧（listHome）が計算した値を遷移時に固定して渡し、開いている間に
   // 到着した返信では区切り位置が動かないようにする。未読が無ければ null。
   | { kind: "chat"; characterId: number; unreadFromSeq: number | null }
   | { kind: "group"; groupId: number; unreadFromSeq: number | null }
-  // 小説の新規作成画面（小説機能 設計書 v0.5）。入口はホームの小説タブ。
+  // 小説の新規作成画面。入口はホームの小説タブ。
   | { kind: "novel-create" }
   // 小説の作品画面。
   | { kind: "novel"; novelId: number }
@@ -44,20 +44,19 @@ export type View =
   // resume は目次ページの「続きから読む」や一覧下部の「最後に読んだ
   // 小説」から来た印で、縦書きの時は前回見ていたページ（記録済みの
   // ページ先頭の文の位置）から開く。from が "footer" の時は一覧下部
-  // から直接開いた本文で、戻るボタンは目次ではなく一覧ページへ戻す
-  // （2026-12-12 利用者要望）。atLast は縦書きでページ端・スライドで
-  // 前の章へ戻った印で、その章の最後のページから開く（同日要望。
-  // 前の章ボタンや目次から選んだ時は付けず、章の先頭から開く）。
+  // から直接開いた本文で、戻るボタンは目次ではなく一覧ページへ戻す。
+  // atLast は縦書きでページ端・スライドで
+  // 前の章へ戻った印で、その章の最後のページから開く（前の章ボタンや目次から選んだ時は付けず、章の先頭から開く）。
   // 画面側の状態だけに持たせると章移動で画面が作り直された時に
   // 消えてしまうため、遷移情報にも持たせる。
   | { kind: "novel-read"; novelId: number; chapterNo: number | null; from: "list" | "novel" | "footer"; resume?: boolean; atLast?: boolean }
-  // 全体ログ（履歴ページ、設計書 v2.0 / D）。入口はホーム下部の目立たないリンク。
+  // 全体ログ。入口はホーム下部の目立たないリンク。
   | { kind: "logs" }
-  // 生成待ちキュー（2026-12-02）。入口は全体ログ画面のボタン。
+  // 生成待ちキュー。入口は全体ログ画面のボタン。
   | { kind: "queue" };
 
 // デバイス別に保存する設定（小説本文の読み方・テーマカラー）用の
-// デバイス識別子（2026-12-12 利用者要望）。localStorage は埋め込み表示で
+// デバイス識別子。localStorage は埋め込み表示で
 // 保持されないため、端末の種類・画面寸法などから作ったハッシュを
 // device_key としてサーバへ渡し、サーバ側（meta）でデバイス別に保存する。
 // 画面の向きが変わっても同じ値になるよう画面寸法は小さい順に並べる。
@@ -91,13 +90,11 @@ export function deviceKey(): string {
   return cachedDeviceKey;
 }
 
-// テーマカラーの起動直後のちらつき対策（2026-12-12 利用者報告）。
+// テーマカラーの起動直後のちらつき対策。
 // 保存の正はサーバ（デバイス別 meta）で、取得が終わるまでは既定色で
 // 描画されてしまうため、最後に確定した値を localStorage にも控え、
 // App が外枠 div の data-theme-color の初期値として使う。控えは
 // 初期表示専用で、サーバ値と食い違えばサーバ値で上書きする。
-// テーマ属性を <html>（ルート）に付けて描画後に切り替える経路は
-// 撤去した（理由は App.tsx の注記参照）。
 export type ThemeColor = GlobalSettings["theme_color"];
 const THEME_COLOR_CACHE_KEY = "chara-chat.theme-color";
 
@@ -122,7 +119,7 @@ export function cacheThemeColor(v: ThemeColor): void {
   }
 }
 
-// 画面の控え（2026-12-19 利用者報告: 生成のたびにアプリが再起動して
+// 画面の控え（生成のたびにアプリが再起動して
 // 一覧へ戻ってしまう）。生成完了時の全体再取得はサーバ側で対象画面だけへ
 // 絞ったが、埋め込み表示が再読み込みされた場合にも元の画面へ戻れるよう、
 // 現在の画面を sessionStorage へ控える。控えが5分より古い場合は通常の
@@ -220,7 +217,7 @@ export function formatClock(iso: string): string {
   return d.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
 }
 
-// 大声の発言の表示判定（2026-11-30）: サーバが付けた大声フラグ（is_loud）が
+// 大声の発言の表示判定: サーバが付けた大声フラグ（is_loud）が
 // あっても、本文が10文字を超える発言は通常表示にする（生成側の目安を
 // 超えたら通常表示、という利用者指定）。文字数はコードポイント単位で数える。
 // 吹き出しの文字サイズ系クラスを返す（通常は text-base、大声は太字・大きめ）。
@@ -235,7 +232,7 @@ export function loudBubbleClass(isLoud: boolean, body: string): string {
 export { normalizeKanaForSearch };
 
 // スマホ（タッチ主体の端末）かどうか。PC では Enter で送信するが、スマホでは
-// Enter は改行にし、送信は送信ボタンで行う（利用者の要望）。判定は
+// Enter は改行にし、送信は送信ボタンで行う。判定は
 // pointer: coarse（主ポインタがタッチ）で行い、タッチ対応 PC でもマウス・
 // キーボード主体なら Enter 送信のままになる。
 export function isTouchPrimary(): boolean {
@@ -326,30 +323,23 @@ export function useCategoryPushStatus() {
   return { pushKick, pushStatus, now };
 }
 
-// チャット画面のレイアウト固定（v1.16 で整理）: 対策は次の2つだけに絞る。
+// チャット画面のレイアウト固定: 対策は次の2つだけに絞る。
 // (1) チャット画面表示中は背面のスクロールを止める（このフック）。
-//     あわせて theme.css の overscroll-behavior: none で引っ張り更新を消す。
-//     止めるのは body だけにする。実際にスクロールするホスト側ルート
-//     要素（[data-generated-space-root]、position:fixed + overflow:auto）
-//     の overflow まで切り替える対策も入れたが（2026-12-12）、その直後
-//     から「チャットは何も表示されない」報告が出たため撤去した。
-//     スクロール済みの固定スクロール領域の overflow 切り替えは、
-//     描画済みタイルの再配置を伴い、表示消失の引き金になり得る。
+// あわせて theme.css の overscroll-behavior: none で引っ張り更新を消す。
+// 止めるのは body だけにする。
+// スクロール済みの固定スクロール領域の overflow 切り替えは、
+// 描画済みタイルの再配置を伴い、表示消失の引き金になり得る。
 // (2) 画面の箱は固定配置 flex 列とし、上端はホスト側ヘッダーの下、
-//     下端は画面下端に付ける（100dvh の計算は使わない。dvh は
-//     ブラウザのツールバー出入りで変わり、そのたびに固定画面全体の
-//     再配置が走るため）。入力欄は最下段に置き、下余白は端末の
-//     セーフエリア分だけにする。ホスト側フッター分
-//     （--host-footer-bottom）は無視する（2026-12-12 利用者
-//     要望。縦書き本文・一覧フッターと同じ扱い。サイドチャットから
-//     開いた時にその分だけ入力欄の下に空きができていたため）。
+// 下端は画面下端に付ける（100dvh の計算は使わない。dvh は
+// ブラウザのツールバー出入りで変わり、そのたびに固定画面全体の
+// 再配置が走るため）。入力欄は最下段に置き、下余白は端末の
+// セーフエリア分だけにする。ホスト側フッター分
+// （--host-footer-bottom）は無視する（縦書き本文・一覧フッターと同じ扱い。サイドチャットから
+// 開いた時にその分だけ入力欄の下に空きができていたため）。
 // キーボード表示時の追従は JS では一切補正せず、index.html の viewport
 // メタ（interactive-widget=resizes-content）でブラウザ自身がレイアウト
 // ビューポートを縮めるのに任せる。下端固定のため入力欄は
 // キーボードの真上に来る。
-// v1.13〜v1.15 では visualViewport 追従シェル／計算式インセット／実測
-// フィードバック補正を重ねたが、ブラウザ側の縮小と二重に効いて入力欄の
-// 下に空白が残り続けたため、補正系は全て撤去し仕組みをこの1本に統一した。
 /** チャット画面最下段（入力欄）の下余白。端末のセーフエリア分だけにし、
  *  ホスト側フッター分は無視する（上の useLockBodyScroll の注記参照）。
  *  個人チャット・グループチャット共通。 */
@@ -378,7 +368,7 @@ export function scrollToPageTop() {
   window.scrollTo(0, 0);
 }
 
-/** 画面を開いた時にページの一番上から表示するためのフック（2026-12-06）。
+/** 画面を開いた時にページの一番上から表示するためのフック。
  * 履歴系の画面（全体ログ・生成待ちキュー・小説の目次など）は、前の画面の
  * スクロール位置を引き継がず、常に先頭から表示する。 */
 export function useScrollToTopOnMount() {
@@ -387,7 +377,7 @@ export function useScrollToTopOnMount() {
   }, []);
 }
 
-/** シート内のスクロール領域（overflow-y-auto のパネル）用の ref（2026-12-06）。
+/** シート内のスクロール領域（overflow-y-auto のパネル）用の ref。
  * 履歴系のシート（レビュー履歴・再生成履歴など）を開いた時に、パネルの
  * スクロール位置を引き継がず一番上から表示するために使う。シートの
  * マウント時に一度だけ先頭へ戻す。 */

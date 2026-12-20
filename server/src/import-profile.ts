@@ -13,7 +13,7 @@ import { applyProfileCategories } from "./state-builders";
 
 
 /**
- * 取り込み時のキャラ設定変更ログ（設計書 v2.0 / D）。batch_id がある一括取り込み
+ * 取り込み時のキャラ設定変更ログ。batch_id がある一括取り込み
  * では、取り込み全体で1件に集約する（初回に1件記録し、以降は同じログの見出しと
  * 本文へ対象キャラ名を集約していく）。batch_id が無い単発取り込みはキャラごとに
  * 1件記録する。集約状態（名前一覧とログID）は meta に batch_id 単位で保持する。
@@ -49,14 +49,14 @@ async function logImportSettingsChange(db: Db, batchId: string | undefined, disp
 
 type ImportOneResult = { id: number; name: string; display_name: string; is_new: boolean; has_image: boolean };
 
-// 取り込み項目ごとの画像の状態（PR #12 取り込み）: updated = 画像を
+// 取り込み項目ごとの画像の状態: updated = 画像を
 // 差し替えた / unchanged = 画像に触れていない（取得対象が無かった）/
 // failed_kept_existing = 設定の更新は成功したが画像は差し替わらなかった
 // （既存キャラ）/ failed = 画像が付かなかった（新規キャラ）。
 export type ImportImageStatus = "updated" | "unchanged" | "failed_kept_existing" | "failed";
 
 /**
- * 画像取得の失敗記録を1キャラ1件で記録する（PR #12 取り込み）。
+ * 画像取得の失敗記録を1キャラ1件で記録する。
  * 既存の行があれば理由・詳細・URLを新しい試行の内容で上書きするが、
  * stage2_notes（二段目の対応メモ）は保持する。
  */
@@ -123,7 +123,7 @@ export async function saveCharacterImageBlob(
 /**
  * キャラの画像を差し替える: 行のキーを新しいものへ更新し、古い blob を
  * 消す（削除失敗は無視する）。imageSha256 を渡すと新しい画像のハッシュも
- * あわせて記録する（PR #12 取り込み: 画像を保存する全経路で記録する）。
+ * あわせて記録する（: 画像を保存する全経路で記録する）。
  * 付け直しが成功したので、そのキャラの画像取得の失敗記録は解消する。
  */
 export async function replaceCharacterImage(ctx: Ctx, db: Db, c: CharacterRow, newKey: string, imageSha256?: string) {
@@ -184,7 +184,7 @@ export function profileImageUrl(profile: Record<string, unknown>): string | unde
 
 /**
  * プロファイルJSONの代表画像オブジェクトに thumb_base64 が含まれて
- * いれば返す（PR #12 取り込み）。サーバ側で画像URLから取得できない時の
+ * いれば返す。サーバ側で画像URLから取得できない時の
  * 受け口で、通常の画像と同じ検証（形式・完全性・サイズ上限）を通った
  * ものだけを保存する。代表画像の決め方は profileImageUrl と同じ。
  */
@@ -241,7 +241,7 @@ export function withProfileSourceImageUrl(
 
 
 /**
- * 取り込みJSONの voice_profile（声設定、2026-12-18、設計書 §12.7）を
+ * 取り込みJSONの voice_profileを
  * キャラへ反映する。voice_profile が無いJSONでは既存の声設定を変更
  * しない（アバター管理側の書き出しには含まれないため、一括取り込みで
  * 声設定が消えないようにする）。
@@ -309,7 +309,7 @@ export async function importOneProfile(
       imageFailure = { reason: got.reason, detail: got.detail };
     }
   }
-  // thumb_base64 の受け口（PR #12 取り込み）: 代表画像オブジェクトに
+  // thumb_base64 の受け口: 代表画像オブジェクトに
   // thumb_base64 が含まれている場合、URLから取得できない時の受け口として
   // 使う。通常の画像と同じ検証（形式・完全性・サイズ上限）を通ったもの
   // だけを保存する。thumb 経由で保存できれば失敗とはしない。

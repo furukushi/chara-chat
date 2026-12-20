@@ -10,7 +10,7 @@ import { groupMemberRows } from "./state-builders";
 import { rateLimitResumeAt } from "./rate-limit";
 
 
-// ------------------------------------------------------- 再生成（設計書 v0.2）
+// ------------------------------------------------------- 再生成
 //
 // レビューモード中に、生成1回分（バッチ）を単位として再生成を複数回・モデル別に
 // 試し、結果を比較して選び直せるようにする。文脈は元の生成時点のものを厳密に
@@ -19,12 +19,12 @@ import { rateLimitResumeAt } from "./rate-limit";
 //
 // 文脈の凍結は2経路ある:
 // - snapshot: getWorkItems がプロンプト組み立て時に捕捉する文脈スナップショット
-//   （context_snapshots）。プロンプト全文と設定ブロックをそのまま保持する。
+// （context_snapshots）。プロンプト全文と設定ブロックをそのまま保持する。
 // - log: スナップショット導入前の既存バッチ。全体ログ（app_logs）に元プロンプト
-//   全文が残っている場合に限り、プロンプトから設定ブロックを切り出して凍結
-//   文脈とする。参加キャラ全員の設定ブロックを一意に特定でき、切り出した
-//   ブロックをそのまま戻すと元プロンプトと完全に一致すること（往復検証）を
-//   ボタンを出す条件とする。剪定済みバッチは対象外。
+// 全文が残っている場合に限り、プロンプトから設定ブロックを切り出して凍結
+// 文脈とする。参加キャラ全員の設定ブロックを一意に特定でき、切り出した
+// ブロックをそのまま戻すと元プロンプトと完全に一致すること（往復検証）を
+// ボタンを出す条件とする。剪定済みバッチは対象外。
 //
 // 再生成の実行は専用の仕事種別（regenerations の pending 行）とし、仲介が
 // getRegenerationWorkItems → beginRegeneration → completeRegeneration /
@@ -36,8 +36,7 @@ type RegenRow = typeof schema.regenerations.$inferSelect;
 
 /** 再生成の解析後発言1件（regenerations.parsed_json の要素）。
  * guest_character_id: 旧ゲスト発言に付いていた登録キャラのID
- * （アイコン表示用。ゲスト機能は2026-12-20に削除し、新規生成では
- * 付かない）。過去の parsed_json の読み取りと選び直しの適用で
+ * （アイコン表示用）。過去の parsed_json の読み取りと選び直しの適用で
  * 引き継ぐためだけに残す。無い場合は null として扱う。 */
 type RegenParsedLine = {
   kind: string;
@@ -80,7 +79,7 @@ type ContextSnapshotData = {
   ai: { engine: string; model: string };
   origin: string;
   base_time: string;
-  // Web検索（2026-12-13）: その回の生成でWeb検索がオンだったか。
+  // Web検索: その回の生成でWeb検索がオンだったか。
   // 再生成でも同じON/OFFを引き継ぐ。この仕組みより前のスナップショット
   // には無いため、読み側はオフとして扱う。
   web_search?: boolean;
@@ -91,14 +90,14 @@ type ContextSnapshotData = {
     self_join_save: boolean;
     self_name: string;
     roleplay_character_id: number | null;
-    // 旧ゲスト候補（ゲスト機能は2026-12-20に削除）。旧スナップショット
+    // 旧ゲスト候補。旧スナップショット
     // の読み取り互換のためだけに残し、新規生成では書かない。
     guest_candidates?: { character_id: number; display_name: string }[];
-    // 友好度（2026-12-07）: その回の生成に使った全体レベルとメンバーごとの
+    // 友好度: その回の生成に使った全体レベルとメンバーごとの
     // 実効レベル。この仕組みより前のスナップショットには無いため任意項目。
     friendliness_level?: number;
     friendliness_effective?: { display_name: string; effective: number }[];
-    // トーン（2026-12-07）: 友好度と同じく、その回の生成に使った全体レベルと
+    // トーン: 友好度と同じく、その回の生成に使った全体レベルと
     // メンバーごとの実効レベル。この仕組みより前のスナップショットには無い
     // ため任意項目。
     tone_level?: number;
@@ -131,7 +130,7 @@ function parseSnapshotData(text: string): ContextSnapshotData | null {
 
 /**
  * 旧プロンプト（ゲスト機能削除前に組み立てられたもの）から、アプリが
- * 生成したゲスト関連の指示部分だけを取り除く（第5回レビュー指摘1）。
+ * 生成したゲスト関連の指示部分だけを取り除く。
  * 対象はシステムプロンプトの「掛け合いのルール」以降のアプリ生成
  * セクションに限る: ゲスト候補一覧・設定要約の節、ゲストのルール節、
  * ゲスト・モブ共通節のうちゲスト条（モブ条は残し、見出しと共通注記を
@@ -206,8 +205,7 @@ export function stripLegacyGuestInstructions(systemPrompt: string): string | nul
   // 節内の条（「- 」で始まる行とその続き行）からゲスト条を取り除き、
   // ゲスト・モブ共通の注記をモブ名義へ直す。
   // 旧版の共通ルール（ゲスト設定のON/OFFによらず常時含まれる条）は、
-  // 旧版の該当行と完全一致する場合だけ現行文へ変換する（第6回
-  // レビュー指摘1）。この行が残ると除去後の安全確認に引っ掛かり、
+  // 旧版の該当行と完全一致する場合だけ現行文へ変換する。この行が残ると除去後の安全確認に引っ掛かり、
   // ゲスト機能を使っていない旧グループ会話まで再生成できなくなる。
   // 対象は掛け合いのルール以降のアプリ生成セクション内だけなので、
   // キャラクター設定・フレーバー等の利用者の文章中の「ゲスト」や、
@@ -337,7 +335,7 @@ export async function saveContextSnapshot(db: Db, req: RequestRow, data: Context
 
 /**
  * その回の生成で実際に使ったプロンプト全文と生成エンジンを、文脈
- * スナップショットから返す（2026-12-20、生成後の推敲用）。推敲パスは
+ * スナップショットから返す（生成後の推敲用）。推敲パスは
  * 生成時と同じ材料（キャラ設定・ルール・履歴）と、同じ生成エンジンで
  * 行うため、凍結したスナップショットが正になる。スナップショットが
  * 無い場合は null（推敲側は汎用の材料で形式・文章だけをチェックする）。
@@ -881,11 +879,11 @@ export async function sweepRegenTimeouts(db: Db) {
 }
 
 /**
- * ログイン切れ保留（auth_wait、2026-12-02）中の再生成の段を、保留からの
+ * ログイン切れ保留（auth_wait）中の再生成の段を、保留からの
  * 経過時間によらず全て pending へ戻す。runSignalAll から呼び、戻した
  * 件数を返す（返信・レビュー側の releaseAuthHeldRequestsAndReviews と
  * 同じ考え方。時間条件を置かない理由は failures.ts の auth_wait 節の
- * 2026-12-04 修正コメント参照）。
+ * 修正コメント参照）。
  */
 export async function releaseAuthHeldRegenerations(db: Db): Promise<number> {
   const held = await db
@@ -905,7 +903,7 @@ export async function releaseAuthHeldRegenerations(db: Db): Promise<number> {
 }
 
 /**
- * 使用量上限の制限待ち（rate_wait、2026-12-08）中の再生成の段のうち、
+ * 使用量上限の制限待ち（rate_wait）中の再生成の段のうち、
  * 再開予定時刻（error に残した失敗の詳細のリセット時刻。解釈できなければ
  * 保留から60分後）を過ぎたものを pending へ戻す。runSignalAll から呼び、
  * 戻した件数を返す（考え方は failures.ts の
@@ -945,11 +943,10 @@ export async function parseRegenOutput(
 ): Promise<{ lines: RegenParsedLine[]; choices: string[] } | null> {
   if (regen.targetKind === "chat") {
     // 通常生成（completeRequest）と解析規則を揃える: 段落分割・大声
-    // マーカー除去に加え、「」包みの出力側正規化（2026-12-08）も同じ
+    // マーカー除去に加え、「」包みの出力側正規化も同じ
     // 手順で適用する。包み判定の順序も通常生成に揃え、段落分割の前に
     // 返答全体を対象に包み判定・除去を行ってから段落ごとに判定する
-    // （複数段落にまたがる返答全体の包みを外すため。2026-12-08、監査
-    // 指摘への対応）。
+    // （複数段落にまたがる返答全体の包みを外すため）。
     const wholeUnwrapped = stripDialogueQuoteWrap(output);
     const bubbles = wholeUnwrapped
       .split(/\r?\n(?:[ \t　]*\r?\n)+/)

@@ -13,7 +13,7 @@ import { materializeFailedDraft, closeOutAutoRequest } from "./requests";
 
 // ---------------------------------------------------------------- helpers
 
-/** 開始から10分を超えた processing を failed(timeout) に確定し、戻し下書きを作る（設計書7章）。 */
+/** 開始から10分を超えた processing を failed(timeout) に確定し、戻し下書きを作る。 */
 export async function sweepTimeouts(db: Db) {
   const cutoff = Date.now() - TEN_MIN_MS;
   const stale = await db
@@ -27,7 +27,7 @@ export async function sweepTimeouts(db: Db) {
     );
   for (const req of stale) {
     // 推敲中（polish_draft あり）のタイムアウトは推敲自体の失敗として扱い、
-    // 生成全体は失敗させない（2026-12-20）。原文を預かったまま pending へ
+    // 生成全体は失敗させない。原文を預かったまま pending へ
     // 戻して polish_skipped を立て、次の getWorkItems で原文のまま
     // 完了させる（保存・通知・音声自動生成はその確定時に行われる）。
     if (req.polishDraft != null) {
@@ -63,9 +63,7 @@ export async function sweepTimeouts(db: Db) {
 /**
  * pending 放置の見張り。
  * processing のタイムアウト（sweepTimeouts）と違い、こちらは「仲介に一度も
- * 拾われず pending のまま止まった」リクエスト／レビューが対象。従来はこの
- * 状態に救済経路が無く、合図（signalAll）が流れても仲介が起動しない／起動
- * しても取りこぼすと無期限に「返信待ち」のまま固まっていた。
+ * 拾われず pending のまま止まった」リクエスト／レビューが対象。
  * runSignalAll（2分間隔の定期実行と発言直後の共通経路）から呼ばれる。
  * - 作成から3分以上 pending で、前回の叩き直し（または作成）から3分以上
  *   経っていれば、kick_count を数えて仲介を強制キックし直す（通常キックの
@@ -104,7 +102,7 @@ export async function sweepStalePending(ctx: Ctx, db: Db) {
         kickKey = `chara-mediator-watchdog-req-${req.id}-${req.kickCount + 1}`;
       }
     } else if (req.polishDraft != null) {
-      // 推敲待ちのまま拾われない場合も生成全体は失敗させない（2026-12-20）。
+      // 推敲待ちのまま拾われない場合も生成全体は失敗させない。
       // polish_skipped を立てて仲介を叩き直し、次の getWorkItems で
       // 原文のまま完了させる。叩き直しの回数は数え直す。
       const res = await db
@@ -144,8 +142,7 @@ export async function sweepStalePending(ctx: Ctx, db: Db) {
     )
     .orderBy(asc(schema.reviews.id));
   // 同じキャラに処理中・承認待ちのレビューがある間は、その決定まで
-  // 次の見直しを意図的に待たせている（getReviewWorkItems が返さない。
-  // 2026-12-16）。待たされている pending を見張りで失敗確定させない。
+  // 次の見直しを意図的に待たせている（getReviewWorkItems が返さない）。待たされている pending を見張りで失敗確定させない。
   const blockedRows = await db
     .select({ characterId: schema.reviews.characterId })
     .from(schema.reviews)
@@ -257,7 +254,7 @@ export async function failReviewRow(
   return true;
 }
 
-// ------------------------------------------------------- ログイン切れ保留（auth_wait、2026-12-02）
+// ------------------------------------------------------- ログイン切れ保留（auth_wait）
 //
 // 生成AI（Claude / GitHub Copilot / Codex CLI / Gemini）のログイン切れ（auth_error）で失敗した仕事は、失敗として確定
 // させず状態 auth_wait でキューに残し、再ログインを待つ。保留中は各見張り
@@ -271,7 +268,7 @@ export async function failReviewRow(
 // へ戻す。ログイン切れの通知は従来通り fail 系の呼び出し側が
 // notifyAuthFailure で行う（30分に1回まで）。
 //
-// 2026-12-04 修正（スケジュール由来の保留が戻らない事象）: 当初、再開は
+// 修正（スケジュール由来の保留が戻らない事象）: 当初、再開は
 // 「保留から5分経過した仕事だけ」としていた。しかし再試行のたびに
 // holdRequestForAuth が finished_at を上書きするため、再ログインの直前
 // 直後に走った再試行が（認証コピーの更新前などで）失敗して保留し直すと、
@@ -347,7 +344,7 @@ export async function holdReviewForAuth(db: Db, rev: ReviewRow, detail: string, 
  * ＝スケジュール由来を含む）や保留からの経過時間によらず全て pending へ
  * 戻し、再試行できるようにする。runSignalAll の見張りの後に呼び、戻した
  * 件数を返す。戻した仕事はこの後の通常の走査・仲介起動で処理される。
- * 時間条件を置かない理由は auth_wait 節の 2026-12-04 修正コメント参照。
+ * 時間条件を置かない理由は auth_wait 節の 修正コメント参照。
  */
 export async function releaseAuthHeldRequestsAndReviews(db: Db): Promise<number> {
   let released = 0;
@@ -378,7 +375,7 @@ export async function releaseAuthHeldRequestsAndReviews(db: Db): Promise<number>
   return released;
 }
 
-// ------------------------------------------------------- 使用量上限の制限待ち（rate_wait、2026-12-08）
+// ------------------------------------------------------- 使用量上限の制限待ち（rate_wait）
 //
 // 生成AIの使用量上限（rate_limited。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）で失敗した仕事は、auth_error と同様に
 // 失敗として確定させず、状態 rate_wait（制限待ち）でキューに残す。保留中は

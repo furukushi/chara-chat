@@ -1,4 +1,4 @@
-// 表示文専用ファイル（設計書 v3.3）
+// 表示文専用ファイル
 //
 // このアプリの画面に表示される静的な文章は、全てこのファイルに名前付きの
 // 定数として集約する。画面側（App.tsx 等）はこのファイルだけを参照し、
@@ -123,7 +123,7 @@ export const TEXTS = {
       "まだカテゴリが登録されていません。「その他」メニューの「カテゴリ管理」からカテゴリを追加してください。",
     categoryAria: (name: string) => `カテゴリ「${name}」`,
     categoryFilterGroupAria: "カテゴリの選択（複数選択可）",
-    // キャラ選択を使う作成・編集画面のステップ分けと上部固定バー（2026-12-06）。
+    // キャラ選択を使う作成・編集画面のステップ分けと上部固定バー。
     // 一覧をスクロールしても戻る／次へ／保存などの操作は上部に残る。
     next: "次へ",
     back: "戻る",
@@ -271,7 +271,7 @@ export const TEXTS = {
     reviewRegistered: REVIEW_REGISTERED,
     reviewFailed: REVIEW_FAILED,
     reviewOpenHistory: "レビュー履歴を見る",
-    // 指示書に沿って整理（2026-12-16）: 結果は他のレビューと同じく承認待ちにする。
+    // 指示書に沿って整理: 結果は他のレビューと同じく承認待ちにする。
     tidyHeading: "指示書に沿って整理",
     tidyDesc:
       "設定の作り方の指示書に沿って、全欄の整理（不要な情報の削除・欄の移動・圧縮・重複の排除・関係の一元化）を行います。",
@@ -499,13 +499,13 @@ export const TEXTS = {
     submit: REVIEW_SUBMIT,
     // バッド選択時の送信ボタンは「要望を送る」と表示する。
     badSubmit: "要望を送る",
-    // グッド／バッドの二択（2026-12-04）: レビュー入力の前に選ばせる。
+    // グッド／バッドの二択: レビュー入力の前に選ばせる。
     verdictPrompt: "この発言はどうでしたか？",
     goodButton: "グッド",
     badButton: "バッド",
     goodButtonAria: "良かった（グッド）として送る",
     badButtonAria: "悪い点がある（バッド）として送る",
-    // グッドの理由はプルダウンで選ばせる（2026-12-04）: 選ぶまで送信できない。
+    // グッドの理由はプルダウンで選ばせる: 選ぶまで送信できない。
     // 「自分で入力」を選んだ時だけ自由記入欄を出す。
     goodReasonLabel: "良かった理由",
     goodReasonUnselected: "理由を選んでください",
@@ -873,8 +873,8 @@ export const TEXTS = {
   },
 
   // ------------------------------------------------------------ 生成AIの選択（全体設定・小説・再生成で共用）
-  // モデル名の自由入力と、未導入・未ログイン・ログイン切れの赤色警告
-  // （2026-12-12）。警告文は engine-picker.tsx が engine_status から
+  // モデル名の自由入力と、未導入・未ログイン・ログイン切れの赤色警告。
+  // 警告文は engine-picker.tsx が engine_status から
   // 選んで出す。選択自体は禁止しないため、文言も警告に留める。
   enginePicker: {
     modelLabel: "モデル",
@@ -1170,7 +1170,7 @@ export const TEXTS = {
     sceneBelief: (s: string) => `語り手が信じていること: ${s}`,
     sceneErrand: (s: string) => `まだ済んでいない用事: ${s}`,
     sceneSurroundings: (s: string) => `今、目の前にあるもの: ${s}`,
-    // シーン生成の対象範囲（まとまり単位、2026-12-11）。
+    // シーン生成の対象範囲。
     sceneRange: (nos: number[]) =>
       nos.length === 0 ? "" : nos.length === 1 ? `（シーン${nos[0]}）` : `（シーン${nos[0]}〜${nos[nos.length - 1]}）`,
     missingInfo: "不足情報",
@@ -1525,7 +1525,7 @@ export const TEXTS = {
     multiPartial: (added: number, updated: number, failedNames: string[]) =>
       `追加 ${added}件・更新 ${updated}件を取り込みましたが、${failedNames.length}件は取り込めませんでした（${failedNames.join("、")}）。`,
     createNewButton: "一から作成する",
-    // 生成用プロンプトのコピー（2026-12-16）: 指示書＋形式説明を外部AIへ
+    // 生成用プロンプトのコピー: 指示書＋形式説明を外部AIへ
     // 貼って設定JSONを作らせるためのもの。
     generationPromptButton: "AI生成用プロンプトをコピー",
     generationPromptNote:
@@ -1604,7 +1604,7 @@ export const TEXTS = {
     allowWebSearchAria: "Web検索を許可する",
   },
 
-  // ------------------------------------------------------------ Web検索（2026-12-13）
+  // ------------------------------------------------------------ Web検索
   webSearch: {
     button: "Web検索",
     saveFailed: "Web検索の切り替えに失敗しました",
@@ -1650,7 +1650,7 @@ export const TEXTS = {
     pendingBanner: "議題を準備中です…少し待つと議題が投稿されます。",
     buttonAria: "自動で議題を投下する",
     buttonLabel: "自動",
-    // 上部の表示（2026-12-17）: 自動設定が有効な時だけ「自動」と出す。
+    // 上部の表示: 自動設定が有効な時だけ「自動」と出す。
     headerBadge: "自動",
     chatTargetName: (name: string) => `${name}とのチャット`,
     groupTargetName: GROUP_TARGET_NAME,
@@ -1763,7 +1763,7 @@ export const TEXTS = {
       "背景説明や時間経過の説明が、誰の台詞でもない形で入ることがあります。",
   },
 
-  // ------------------------------------------------------------ 友好度（2026-12-07）
+  // ------------------------------------------------------------ 友好度
   friendliness: {
     labels: { 1: "殺伐", 2: "ピリピリ", 3: "ふつう(未指定)", 4: "和やか", 5: "和気あいあい" } as Record<number, string>,
     indicatorLabel: (level: number, label: string) => `友好度 ${level} ${label}`,
@@ -1782,8 +1782,7 @@ export const TEXTS = {
     memberOverrideAria: (name: string) => `${name}の友好度の上書き`,
     effectiveLabel: (level: number, label: string) => `実効: ${level} ${label}`,
     saveFailed: "友好度の保存に失敗しました",
-    // スライダー形式（2026-12-07 追加要望）: 番号選択をやめ、1〜5のゲージを
-    // スライドさせる形に統一した。現在値のラベルはスライダーの横に常時出す。
+    // 現在値のラベルはスライダーの横に常時出す。
     currentLabel: (level: number, label: string) => `${level} ${label}`,
     unsetButton: "未設定に戻す",
     unsetState: "未設定（全体に従う）",
@@ -1809,7 +1808,7 @@ export const TEXTS = {
     scheduleSummary: (level: number, label: string) => `友好度 ${level} ${label}`,
   },
 
-  // ------------------------------------------------------------ トーン（2026-12-07）
+  // ------------------------------------------------------------ トーン
   // 友好度とは独立した第2のゲージ（シリアス⇔コメディ）。文言の構成は
   // friendliness 名前空間と対称にし、ラベルだけが異なる。
   tone: {
@@ -1855,7 +1854,7 @@ export const TEXTS = {
     scheduleSummary: (level: number, label: string) => `トーン ${level} ${label}`,
   },
 
-  // ------------------------------------------------------------ メンバー別ゲージの簡潔表示（2026-12-07 変更要望）
+  // ------------------------------------------------------------ メンバー別ゲージの簡潔表示
 
   memberGauge: {
     badge: (friendliness: string, tone: string) => `[友:${friendliness} ト:${tone}]`,

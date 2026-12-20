@@ -22,7 +22,7 @@ import { ChatVoiceSettingsSheet, SeTypewriterText, VoiceAllPlayBar, VoiceAllPlay
 
 // ------------------------------------------------------------------ group chat
 
-/** なりきり設定シート（v1.19 / v1.20 / v1.30）: なりきるキャラの選択（未選択で解除）と、「なりきりキャラの台詞」の扱い（AIも演じる / 自分だけが演じる）を選ぶ。どちらを選んでも、発言したらAIは返信する。台詞の既定値は、なりきり未設定のグループでは「AIも演じる」。すでに保存済みのグループは保存値をそのまま初期値にし、「自分だけが演じる」を選んで保存した選択は変えない。「なりきらない」の下には「自分も会話に入る」（2026-11-30）: なりきりキャラ選択中は無効（なりきりが優先）で、ON の時は名前欄と「あなたの設定」欄も出る。項目はグループごとに保存される。 */
+/** なりきり設定シート: なりきるキャラの選択（未選択で解除）と、「なりきりキャラの台詞」の扱い（AIも演じる / 自分だけが演じる）を選ぶ。どちらを選んでも、発言したらAIは返信する。台詞の既定値は、なりきり未設定のグループでは「AIも演じる」。すでに保存済みのグループは保存値をそのまま初期値にし、「自分だけが演じる」を選んで保存した選択は変えない。「なりきらない」の下には「自分も会話に入る」: なりきりキャラ選択中は無効（なりきりが優先）で、ON の時は名前欄と「あなたの設定」欄も出る。項目はグループごとに保存される。 */
 function RoleplaySheet({
   groupId,
   members,
@@ -44,11 +44,11 @@ function RoleplaySheet({
 }) {
   const queryClient = useQueryClient();
   const [selected, setSelected] = useState<number | null>(currentCharacterId);
-  // 既定値（v1.30）: なりきり未設定（currentCharacterId が null）のグループで
+  // 既定値: なりきり未設定（currentCharacterId が null）のグループで
   // キャラを新たに選ぶ時は「AIも演じる」を既定にする。保存済みのグループは
   // 保存値 currentContinue をそのまま初期値にし、既存の選択を勝手に変えない。
   const [cont, setCont] = useState<boolean>(currentCharacterId == null ? true : currentContinue);
-  // 「自分も会話に入る」一式（2026-11-30）: 保存値を初期値にする。
+  // 「自分も会話に入る」一式: 保存値を初期値にする。
   const [selfJoin, setSelfJoin] = useState<boolean>(currentSelfJoin);
   const [selfName, setSelfName] = useState<string>(currentSelfName);
   const [selfProfile, setSelfProfile] = useState<string>(currentSelfProfile);
@@ -102,7 +102,7 @@ function RoleplaySheet({
             />
             <span className="font-bold" style={{ color: "var(--text)" }}>{T.roleplay.noneLabel}</span>
           </label>
-          {/* 「自分も会話に入る」（2026-11-30）: 「なりきらない」の直下に置く。
+          {/* 「自分も会話に入る」: 「なりきらない」の直下に置く。
               なりきりキャラを選んでいる間は無効（なりきりが優先）。ON の時
               だけ、名前欄を出す。 */}
           <div
@@ -247,24 +247,23 @@ function GaugeMeter({ level, size = "md", texts }: { level: number; size?: "sm" 
   );
 }
 
-/** 友好度メーター（2026-12-07）。 */
+/** 友好度メーター。 */
 export function FriendlinessMeter({ level, size = "md" }: { level: number; size?: "sm" | "md" }) {
   return <GaugeMeter level={level} size={size} texts={T.friendliness} />;
 }
 
-/** トーンメーター（2026-12-07）: 友好度メーターと同じ見た目で、トーン用。 */
+/** トーンメーター: 友好度メーターと同じ見た目で、トーン用。 */
 export function ToneMeter({ level, size = "md" }: { level: number; size?: "sm" | "md" }) {
   return <GaugeMeter level={level} size={size} texts={T.tone} />;
 }
 
-/** メンバー別ゲージの簡潔表示（2026-12-07 変更要望）: キャラアイコンの横に
+/** メンバー別ゲージの簡潔表示: キャラアイコンの横に
  * [友:3 ト:3] の形式で、そのメンバーの実効レベル（友好度・トーン）を並べる
- * 小さなバッジ。以前は「名前: 実効: 3 和やか」のチップやメーターで出して
- * いたが、場所を取ってスマホで隠れやすかったため、この形式へ統一した。
+ * 小さなバッジ。
  * グループ全体の表示（インジケーターやスライダー）は従来どおりで、この
  * バッジはメンバー別の表示にだけ使う。作成画面でまだ値が決まっていない
  * ゲージは "random" を渡し、「ランダム」と出す。
- * 値 3 は「未指定」として扱い、その項目は出さない（2026-12-08 利用者要望）:
+ * 値 3 は「未指定」として扱い、その項目は出さない:
  * 片方だけ 3 なら残る片方だけのバッジになり、両方 3（未設定で実効値が
  * 3 の場合を含む）ならバッジ自体を出さない。"random" は 3 ではないので
  * 常に出す。 */
@@ -332,7 +331,7 @@ function GaugeSlider({
   ariaLabel: string;
   disabled?: boolean;
   texts: GaugeTexts;
-  // ランダム有効中（2026-12-07 変更）: 値はまだ決まっていないため、現在値の
+  // ランダム有効中: 値はまだ決まっていないため、現在値の
   // バッジには具体的な数字を出さず「ランダム」と出す。スライダーを手で
   // 動かすと onChange が呼ばれ、呼び出し側がランダムを解除してその値の
   // 固定に切り替える。
@@ -356,11 +355,11 @@ function GaugeSlider({
           className="min-w-0 flex-1 disabled:opacity-50"
           style={{ accentColor: "var(--accent)" }}
         />
-        {/* バッジは固定幅（2026-12-08 修正）: ラベル文言（殺伐／和気あいあい／
+        {/* バッジは固定幅: ラベル文言（殺伐／和気あいあい／
             ややシリアス／ランダム等）の文字数で幅が変わると、flex-1 の
             スライダー本体の長さが値の変更のたびに揺れてしまう。最も長い
             ラベルが収まる幅で固定し、スライダーの長さを常に一定にする。
-            幅は「3 ふつう(未指定)」（2026-12-08、値3のラベル変更）が
+            幅は「3 ふつう(未指定)」（値3のラベル変更）が
             収まる w-32 にしてある。 */}
         <span
           className="w-32 shrink-0 overflow-hidden rounded-full px-2.5 py-1 text-center text-xs font-bold whitespace-nowrap"
@@ -369,9 +368,7 @@ function GaugeSlider({
           {currentText}
         </span>
       </div>
-      {/* 目盛り（2026-12-07 修正）: 以前は目盛り行がバッジ込みの全幅へ
-          justify-between で広がり、スライダー本体（バッジ分だけ短い）より
-          目盛りが外側へ広がって停止位置とズレていた。目盛り行も入力行と
+      {/*目盛り行も入力行と
           同じ並び（本体＋見えないバッジの控え）にし、数字は本体の幅の中で
           つまみの中心位置（両端はつまみ幅の半分だけ内側）へ絶対配置する。 */}
       <div className="flex gap-3" aria-hidden="true">
@@ -392,7 +389,7 @@ function GaugeSlider({
   );
 }
 
-/** 友好度スライダー（2026-12-07 追加要望）。 */
+/** 友好度スライダー。 */
 export function FriendlinessSlider(props: {
   value: number;
   onChange: (level: number) => void;
@@ -403,7 +400,7 @@ export function FriendlinessSlider(props: {
   return <GaugeSlider {...props} texts={T.friendliness} randomBadge={T.friendliness.randomBadge} />;
 }
 
-/** トーンスライダー（2026-12-07）: 友好度スライダーと同じ操作感で、トーン用。 */
+/** トーンスライダー: 友好度スライダーと同じ操作感で、トーン用。 */
 export function ToneSlider(props: {
   value: number;
   onChange: (level: number) => void;
@@ -419,7 +416,7 @@ export function ToneSlider(props: {
  *  ことがある。混じらないこともある。ナレーションは、会話の
  *  背景説明・場面転換・時間経過の説明が、誰の台詞でもない形で入ることがある。
  *  Web検索はここから取り出し、個人チャットと同じく設定吹き出しの単体項目で
- *  押した瞬間に切り替える形にした（2026-12-17、利用者要望）。保存時に
+ *  押した瞬間に切り替える形にした。保存時に
  *  web_search を渡さないため、このシートの保存でWeb検索設定は変わらない。 */
 function GroupOptionsSheet({
   groupId,
@@ -487,12 +484,10 @@ function GroupOptionsSheet({
   );
 }
 
-/** 友好度設定シート（2026-12-07 追加要望で新設し一本化）: グループ設定
+/** 友好度設定シート: グループ設定
  * メニューの「友好度設定」から開く。全体レベル（共通スライダー、「保存する」で
  * 確定）とメンバー別上書き（各キャラのスライダー＋「未設定に戻す」、変更は
- * その場で保存）をここでまとめて扱う。以前は全体が「オプション設定」、
- * メンバー別が「参加者を変える」画面に分かれていたが、両シートからは
- * 友好度の操作を外し、このシートへ集約した。実効レベル（上書き ?? 全体）も
+ * その場で保存）をここでまとめて扱う。実効レベル（上書き ?? 全体）も
  * メンバーごとに表示する。全体の編集中の値は、メンバー別の実効表示にも
  * 即時反映する（保存前のプレビューとして）。 */
 function GroupFriendlinessSheet({
@@ -574,8 +569,8 @@ function GroupFriendlinessSheet({
                     <div className="flex flex-wrap items-center gap-2">
                       <Avatar imageUrl={m.image_url} name={m.display_name} themeColor={m.theme_color} size={32} />
                       <span className="min-w-20 flex-1 truncate text-sm font-bold" style={{ color: "var(--text)" }}>{m.display_name}</span>
-                      {/* 実効レベルはアイコン横の簡潔バッジ [友:3 ト:3] で出す
-                          （2026-12-07 変更要望）。トーン側はこのシートでは
+                      {/* 実効レベルはアイコン横の簡潔バッジ [友:3 ト:3] で出す。
+トーン側はこのシートでは
                           変えられないため、開いた時点の実効レベルをそのまま使う。 */}
                       <MemberGaugeBadge name={m.display_name} friendliness={effective} tone={m.effective_tone} />
                     </div>
@@ -629,7 +624,7 @@ function GroupFriendlinessSheet({
   );
 }
 
-/** 雰囲気設定シート（2026-12-07）: グループ設定メニューの「雰囲気設定」から
+/** 雰囲気設定シート: グループ設定メニューの「雰囲気設定」から
  * 開く、トーン（シリアス⇔コメディ）専用のシート。構成は友好度設定シートと
  * 対称で、全体レベル（共通スライダー、「保存する」で確定）とメンバー別
  * 上書き（各キャラのスライダー＋「未設定に戻す」、変更はその場で保存）を
@@ -715,8 +710,8 @@ function GroupToneSheet({
                     <div className="flex flex-wrap items-center gap-2">
                       <Avatar imageUrl={m.image_url} name={m.display_name} themeColor={m.theme_color} size={32} />
                       <span className="min-w-20 flex-1 truncate text-sm font-bold" style={{ color: "var(--text)" }}>{m.display_name}</span>
-                      {/* 実効レベルはアイコン横の簡潔バッジ [友:3 ト:3] で出す
-                          （2026-12-07 変更要望）。友好度側はこのシートでは
+                      {/* 実効レベルはアイコン横の簡潔バッジ [友:3 ト:3] で出す。
+友好度側はこのシートでは
                           変えられないため、開いた時点の実効レベルをそのまま使う。 */}
                       <MemberGaugeBadge name={m.display_name} friendliness={m.effective_friendliness} tone={effective} />
                     </div>
@@ -850,7 +845,7 @@ function GroupMembersSheet({
   };
   const characters: CharacterItem[] = home.data?.characters ?? [];
   const categories: CategoryItem[] = home.data?.categories ?? [];
-  // シート内のカテゴリ絞り込み（v1.24、階層対応 v1.26）: グループ作成シートと機能を合わせる。
+  // シート内のカテゴリ絞り込み（階層対応 ）: グループ作成シートと機能を合わせる。
   // "all" = 未指定（全員）/ "none" = 未分類のみ / 数値 = そのカテゴリ（子孫カテゴリを含む）。
   // 並びは一覧側の設定に関わらず常に五十音順だが、シートを開いた時点で参加している
   // キャラを先に並べ、その後に非参加者を並べる（それぞれの中は五十音順）。
@@ -952,7 +947,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   const [confirm, setConfirm] = useState<"delete" | null>(null);
   const [showExport, setShowExport] = useState(false);
   const [showRoleplay, setShowRoleplay] = useState(false);
-  // 設定吹き出し（2026-12-17）: 開いている間だけ「設定」ボタンの位置を持つ。
+  // 設定吹き出し: 開いている間だけ「設定」ボタンの位置を持つ。
   const [groupMenuAnchor, setGroupMenuAnchor] = useState<PopoverAnchor | null>(null);
   const [showRenameGroup, setShowRenameGroup] = useState(false);
   const [showEditMembers, setShowEditMembers] = useState(false);
@@ -969,13 +964,13 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   const [reviewNotice, setReviewNotice] = useState("");
   const [historyChar, setHistoryChar] = useState<{ id: number; name: string } | null>(null);
   // キャラのアイコン（参加者チップ・発言）のタップで開くキャラ設定
-  // ウィンドウの対象（2026-12-20、利用者要望。一覧セルの設定
+  // ウィンドウの対象（一覧セルの設定
   // メニューから開く既存のウィンドウと同じもの）。削除済みキャラと
   // 登録の無いモブ（過去のゲスト発言を含む）は設定が無いため開かない。
   const [settingsChar, setSettingsChar] = useState<CharacterSettingsTarget | null>(null);
   // 吹き出し下のボタンから開く、発言ごとのレビュー履歴シートの対象発言。
   const [reviewMessageId, setReviewMessageId] = useState<number | null>(null);
-  // 再生成シート（作成／履歴）の対象バッチ（設計書 v0.2）。
+  // 再生成シート（作成／履歴）の対象バッチ。
   const [regenSheet, setRegenSheet] = useState<{ mode: "create" | "history"; requestId: number } | null>(null);
   // バッチ削除の確認ダイアログの対象と、削除範囲の件数（表示用に押下時点で数える）。
   const [deleteSheet, setDeleteSheet] = useState<{ requestId: number; messageCount: number; batchCount: number; hasActive: boolean } | null>(null);
@@ -1083,7 +1078,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
     },
     onError: (e) => setSendError(errMsg(e, T.chat.cancelFailed)),
   });
-  // 履歴の使用設定の切り替え（設計書 v3.2）。上部タブのタップで即時に切り替える。
+  // 履歴の使用設定の切り替え。上部タブのタップで即時に切り替える。
   // 「使わない」へ切り替えた時点でサーバ側が境界と新しい区間を記録する。
   const historyToggle = useMutation({
     mutationFn: async (v: boolean) => await api.setUseHistory({ target_kind: "group", target_id: groupId, use_history: v }),
@@ -1099,7 +1094,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
       back();
     },
   });
-  // お気に入りの登録／解除（2026-12-04）: グループ設定メニューから切り替える。
+  // お気に入りの登録／解除: グループ設定メニューから切り替える。
   const favoriteToggle = useMutation({
     mutationFn: async (v: boolean) => await api.setFavorite({ target_kind: "group", target_id: groupId, is_favorite: v }),
     onSuccess: () => {
@@ -1108,7 +1103,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
     },
     onError: (e) => setSendError(errMsg(e, T.favorite.saveFailed)),
   });
-  // Web検索の切り替え（2026-12-17、利用者要望）: オプション設定から
+  // Web検索の切り替え: オプション設定から
   // 取り出し、個人チャットと同じく設定吹き出しの単体項目で押した瞬間に
   // ON/OFF を切り替える。入力欄の表示もその場で追随するようキャッシュを
   // 先に書き換え（楽観更新）、保存に失敗したら元へ戻して知らせる。
@@ -1159,7 +1154,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   // レビュー対象になった発言の集合。その発言の吹き出しの下にだけ
   // 「レビュー履歴」ボタンを出す（ヘッダーには出さない）。
   const reviewedMessageIds = new Set(data?.reviewed_message_ids ?? []);
-  // 再生成（設計書 v0.2）: バッチ（request_id が同じ生成発言の並び）の先頭
+  // 再生成: バッチ（request_id が同じ生成発言の並び）の先頭
   // 発言のID集合と、バッチごとの再生成情報。生成発言は kind が user 以外で
   // request_id を持つ発言。レビューモードの時だけ先頭発言の上にボタンを出す。
   const groupRegenBatchMap = new Map((data?.regen_batches ?? []).map((b) => [b.request_id, b]));
@@ -1182,7 +1177,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   // 生成が始まる前（pending の間）だけ出す。対象は、未返信の話題がある時は
   // その最後の話題、なりきり発言への返信待ちの時は最後のなりきり発言。
   const waiting = req?.status === "pending" || req?.status === "processing";
-  // 自動生成（auto）の開始待ちは送信取り消しの対象外（設計書 v2.0 / B）。
+  // 自動生成（auto）の開始待ちは送信取り消しの対象外。
   const canCancel = req?.status === "pending" && req.origin !== "auto";
   // AIが書いた利用者の続き発言（ai_authored）は送信取り消しの対象に含めない
   // （サーバ側の未返信数も続き発言を数えていないため、末尾からの切り出しが
@@ -1206,7 +1201,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   };
   const dissolved = data?.group.status === "dissolved";
   const memberById = new Map((data?.members ?? []).map((m) => [m.character_id, m]));
-  // 再生中セル（画面下。2026-12-19、利用者要望）へ出す対象チャット。
+  // 再生中セル（画面下）へ出す対象チャット。
   // アイコンは現在の参加キャラを一覧と同じく最大3人分重ねる。
   const voiceChatInfo = data
     ? {
@@ -1224,7 +1219,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   // なりきり中のキャラ（未設定・削除済みの場合は null）。
   const roleplayMember =
     data && data.roleplay_character_id != null ? memberById.get(data.roleplay_character_id) ?? null : null;
-  // 名前タグ（2026-11-30）: 「自分も会話に入る」が有効で参加名が設定されて
+  // 名前タグ: 「自分も会話に入る」が有効で参加名が設定されて
   // いる時、利用者の発言（自分で入力した発言と、AIが考えた続き発言の両方）
   // の吹き出しの上に参加名を小さく出す。判定は表示時点のグループ設定で行う
   // （発言ごとに当時の設定は保持していない）。なりきり中は利用者の発言が
@@ -1269,8 +1264,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               {T.group.settings}
             </button>
           )}
-          {/* フレーバー・自動設定・Web検索・レビューモード・履歴は「設定」
-              吹き出しへ移した（2026-12-17、利用者要望）。自動設定・
+          {/*自動設定・
               フレーバーは設定されている場合だけ「自動」「フレーバー：N」
               と表示する。 */}
           {data && (
@@ -1294,7 +1288,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
         </div>
         {data && (
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            {/* 参加者一覧には現在の参加者だけを出す（v1.24）。元参加者は
+            {/* 参加者一覧には現在の参加者だけを出す。元参加者は
                 members に過去発言の名前・画像の参照用として含まれているだけで、
                 ここには表示しない。参加者が5人以上の時は画面を圧迫しないよう
                 アイコンだけの表示にする（名前は title で残す）。 */}
@@ -1321,11 +1315,9 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                   />
                   {!iconOnly && <>{m.display_name}{!m.present ? T.group.deletedSuffix : ""}</>}
                   {/* メンバー別の上書きがあるキャラは、アイコンの横に実効レベルを
-                      [友:3 ト:3] の簡潔表示で出す（2026-12-07 変更要望）。以前は
-                      全体インジケーターの下に名前付きチップで並べていたが、場所を
-                      取ってスマホで隠れやすかったため、参加者チップへ寄せた。
+                      [友:3 ト:3] の簡潔表示で出す。
                       値 3 の項目はバッジ側で出さず、両方 3 ならバッジ自体が
-                      出ない（2026-12-08 利用者要望）。 */}
+                      出ない。 */}
                   {(m.friendliness_override !== null || m.tone_override !== null) && (
                     <MemberGaugeBadge name={m.display_name} friendliness={m.effective_friendliness} tone={m.effective_tone} />
                   )}
@@ -1337,7 +1329,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                 {T.group.roleplayChip(roleplayMember.display_name, data.roleplay_continue ? T.roleplay.aiAlsoLabel : T.roleplay.selfOnlyLabel)}
               </span>
             )}
-            {/* 自参加のタグ（2026-11-30）: 「自分も会話に入る」が有効な時は、
+            {/* 自参加のタグ: 「自分も会話に入る」が有効な時は、
                 他の参加者チップや「なりきり中」チップと同じ並びに、自分の
                 参加名（未設定なら「あなた」）のタグを出す。なりきり中は
                 なりきりが優先され自参加は効かないため、その間は出さない
@@ -1351,9 +1343,9 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
         )}
         {data && (data.friendliness_level !== 3 || data.tone_level !== 3) && (
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            {/* 友好度インジケーター（2026-12-07）: グループ全体の現在レベルを
+            {/* 友好度インジケーター: グループ全体の現在レベルを
                 ラベルとメーターで常時表示する。変更は設定メニューから行う。
-                値 3 は「未指定」として表示しない（2026-12-08 利用者要望）。
+                値 3 は「未指定」として表示しない。
                 両ゲージとも 3 の時はこの行自体を出さない。 */}
             {data.friendliness_level !== 3 && (
               <span
@@ -1367,9 +1359,9 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                 <FriendlinessMeter level={data.friendliness_level} size="sm" />
               </span>
             )}
-            {/* トーンインジケーター（2026-12-07）: 友好度と並べて、グループ
+            {/* トーンインジケーター: 友好度と並べて、グループ
                 全体のトーンレベルを常時表示する。友好度とは独立した別軸。
-                友好度と同じく、値 3 の時は表示しない（2026-12-08）。 */}
+                友好度と同じく、値 3 の時は表示しない。 */}
             {data.tone_level !== 3 && (
               <span
                 className="flex items-center gap-2 rounded-full px-3 py-1.5"
@@ -1383,8 +1375,8 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               </span>
             )}
             {/* メンバー別の実効レベルは、上の参加者チップ内でアイコンの横に
-                [友:3 ト:3] で出す（2026-12-07 変更要望。値 3 の項目は出さず、
-                両方 3 ならバッジ自体を出さない。2026-12-08）。ここには全体の
+                [友:3 ト:3] で出す（値 3 の項目は出さず、
+                両方 3 ならバッジ自体を出さない）。ここには全体の
                 インジケーターだけを置く。 */}
           </div>
         )}
@@ -1449,7 +1441,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                   bodies={voiceBodies}
                   chat={voiceChatInfo}
                   // チャット欄の一番下の連続再生ボタンの右側に
-                  // 「最初から全て連続再生」を置く（2026-12-19、利用者要望）。
+                  // 「最初から全て連続再生」を置く。
                   trailing={
                     m.id === data?.messages[data.messages.length - 1]?.id ? (
                       <VoiceAllPlayButtons targetKind="group" targetId={groupId} state={voice.data} bodies={voiceBodies} chat={voiceChatInfo} />
@@ -1457,7 +1449,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                   }
                 />
               ) : null;
-            // 再生成ボタン（設計書 v0.2）: レビューモードの時だけ、バッチの
+            // 再生成ボタン: レビューモードの時だけ、バッチの
             // 先頭発言の上に置く。
             const regenBar = reviewMode && groupRegenBarByMsgId.get(m.id) ? (
               <RegenBatchBar
@@ -1511,7 +1503,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                 </Fragment>
               );
             }
-            // 区間の区切りはフレームの途切れと帯で示す（設計書 v3.3）。
+            // 区間の区切りはフレームの途切れと帯で示す。
             if (m.kind === "user") {
               return (
                 <Fragment key={m.id}>
@@ -1523,13 +1515,12 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                       <span className="font-display mb-0.5 text-xs font-bold" style={{ color: "var(--dim)" }}>{selfNameTag}</span>
                     )}
                     {/* 自分のテキストの再生でも1文字ずつ表示するため、本文は
-                        文字送り表示にする（なりきり発言と同じ漏れ。
-                        2026-12-20）。 */}
+                        文字送り表示にする（なりきり発言と同じ漏れ）。 */}
                     <div className="max-w-[82%] rounded-3xl rounded-br-md px-4 py-2.5 text-base whitespace-pre-wrap text-white" style={{ background: "var(--accent)" }}>
                       <SeTypewriterText playKey={`group:${groupId}:${m.id}`} body={m.body} />
                     </div>
                     <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{T.group.topicTime(formatClock(m.created_at))}</span>
-                    {/* 自分の声（2026-12-20）: 全体ONの時だけ item が付く。 */}
+                    {/* 自分の声: 全体ONの時だけ item が付く。 */}
                     <VoiceBubbleButton targetKind="group" targetId={groupId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} align="right" voiceOff={voice.data?.resolved_mode === "off"} chat={voiceChatInfo} />
                     {m.id === cancelTargetId && (
                       <CancelSendButton onCancel={() => cancelSend.mutate()} pending={cancelSend.isPending} />
@@ -1539,7 +1530,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               );
             }
             if (m.kind === "narration") {
-              // ナレーション（v3.1）: 吹き出しにせず、アバター・名前なしで
+              // ナレーション: 吹き出しにせず、アバター・名前なしで
               // 中央揃えのシステムメッセージ的に表示する。
               return (
                 <Fragment key={m.id}>
@@ -1623,9 +1614,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                   ) : isRoleplayLine ? (
                     // なりきり発言もキャラの発言として再生するため、本文は
                     // 他のキャラ吹き出しと同じ文字送り表示にする（SE再生の
-                    // 1文字ずつの表示と、連続再生時のスクロール目印。
-                    // 素のテキストだと再生しても全文が出たままだった。
-                    // 2026-12-20、利用者報告）。
+                    // 1文字ずつの表示と、連続再生時のスクロール目印。素のテキストだと再生しても全文が出たままだった）。
                     <div className="rounded-3xl rounded-bl-md px-4 py-2.5 text-base whitespace-pre-wrap text-white" style={{ background: "var(--accent)" }}>
                       <SeTypewriterText playKey={`group:${groupId}:${m.id}`} body={m.body} />
                     </div>
@@ -1636,7 +1625,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                   )}
                   <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{formatClock(m.created_at)}</span>
                   {/* なりきり発言はキャラの発言として、なりきったキャラの
-                      音声設定で生成・再生できる（2026-12-20）。自分の声の
+                      音声設定で生成・再生できる。自分の声の
                       ON/OFFにはよらない。 */}
                   <VoiceBubbleButton targetKind="group" targetId={groupId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} voiceOff={voice.data?.resolved_mode === "off"} chat={voiceChatInfo} />
                   {reviewedMessageIds.has(m.id) && (
@@ -1659,7 +1648,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
           {data && data.messages[data.messages.length - 1]?.request_id == null && (
             <VoiceAllPlayBar targetKind="group" targetId={groupId} state={voice.data} bodies={voiceBodies} chat={voiceChatInfo} />
           )}
-          {/* 返事の選択肢（2026-11-30）: 「自分も会話に入る」が有効なグループで、
+          {/* 返事の選択肢: 「自分も会話に入る」が有効なグループで、
               直近の生成が提示した候補を、発言一覧の末尾（最新の生成バッチの
               直後）に流れの一部として埋め込む。入力欄の上に常時固定表示すると
               画面を圧迫するため、この形にした。タップするとその文がそのまま
@@ -1835,8 +1824,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               },
               {
                 // オプション設定から取り出した単体項目。個人チャットと
-                // 同じく、押した瞬間に ON/OFF を切り替える
-                // （2026-12-17、利用者要望）。
+                // 同じく、押した瞬間に ON/OFF を切り替える。
                 label: T.webSearch.button,
                 icon: popoverIcons.webSearch,
                 trailing: data.web_search_enabled ? T.common.on : T.common.off,

@@ -1,7 +1,7 @@
 import type { Ctx } from "@hatch/space-sdk";
 import { and, eq, inArray } from "drizzle-orm";
+import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
-import { setMeta } from "./core";
 import type { CharacterRow, Db, GroupRow } from "./core";
 import { NOTIFY_OUTBOX_KEY, readNotifyOutbox } from "./notify";
 import { findGenerationLog } from "./app-log";
@@ -17,6 +17,22 @@ import { findGenerationLog } from "./app-log";
 export type ConversationKind = "chat" | "group";
 
 const CHUNK_SIZE = 400;
+
+type Stmt = BatchItem<"sqlite">;
+
+// 多段階削除のDB書き込みは、文を集めてから db.batch でまとめて実行する
+// （batch 内は原子的。途中で失敗しても半分だけ消えた状態を残さない）。
+// 文数が多い場合だけ上限ごとに分けるため、その場合は上限単位の原子性になる。
+// blob の実体削除はDBの外なので batch には含められない（呼び出し側で先に行い、
+// 成功した行だけを batch で消す）。
+const BATCH_SIZE = 100;
+
+async function runBatches(db: Db, stmts: readonly Stmt[]): Promise<void> {
+  for (let i = 0; i < stmts.length; i += BATCH_SIZE) {
+    const chunk = stmts.slice(i, i + BATCH_SIZE);
+    if (chunk.length) await db.batch(chunk as [Stmt, ...Stmt[]]);
+  }
+}
 
 function chunks(ids: readonly number[]): number[][] {
   const unique = [...new Set(ids.filter((id) => Number.isInteger(id) && id > 0))];
@@ -43,8 +59,11 @@ function arrayOf(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
-/** レビューと、その再レビュー子孫・設定改訂・関連全体ログを消す。 */
-export async function deleteReviewsByIds(db: Db, initialIds: readonly number[]): Promise<number[]> {
+/** レビューと、その再レビュー子孫・設定改訂・関連全体ログの削除文を組み立てる。 */
+async function reviewDeletion(
+  db: Db,
+  initialIds: readonly number[],
+): Promise<{ ids: number[]; stmts: Stmt[] }> {
   const all = new Set<number>();
   let frontier = [...new Set(initialIds.filter((id) => id > 0))];
   while (frontier.length) {
@@ -62,34 +81,45 @@ export async function deleteReviewsByIds(db: Db, initialIds: readonly number[]):
     frontier = children;
   }
   const ids = [...all];
+  const stmts: Stmt[] = [];
   for (const part of chunks(ids)) {
-    await db.delete(schema.settingRevisions).where(inArray(schema.settingRevisions.reviewId, part));
-    await db
-      .delete(schema.appLogs)
-      .where(and(eq(schema.appLogs.relatedType, "review"), inArray(schema.appLogs.relatedId, part)));
-    await db.delete(schema.reviews).where(inArray(schema.reviews.id, part));
+    stmts.push(db.delete(schema.settingRevisions).where(inArray(schema.settingRevisions.reviewId, part)));
+    stmts.push(
+      db
+        .delete(schema.appLogs)
+        .where(and(eq(schema.appLogs.relatedType, "review"), inArray(schema.appLogs.relatedId, part))),
+    );
+    stmts.push(db.delete(schema.reviews).where(inArray(schema.reviews.id, part)));
   }
+  return { ids, stmts };
+}
+
+/** レビューと、その再レビュー子孫・設定改訂・関連全体ログを消す。 */
+export async function deleteReviewsByIds(db: Db, initialIds: readonly number[]): Promise<number[]> {
+  const { ids, stmts } = await reviewDeletion(db, initialIds);
+  await runBatches(db, stmts);
   return ids;
 }
 
-/** 指定した音声資産を blob 実体ごと消す。blob 削除に失敗した行は掃除で再試行できるよう残す。 */
-async function deleteVoiceAssets(
+/**
+ * 指定した音声資産の blob 実体を消し、消せた資産のIDを返す。
+ * 行の削除は呼び出し側が他の削除文と一緒に batch で行う。
+ * blob 削除に失敗した行は掃除で再試行できるよう残す。
+ */
+async function deleteVoiceAssetBlobs(
   ctx: Ctx,
-  db: Db,
   assets: readonly { id: number; blobKey: string }[],
-): Promise<void> {
+): Promise<number[]> {
+  const deletedIds: number[] = [];
   for (const asset of assets) {
-    let deleted = false;
     try {
       await ctx.blobs.delete(asset.blobKey);
-      deleted = true;
+      deletedIds.push(asset.id);
     } catch {
-      deleted = false;
-    }
-    if (deleted) {
-      await db.delete(schema.voiceAssets).where(eq(schema.voiceAssets.id, asset.id));
+      // 行を残し、掃除側の再試行に任せる。
     }
   }
+  return deletedIds;
 }
 
 function conversationMetaKeys(kind: ConversationKind, targetId: number): string[] {
@@ -276,89 +306,115 @@ export async function deleteConversationData(
     for (const r of rows) voiceAssets.set(r.id, r);
   }
 
-  // 依存する生成材料から先に消す。途中で失敗しても、残った仕事の
-  // 取得側存在確認で生成エンジンへ渡らない形を保つ。
-  await deleteVoiceAssets(ctx, db, [...voiceAssets.values()]);
-  for (const part of chunks([...voiceJobIds])) {
-    await db.delete(schema.voiceJobs).where(inArray(schema.voiceJobs.id, part));
+  // blob 実体だけ先に消し、DBの削除は文を集めて batch で原子的に行う。
+  // 途中で失敗しても、生成材料だけが半分消えた状態を残さない。
+  const deletedAssetIds = await deleteVoiceAssetBlobs(ctx, [...voiceAssets.values()]);
+  const review = await reviewDeletion(db, [...reviewIds]);
+  const stmts: Stmt[] = [];
+  for (const part of chunks(deletedAssetIds)) {
+    stmts.push(db.delete(schema.voiceAssets).where(inArray(schema.voiceAssets.id, part)));
   }
-  await deleteReviewsByIds(db, [...reviewIds]);
+  for (const part of chunks([...voiceJobIds])) {
+    stmts.push(db.delete(schema.voiceJobs).where(inArray(schema.voiceJobs.id, part)));
+  }
+  stmts.push(...review.stmts);
   for (const part of chunks([...discardIds])) {
-    await db.delete(schema.discardRecords).where(inArray(schema.discardRecords.id, part));
+    stmts.push(db.delete(schema.discardRecords).where(inArray(schema.discardRecords.id, part)));
   }
   for (const part of chunks([...regenerationIds])) {
-    await db
-      .delete(schema.appLogs)
-      .where(
-        and(eq(schema.appLogs.relatedType, "regeneration"), inArray(schema.appLogs.relatedId, part)),
-      );
-    await db.delete(schema.regenerations).where(inArray(schema.regenerations.id, part));
-  }
-  for (const part of chunks([...snapshotIds])) {
-    await db.delete(schema.contextSnapshots).where(inArray(schema.contextSnapshots.id, part));
-  }
-  for (const part of chunks(requestIds)) {
-    await db
-      .delete(schema.appLogs)
-      .where(
-        and(
-          inArray(schema.appLogs.relatedType, ["request", "polish_request"]),
-          inArray(schema.appLogs.relatedId, part),
-        ),
-      );
-  }
-  if (kind === "chat") {
-    if (opts.deleteCharacterLogs) {
-      await db
+    stmts.push(
+      db
         .delete(schema.appLogs)
         .where(
-          and(eq(schema.appLogs.relatedType, "character"), eq(schema.appLogs.relatedId, targetId)),
-        );
-    } else {
-      await db
+          and(eq(schema.appLogs.relatedType, "regeneration"), inArray(schema.appLogs.relatedId, part)),
+        ),
+    );
+    stmts.push(db.delete(schema.regenerations).where(inArray(schema.regenerations.id, part)));
+  }
+  for (const part of chunks([...snapshotIds])) {
+    stmts.push(db.delete(schema.contextSnapshots).where(inArray(schema.contextSnapshots.id, part)));
+  }
+  for (const part of chunks(requestIds)) {
+    stmts.push(
+      db
         .delete(schema.appLogs)
         .where(
           and(
-            eq(schema.appLogs.relatedType, "character"),
-            eq(schema.appLogs.relatedId, targetId),
-            inArray(schema.appLogs.kind, ["user_send", "auto"]),
+            inArray(schema.appLogs.relatedType, ["request", "polish_request"]),
+            inArray(schema.appLogs.relatedId, part),
           ),
-        );
+        ),
+    );
+  }
+  if (kind === "chat") {
+    if (opts.deleteCharacterLogs) {
+      stmts.push(
+        db
+          .delete(schema.appLogs)
+          .where(
+            and(eq(schema.appLogs.relatedType, "character"), eq(schema.appLogs.relatedId, targetId)),
+          ),
+      );
+    } else {
+      stmts.push(
+        db
+          .delete(schema.appLogs)
+          .where(
+            and(
+              eq(schema.appLogs.relatedType, "character"),
+              eq(schema.appLogs.relatedId, targetId),
+              inArray(schema.appLogs.kind, ["user_send", "auto"]),
+            ),
+          ),
+      );
     }
   } else {
-    await db
-      .delete(schema.appLogs)
-      .where(and(eq(schema.appLogs.relatedType, "group"), eq(schema.appLogs.relatedId, targetId)));
-    await db.delete(schema.mobVoiceAssignments).where(eq(schema.mobVoiceAssignments.groupId, targetId));
+    stmts.push(
+      db
+        .delete(schema.appLogs)
+        .where(and(eq(schema.appLogs.relatedType, "group"), eq(schema.appLogs.relatedId, targetId))),
+    );
+    stmts.push(db.delete(schema.mobVoiceAssignments).where(eq(schema.mobVoiceAssignments.groupId, targetId)));
   }
 
-  await db
-    .delete(schema.drafts)
-    .where(and(eq(schema.drafts.targetKind, kind), eq(schema.drafts.targetId, targetId)));
-  await db.delete(schema.meta).where(inArray(schema.meta.key, conversationMetaKeys(kind, targetId)));
+  stmts.push(
+    db
+      .delete(schema.drafts)
+      .where(and(eq(schema.drafts.targetKind, kind), eq(schema.drafts.targetId, targetId))),
+  );
+  stmts.push(db.delete(schema.meta).where(inArray(schema.meta.key, conversationMetaKeys(kind, targetId))));
 
   if (requestIds.length) {
     const requestIdSet = new Set(requestIds.map((id) => `reply-${id}`));
     const outbox = await readNotifyOutbox(db);
     const kept = outbox.filter((item) => !requestIdSet.has(item.id));
     if (kept.length !== outbox.length) {
-      await setMeta(db, NOTIFY_OUTBOX_KEY, JSON.stringify(kept));
+      const value = JSON.stringify(kept);
+      stmts.push(
+        db
+          .insert(schema.meta)
+          .values({ key: NOTIFY_OUTBOX_KEY, value })
+          .onConflictDoUpdate({ target: schema.meta.key, set: { value } }),
+      );
     }
   }
 
   for (const part of chunks(requestIds)) {
-    await db.delete(schema.replyRequests).where(inArray(schema.replyRequests.id, part));
+    stmts.push(db.delete(schema.replyRequests).where(inArray(schema.replyRequests.id, part)));
   }
   // 対象指定で残るリクエスト（メッセージ側の request_id が別対象を
   // 指していた異常行など）も最後に消す。
-  await db
-    .delete(schema.replyRequests)
-    .where(and(eq(schema.replyRequests.targetKind, kind), eq(schema.replyRequests.targetId, targetId)));
+  stmts.push(
+    db
+      .delete(schema.replyRequests)
+      .where(and(eq(schema.replyRequests.targetKind, kind), eq(schema.replyRequests.targetId, targetId))),
+  );
   if (kind === "chat") {
-    await db.delete(schema.messages).where(eq(schema.messages.characterId, targetId));
+    stmts.push(db.delete(schema.messages).where(eq(schema.messages.characterId, targetId)));
   } else {
-    await db.delete(schema.groupMessages).where(eq(schema.groupMessages.groupId, targetId));
+    stmts.push(db.delete(schema.groupMessages).where(eq(schema.groupMessages.groupId, targetId)));
   }
+  await runBatches(db, stmts);
 }
 
 function snapshotContainsCharacter(snapshotJson: string, characterId: number): boolean {
@@ -373,7 +429,7 @@ function snapshotContainsCharacter(snapshotJson: string, characterId: number): b
 }
 
 /**
- * 名前照合に使ってよい名前（第5回レビュー指摘2）。削除キャラの
+ * 名前照合に使ってよい名前。削除キャラの
  * 元の名前・表示名のうち、他のどのキャラの元の名前・表示名とも
  * 一致しないものだけを返す。同名キャラがいる名前は、別キャラの
  * データを消さないよう自動削除の照合には使わない。
@@ -466,7 +522,7 @@ function discardContainsCharacter(
 
 /**
  * キャラ削除で対象になるグループを、現在の参加だけでなく過去の関係
- * からも洗い出す（第4回レビュー指摘）。参加者変更で外れた元参加者や、
+ * からも洗い出す。参加者変更で外れた元参加者や、
  * 過去のゲスト発言でだけ関係したキャラでも、設定全文を含む生成材料・
  * 音声材料が残らないよう、発言・スナップショット・再生成・破棄記録・
  * 音声仕事／資産の全てから関係グループを集める。
@@ -629,20 +685,11 @@ export async function scrubCharacterFromSurvivingGroup(
         ),
       );
     for (const r of rows) voiceAssets.set(r.id, r);
-    await db
-      .delete(schema.voiceJobs)
-      .where(
-        and(
-          eq(schema.voiceJobs.targetType, "group"),
-          eq(schema.voiceJobs.targetId, group.id),
-          inArray(schema.voiceJobs.messageId, part),
-        ),
-      );
   }
-  await deleteVoiceAssets(ctx, db, [...voiceAssets.values()]);
   // 発言行が既に無い音声仕事だけ、話者名（同名キャラと重ならない
   // もの）で特定して残さない。発言行がある仕事は上の発言ID経由の
   // 判定が正で、別キャラの発言の仕事は名前が一致しても消さない。
+  let orphanJobIds: number[] = [];
   if (usableNames.size) {
     const groupMessageIds = new Set(groupMessages.map((m) => m.id));
     const namedJobs = await db
@@ -655,10 +702,7 @@ export async function scrubCharacterFromSurvivingGroup(
           inArray(schema.voiceJobs.speakerLabel, [...usableNames]),
         ),
       );
-    const orphanJobIds = namedJobs.filter((j) => !groupMessageIds.has(j.messageId)).map((j) => j.id);
-    for (const part of chunks(orphanJobIds)) {
-      await db.delete(schema.voiceJobs).where(inArray(schema.voiceJobs.id, part));
-    }
+    orphanJobIds = namedJobs.filter((j) => !groupMessageIds.has(j.messageId)).map((j) => j.id);
   }
 
   const snapshots = await db
@@ -712,96 +756,131 @@ export async function scrubCharacterFromSurvivingGroup(
     }
   }
 
+  const overrides = recordOf(parseJson(group.voiceOverridesJson));
+  let overridesChanged = false;
+  for (const name of usableNames) {
+    if (Object.prototype.hasOwnProperty.call(overrides, name)) {
+      delete overrides[name];
+      overridesChanged = true;
+    }
+  }
+
+  // blob 実体だけ先に消し、DBの書き込みは文を集めて batch で原子的に行う。
+  const deletedAssetIds = await deleteVoiceAssetBlobs(ctx, [...voiceAssets.values()]);
+  const stmts: Stmt[] = [];
+  for (const part of chunks(characterMessageIds)) {
+    stmts.push(
+      db
+        .delete(schema.voiceJobs)
+        .where(
+          and(
+            eq(schema.voiceJobs.targetType, "group"),
+            eq(schema.voiceJobs.targetId, group.id),
+            inArray(schema.voiceJobs.messageId, part),
+          ),
+        ),
+    );
+  }
+  for (const part of chunks(orphanJobIds)) {
+    stmts.push(db.delete(schema.voiceJobs).where(inArray(schema.voiceJobs.id, part)));
+  }
+  for (const part of chunks(deletedAssetIds)) {
+    stmts.push(db.delete(schema.voiceAssets).where(inArray(schema.voiceAssets.id, part)));
+  }
   for (const part of chunks(deletedDiscardIds)) {
-    await db.delete(schema.discardRecords).where(inArray(schema.discardRecords.id, part));
+    stmts.push(db.delete(schema.discardRecords).where(inArray(schema.discardRecords.id, part)));
   }
   for (const part of chunks(deletedRegenerationIds)) {
-    await db
-      .delete(schema.appLogs)
-      .where(
-        and(eq(schema.appLogs.relatedType, "regeneration"), inArray(schema.appLogs.relatedId, part)),
-      );
-    await db.delete(schema.regenerations).where(inArray(schema.regenerations.id, part));
+    stmts.push(
+      db
+        .delete(schema.appLogs)
+        .where(
+          and(eq(schema.appLogs.relatedType, "regeneration"), inArray(schema.appLogs.relatedId, part)),
+        ),
+    );
+    stmts.push(db.delete(schema.regenerations).where(inArray(schema.regenerations.id, part)));
   }
   for (const part of chunks(deletedSnapshotIds)) {
-    await db.delete(schema.contextSnapshots).where(inArray(schema.contextSnapshots.id, part));
+    stmts.push(db.delete(schema.contextSnapshots).where(inArray(schema.contextSnapshots.id, part)));
   }
   // スナップショットが無い旧バッチでも、再生成材料にそのキャラが
   // 含まれていた回の生成ログから文脈を復元できないよう消す。
   for (const part of chunks([...affectedRequestIds])) {
-    await db
-      .delete(schema.appLogs)
-      .where(
-        and(
-          inArray(schema.appLogs.relatedType, ["request", "polish_request"]),
-          inArray(schema.appLogs.relatedId, part),
+    stmts.push(
+      db
+        .delete(schema.appLogs)
+        .where(
+          and(
+            inArray(schema.appLogs.relatedType, ["request", "polish_request"]),
+            inArray(schema.appLogs.relatedId, part),
+          ),
         ),
-      );
+    );
   }
-
   // 取り消された当該キャラ分の推敲待ち原文を残さない。無関係な
   // 取り消し済みリクエストの原文には触れない。
   for (const part of chunks([...affectedRequestIds])) {
-    await db
-      .update(schema.replyRequests)
-      .set({ polishDraft: null, polishTitle: "", polishSkipped: 0, polishSkipReason: "" })
-      .where(
-        and(
-          eq(schema.replyRequests.targetKind, "group"),
-          eq(schema.replyRequests.targetId, group.id),
-          eq(schema.replyRequests.status, "cancelled"),
-          inArray(schema.replyRequests.id, part),
+    stmts.push(
+      db
+        .update(schema.replyRequests)
+        .set({ polishDraft: null, polishTitle: "", polishSkipped: 0, polishSkipReason: "" })
+        .where(
+          and(
+            eq(schema.replyRequests.targetKind, "group"),
+            eq(schema.replyRequests.targetId, group.id),
+            eq(schema.replyRequests.status, "cancelled"),
+            inArray(schema.replyRequests.id, part),
+          ),
         ),
-      );
+    );
   }
-
   if (usableNames.size) {
-    await db
-      .delete(schema.mobVoiceAssignments)
-      .where(
-        and(
-          eq(schema.mobVoiceAssignments.groupId, group.id),
-          inArray(schema.mobVoiceAssignments.speakerName, [...usableNames]),
+    stmts.push(
+      db
+        .delete(schema.mobVoiceAssignments)
+        .where(
+          and(
+            eq(schema.mobVoiceAssignments.groupId, group.id),
+            inArray(schema.mobVoiceAssignments.speakerName, [...usableNames]),
+          ),
         ),
+    );
+    if (overridesChanged) {
+      stmts.push(
+        db
+          .update(schema.groups)
+          .set({ voiceOverridesJson: JSON.stringify(overrides) })
+          .where(eq(schema.groups.id, group.id)),
       );
-    const overrides = recordOf(parseJson(group.voiceOverridesJson));
-    let changed = false;
-    for (const name of usableNames) {
-      if (Object.prototype.hasOwnProperty.call(overrides, name)) {
-        delete overrides[name];
-        changed = true;
-      }
-    }
-    if (changed) {
-      await db
-        .update(schema.groups)
-        .set({ voiceOverridesJson: JSON.stringify(overrides) })
-        .where(eq(schema.groups.id, group.id));
     }
   }
-
   // 過去発言は名前付きで保持するが、削除キャラへの参照は切り離す
   // （アイコン・声・設定の参照先が残らないようにする）。
-  await db
-    .update(schema.groupMessages)
-    .set({ characterId: null })
-    .where(
-      and(eq(schema.groupMessages.groupId, group.id), eq(schema.groupMessages.characterId, character.id)),
-    );
-  await db
-    .update(schema.groupMessages)
-    .set({ guestCharacterId: null })
-    .where(
-      and(
-        eq(schema.groupMessages.groupId, group.id),
-        eq(schema.groupMessages.guestCharacterId, character.id),
+  stmts.push(
+    db
+      .update(schema.groupMessages)
+      .set({ characterId: null })
+      .where(
+        and(eq(schema.groupMessages.groupId, group.id), eq(schema.groupMessages.characterId, character.id)),
       ),
-    );
+  );
+  stmts.push(
+    db
+      .update(schema.groupMessages)
+      .set({ guestCharacterId: null })
+      .where(
+        and(
+          eq(schema.groupMessages.groupId, group.id),
+          eq(schema.groupMessages.guestCharacterId, character.id),
+        ),
+      ),
+  );
+  await runBatches(db, stmts);
 }
 
 /**
  * 全体ログの生成記録が、削除キャラのキャラクター設定ブロックを含むか
- * （第6回レビュー指摘2。スナップショットが無い旧データ用）。
+ * （スナップショットが無い旧データ用）。
  * 照合対象はシステムプロンプト部分のうち「掛け合いのルール」より前に
  * ある「--- キャラクター設定: 表示名 ---」ブロックだけに限る。
  * ユーザープロンプト（利用者発言・履歴）や生成結果（生レスポンス）は
@@ -868,12 +947,12 @@ export function generationLogContainsCharacterSettingsBlock(
 
 /**
  * 過去に関係しただけのグループ（現在参加していない）で進行中の生成
- * 仕事のうち、削除キャラの設定を含むものだけを特定する（第5回
- * レビュー指摘3）。材料が未組み立て（スナップショットも生成ログも
+ * 仕事のうち、削除キャラの設定を含むものだけを特定する。
+ * 材料が未組み立て（スナップショットも生成ログも
  * 無い）仕事は、組み立て時に現在の参加者だけで作られるため対象外。
  * スナップショットが無い旧データは、全体ログ本文全体への部分一致
  * ではなく、システムプロンプト部分のキャラクター設定ブロックを
- * 名前・設定全文と照合する（第6回レビュー指摘2）。
+ * 名前・設定全文と照合する。
  * processing の仕事は取り消せないため、呼び出し側は削除自体を
  * 止める。pending / auth_wait / rate_wait はその仕事だけ取り消す。
  */
@@ -940,20 +1019,26 @@ export async function pastGroupWorkContainingCharacter(
 export async function deleteRegenerationsByIds(db: Db, ids: number[]): Promise<void> {
   const unique = [...new Set(ids)];
   if (!unique.length) return;
+  const stmts: Stmt[] = [];
   for (const chunk of chunks(unique)) {
-    await db
-      .delete(schema.discardRecords)
-      .where(inArray(schema.discardRecords.regenerationId, chunk));
-    await db
-      .delete(schema.appLogs)
-      .where(
-        and(
-          eq(schema.appLogs.relatedType, "regeneration"),
-          inArray(schema.appLogs.relatedId, chunk),
+    stmts.push(
+      db
+        .delete(schema.discardRecords)
+        .where(inArray(schema.discardRecords.regenerationId, chunk)),
+    );
+    stmts.push(
+      db
+        .delete(schema.appLogs)
+        .where(
+          and(
+            eq(schema.appLogs.relatedType, "regeneration"),
+            inArray(schema.appLogs.relatedId, chunk),
+          ),
         ),
-      );
-    await db.delete(schema.regenerations).where(inArray(schema.regenerations.id, chunk));
+    );
+    stmts.push(db.delete(schema.regenerations).where(inArray(schema.regenerations.id, chunk)));
   }
+  await runBatches(db, stmts);
 }
 
 /** キャラの全レビュー（設定全体・小説含む）と改訂・関連ログを消す。 */
@@ -962,9 +1047,12 @@ export async function deleteAllCharacterReviews(db: Db, characterId: number): Pr
     .select({ id: schema.reviews.id })
     .from(schema.reviews)
     .where(eq(schema.reviews.characterId, characterId));
-  await deleteReviewsByIds(db, rows.map((r) => r.id));
+  const review = await reviewDeletion(db, rows.map((r) => r.id));
   // レビュー行が既に無い改訂の孤児も、キャラ削除では残さない。
-  await db.delete(schema.settingRevisions).where(eq(schema.settingRevisions.characterId, characterId));
+  await runBatches(db, [
+    ...review.stmts,
+    db.delete(schema.settingRevisions).where(eq(schema.settingRevisions.characterId, characterId)),
+  ]);
 }
 
 /** 対象が実在し、生成を受け付けられる状態か。 */

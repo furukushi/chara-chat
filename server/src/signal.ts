@@ -18,7 +18,7 @@ import { hasPendingVoiceJobs, reclaimStaleVoiceJobs, sweepVoiceAssets, sweepVoic
 
 
 /**
- * 発言の保存直後に呼ぶ自動返信の開始処理（v1.4）。
+ * 発言の保存直後に呼ぶ自動返信の開始処理。
  * 既存の pending があれば upto_seq を最新発言まで進めて統合し、
  * processing 中なら次の pending を作成し、それ以外は新規に pending を作る。
  * 作成・統合したリクエストIDを返す（仲介の起動ヒント用）。
@@ -53,8 +53,7 @@ async function ensureAutoRequest(db: Db, kind: "chat" | "group", targetId: numbe
  * 戻し下書きの消去→利用者送信ログ→自動リクエストの確保→合図実行。
  * ログが不要な経路（議題の投稿）では log を渡さない。作成・統合した
  * リクエストIDを返す。
- * 送信はレビューモードの ON/OFF に関係なく常に同じ扱いである（レビュー
- * モード中の自動レビューは 2026-12-03 に廃止。送信で自動レビューが
+ * 送信はレビューモードの ON/OFF に関係なく常に同じ扱いである（送信で自動レビューが
  * 登録されることは無い）。
  */
 export async function finishPost(
@@ -68,10 +67,10 @@ export async function finishPost(
   if (log) await addAppLog(db, "user_send", log.title, log.body, log.relatedType, log.relatedId);
   const requestId = await ensureAutoRequest(db, kind, targetId);
   invalidateGenerationQueries(ctx, { kind, id: targetId });
-  // 生成の開始は signalAll と同一の共通経路（runSignalAll）を通す（v1.4.1）。
+  // 生成の開始は signalAll と同一の共通経路（runSignalAll）を通す。
   // 投稿対象については ensureAutoRequest が直前に pending を確保済みなので、
   // その情報を渡して runSignalAll 内での再判定（未返信判定＋有効リクエスト
-  // 取得のやり直し）を省略する（冗長性レビュー B-2）。
+  // 取得のやり直し）を省略する。
   await runSignalAll(ctx, db, { kind, targetId, requestId });
   return requestId;
 }
@@ -89,14 +88,14 @@ export async function recordUserPost(
 }
 
 /**
- * 生成開始の共通経路（v1.4.1）。signalAll アクションの本体であり、postMessage /
+ * 生成開始の共通経路。signalAll アクションの本体であり、postMessage /
  * postGroupPrompt も発言保存後にこの関数を呼ぶ。本番で signalAll 経由の起動だけが
  * 機能した事象への対策として、発言系アクションは独自のキック経路を持たず、
  * 必ずこの経路（未返信のある全対象の走査 → リクエスト作成・統合 → 仲介起動）を
  * 通すことで、起動の仕組みを signalAll と完全に同一にする。
  * failed のまま新着発言が無い対象と、生成中・解散済みは除く。
  *
- * ensured（冗長性レビュー B-2）: 投稿側がこの呼び出しの直前に、その対象の
+ * ensured: 投稿側がこの呼び出しの直前に、その対象の
  * pending リクエストを作成・統合済みである場合に、その対象とリクエストIDを
  * 渡す。渡された対象については、走査側の判定（未返信判定＋有効リクエスト
  * 取得→pending として対象に含め、upto_seq は前進のみ）をやり直しても結果が
@@ -104,11 +103,11 @@ export async function recordUserPost(
  * を最新発言まで進めた pending を返した直後であり、その間に同じ対象への
  * 投稿は「返信待ちの間は投稿不可」のサーバ側ガードで入らない）ため、再判定を
  * 省略して対象として数えるだけにする。それ以外の対象・見張り・スケジュール
- * 発火・レビューの走査は従来どおり全件行う（v1.4.1 の「signalAll と同一経路」
+ * 発火・レビューの走査は従来どおり全件行う（の「signalAll と同一経路」
  * という堅牢性は、投稿対象以外の拾い漏れ防止として維持する）。
  */
 /**
- * 小説の生成の見張りと発火（小説機能 設計書 v0.5 / 6章・10.3）。
+ * 小説の生成の見張りと発火。
  * - ログイン待ち（auth_wait）の仕事は合図のたびに pending へ戻す（返信と同じ）。
  * - 制限待ち（rate_wait）の仕事は、再開予定時刻を過ぎたものだけ pending へ戻す。
  * - processing のまま15分を超えた仕事は timeout として失敗処理へ回す
@@ -226,22 +225,22 @@ export async function runSignalAll(
   // ここで失敗確定した対象はこの後の走査で新規リクエスト化しない
   // （latest が failed で未返信が増えていない対象は従来どおり対象外）。
   await sweepStalePending(ctx, db);
-  // 議題の「準備中」の見張り（PR #6 取り込み）。走査・自動投下より前に行い、
+  // 議題の「準備中」の見張り。走査・自動投下より前に行い、
   // ここで失敗確定した準備中はこの後の scanAutoTopics で再投下しない
   // （失敗時刻のクールダウンで抑える）。
   await sweepStaleTopics(ctx, db);
-  // 再生成の見張り（設計書 v0.2）: processing のまま10分を超えた段を失敗に確定する。
+  // 再生成の見張り: processing のまま10分を超えた段を失敗に確定する。
   await sweepRegenTimeouts(db);
-  // ログイン切れ保留（auth_wait、2026-12-02）の再開判定: 保留中の仕事を
+  // ログイン切れ保留（auth_wait）の再開判定: 保留中の仕事を
   // 由来（手動／自動／スケジュール）や経過時間によらず pending へ戻す
-  // （2026-12-04 修正で時間条件を廃止。理由は failures.ts の auth_wait
+  // （理由は failures.ts の auth_wait
   // 節の修正コメント参照）。戻した仕事はこの後の通常の走査（対象・
   // レビュー・再生成の pending 検出）が拾い、仲介の起動は解除があった
   // 時だけ末尾で強制キックにする（下の releasedHeld のコメント参照）。
   // まだログイン切れなら、仲介の fail 系が再び保留へ戻すだけで、仕事は
   // 消費されない。議題は専用の蹴り直しで再開する。
   let releasedHeld = await releaseAuthHeldRequestsAndReviews(db);
-  // 使用量上限の制限待ち（rate_wait、2026-12-08）の再開判定: 再開予定
+  // 使用量上限の制限待ち（rate_wait）の再開判定: 再開予定
   // 時刻（失敗の詳細のリセット時刻。解釈できなければ保留から60分後）を
   // 過ぎた制限待ちだけを pending へ戻す。予定前のものは残し、次の合図で
   // 改めて判定する。解除の起動も auth_wait と同じく強制キックに載せる
@@ -258,7 +257,7 @@ export async function runSignalAll(
   // 即起動するため、仲介の強制キックの対象には数えない。
   await releaseAuthHeldTopics(ctx, db);
   await releaseRateHeldTopics(ctx, db);
-  // 古いグループの自動削除（2026-12-16）: 全体設定で ON の時だけ、
+  // 古いグループの自動削除: 全体設定で ON の時だけ、
   // 保持期間を過ぎたグループを削除する（既定 OFF では何もしない。
   // 走査は最大6時間に1回へ間引く）。生成待ち・議題準備中の見張りと
   // 保留の再開判定の後に行い、ここで失敗確定・再開した仕事の有無が
@@ -341,7 +340,7 @@ export async function runSignalAll(
     targets.push(`${g.name}（グループ）`);
     if (!firstRequestId) firstRequestId = ins[0]!.id;
   }
-  // レビューの見直しも同じ仲介で処理する（設計書 v1.5: signalall の走査対象に
+  // レビューの見直しも同じ仲介で処理する（signalall の走査対象に
   // 未処理レビューを含め、2分間隔の定期実行でも処理が進むようにする）。
   // 応答の review_targets にも含め、走査対象であることが応答から分かるようにする。
   const pendingReviews = await db
@@ -355,20 +354,20 @@ export async function runSignalAll(
     const c = chars.find((x) => x.id === r.characterId);
     reviewTargets.push(`${c ? c.displayName : "不明なキャラ"}（レビュー見直し #${r.id}）`);
   }
-  // スケジューリングの発火判定（設計書 v2.0 / B）: 有効なスケジュールの最新の
+  // スケジューリングの発火判定: 有効なスケジュールの最新の
   // 未処理スロットを判定し、発火したら auto リクエストを作成する。発火した
   // 対象は targets に含めて仲介を起動する（生成の優先順位は getWorkItems 側で
   // 通常返信・レビューを先にし、自動生成を末尾にする）。
   const autoFired = await evaluateSchedules(ctx, db);
   targets.push(...autoFired);
-  // 再生成（設計書 v0.2）: pending の段があれば仲介の起動対象に含める
+  // 再生成: pending の段があれば仲介の起動対象に含める
   // （優先度は仲介側の手順で返信・レビューの後ろ）。
   const pendingRegens = await db
     .select({ id: schema.regenerations.id })
     .from(schema.regenerations)
     .where(eq(schema.regenerations.status, "pending"))
     .limit(1);
-  // 音声読み上げ（2026-12-18）: 取得期限を過ぎた running を pending へ
+  // 音声読み上げ: 取得期限を過ぎた running を pending へ
   // 戻し、期限切れ・総量上限・対象消滅の音声を掃除する（掃除は最大
   // 1時間に1回へ間引く）。pending の音声仕事があれば仲介の起動対象に
   // 含める（優先度は仲介手順で手動＝返信の直後、自動＝再生成の後・
@@ -381,13 +380,13 @@ export async function runSignalAll(
     await sweepVoiceAssets(ctx, db);
   }
   const pendingVoice = await hasPendingVoiceJobs(ctx, db);
-  // 通知（notify_outbox）の配送は v2.3 から専用の配送cronが担い、仲介は
+  // 通知（notify_outbox）の配送は 専用の配送cronが担い、仲介は
   // 通知に触れないため、未送信の通知だけが残っている場合は仲介を起動しない。
   if (targets.length || reviewTargets.length || pendingRegens.length || novelPending || pendingVoice || releasedHeld > 0) {
     invalidateGenerationQueries(ctx);
     if (releasedHeld > 0) {
       // 保留（auth_wait／rate_wait）を解除した合図では、見張りと同じ
-      // 強制キックで即起動する（2026-12-13 実測: 再ログイン後の解除が
+      // 強制キックで即起動する（実測: 再ログイン後の解除が
       // 通常キック（30秒スロットル＋重複排除キー「chara-mediator」）で
       // 拾われず、3分間隔の見張りの強制キック2回目でようやく着手し
       // 約4分遅れた。直後の通常送信は11秒で着手しており、遅れるのは

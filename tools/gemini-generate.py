@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gemini API 生成アダプタ（キャラクターチャット、2026-12-20）。
+"""Gemini API 生成アダプタ（キャラクターチャット）。
 
 仲介手順（server/src/mediator.ts）から次の形で呼ばれる:
 

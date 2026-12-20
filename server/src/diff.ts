@@ -4,7 +4,7 @@ import { z } from "@hatch/space-sdk";
 /** 差分1件の応答スキーマ（複数の応答で共用）。 */
 export const diffEntryOut = z.object({ path: z.string(), before: z.string(), after: z.string() });
 
-// ------------------------------------------------------- JSON diff (v1.5)
+// ------------------------------------------------------- JSON diff
 
 export type DiffEntry = { path: string; before: string; after: string };
 

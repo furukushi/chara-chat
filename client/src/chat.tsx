@@ -33,7 +33,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   const [topicError, setTopicError] = useState("");
   const [cancelNotice, setCancelNotice] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
-  // 設定吹き出し（2026-12-17）: 開いている間だけ「設定」ボタンの位置を持つ。
+  // 設定吹き出し: 開いている間だけ「設定」ボタンの位置を持つ。
   const [chatMenuAnchor, setChatMenuAnchor] = useState<PopoverAnchor | null>(null);
   const [showChatAutoTopic, setShowChatAutoTopic] = useState(false);
   const [showVoiceSettings, setShowVoiceSettings] = useState(false);
@@ -46,12 +46,12 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   const [reviewNotice, setReviewNotice] = useState("");
   const [showReviewHistory, setShowReviewHistory] = useState(false);
   // キャラのアイコン（ヘッダー・発言）のタップで開くキャラ設定
-  // ウィンドウの対象（2026-12-20、利用者要望。一覧セルの設定
+  // ウィンドウの対象（一覧セルの設定
   // メニューから開く既存のウィンドウと同じもの）。
   const [settingsChar, setSettingsChar] = useState<CharacterSettingsTarget | null>(null);
   // 吹き出し下のボタンから開く、発言ごとのレビュー履歴シートの対象発言。
   const [reviewMessageId, setReviewMessageId] = useState<number | null>(null);
-  // 再生成シート（作成／履歴）の対象バッチ（設計書 v0.2）。
+  // 再生成シート（作成／履歴）の対象バッチ。
   const [regenSheet, setRegenSheet] = useState<{ mode: "create" | "history"; requestId: number } | null>(null);
   // バッチ削除の確認ダイアログの対象と、削除範囲の件数（表示用に押下時点で数える）。
   const [deleteSheet, setDeleteSheet] = useState<{ requestId: number; messageCount: number; batchCount: number; hasActive: boolean } | null>(null);
@@ -170,7 +170,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
       queryClient.invalidateQueries({ queryKey: ["home"] });
     },
   });
-  // 履歴の使用設定の切り替え（設計書 v3.2）。「使わない」へ切り替えた時点で
+  // 履歴の使用設定の切り替え。「使わない」へ切り替えた時点で
   // サーバ側が境界と新しい区間を記録する。
   const historyToggle = useMutation({
     mutationFn: async (v: boolean) => await api.setUseHistory({ target_kind: "chat", target_id: characterId, use_history: v }),
@@ -179,7 +179,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
     },
     onError: (e) => setSendError(errMsg(e, T.chat.historyChangeFailed)),
   });
-  // お気に入りの登録／解除（2026-12-04）: チャット内の設定メニューから切り替える。
+  // お気に入りの登録／解除: チャット内の設定メニューから切り替える。
   const favoriteToggle = useMutation({
     mutationFn: async (v: boolean) => await api.setFavorite({ target_kind: "chat", target_id: characterId, is_favorite: v }),
     onSuccess: () => {
@@ -188,7 +188,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
     },
     onError: (e) => setSendError(errMsg(e, T.favorite.saveFailed)),
   });
-  // Web検索の切り替え（2026-12-17、利用者要望）: 別ウィンドウを出さず、
+  // Web検索の切り替え: 別ウィンドウを出さず、
   // 設定吹き出しの項目を押した瞬間に ON/OFF を切り替える。入力欄の
   // 「Web検索機能が有効です」表示もその場で追随するよう、キャッシュを
   // 先に書き換え（楽観更新）、保存に失敗したら元へ戻して知らせる。
@@ -230,7 +230,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   const voiceBodies = new Map((data?.messages ?? []).map((m) => [m.id, m.body]));
   // 区間フレーム内の発言描画で使うキャラ情報。発言がある時点で data は必ずある。
   const chatCharacter = data?.character;
-  // 再生中セル（画面下。2026-12-19、利用者要望）へ出す対象チャット。
+  // 再生中セル（画面下）へ出す対象チャット。
   const voiceChatInfo = chatCharacter
     ? {
         name: chatCharacter.display_name,
@@ -254,7 +254,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   // レビュー対象になった発言の集合。その発言の吹き出しの下にだけ
   // 「レビュー履歴」ボタンを出す（ヘッダーには出さない）。
   const reviewedMessageIds = new Set(data?.reviewed_message_ids ?? []);
-  // 再生成（設計書 v0.2）: バッチ（request_id が同じキャラ発言の並び）の
+  // 再生成: バッチ（request_id が同じキャラ発言の並び）の
   // 先頭発言のID集合と、バッチごとの再生成情報。レビューモードの時だけ、
   // 先頭発言の上にボタンを出す。
   const regenBatchMap = new Map((data?.regen_batches ?? []).map((b) => [b.request_id, b]));
@@ -335,9 +335,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
         </div>
         {data && (data.auto_topic_enabled || data.flavors.length > 0) && (
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            {/* 自動設定・Web検索・フレーバー・レビューモード・履歴は
-                「設定」吹き出しへ移した（2026-12-17、利用者要望。
-                レビューモードも同日に追加）。自動設定・フレーバーは
+            {/*自動設定・フレーバーは
                 設定されている場合だけ「自動」「フレーバー：N」と
                 表示し、どちらも無い時はこの行自体を出さない。 */}
             <ActiveSettingBadges autoEnabled={data.auto_topic_enabled} flavorCount={data.flavors.length} />
@@ -439,12 +437,12 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
             ) : m.speaker === "user" ? (
               <div className="flex flex-col items-end">
                 {/* 自分のテキストの再生でも1文字ずつ表示するため、本文は
-                    文字送り表示にする（2026-12-20）。 */}
+                    文字送り表示にする。 */}
                 <div className="max-w-[82%] rounded-3xl rounded-br-md px-4 py-2.5 text-base whitespace-pre-wrap text-white" style={{ background: "var(--accent)" }}>
                   <SeTypewriterText playKey={`chat:${characterId}:${m.id}`} body={m.body} />
                 </div>
                 <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{formatClock(m.created_at)}</span>
-                {/* 自分の声（2026-12-20）: 全体ONの時だけ item が付き、
+                {/* 自分の声: 全体ONの時だけ item が付き、
                     自分で打ったテキストも生成・再生できる。 */}
                 <VoiceBubbleButton targetKind="chat" targetId={characterId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} align="right" voiceOff={voice.data?.resolved_mode === "off"} chat={voiceChatInfo} />
                 {m.id === cancelTargetId && (
@@ -506,7 +504,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
                   bodies={voiceBodies}
                   chat={voiceChatInfo}
                   // チャット欄の一番下の連続再生ボタンの右側に
-                  // 「最初から全て連続再生」を置く（2026-12-19、利用者要望）。
+                  // 「最初から全て連続再生」を置く。
                   trailing={
                     m.id === data?.messages[data.messages.length - 1]?.id ? (
                       <VoiceAllPlayButtons targetKind="chat" targetId={characterId} state={voice.data} bodies={voiceBodies} chat={voiceChatInfo} />
@@ -646,8 +644,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
               onSelect: () => setShowChatAutoTopic(true),
             },
             {
-              // 別ウィンドウは出さず、押した瞬間に ON/OFF を切り替える
-              // （2026-12-17、利用者要望）。
+              // 別ウィンドウは出さず、押した瞬間に ON/OFF を切り替える。
               label: T.webSearch.button,
               icon: popoverIcons.webSearch,
               trailing: data.web_search_enabled ? T.common.on : T.common.off,
@@ -661,8 +658,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
               onSelect: () => setShowFlavors(true),
             },
             {
-              // レビューモードも設定の中へ（2026-12-17、利用者要望。
-              // グループ側と同じ単体項目で、その場で切り替わる）。
+              // レビューモードも設定の中へ（グループ側と同じ単体項目で、その場で切り替わる）。
               label: T.review.mode,
               icon: popoverIcons.reviewMode,
               trailing: reviewMode ? T.common.on : T.common.off,

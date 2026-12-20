@@ -27,7 +27,7 @@ export const deviceKeyArg = z.string().regex(/^[a-z0-9]{8,32}$/).optional();
 // beginTopic の応答: 主張できたかどうかで ok が true / false の両方を取り得る。
 export const beginTopicResponse = z.object({ ok: z.boolean() });
 
-// 画像取得の失敗記録1件の応答スキーマ（PR #12 取り込み）。
+// 画像取得の失敗記録1件の応答スキーマ。
 // getImageFetchFailures と getImportStatus の image_failures で共用する。
 export const imageFailureOutSchema = z.object({
   character_id: z.number(),
@@ -41,7 +41,7 @@ export const imageFailureOutSchema = z.object({
   updated_at: z.string(),
 });
 
-// 分割転送のステージングの有効期限（作成から24時間、PR #12 取り込み）。
+// 分割転送のステージングの有効期限（作成から24時間）。
 export const IMAGE_UPLOAD_TTL_MS = 24 * 60 * 60 * 1000;
 
 /** 期限切れの分割転送ステージング行を掃除する（begin / status / commit の呼び出し時に行う）。 */
@@ -52,7 +52,7 @@ export async function cleanupExpiredImageUploads(db: Db) {
 // アバター連携の自己紹介（getAvatarReceiverInfo）の応答スキーマ。
 // 連携の約束事として固定の値を返す（値はリテラルで固定する）。
 // link_enabled は全体設定「アバター管理との連携」の有効・無効で、
-// 既存フィールドは変えずに追加したもの（2026-12-16）。連携側は
+// 既存フィールドは変えずに追加したもの。連携側は
 // link_enabled=false の時、この受け口が無効だと判断できる。
 export const avatarReceiverInfoResponse = z.object({
   protocol: z.literal("avatar-profile-receiver"),
@@ -81,10 +81,10 @@ export const avatarLinkKickResponse = z.object({
  * 互換用エイリアスとして同じ実体へ委譲する（公開アクション名は外部から
  * 参照され得るため、名前は両方残す）。
  * 全体設定でアバター管理との連携が OFF の時は、仲介を開始せず
- * started=false の結果を返す（2026-12-16）。
+ * started=false の結果を返す。
  */
 /**
- * アバター管理ツールがこの実行環境にあるか（2026-12-17、利用者要望）。
+ * アバター管理ツールがこの実行環境にあるか。
  * 判定は privileged の checkAvatarManagerAvailability（連携先スペースの
  * 実在確認）が担う。呼び出し側のアクションはこの契約を privileged に
  * 宣言すること。判定自体に失敗した場合は、使える側（true）へ倒して

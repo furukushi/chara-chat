@@ -10,7 +10,7 @@ import { SheetHeader } from "./sheets";
  * グループ設定で共用）。variant は行の見た目:
  * "simple" はラベルだけの行、"described" は説明つきの行。
  * グループのオプション設定では Web検索を取り出して設定吹き出しの
- * 単体項目にしたため（2026-12-17、利用者要望）、showSearch=false で
+ * 単体項目にしたため、showSearch=false で
  * Web検索の行を出さない（スケジュール作成では従来通り出す）。 */
 type MobNarrationFlags = { mobs: boolean; narration: boolean; search?: boolean };
 
@@ -77,7 +77,7 @@ export function MobNarrationToggles({
   );
 }
 
-/** 関係ない話題の頻度（2026-11-29）: スライダーの位置（0〜3）と保存値の対応。
+/** 関係ない話題の頻度: スライダーの位置（0〜3）と保存値の対応。
  *  1（時々）が従来の挙動と同等で、既定値でもある。 */
 export const UNRELATED_LEVELS = ["none", "sometimes", "often", "always"] as const;
 export type UnrelatedFrequency = (typeof UNRELATED_LEVELS)[number];
@@ -247,7 +247,7 @@ export function AutoTopicSheet({
   );
 }
 
-/** 発言欄のWeb検索表示（2026-12-13、利用者要望）。検索が有効な
+/** 発言欄のWeb検索表示。検索が有効な
  *  チャット／グループの入力欄の上に出す。現在の生成AIが
  *  GitHub Copilot の時は検索できないため、代わりに使えない旨を
  *  赤系で出す。生成AIは全体設定（App・ホームと同じ

@@ -8,9 +8,9 @@ import { saveFile, errMsg, useScrollToTopOnMount } from "./shared";
 import type { AppLogItem } from "./shared";
 
 
-// ------------------------------------------------------------------ app logs (v2.0 / D)
+// ------------------------------------------------------------------ app logs
 
-// 種別ラベルは display-texts.ts に集約（設計書 v3.3）。
+// 種別ラベルは display-texts.ts に集約。
 
 function LogBody({ id }: { id: number }) {
   const q = useQuery({ queryKey: ["app-log", id], queryFn: () => api.getAppLogBody({ id }) });
@@ -28,7 +28,7 @@ function LogBody({ id }: { id: number }) {
   const body = q.data?.body ?? "";
   // 生成記録（チャット生成・再生成・小説の各工程・レビューのJSON形式
   // 修正）は、AIへ送ったリクエストとAIから貰ったレスポンスを分けて
-  // 表示する（2026-12-11 に小説・レビュー分も同じ形へ揃えた。過去の
+  // 表示する（小説・レビュー分も同じ形へ揃えた。過去の
   // ログも保存形式が同じため、そのまま分けられる）。生成記録でない
   // ログ（小説の取り込み・複製、レビュー結果の要約など）は分割が
   // null になり、従来通り本文をそのまま表示する。

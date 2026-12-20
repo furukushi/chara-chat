@@ -1,6 +1,6 @@
 // キャラ一覧の並び替え・名前検索の正（クライアント／サーバ共用・純粋関数）。
 //
-// 個人タブの逐次表示（2026-12-11）で、サーバが最終表示順のまま小さな
+// 個人タブの逐次表示で、サーバが最終表示順のまま小さな
 // 単位に切って返すようになったため、並び替え規則はクライアント
 // （client/src/shared.ts の sortCharactersBy）とサーバ
 // （actions-home.ts の listHomeCharacters）で同一実装を使う。規則が
@@ -38,7 +38,7 @@ export type CharacterOccurrence<T> = { item: T; sectionId: number | null };
  * 親が存在しないカテゴリは最上位として扱い、循環などで辿れなかった
  * ものも末尾に置く。区画として出すのは直接割り当てられたカテゴリ
  * （一番子のカテゴリ）だけで、親カテゴリの区画へ子カテゴリのキャラを
- * まとめることはしない（2026-12-17 利用者要望）。
+ * まとめることはしない。
  */
 export function categorySectionOrder(categories: readonly CategorySortNode[]): number[] {
   const byId = new Map(categories.map((c) => [c.id, c]));
@@ -112,7 +112,7 @@ export function sortCharacterOccurrencesByCategory<T>(
 /**
  * 選択中の並び替えでキャラ配列を並べ替える（一覧とグループ作成で共用）。
  * dir が "desc" の時は、選んだ並び替えの結果をそのまま逆順にする。
- * お気に入り（2026-12-04）: お気に入りのキャラは、どの並び替え・向きでも
+ * お気に入り: お気に入りのキャラは、どの並び替え・向きでも
  * 非お気に入りより常に前に並ぶ。お気に入り同士・非お気に入り同士の中では
  * 選択中の並び替え（向きの反転を含む）に従うため、並べ替えと向き反転を
  * 済ませた列を、お気に入りかどうかで安定分割して前に寄せる。

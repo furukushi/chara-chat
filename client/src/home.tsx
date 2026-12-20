@@ -22,34 +22,30 @@ import { CharacterCheckList, SelectedCharacterIcons, autoFrameActive, Avatar, Un
 import { CharacterVoiceSheet, VoiceGlobalSettings } from "./voice";
 
 
-// 並び替えの選択の保持は「サーバ保存値（meta）＋セッション内
-// （モジュールスコープ）ストア」に一本化した（冗長性レビュー B-7: 以前は
-// useState／モジュール変数／localStorage／サーバ値／React Query キャッシュ
-// への setQueryData の5系統で保持していた）。localStorage は埋め込み表示で
+// localStorage は埋め込み表示で
 // 保持されず実質的に初期値しか返さなかったため、その読み書きを撤去しても
 // 表示の挙動は変わらない。セッション内ストアは、画面遷移で HomeView が
 // アンマウントされても選択が失われず、一覧へ戻った時に即座にその並びで
-// 表示するために残す（設計書 v1.8 / 4.8章）。永続化の正はサーバ値で、
+// 表示するために残す。永続化の正はサーバ値で、
 // 一覧データ取得後に（この画面で変更していなければ）反映される。
 let sessionSort: CharSort | null = null;
 let sessionSortDir: CharSortDir | null = null;
 
-// グループ一覧のページ位置（10件/ページ、設計書 v2.0 / A）。画面遷移で失われないようセッション内に保持する。
+// グループ一覧のページ位置。画面遷移で失われないようセッション内に保持する。
 let sessionGroupPage = 0;
 
-// グループ一覧の「お気に入りのみ表示」絞り込み（2026-12-16）。既定は OFF
+// グループ一覧の「お気に入りのみ表示」絞り込み。既定は OFF
 // （全件表示、従来どおり）。画面遷移で失われないようセッション内に保持する。
 let sessionGroupFavoritesOnly = false;
 
-// 個人一覧の「お気に入りのみ表示」絞り込み（2026-12-17、グループタブと
-// 同じ形で追加）。既定は OFF。セッション内に保持する。
+// 個人一覧の「お気に入りのみ表示」絞り込み。既定は OFF。セッション内に保持する。
 let sessionCharFavoritesOnly = false;
 
-// 個人一覧のページ位置（100人/ページ、2026-12-11 利用者要望）。100人以下では
+// 個人一覧のページ位置（100人/ページ）。100人以下では
 // ページ送り自体を出さない。画面遷移で失われないようセッション内に保持する。
 let sessionCharPage = 0;
 
-// カテゴリ順の区画の折りたたみ（2026-12-17、利用者要望）。既定は全区画
+// カテゴリ順の区画の折りたたみ。既定は全区画
 // 展開で、閉じた区画のキー（カテゴリIDの文字列、未分類は "none"）だけを
 // 持つ。画面遷移で失われないようセッション内に保持する（サーバ保存はしない）。
 let sessionCollapsedCategorySections: ReadonlySet<string> = new Set();
@@ -58,18 +54,14 @@ let sessionCollapsedCategorySections: ReadonlySet<string> = new Set();
 // 画面遷移で失われないようセッション内に保持する。
 let sessionHomeTab: "personal" | "group" | "novel" = "personal";
 
-// 個人タブの初回表示（2026-12-11、利用者要望／2026-12-12 変更）:
+// 個人タブの初回表示:
 // 全件取得（listHome）の完了を待たず、サーバが最終表示順のまま返す
-// listHomeCharacters で表示中ページ分を取得して先に表示する。
-// 以前は6人→8人ずつ追加表示していたが、開くたびに一覧全体の
-// 再描画が何度も走り、チカつき後に表示が消える問題の引き金に
-// なり得るため、ページ分（100人）を1回で取得して1回だけ描く形に
-// 戻した。全件取得が届いたら通常表示へ切り替わる（セルは同じ
+// listHomeCharacters で表示中ページ分を取得して先に表示する。全件取得が届いたら通常表示へ切り替わる（セルは同じ
 // 高さ・同じキーで引き継ぐ）。
 const CHAR_CHUNK_FIRST = 100;
 const CHAR_CHUNK_STEP = 100;
 
-// 個人一覧の1ページの人数（2026-12-11、利用者要望）。検索・カテゴリ
+// 個人一覧の1ページの人数。検索・カテゴリ
 // 絞り込み・並び替えを適用した後の列をこの人数ごとにページ分けし、
 // 初回取得はそのページ分を1回で取る。
 const CHAR_PAGE_SIZE = 100;
@@ -98,7 +90,7 @@ type ChunkLoad = {
   failed: boolean;
 };
 
-/** グループ一覧の各行の「⋯」から開く吹き出し（2026-12-17、利用者要望）。
+/** グループ一覧の各行の「⋯」から開く吹き出し。
  * 個人タブのセルと同じ Discord 風の形で、項目は赤字の「削除」だけ。
  * 実際の削除は呼び出し側が既存の確認ダイアログを挟んでから
  * deleteGroup を呼ぶ。 */
@@ -125,12 +117,10 @@ function GroupListMenuPopover({
 }
 
 /** 個人タブの「その他」メニュー。項目は今後ここへ追加していく。
- * テーマカラーはここから開く（2026-12-12 利用者要望: 個人タブの
- * 「その他」の中に入れる想定だったため、全体設定の下部から移した）。
- * アバター管理からの一括取り込みもここにある（2026-12-16 利用者要望で
- * 「キャラを追加」メニューから移設）。連携していない時（連携 OFF、
+ * テーマカラーはここから開く。
+ * アバター管理からの一括取り込みもここにある。連携していない時（連携 OFF、
  * またはアバター管理ツールが無い環境）は項目自体を出さない
- * （2026-12-20 利用者要望。全体設定の表示は従来通り）。 */
+ * （全体設定の表示は従来通り）。 */
 function OtherMenuSheet({ onClose, onExportCharacters, onCategoryManage, onThemeColor, avatarLinkEnabled, avatarToolAvailable, importRunning, onBulkImport }: { onClose: () => void; onExportCharacters: () => void; onCategoryManage: () => void; onThemeColor: () => void; avatarLinkEnabled: boolean; avatarToolAvailable: boolean; importRunning: boolean; onBulkImport: () => void }) {
   const items: { label: string; description: string; onSelect: () => void; disabled?: boolean }[] = [
     ...(avatarToolAvailable && avatarLinkEnabled
@@ -150,10 +140,8 @@ function OtherMenuSheet({ onClose, onExportCharacters, onCategoryManage, onTheme
   );
 }
 
-/** グループタブの「その他」シート（2026-12-17、利用者要望）。
- * 個人タブの「その他」と同じ形のボタンから開く。チャット保持期間
- * （古いグループチャットの自動削除とその期間）は、全体設定では何の
- * 保持期間か分かりにくかったため、ここへ移した。保存先は従来通り
+/** グループタブの「その他」シート。
+ * 個人タブの「その他」と同じ形のボタンから開く。保存先は従来通り
  * 全体設定（saveGlobalSettings）の group_auto_delete_enabled /
  * group_retention_days で、削除の判定・除外（お気に入り等）も従来通り。 */
 function GroupOtherSheet({ autoDelete, retentionDays, disabled, saveFailed, onChangeAutoDelete, onChangeRetention, onClose }: { autoDelete: boolean; retentionDays: GlobalSettings["group_retention_days"]; disabled: boolean; saveFailed: boolean; onChangeAutoDelete: (v: boolean) => void; onChangeRetention: (v: GlobalSettings["group_retention_days"]) => void; onClose: () => void }) {
@@ -564,8 +552,8 @@ export function HomeView({ go }: { go: (v: View) => void }) {
   const home = useQuery({
     queryKey: ["home"],
     queryFn: () => api.listHome({}),
-    // 小説タブ表示中はキャラ・グループ一覧の定期再取得を止める
-    // （2026-12-11）: 表示していない一覧の取得が小説一覧・表紙の
+    // 小説タブ表示中はキャラ・グループ一覧の定期再取得を止める:
+    // 表示していない一覧の取得が小説一覧・表紙の
     // 読み込みと競合するため。タブを戻せば再開する。
     refetchInterval: homeTab === "novel" ? false : 20000,
     // タブ切り替えのたびに取り直さない。直前に取得済みならそのまま使い、
@@ -576,7 +564,6 @@ export function HomeView({ go }: { go: (v: View) => void }) {
     enabled: fullHomeWanted || homeTab !== "personal",
   });
   const homeLoaded = home.data != null;
-  // 小説タブの先読み（表紙画像の裏読み込み）は撤去した（2026-12-12）。
   // 一覧表示直後に表紙30件分の画像デコードが走り、表示消失の
   // 引き金になり得るため。小説タブを開いた時に通常取得する。
   const [showImport, setShowImport] = useState(false);
@@ -598,7 +585,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
   const [showCategoryManage, setShowCategoryManage] = useState(false);
   const [showThemeColor, setShowThemeColor] = useState(false);
   const [showGlobalSettings, setShowGlobalSettings] = useState(false);
-  // 全体設定ウィンドウ内のページ（2026-12-18、利用者要望）: 音声読み上げは
+  // 全体設定ウィンドウ内のページ: 音声読み上げは
   // 別ページにし、「音声設定」ボタンで切り替える。開くたびに全体設定の
   // ページから始める。ページを切り替えたらシートのスクロールを先頭へ戻す。
   const [globalSettingsPage, setGlobalSettingsPage] = useState<"main" | "voice">("main");
@@ -607,7 +594,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
   useEffect(() => {
     globalSettingsScrollRef.current?.scrollTo({ top: 0 });
   }, [globalSettingsPage, showGlobalSettings]);
-  // グループ一覧のページ（10件/ページ、設計書 v2.0 / A）。
+  // グループ一覧のページ。
   const [groupPage, setGroupPage] = useState(sessionGroupPage);
   const changeGroupPage = (p: number) => {
     sessionGroupPage = p;
@@ -765,11 +752,11 @@ export function HomeView({ go }: { go: (v: View) => void }) {
     restartChunkLoad({ page: p });
     scrollToPageTop();
   };
-  // スケジューリング（設計書 v2.0 / B）: 一覧と編集シート。
+  // スケジューリング: 一覧と編集シート。
   const schedulesQuery = useQuery({ queryKey: ["schedules"], queryFn: () => api.listSchedules({}), refetchInterval: 30000, refetchOnWindowFocus: false, enabled: homeTab === "group" });
   const [scheduleSheet, setScheduleSheet] = useState<{ mode: "create" } | { mode: "edit"; schedule: ScheduleItem } | null>(null);
-  // 全体設定（v2.1）: 返信が届いたらClaudeへ通知する ON/OFF。サーバ側（meta）に保存する。
-  // 返信を考えるAI（v3.5）: reply_engine（claude / muse / copilot / codex / gemini）と、
+  // 全体設定: 返信が届いたらClaudeへ通知する ON/OFF。サーバ側（meta）に保存する。
+  // 返信を考えるAI: reply_engine（claude / muse / copilot / codex / gemini）と、
   // エンジンごとのモデル claude_model / copilot_model / codex_model も同じ全体設定に
   // 含まれる。保存は変更した項目だけを送る（saveSettings）。
   const globalSettings = useQuery({ queryKey: ["global-settings"], queryFn: () => api.getGlobalSettings({ device_key: deviceKey() }), staleTime: 60000, refetchOnWindowFocus: false });
@@ -794,10 +781,10 @@ export function HomeView({ go }: { go: (v: View) => void }) {
   const settingsAvatarLink = globalSettings.data?.avatar_link_enabled ?? false;
   const settingsPolish = globalSettings.data?.polish_after_generation ?? false;
   // アバター管理ツールが無い環境では連携トグルと一括取り込みを選択
-  // できない形で出す（2026-12-17 利用者要望）。未取得の間は有る側に
+  // できない形で出す。未取得の間は有る側に
   // 倒し、取得後にグレーアウトへ切り替わるちらつきを避ける。
   const settingsAvatarToolAvailable = globalSettings.data?.avatar_tool_available ?? true;
-  // 変更した項目だけを送る（2026-12-16 PR #21取り込み時）。キャッシュ値を
+  // 変更した項目だけを送る。キャッシュ値を
   // 全項目送ると、別端末で変えたエンジン・モデル・通知・連携・自動削除等を
   // 古い値で上書きしてしまうため。省略した項目はサーバ側で現在の値を維持する。
   // テーマカラーも同様に、テーマ自体を変更した時だけ送る。
@@ -815,8 +802,8 @@ export function HomeView({ go }: { go: (v: View) => void }) {
     saveSettings({ theme_color: v });
   };
   // 返信を考えるAIも選んだ瞬間に反映する。未設定警告は選択中のAIに
-  // ついてだけ出すため、保存・再取得を待たずに警告の対象を切り替える
-  // （2026-12-20 利用者要望）。保存に失敗したら再取得で戻る。
+  // ついてだけ出すため、保存・再取得を待たずに警告の対象を切り替える。
+  // 保存に失敗したら再取得で戻る。
   const changeReplyEngine = (v: GlobalSettings["reply_engine"]) => {
     queryClient.setQueryData<GlobalSettings>(["global-settings"], (old) =>
       old ? { ...old, reply_engine: v } : old,
@@ -825,13 +812,11 @@ export function HomeView({ go }: { go: (v: View) => void }) {
   };
 
   // 並び替えの選択はサーバ側（meta）に保存し、次回開いた時に復元する
-  // （表示形式は一覧表示のみ。グリッド表示と切り替えボタンは
-  // 2026-12-20 利用者要望で廃止した）。
-  // （永続化の正はサーバ値。B-7 で localStorage の読み書きは撤去した）。
+  // （表示形式は一覧表示のみ）。
+  // （永続化の正はサーバ値）。
   // 利用者がこの画面で変更した後は、サーバ値で上書きしない（prefsTouchedRef）。
   // 変更時はセッション内ストアと一覧キャッシュにも即時反映し、チャット画面へ
-  // 遷移して戻った時も手動更新なしで選択中の並び順で表示されるようにする
-  // （設計書 v1.8 / 4.8章）。
+  // 遷移して戻った時も手動更新なしで選択中の並び順で表示されるようにする。
   const prefsTouchedRef = useRef(sessionSort !== null || sessionSortDir !== null);
   const savePrefs = useMutation({
     mutationFn: async (p: { char_sort: CharSort; char_sort_dir: CharSortDir }) =>
@@ -841,8 +826,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
   const serverSort = home.data?.char_sort ?? chunkLoad?.prefs?.sort;
   const serverSortDir = home.data?.char_sort_dir ?? chunkLoad?.prefs?.dir;
   // サーバ保存の並び替えは描画前に反映する（useLayoutEffect）。
-  // 描画後だと、初期値の並びで一瞬出てから並び替わるチカつきになる
-  // （2026-12-11、利用者報告）。
+  // 描画後だと、初期値の並びで一瞬出てから並び替わるチカつきになる。
   useLayoutEffect(() => {
     if (prefsTouchedRef.current || serverSort === undefined || serverSortDir === undefined) return;
     sessionSort = serverSort;
@@ -950,8 +934,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
       setDeleteGroupError(errMsg(e, T.home.groupDeleteFailed));
     },
   });
-  // 「今すぐランダム作成」「スケジュールで自動作成」ボタンは撤去した
-  // （2026-12-17、利用者要望）。ランダム選択は「グループを追加」の
+  // ランダム選択は「グループを追加」の
   // キャラ選択で誰も選ばずに次へ進んだ時の確認に移し、スケジュールは
   // グループタブ下部のスケジューリング欄から直接作る。
   const { importKick, importStatus, now: importNow } = useImportStatus();
@@ -959,13 +942,13 @@ export function HomeView({ go }: { go: (v: View) => void }) {
   const importFinishedKey = importStatus.data?.finished_at ?? null;
 
   // タブと個人タブのコントロール（見出し・検索・並び替え・カテゴリ）は
-  // キャラ一覧の読み込みを待たず先に表示する（2026-12-11、利用者要望）。
+  // キャラ一覧の読み込みを待たず先に表示する。
   // 読み込み中は同じ大きさのまま無効化して出し、データが届いた時に
   // 位置や大きさが変わらないようにする。仮のセル（骨格）は出さない:
   // 実セルへ切り替わる瞬間に大きさが変わってチカつくため、一覧の
   // 場所には読み込み表示だけを置く。
   // タブの選択表示は、ボタン列の裏の1枚の面を transform で滑らせる
-  // （2026-12-17、利用者要望。theme.css の .home-tab-indicator）。
+  // （theme.css の .home-tab-indicator）。
   // 面の幅は内側の幅の1/3で、選択位置へその幅分ずつ移動する。
   const homeTabIndex = homeTab === "personal" ? 0 : homeTab === "group" ? 1 : 2;
   const tabBar = (
@@ -1004,14 +987,14 @@ export function HomeView({ go }: { go: (v: View) => void }) {
       ))}
     </div>
   );
-  // 一覧見出しのボタン列（2026-12-17、利用者要望）: 個人・グループ両タブ
+  // 一覧見出しのボタン列: 個人・グループ両タブ
   // とも「その他」「お気に入りのみ表示」「追加」の順に並べる。
   // スマホ幅では見出し＋「その他」の行の下に、
   // 「お気に入りのみ表示」と追加ボタンを横並びで右寄せにする
   // （お気に入りが追加ボタンの左、という並びを保つため）。
   // 追加ボタンは両タブとも「追加」に統一し、文字色は小説タブの
   // 「新規作成」と同じ白にする（--on-accent はダーク系テーマで
-  // 暗い色になるため使わない。2026-12-17、利用者要望）。
+  // 暗い色になるため使わない）。
   const otherButton = (onClick: () => void, disabled: boolean = false) => (
     <button
       type="button"
@@ -1149,7 +1132,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
       )}
     </>
   );
-  // お気に入りの印（2026-12-04）: セルの右上に★を重ねて表示する。
+  // お気に入りの印: セルの右上に★を重ねて表示する。
   // タップは素通しさせる（pointer-events-none）。
   const renderFavoriteStar = (small: boolean = false) => (
     <span
@@ -1161,8 +1144,8 @@ export function HomeView({ go }: { go: (v: View) => void }) {
     </span>
   );
 
-  // キャラ1件の描画（一覧表示の行のみ。グリッド表示は2026-12-20に廃止）。
-  // セルの高さは最初から60pxに固定する（2026-12-11、チカつき対策）。
+  // キャラ1件の描画（一覧表示の行のみ）。
+  // セルの高さは最初から60pxに固定する。
   // 画像の読み込み完了や順次表示の追加で大きさが変わることはない。
   const renderCharRow = (c: CharacterItem, categoryNameById: Map<number, string>, eager: boolean = false, anchorId: string = `char-${c.id}`) => (
     <div
@@ -1200,8 +1183,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
         <StatusBadge status={c.request_status} />
         <UnrepliedBadge count={c.unreplied_count} status={c.request_status} />
       </button>
-      {/* 設定ボタンはグループ一覧のセルと同じ「⋯」に統一（2026-12-17、
-          利用者要望。以前は歯車アイコンだった）。 */}
+      {/* 設定ボタンはグループ一覧のセルと同じ「⋯」に統一。 */}
       <button
         type="button"
         onClick={(e) => {
@@ -1224,7 +1206,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
     </div>
   );
 
-  // カテゴリ順の区画見出しと一覧描画（2026-12-17、利用者要望）。
+  // カテゴリ順の区画見出しと一覧描画。
   // 区画は直接割り当てられた一番子のカテゴリごとで、親が共通でも
   // 子カテゴリ同士はまとめない。見出しにはカテゴリ名と、親までの
   // 経路（ある場合）を小さく添える。未分類は「未分類」の区画に入る。
@@ -1547,8 +1529,8 @@ export function HomeView({ go }: { go: (v: View) => void }) {
   const { characters, groups, categories } = home.data;
 
   // グループ一覧は更新された順（最終発言時刻の降順。自動生成分も含む）に並べ、
-  // 10件ごとにページ分けする（設計書 v2.0 / A）。個人一覧は100人ごと。
-  // お気に入り（2026-12-04）: お気に入りのグループは常に前に並び、
+  // 10件ごとにページ分けする。個人一覧は100人ごと。
+  // お気に入り: お気に入りのグループは常に前に並び、
   // お気に入り同士の中では従来通り最終活動順に従う。
   const GROUP_PAGE_SIZE = 10;
   const sortedGroups = [...groups].sort((a, b) => {
@@ -1564,14 +1546,14 @@ export function HomeView({ go }: { go: (v: View) => void }) {
   const safeGroupPage = Math.min(groupPage, groupPageCount - 1);
   const pageGroups = visibleGroups.slice(safeGroupPage * GROUP_PAGE_SIZE, safeGroupPage * GROUP_PAGE_SIZE + GROUP_PAGE_SIZE);
 
-  // カテゴリ絞り込み＋並び替えを適用した表示用リスト（v1.25、階層対応 v1.26）。
+  // カテゴリ絞り込み＋並び替えを適用した表示用リスト（階層対応 ）。
   // カテゴリは複数設定できるため、絞り込みは「そのカテゴリ（子孫カテゴリを含む）に
   // 属するか」で判定する（charMatchesCategory）。親カテゴリを選ぶと、その子・孫
   // カテゴリのキャラも表示される。「未分類」はカテゴリが1つも無いキャラ。
   // 並び替えがカテゴリ順の時は、絞り込み後のキャラを一番子のカテゴリごとの
   // 区画にまとめる（下の displayedOccurrences）。
   // グループ作成のキャラ選択はこの一覧設定とは独立（シート内でカテゴリ絞り込みを持ち、
-  // 並びは常に五十音順。v1.23）。
+  // 並びは常に五十音順）。
   // 名前検索はこれらと重ねて適用する: 表示名に入力文字列を含むキャラだけに
   // 絞り、入力が空なら全員が対象になる。照合はひらがなとカタカナを区別しない
   // （検索語と表示名の両方を normalizeKanaForSearch でそろえる）。
@@ -1582,7 +1564,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
       charMatchesFilter(c, categories, categoryFilter) &&
       (searchNeedle === "" || normalizeKanaForSearch(c.display_name).includes(searchNeedle)),
   );
-  // カテゴリ順（2026-12-17、利用者要望）は区画付きの出現列にする。
+  // カテゴリ順は区画付きの出現列にする。
   // 複数カテゴリのキャラは各カテゴリの区画に現れるため、表示件数は
   // 人数より多くなることがある。逐次表示のサーバ側と同じ規則
   // （character-list.ts）で、単位を連結した列と一致する。
@@ -1597,7 +1579,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
           item,
           sectionId: null as number | null,
         }));
-  // 100人/ページのページ分け（2026-12-11、利用者要望）。検索・カテゴリ
+  // 100人/ページのページ分け。検索・カテゴリ
   // 絞り込み・並び替えを適用した後の列に対して分ける。カテゴリ順では
   // 出現列に対して分けるため、区画がページを跨ぐことがある（次の
   // ページの先頭でも区画見出しを出す）。100件以下ではページ送り自体を
@@ -1817,8 +1799,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
       </>
       )}
 
-      {/* 返信の仕組みの説明文は小説タブでは出さない（2026-12-08、利用者要望:
-          小説タブの一番上にこの説明は不要）。 */}
+      {/* 返信の仕組みの説明文は小説タブでは出さない（小説タブの一番上にこの説明は不要）。 */}
       {homeTab !== "novel" && (
         <p className="mt-10 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.home.footerNote}
@@ -1828,7 +1809,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
       {homeTab === "novel" && <NovelListSection go={go} />}
 
       {/* 全体設定: 項目が増えたため、ボタンから別ウィンドウ（シート）を
-          開いて設定する形にした（2026-12-18、利用者要望）。項目群と
+          開いて設定する形にした。項目群と
           保存先は従来通り。 */}
       <div className="mt-10">
         <button
@@ -1847,8 +1828,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
       {showGlobalSettings && (
         <div
           // 全体設定も音声設定ページも、他のウィンドウと同じく
-          // Muse のフッター分を避ける（2026-12-20 利用者要望。
-          // 以前は音声設定ページだけフッター分を無視していた）。
+          // Muse のフッター分を避ける。
           className="sheet-overlay"
           role="dialog"
           aria-modal="true"
@@ -1877,8 +1857,8 @@ export function HomeView({ go }: { go: (v: View) => void }) {
           </span>
         </label>
 
-        {/* 生成後に推敲する（2026-12-20、利用者要望）: 既定 OFF。
-            位置は「返信が届いたらMuseに通知する」の一個下（同日要望）。
+        {/* 生成後に推敲する: 既定 OFF。
+            位置は「返信が届いたらMuseに通知する」の一個下。
             ON の時は返信生成後に同じ生成エンジンで推敲して補正した
             最終文を保存するため、生成に時間がかかる旨を説明文に書く。 */}
         <label className="mt-5 flex items-start gap-3">
@@ -1899,13 +1879,13 @@ export function HomeView({ go }: { go: (v: View) => void }) {
           </span>
         </label>
 
-        {/* アバター管理との連携（2026-12-16）: 既定 OFF（既存データの
+        {/* アバター管理との連携: 既定 OFF（既存データの
             ある環境では ON が維持される）。OFF では一括
             取り込み・カテゴリ反映の導線を出さず、受け口も閉じる。
             手動のJSON取り込みは OFF でも使える。
             アバター管理ツールが無い環境では選択できない形
             （グレーアウト）で出し、説明は「アバター管理ツールが
-            必要です」だけにする（2026-12-17 利用者要望）。保存値は
+            必要です」だけにする。保存値は
             そのまま保持し、ツールがある環境へ戻れば従来通り使える。 */}
         <label className={`mt-5 flex items-start gap-3 ${settingsAvatarToolAvailable ? "" : "opacity-50"}`}>
           <input
@@ -1925,7 +1905,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
           </span>
         </label>
 
-        {/* 音声読み上げ（2026-12-18）: アバター管理の項目より下に置き、
+        {/* 音声読み上げ: アバター管理の項目より下に置き、
             設定自体はこのウィンドウ内の別ページで開く。「音声設定」
             ボタンでページを切り替える。 */}
         <div className="mt-5 flex items-center justify-between gap-3">
@@ -1940,7 +1920,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
           </button>
         </div>
 
-        {/* 返信を考えるAI（v3.5）: 音声読み上げの下に置く全体適用の選択（2026-12-18、利用者要望で入れ替え）。
+        {/* 返信を考えるAI: 音声読み上げの下に置く全体適用の選択。
             Claude / GitHub Copilot / Codex CLI / Gemini の時だけそのエンジンの
             モデルのプルダウンを出し、選択中のAIの注意点（Copilot /
             Codex はメリット・デメリット）をその下に表示する。Muse の
@@ -1959,7 +1939,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
               style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
             >
               {/* 並びは Muse が一番上（未設定時のデフォルト）、他は
-                  表示名のアルファベット順（2026-12-20、利用者要望）。 */}
+                  表示名のアルファベット順。 */}
               <option value="muse">{T.home.engineMuse}</option>
               <option value="claude">{T.home.engineClaude}</option>
               <option value="codex">{T.home.engineCodex}</option>
@@ -2039,7 +2019,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
             {T.home.replyEngineDesc}
           </p>
           {/* 未導入・未ログイン・ログイン切れの警告は、選択中のAIに
-              ついてだけ赤色で出す（2026-12-20 利用者要望。全てのAIを
+              ついてだけ赤色で出す（全てのAIを
               連動させる人は想定しないため、選択していないAIの未設定
               警告は出さない。選択自体は禁止しない）。 */}
           <EngineWarning status={globalSettings.data?.engine_status} engine={settingsEngine} />
@@ -2079,7 +2059,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
         </div>
       )}
 
-      {/* 全体ログ（履歴ページ）への入口。目立たない形でページ下部に置く（設計書 v2.0 / D）。 */}
+      {/* 全体ログ（履歴ページ）への入口。目立たない形でページ下部に置く。 */}
       <div className="mt-8 text-center">
         <button
           type="button"

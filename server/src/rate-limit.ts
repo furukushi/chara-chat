@@ -1,12 +1,12 @@
-// ------------------------------------------------------- 使用量上限の制限待ち（rate_wait、2026-12-08）
+// ------------------------------------------------------- 使用量上限の制限待ち（rate_wait）
 //
 // Claude の使用量上限（rate_limited）で失敗した仕事は、auth_error の
 // ログイン待ち（auth_wait）と同様に失敗として確定させず、状態 rate_wait
 // （制限待ち）でキューに残す。再開予定時刻は、失敗の詳細（detail）に
 // 含まれるリセット時刻（例: "You've hit your 5-hour limit · resets 6pm
 // (UTC)"）を解釈できればその時刻、解釈できなければ保留開始から60分後。
-// GitHub Copilot のAIクレジット枯渇（2026-12-12 追加）と Codex CLI の
-// 使用量上限（2026-12-12 追加）も同じ制限待ちに載せる。Codex の上限
+// GitHub Copilot のAIクレジット枯渇と Codex CLI の
+// 使用量上限も同じ制限待ちに載せる。Codex の上限
 // メッセージのリセット時刻形式は未確認のため、解釈できない場合は
 // 60分後の再開へ倒し、再び上限なら再び制限待ちに入る。クレジットは月次リセットのため、リセット日を解釈できない
 // クレジット枯渇らしい詳細では再開を24時間後へ倒す（月次リセットまで
@@ -56,7 +56,7 @@ function to24Hour(hour12: number, ampm: string): number | null {
  * - "resets Mon 12:00am (UTC)"（曜日つき。週間上限など）
  * - "resets Jan 1, 2027" / "resets on January 1"（日付。Copilot の月次
  *   クレジットのリセット表示を想定。年が無ければ直近のその日付）
- * - "resets 2027-01-01"（ISO日付）
+ * - "resets "（ISO日付）
  * 時刻だけの形式は「保留開始時刻より後にある直近のその時刻」（過ぎていれば
  * 翌日）。曜日つきは「直近のその曜日のその時刻」（過ぎていれば翌週）。
  * 解釈できなければ、クレジット枯渇らしい詳細では24時間後、それ以外は
@@ -66,7 +66,7 @@ export function rateLimitResumeAt(detail: string, heldAtMs: number): number {
   const creditLike = /quota|credits?|budget|100%\s*used|additional usage/i.test(detail ?? "");
   const fallback = heldAtMs + (creditLike ? CREDIT_EXHAUSTED_FALLBACK_MS : RATE_LIMIT_FALLBACK_MS);
   if (!detail) return fallback;
-  // ISO日付: resets 2027-01-01 / resets on 2027-01-01T00:00:00Z
+  // ISO日付: resets / resets on T00:00:00Z
   const iso = /resets?\s+(?:on\s+)?(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/i.exec(detail);
   if (iso) {
     const t = Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]), Number(iso[4] ?? 0), Number(iso[5] ?? 0));

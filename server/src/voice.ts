@@ -1,58 +1,53 @@
-// 音声読み上げのコア（2026-12-18、利用者要望）。
-// 音声読み上げの設計に基づく。
-// 本文・§12・§13 と食い違う場合は後の節（§13）を優先する。
+// 音声読み上げのコア。
 //
 // 形の要点:
 // - 吹き出し1個＝1仕事（voice_jobs）＝1 MP3（voice_assets）。内部は
 //   ！・？・、・。などの区切り記号で分割し、アダプタ側で記号の後に
 //   無音を挟んで結合する。間は声ごとに読点系・句点系を別々に
 //   調整でき、既定はどちらも0.5秒（記号が連続しても1回分だけ。
-//   2026-12-20、利用者要望。当初全体設定だったものを同日、声別へ
-//   移した。キャラ毎には設定できない）。単体再生と連続再生（クライアント先読み）で、
+//   キャラ毎には設定できない）。単体再生と連続再生（クライアント先読み）で、
 //   連続再生では吹き出しの間も、前の吹き出しの末尾の記号に合わせた
 //   設定値、区切り記号で終わらなければ0.4秒空ける。
 // - 優先度は手動（返信の直後）と自動（再生成の後・小説の前）の2分割。
 //   小説の空返し判定（getNovelWorkItems）は音声仕事を見ない（除外が正）。
 // - 環境差はホスト側アダプタ（tools/tts-adapter-irodori.py）の入出力契約で
-//   吸収する。第一版の実体は irodori-cpu 用。ツール無し環境はグレーアウト
+//   吸収する。同梱アダプタの実体は irodori-cpu 用。ツール無し環境はグレーアウト
 //   ＋「音声生成ツールが必要です」＋サーバ側拒否。
 // - 書き戻しは仲介が completeVoiceJob へファイルとして渡す直接転送
-//   （表紙画像の $file 経路と同じ。base64 を仲介の文脈に通さない、§12.1）。
+//   （表紙画像の $file 経路と同じ。base64 を仲介の文脈に通さない）。
 // - キャラ声設定は characters.voice_profile_json（設定JSONに入れない）。
 // - 全体設定は meta の voice_* キー。チャット毎 voice_mode は
 //   inherit/off/manual/auto。モブ・ナレーションはチャット毎に
 //   全体に従う／読む／読まないで上書き可（「読まない」では手動ボタンも消す）。
-// - キャラへの声の割当は手動で選ぶ（設定からの提案は無い。
-//   2026-12-18、利用者要望）。再生方法は未設定／読み上げ／SE再生で、
-//   未設定が一番上でデフォルト（2026-12-19、利用者要望）。未設定の
+// - キャラへの声の割当は手動で選ぶ（設定からの提案は無い）。
+//   再生方法は未設定／読み上げ／SE再生で、
+//   未設定が一番上でデフォルト。未設定の
 //   キャラは読み上げを生成しない（手動・自動とも生成せず、生成
-//   ボタンも出さない。2026-12-18、利用者要望）。
+//   ボタンも出さない）。
 //   個人チャットの音声設定メニューで手動・自動の時にだけ
 //   「音声設定がありません」と表示する（チャット画面には出さない）。
-// - キャラ毎に読み上げの代わりにSE再生モードを選べる（2026-12-18、
-//   利用者要望）。SEの追加は全体設定の音声で読み上げとは別枠
+// - キャラ毎に読み上げの代わりにSE再生モードを選べる。
+//   SEの追加は全体設定の音声で読み上げとは別枠
 //   （sound_effects＋blobs）。鳴らし方は台詞の文字数分（既定）／
 //   一回だけで、前者はSE同士の再生間隔と間引く文字数（0=全文、
-//   1=1・3・5…文字目だけ、2=1・4・7…文字目だけ。空白で数え直す。
-//   2026-12-19、利用者要望）を調整できる。SE再生でも
+//   1=1・3・5…文字目だけ、2=1・4・7…文字目だけ。空白で数え直す）
+//   を調整できる。SE再生でも
 //   吹き出し内の区切り記号（改行含む）の後は設定したSE間隔の3倍の間を空け
-//   （連続しても1回分だけ。2026-12-19、利用者要望）、
+//   （連続しても1回分だけ）、
 //   文字は1文字ずつ表示する（間引いた文字も間引かなかった時と
-//   同じ様に1文字ずつ出し、鳴らさないだけ。2026-12-19、利用者要望。
-//   2026-12-18、利用者報告:
-//   SE再生の吹き出しでは記号の後に間が空いていなかった。再生側の
+//   同じ様に1文字ずつ出し、鳴らさないだけ。再生側の
 //   client/src/voice.tsx が本文から刻みを組む）。SE再生は生成仕事を
 //   作らず、音声生成ツールが無い環境でも再生できる。内蔵SE
 //   「デフォルト(電子音)」はコードで合成して常時用意し、削除も名前の
-//   編集もできない（2026-12-20、利用者要望。ensureBuiltinSoundEffect）。
-// - 声自体に種類・性別感は持たせない（2026-12-18、利用者要望）。
+//   編集もできない（ensureBuiltinSoundEffect）。
+// - 声自体に種類・性別感は持たせない。
 //   モブ／ナレーターといった役割（voice_roles）を別枠で用意し、
 //   そちらでは使う声だけを選ぶ。特徴の選択肢は別に作らず、声の
 //   説明文（caption）が特徴の正本で、モブの使い分けは選んだ声の
 //   説明を読んで判断する。ナレーターは1つだけ。
 // - 前処理（読み辞書・動作描写の除外・感情付けルール）はサーバ側で行い、
-//   正規化済み入力を仕事へ固定する（cache_hash の材料を正確にするため、
-//   §12.6。アダプタ側は合成・結合・変換に専念する）。
+//   正規化済み入力を仕事へ固定する（cache_hash の材料を正確にするため。
+//   アダプタ側は合成・結合・変換に専念する）。
 
 import type { Ctx } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
@@ -69,8 +64,8 @@ export const VOICE_TOOL_REQUIRED_MESSAGE = "音声生成ツールが必要です
 export type VoiceEmotionLevel = "off" | "weak" | "standard";
 
 /**
- * 読み上げの速さの既定（2026-12-19、利用者要望。1.00だと基本
- * 遅く感じられたため1.30へ変更）。未設定キャラ・新規プロファイル・
+ * 読み上げの速さの既定（1.00は基本遅く感じられるため1.30）。
+ * 未設定キャラ・新規プロファイル・
  * モブ／ナレーター枠の既定に使う。既に速さを保存しているキャラは
  * その値を保つ。
  */
@@ -92,9 +87,8 @@ export function voiceRoleEmotion(
 export type VoiceMode = "inherit" | "off" | "manual" | "auto";
 export type ResolvedVoiceMode = "off" | "manual" | "auto";
 /**
- * 小説読み上げのフッター表示・「次へ」移動の単位（2026-12-19、
- * 利用者要望）。scene（シーン分け、既定）は番号も移動もシーン単位、
- * chunk（塊分け）は従来通り塊単位。生成の塊自体はどちらでも
+ * 小説読み上げのフッター表示・「次へ」移動の単位。scene（シーン分け、既定）は番号も移動もシーン単位、
+ * chunk（塊分け）は塊単位。生成の塊自体はどちらでも
  * シーンの境目で分ける。
  */
 export type NovelPlaybackUnit = "scene" | "chunk";
@@ -102,7 +96,6 @@ export type NovelPlaybackUnit = "scene" | "chunk";
 /**
  * 区切り記号の後の間の既定（ms）。読点・句点とも現行の0.5秒。
  * 間は声ごとに設定する（voices.comma_pause_ms / period_pause_ms。
- * 2026-12-20、利用者要望。当初全体設定だったものを声別へ移した。
  * キャラ毎には設定できない）。生成時は使用する声の値を使い、
  * 次回生成分から効く。生成済み音声は作り直さない。小説側の間には
  * 効かない。
@@ -128,14 +121,14 @@ export function voicePauses(voice: VoiceRow): { commaPauseMs: number; periodPaus
 export interface VoiceSettings {
   enabled: boolean;
   /**
-   * 自分の声（2026-12-20、利用者要望）: 自分で打ったテキストも
+   * 自分の声: 自分で打ったテキストも
    * 読み上げるかの全体ON/OFF（既定OFF）。声は voice_roles の
    * purpose="self" 枠で指定し、チャット毎に個別の声へ変更できる
    * （characters / groups の self_voice_id）。
    */
   selfEnabled: boolean;
-  // モブ・ナレーションの全体ON/OFFは削除した（2026-12-19、利用者
-  // 要望）。モブ・ナレーターの声が未設定なら読まず、設定されていれば
+  // モブ・ナレーションの全体ON/OFFは無い。モブ・ナレーターの声が
+  // 未設定なら読まず、設定されていれば
   // 読む（グループで「読まない」を明示した場合を除く）。
   autoDefault: boolean;
   emotion: VoiceEmotionLevel;
@@ -175,13 +168,13 @@ export async function readVoiceSettings(db: Db): Promise<VoiceSettings> {
     retentionDays: num(VOICE_META_KEYS.retentionDays, 14),
     quotaMb: num(VOICE_META_KEYS.quotaMb, 500),
     bitrateKbps: num(VOICE_META_KEYS.bitrate, 32),
-    // 既定はシーン分け（2026-12-19、利用者要望）。
+    // 既定はシーン分け。
     novelPlaybackUnit:
       m.get(VOICE_META_KEYS.novelPlaybackUnit) === "chunk" ? "chunk" : "scene",
   };
 }
 
-/** inherit の解決（§13.3）: 全体の自動生成既定が ON なら auto、OFF なら manual。 */
+/** inherit の解決: 全体の自動生成既定が ON なら auto、OFF なら manual。 */
 export function resolveVoiceMode(settings: VoiceSettings, mode: VoiceMode): ResolvedVoiceMode {
   if (mode !== "inherit") return mode;
   return settings.autoDefault ? "auto" : "manual";
@@ -193,7 +186,7 @@ export type VoiceRow = typeof schema.voices.$inferSelect;
 export type VoiceRoleRow = typeof schema.voiceRoles.$inferSelect;
 export type VoiceRolePurpose = VoiceRoleRow["purpose"];
 
-// デフォルトの声項目は用意しない（2026-12-18、利用者要望）。
+// デフォルトの声項目は用意しない。
 // 登録簿には任意に登録した声だけが入る。声自体に種類・性別感は
 // 無く、モブ／ナレーターの使い分けは役割（voice_roles）側で
 // 声を選んで決める。
@@ -214,7 +207,7 @@ export interface VoiceAvailability {
 }
 
 /**
- * 声フォルダに在るのに登録簿に無い声ファイル（2026-12-18）。
+ * 声フォルダに在るのに登録簿に無い声ファイル。
  * その環境で既に読み上げに使っている声などを、各環境で任意に
  * 登録できるようにするための一覧。声そのものはコードに埋め込まない。
  */
@@ -234,9 +227,8 @@ export async function checkVoiceAvailability(ctx: Ctx, db: Db): Promise<VoiceAva
     .select()
     .from(schema.voiceRoles)
     .orderBy(asc(schema.voiceRoles.sortOrder), asc(schema.voiceRoles.createdAt), asc(schema.voiceRoles.id));
-  // 未設定キャラ用役割は廃止した（未設定キャラ用役割の廃止移行で削除）。
-  // 残っていても使い分けの対象にしない。自分の声（self）は
-  // 2026-12-20 に追加した枠で、モブ・ナレーターと同じく残す。
+  // 未設定キャラ用役割は使い分けの対象にしない（残っていても除く）。
+  // 自分の声（self）はモブ・ナレーターと同じく残す。
   const roles = roleRows.filter(
     (r): r is VoiceRoleRow =>
       r.purpose === "mob" || r.purpose === "narrator" || r.purpose === "self",
@@ -281,8 +273,8 @@ export async function checkVoiceAvailability(ctx: Ctx, db: Db): Promise<VoiceAva
 
 // ------------------------------------------------------- サンプル音源
 
-// キャラ音声設定で選んだ声を聴くための固定サンプル（2026-12-18、
-// 利用者要望）。文は固定で、声ごとに1回だけ合成して voice_samples
+// キャラ音声設定で選んだ声を聴くための固定サンプル。
+// 文は固定で、声ごとに1回だけ合成して voice_samples
 // ＋blobs へ保存し、以降は即時再生する。キャラ毎の style・speed・
 // seed は効かせない（声そのものの確認用）。seed は声の登録値が
 // あればそれ、無ければ固定値を使う。
@@ -375,7 +367,7 @@ export async function prepareVoiceSamples(
   return { prepared, failed };
 }
 
-// 速度別サンプル（2026-12-18、利用者要望）: キャラ音声設定の速さ
+// 速度別サンプル: キャラ音声設定の速さ
 // スライダーで選べる全速度（0.70〜1.40、0.05刻みの15段階）について、
 // 「速度nの読み上げです」をその速度で合成し、声ごとに
 // voice_speed_samples＋blobs へ固定保存する。固定サンプルと同じく
@@ -533,15 +525,15 @@ export async function deleteVoiceSpeedSamples(
 /**
  * キャラの音声の再生方法: unset = 未設定（デフォルト。一番上。
  * 読み上げは発生せず、設定画面では下の詳細も出さない）、
- * tts = 読み上げ、se = SE再生（2026-12-18・19、利用者要望）。
+ * tts = 読み上げ、se = SE再生。
  */
 export type CharacterVoiceMode = "unset" | "tts" | "se";
 /** SE再生の鳴らし方: chars = 台詞の文字数分、once = 一回だけ。 */
 export type SePlayMode = "chars" | "once";
 
 /**
- * SE再生の鳴らし方の既定は台詞の文字数分（2026-12-19、利用者要望。
- * 選択肢でも1番目に出す）。明示的に一回だけ（once）を選んだ保存値は
+ * SE再生の鳴らし方の既定は台詞の文字数分（選択肢でも1番目に出す）。
+ * 明示的に一回だけ（once）を選んだ保存値は
  * そのまま保つ。
  */
 export const SE_PLAY_DEFAULT: SePlayMode = "chars";
@@ -551,14 +543,14 @@ export const SE_INTERVAL_DEFAULT_MS = 90;
 export const SE_INTERVAL_MIN_MS = 20;
 export const SE_INTERVAL_MAX_MS = 1000;
 
-/** SE再生で間引く文字数の既定（0=全文）と許容範囲（2026-12-19）。 */
+/** SE再生で間引く文字数の既定（0=全文）と許容範囲。 */
 export const SE_THIN_DEFAULT = 0;
 export const SE_THIN_MIN = 0;
 export const SE_THIN_MAX = 10;
 
 export interface VoiceProfile {
   v: 1;
-  // 再生方法（2026-12-18・19、利用者要望）: unset = 未設定
+  // 再生方法: unset = 未設定
   // （デフォルト）、tts = 読み上げ、se = SE再生（読み上げの代わりに
   // 指定したSEを再生する）。旧形式（mode 無し）は、声が選ばれて
   // いれば読み上げ、無ければ未設定として扱う。
@@ -567,7 +559,7 @@ export interface VoiceProfile {
   // play は台詞の文字数分（chars、既定）か一回だけ（once）か、interval_ms は
   // chars の時のSE同士の再生間隔、thin は chars の時に間引く文字数
   // （0=全文、1=1・3・5…文字目だけ、2=1・4・7…文字目だけ鳴らす。
-  // 空白があると数え直す。2026-12-19、利用者要望）。
+  // 空白があると数え直す）。
   se: { id: string; play: SePlayMode; interval_ms: number; thin: number };
   // kind は assigned のみ（id が空なら未設定で、読み上げは生成しない）。
   // 旧形式の generic / custom / none（なし・読まない。廃止）は
@@ -663,7 +655,7 @@ export function emptyVoiceProfile(): VoiceProfile {
 /**
  * 音声設定の状態: assigned = 設定あり（読み上げの声、またはSE再生の
  * SEが選ばれている）、unset = 未設定。未設定のキャラは読み上げを
- * 生成せず、SEも再生しない（2026-12-18、利用者要望）。
+ * 生成せず、SEも再生しない。
  */
 export function voiceProfileState(
   profile: VoiceProfile | null,
@@ -683,8 +675,8 @@ export function voiceProfileState(
 /**
  * SE再生（文字数分）で鳴らす回数（最低1回）。間引く文字数 thin が
  * 0 なら空白・改行を除いた全文字、1 なら1・3・5…文字目だけ、
- * 2 なら1・4・7…文字目だけ数える。空白があると数え直す
- * （2026-12-19、利用者要望）。画面側の刻み・プレビューも同じ数え方。
+ * 2 なら1・4・7…文字目だけ数える。空白があると数え直す。
+ * 画面側の刻み・プレビューも同じ数え方。
  */
 export function sePlayCount(body: string, thin: number = SE_THIN_DEFAULT): number {
   const step = Math.max(0, Math.round(thin)) + 1;
@@ -702,16 +694,15 @@ export function sePlayCount(body: string, thin: number = SE_THIN_DEFAULT): numbe
 }
 
 /**
- * 内蔵SE「デフォルト(電子音)」（2026-12-20、利用者要望）: どの環境でも
+ * 内蔵SE「デフォルト(電子音)」: どの環境でも
  * 使えるよう、外部ファイルに頼らずコードで合成して用意する。削除も
  * 名前の編集もできない（画面では編集・削除ボタンを出さず、サーバ側
  * でも拒否する）。音は差し替えサンプル（基準880Hzの-14半音＝
  * 約392Hz、0.08秒、44100Hzモノラル。矩形波0.35＋三角波0.35＋
  * 正弦波0.30に一次ローパス係数0.18、減衰 (1-t)^1.4、8bit量子化、
- * 音量0.5）とサンプル単位で一致する合成にする。当初は-6半音
- * （約622Hz）だったが、連続すると高い印象のため、試聴1番目
- * （-12半音、440Hz）より少し低い-14半音へ差し替えた
- * （2026-12-20、利用者要望）。
+ * 音量0.5）とサンプル単位で一致する合成にする。-6半音（約622Hz）は
+ * 連続すると高い印象のため、試聴1番目（-12半音、440Hz）より少し低い
+ * -14半音にする。
  */
 export const BUILTIN_SE_ID = "builtin_default_electronic";
 export const BUILTIN_SE_NAME = "デフォルト(電子音)";
@@ -852,7 +843,7 @@ export async function soundEffectsOut(ctx: Ctx, db: Db) {
       display_name: r.displayName,
       mime: r.mime,
       byte_size: r.byteSize,
-      // 内蔵SEは削除も名前の編集もできない（2026-12-20、利用者要望）。
+      // 内蔵SEは削除も名前の編集もできない。
       builtin: r.id === BUILTIN_SE_ID,
       url: await ctx.blobs.getUrl(r.blobKey).catch(() => null),
     })),
@@ -916,7 +907,7 @@ export interface PickedVoiceRole {
  * 声が選ばれていて実体のあるものから選ぶ。枠に特徴の選択肢は無く、
  * 声の説明文（caption。表示名も補助に見る）から読んだ特徴と、
  * 話者・キャラ側の特徴を照らして合う声を選ぶ。合う声が無い時は
- * その場面の枠全体から選ぶ（従来の汎用プールと同じ倒し方）。
+ * その場面の枠全体から選ぶ（汎用プールと同じ倒し方）。
  * 同点が複数ある時は seedText のハッシュで振り分ける。
  */
 export function pickVoiceRole(
@@ -956,7 +947,7 @@ export function narratorRole(availability: VoiceAvailability): VoiceRoleRow | nu
   return availability.roles.find((r) => r.purpose === "narrator") ?? null;
 }
 
-/** 自分の声の枠（2026-12-20、利用者要望）。ナレーターと同じく1つだけ。 */
+/** 自分の声の枠。ナレーターと同じく1つだけ。 */
 export function selfRole(availability: VoiceAvailability): VoiceRoleRow | null {
   return availability.roles.find((r) => r.purpose === "self") ?? null;
 }
@@ -964,23 +955,21 @@ export function selfRole(availability: VoiceAvailability): VoiceRoleRow | null {
 // ------------------------------------------------------- 本文の前処理
 
 // 前処理の版。2 = 区切り記号（！・？・、・。など）ごとに分割し、
-// 記号の後に1秒の間を入れる形（2026-12-18、利用者要望）。
-// 3 = 記号の後の間を0.5秒に変えた形（2026-12-18、利用者要望）。
-// 2026-12-20に間を読点・句点で別々に設定できるようにしたが（当初全体設定、
-// 同日に声別へ移行）、版は上げない
+// 記号の後に1秒の間を入れる形。
+// 3 = 記号の後の間が0.5秒の形。間を読点・句点で別々に声ごとに
+// 設定できるようにしても、版は上げない
 // （設定変更で生成済み音声を stale にせず、次回生成分から効かせるため）。
 // 版が古い生成済み音声は stale として再生成でき、自動生成では
 // 作り直さない。
 export const VOICE_PREPROCESS_VERSION = 3;
-// 小説だけの前処理の版（2026-12-19）。小説は文を単位に合成し、
+// 小説だけの前処理の版。小説は文を単位に合成し、
 // 間を区切りの強さで変える形にしたため、旧形式（区切り記号ごと・
 // 一律0.5秒）で生成した小説の音声は stale として再生成できる。
 // チャットの版（3）は上げない（既存の吹き出し音声を stale にしない）。
-// 5 = ナレーション部分の声が本来の声と違って聞こえる報告への対策
-// （2026-12-19）。感情付けの指示は台詞の区間だけに効かせ（地の文に
-// 「怒」「泣」等の語があるだけで指示が付き、声質まで変わっていた）、
-// 合成単位の上限を110字から72字へ短くした（長い単位ほど声が
-// 漂いやすい）。旧形式の塊は stale になり、生成ボタンで作り直せる。
+// 5 = 感情付けの指示を台詞の区間だけに効かせる形（地の文に
+// 「怒」「泣」等の語があるだけで指示が付くと、声質まで変わるため）。
+// 合成単位の上限は72字（長い単位ほど声が漂いやすい）。
+// 旧形式の塊は stale になり、生成ボタンで作り直せる。
 export const NOVEL_VOICE_PREPROCESS_VERSION = 5;
 /**
  * 区切り記号の後に空ける間の既定（ms）。声が特定できない経路の
@@ -989,7 +978,7 @@ export const NOVEL_VOICE_PREPROCESS_VERSION = 5;
 export const VOICE_DELIMITER_PAUSE_MS = VOICE_PAUSE_DEFAULT_MS;
 /** 連続再生で、区切り記号で終わらない吹き出しの後に空ける間（ms）。 */
 export const CONTINUOUS_GAP_MS = 400;
-// 小説の間の付け方（2026-12-19、利用者要望「出来る限り自然に」）。
+// 小説の間の付け方（出来る限り自然に）。
 // チャットは区切り記号ごとに声ごとの設定の間（既定0.5秒）だが、小説の朗読では読点で
 // 0.5秒止まるとぶつ切りになるため、文を単位に合成して TTS 自身の
 // 読点の抑揚に任せ、挟む無音は区切りの強さで段階を付ける。
@@ -1007,8 +996,8 @@ export const NOVEL_PAUSE_SCENE_MS = 950;
 
 // 会話を区切る記号。連続した記号はまとめて1つの区切りとして扱い、
 // 間は記号の数によらず1回分だけ空ける。間の長さは声ごとに
-// 読点系（、，,；;：:）と句点系（。！？!?．.…‥と改行）を別々に
-// 調整できる（2026-12-20、利用者要望）。記号が混ざって連続する
+// 読点系（，,；;：:）と句点系（！？!?．.…‥と改行）を別々に
+// 調整できる。記号が混ざって連続する
 // 場合は句点系を優先する。
 const COMMA_DELIMITER_CHARS = new Set([..."、，,；;：:"]);
 const PERIOD_DELIMITER_CHARS = new Set([..."。！？!?．.…‥"]);
@@ -1132,7 +1121,7 @@ export function splitSpeechSegments(text: string): string[] {
 // ------------------------------------------------------- 小説の文分割
 //
 // 小説は「約500字の塊」の境目も、塊の中の合成単位も、文の境目に
-// そろえる（2026-12-19、利用者要望）。500字は目安で、文の途中で
+// そろえる。500字は目安で、文の途中で
 // 切るより少し超えて文を読み切る方が自然なため。例外は文自体が
 // 塊の上限を超える場合だけで、その時は読点などの節の境目で割り、
 // 節の境目も無い時だけ字数で割る。
@@ -1141,7 +1130,7 @@ const OPEN_BRACKET_CHARS = new Set([..."「『（(【〔〈《“‘"]);
 const SENTENCE_END_CHARS = new Set([..."。！？!?"]);
 
 /**
- * 段落を文へ分ける。文末記号（。！？）の連続と直後の閉じ括弧は
+ * 段落を文へ分ける。文末記号（！？）の連続と直後の閉じ括弧は
  * 前の文へ含める（「行くよ！」の 」 が次の文の頭に残らない）。
  * 引用の中の文末では切らず（「行くよ。待ってて。」は1文として
  * 扱い、合成単位の長さ調整は節分割側で行う）、「…」と彼は言った
@@ -1317,7 +1306,7 @@ export function continuousGapAfterMs(
   return CONTINUOUS_GAP_MS;
 }
 
-// 動作描写として識別できる語（括弧内の一律削除はしない、§12.5）。
+// 動作描写として識別できる語（括弧内の一律削除はしない）。
 const ACTION_WORDS = [
   "笑う", "微笑", "頷", "うなず", "ため息", "見つめ", "振り向", "首を傾", "泣", "怒", "驚",
   "照れ", "震え", "立ち上が", "座", "歩", "走", "抱きしめ", "手を伸ば", "目を閉じ", "息を吐",
@@ -1396,7 +1385,7 @@ function emotionPhrases(
 }
 
 /**
- * 小説の合成単位を組む（2026-12-19、利用者要望）。読点では切らず
+ * 小説の合成単位を組む。読点では切らず
  * 文を単位にし（読点の抑揚はTTS自身に任せる）、短い文は同じ段落の
  * 中でまとめて抑揚の材料を増やす。長い文だけ読点などの節で割る。
  * 間は節＜文＜段落＜空行＜シーンの順に長くする。段落の境目は
@@ -1420,9 +1409,8 @@ function buildNovelSegments(text: string): { sentences: string[]; pausesMs: numb
       acc = "";
     };
     for (const sentence of splitNovelSentences(block)) {
-      // 合成単位の上限は72字（2026-12-19）。以前は110字まで束ねて
-      // いたが、長い地の文の単位ほど声が本来の声から漂って聞こえた
-      // ため、台詞に近い短さへ寄せた。
+      // 合成単位の上限は72字。長い地の文の単位ほど声が本来の声から
+      // 漂って聞こえるため、台詞に近い短さにする。
       if (sentence.length > 72) {
         flushAcc();
         segments.push(
@@ -1473,7 +1461,7 @@ function buildNovelSegments(text: string): { sentences: string[]; pausesMs: numb
 }
 
 /**
- * 読み上げ用本文の前処理と感情付けルール（§5.5・§5.6・§12.5・§13.5）。
+ * 読み上げ用本文の前処理と感情付けルール。
  * - URL・絵文字・強調記号・ルビ記法を除去／読みへ変換する。
  * - 括弧内の動作描写は、識別できるものだけ既定で読まない
  *   （補足・読み仮名・心内語は残す）。readActionDesc=true なら全て読む。
@@ -1492,8 +1480,8 @@ export function prepareSpeech(
     /**
      * 合成単位の切り方。既定（チャット）は区切り記号ごとで、間は
      * 使用する声の読点系・句点系の設定（commaPauseMs /
-     * periodPauseMs、既定どちらも500ms。2026-12-20）。novel は文単位で、
-     * 間は区切りの強さで変える（2026-12-19。小説側は対象外）。
+     * periodPauseMs、既定どちらも500ms。）。novel は文単位で、
+     * 間は区切りの強さで変える（小説側は対象外）。
      */
     segmentMode?: "delimiter" | "novel";
     commaPauseMs?: number;
@@ -1546,10 +1534,10 @@ export function prepareSpeech(
     const { sentences, pausesMs } = buildNovelSegments(text);
     const labels: string[] = [];
     const instructionsList = sentences.map((sentence) => {
-      // 感情付けの指示は台詞（「」『』を含む区間）だけに効かせる
-      // （2026-12-19、利用者報告）。地の文に「怒」「泣」等の語や
+      // 感情付けの指示は台詞（「」『』を含む区間）だけに効かせる。
+      // 地の文に「怒」「泣」等の語や
       // 「…」「！」があるだけで指示が付くと、ナレーション部分の
-      // 声質まで本来の声と違って聞こえた。語彙ルールの材料
+      // 声質まで本来の声と違って聞こえる。語彙ルールの材料
       // （noteText）も渡さず、台詞内の記号（！・？・…）だけを見る。
       const isDialogue = /[「『]/.test(sentence);
       const found = isDialogue
@@ -1582,7 +1570,7 @@ export function prepareSpeech(
   // 区間分割: ！・？・、・。などの区切り記号ごとに切り、アダプタが
   // 区間と区間の間に無音を挟む。間は使用する声の読点系・句点系の設定で
   // 別々に調整でき、記号が連続しても1回分だけ（混ざる場合は句点系。
-  // 2026-12-20、利用者要望。短い区間もまとめない）。
+  // 短い区間もまとめない）。
   const segments = splitSpeechSegmentsWithPauseKinds(text);
   const sentences = segments.map((s) => s.text);
   const commaPauseMs = opts.commaPauseMs ?? VOICE_DELIMITER_PAUSE_MS;
@@ -1631,8 +1619,8 @@ export interface SpeakerResolution {
   reading: Record<string, string>;
   /**
    * 感情付けの指定（モブ／ナレーター枠で全体設定と別に指定した
-   * 場合。2026-12-19、利用者要望）。無い場合は全体設定に従う
-   * （キャラは従来通り全体設定）。
+   * 場合）。無い場合は全体設定に従う
+   * （キャラは全体設定）。
    */
   emotion?: VoiceEmotionLevel;
   /** モブ割当を保存する必要がある場合の保存処理（仕事作成時のみ実行）。 */
@@ -1649,7 +1637,7 @@ interface ResolveContext {
    * 解決の用途。auto（自動生成）の時だけ、ナレーションは全体設定が
    * 「読まない」側なら対象外にする。state（ボタン表示・連続再生の
    * バッチ）と manual（手動生成。単体・まとめて生成とも）では、
-   * 生成できる限りナレーションも対象にする（2026-12-19、利用者要望）。
+   * 生成できる限りナレーションも対象にする。
    */
   purpose?: "state" | "manual" | "auto";
 }
@@ -1677,11 +1665,11 @@ async function resolveCharacterVoice(
   };
   const { state, voiceId, mode } = voiceProfileState(profile);
   if (mode === "unset") {
-    // 未設定（デフォルト）: 読み上げは発生しない（2026-12-19）。
+    // 未設定（デフォルト）: 読み上げは発生しない。
     return { ...base, reason: "voice_unset" };
   }
   if (mode === "se") {
-    // SE再生モード（2026-12-18、利用者要望）: 読み上げの代わりに
+    // SE再生モード: 読み上げの代わりに
     // 指定したSEを再生する。生成仕事は作らず、SEの実在確認は
     // 呼び出し側（getVoiceState）で行う。SE未選択は未設定として扱う。
     if (state === "assigned") return { ...base, eligible: true };
@@ -1696,12 +1684,12 @@ async function resolveCharacterVoice(
     }
     return { ...base, eligible: true, voiceId };
   }
-  // 未設定は原則として読み上げを生成しない（手動・自動とも。
-  // 2026-12-18、利用者要望）。生成ボタンも出さない。
+  // 未設定は原則として読み上げを生成しない（手動・自動とも）。
+  // 生成ボタンも出さない。
   return { ...base, reason: "voice_unset" };
 }
 
-/** モブ（過去の未照合ゲスト発言を含む）の声を解決する（初回割当を保存して固定、§12.5）。 */
+/** モブ（過去の未照合ゲスト発言を含む）の声を解決する（初回割当を保存して固定）。 */
 async function resolveMobVoice(
   rc: ResolveContext,
   group: GroupRow,
@@ -1722,7 +1710,7 @@ async function resolveMobVoice(
     seed: null,
     reading: {},
   };
-  // 役割枠の話し方・速さ・感情付け（2026-12-19、利用者要望）を
+  // 役割枠の話し方・速さ・感情付けを
   // 解決結果へ反映する。枠が無い経路（グループの上書き・旧割当）は
   // 既定の速さと全体の感情付けのまま。
   const withRole = (role: VoiceRoleRow | undefined): SpeakerResolution =>
@@ -1735,8 +1723,7 @@ async function resolveMobVoice(
         }
       : base;
   // グループで「読まない」を明示した時だけ読まない。全体設定は無く、
-  // モブの声が未設定なら下の使い分けで候補が無く読まない
-  // （2026-12-19、利用者要望）。
+  // モブの声が未設定なら下の使い分けで候補が無く読まない。
   if (group.mobVoice === "skip") {
     return { ...base, reason: "read_skip" };
   }
@@ -1807,14 +1794,14 @@ export type MessageRow = typeof schema.messages.$inferSelect;
 export type GroupMessageRow = typeof schema.groupMessages.$inferSelect;
 
 /**
- * 自分で打ったテキストか（2026-12-20、利用者要望）。
+ * 自分で打ったテキストか。
  * 個人チャットの利用者発言と、グループの利用者発言・なりきり発言
  * （利用者本人が書いたキャラの台詞）が対象。「自動」の議題投稿
  * （is_topic）と、AIが書いた利用者の続き発言（ai_authored）は
  * 自分で打ったものではないため対象にしない。
  * 返信バッチの直前に連続する分をバッチ先頭へ含める判定に使う。
  * 声の解決では、なりきり発言だけは自分の声ではなく、なりきった
- * キャラの音声設定で解決する（2026-12-20、利用者要望。resolveSpeaker）。
+ * キャラの音声設定で解決する（resolveSpeaker）。
  */
 export function isUserTypedMessage(
   targetKind: VoiceTargetKind,
@@ -1842,7 +1829,7 @@ export function isRoleplayGroupMessage(
 }
 
 /**
- * 自分の声を解決する（2026-12-20、利用者要望）。全体設定で自分の声が
+ * 自分の声を解決する。全体設定で自分の声が
  * ONの時だけ読み、声は全体設定の自分の声枠か、チャット毎の個別指定
  * （self_voice_id。null = 全体に従う、"" = 個別だが未設定で読まない）
  * で決める。話し方・速さ・感情付けは個別指定でも全体の枠に従う
@@ -1889,11 +1876,10 @@ function resolveSelfVoice(
 
 /**
  * 吹き出し1個の話者と声を解決する。自分で打ったテキストは自分の声が
- * ONの時だけ読み（2026-12-20）、議題投稿・raw は固定で読まない。
+ * ONの時だけ読み、議題投稿・raw は固定で読まない。
  * ただしなりきり発言は、そのキャラの発言として扱い、自分の声の
  * ON/OFF・個別指定によらず、なりきったキャラの音声設定（声・
- * 話し方・速さ・読み辞書・SE再生モード）で解決する（2026-12-20、
- * 利用者要望）。キャラの音声が未設定なら生成せず、自分の声へは
+ * 話し方・速さ・読み辞書・SE再生モード）で解決する。キャラの音声が未設定なら生成せず、自分の声へは
  * 落とさない。AIが書いた同じキャラの台詞と同じ扱いになる。
  */
 export async function resolveSpeaker(
@@ -1933,8 +1919,8 @@ export async function resolveSpeaker(
   if (m.kind === "user" || m.kind === "raw") return fixed;
   if (m.kind === "narration") {
     // 全体設定は無く、ナレーターの声が設定されていれば読む
-    // （手動・連続再生・まとめて生成・自動生成とも。2026-12-19、
-    // 利用者要望で「ナレーションを読み上げる」を削除）。グループで
+    // （手動・連続再生・まとめて生成・自動生成とも。、
+    // で「ナレーションを読み上げる」を削除）。グループで
     // 明示的に「読まない」を選んだ時だけボタンも出さない。
     if (group.narrationVoice === "skip") {
       return { ...fixed, reason: "read_skip", speakerLabel: "ナレーション" };
@@ -1965,7 +1951,7 @@ export async function resolveSpeaker(
       seThin: SE_THIN_DEFAULT,
       voiceId: voice.id,
       speakerLabel: "ナレーション",
-      // ナレーター枠の話し方・速さ・感情付け（2026-12-19、利用者要望）。
+      // ナレーター枠の話し方・速さ・感情付け。
       style: role.style,
       speed: voiceRoleSpeed(role),
       seed: null,
@@ -2024,8 +2010,8 @@ export interface CreateVoiceJobsResult {
  * サーバ側で拒否する（例外）。既に生成済み（本文が同じで保持期限内）
  * の音声がある・待ち仕事がある吹き出しは飛ばす。声・速さ・感情付け
  * 等の設定が生成時と変わっていても、生成済みは作り直さない
- * （2026-12-18、利用者要望。モードを全体に従うへ切り替えた時に
- * 自動生成が生成済み分まで再度始まってしまったため）。
+ * （モードを全体に従うへ切り替えた時に、自動生成が生成済み分まで
+ * 再度始まらないようにするため）。
  * force の時だけ生成済みでも作り直す（別テイク・本文変更後の再生成）。
  */
 export async function createVoiceJobs(
@@ -2038,7 +2024,7 @@ export async function createVoiceJobs(
     requestId?: number;
     priority: "manual" | "auto";
     force?: boolean;
-    /** チャットの全部（最初から最後まで）を対象にする（2026-12-19）。 */
+    /** チャットの全部（最初から最後まで）を対象にする。 */
     all?: boolean;
   },
 ): Promise<CreateVoiceJobsResult> {
@@ -2078,7 +2064,7 @@ export async function createVoiceJobs(
   // 対象の絞り込み: 全部 > messageIds 指定 > requestId 指定 > 直近バッチ。
   // バッチ指定（まとめて生成・自動生成）では、バッチのきっかけになった
   // 直前の自分で打った発言（request_id を持たず連続する分）も対象に
-  // 含める（2026-12-20、自分の声。なりきり発言はキャラの声で解決する。
+  // 含める（自分の声。なりきり発言はキャラの声で解決する。
   // 読むかどうかは解決側で決める）。
   const withPrecedingSelf = (
     batch: (MessageRow | GroupMessageRow)[],
@@ -2111,11 +2097,9 @@ export async function createVoiceJobs(
       ? withPrecedingSelf(messages.filter((m) => m.requestId === last.requestId))
       : [];
   }
-  // 上限は暴走防止の2000件だけにする。以前はバッチ指定を先頭20件で
-  // 切っており、20件を超える生成分（直前の自分の発言込み）では末尾の
-  // 吹き出しが自動生成でも「まとめて生成」でも対象に入らず、音声が
-  // いつまでも生成されなかった（2026-12-20、SOS団の23件バッチで
-  // 末尾3件が残った利用者報告）。
+  // 上限は暴走防止の2000件だけにする。バッチ指定を先頭20件で切ると、
+  // 20件を超える生成分（直前の自分の発言込み）では末尾の吹き出しが
+  // 自動生成でも「まとめて生成」でも対象に入らず、音声が生成されない。
   targets = targets.slice(0, 2000);
 
   const characterRows = await db.select().from(schema.characters);
@@ -2153,7 +2137,7 @@ export async function createVoiceJobs(
       }
       continue;
     }
-    // SE再生モードのキャラは読み上げを生成しない（2026-12-18）。
+    // SE再生モードのキャラは読み上げを生成しない。
     if (resolution.kind === "se") {
       skipped.push({ message_id: message.id, reason: "se_mode" });
       continue;
@@ -2164,7 +2148,7 @@ export async function createVoiceJobs(
       continue;
     }
     // 感情付けはモブ／ナレーター枠で指定があればそれを、無ければ
-    // 全体設定を使う（2026-12-19、利用者要望）。
+    // 全体設定を使う。
     const emotion = resolution.emotion ?? settings.emotion;
     const prepared = prepareSpeech(message.body, {
       readActionDesc,
@@ -2172,7 +2156,7 @@ export async function createVoiceJobs(
       emotion,
       isLoud: message.isLoud === 1,
       style: resolution.style,
-      // 読点・句点の間は使用する声ごとの設定（2026-12-20）。
+      // 読点・句点の間は使用する声ごとの設定。
       // キャラ・モブ・ナレーター・自分のテキスト等、声を使う全経路で
       // その声の値を使い、仕事を作る時点の値で固定する。生成済み
       // 音声は設定変更で作り直さない。
@@ -2209,7 +2193,7 @@ export async function createVoiceJobs(
       // （声・速さ・感情付け等の生成条件）まで一致を求めると、
       // 設定を少し変えた後の自動生成・まとめて生成で生成済み分まで
       // 作り直してしまう。本文が変わった分（stale）と期限切れ分は
-      // 従来通り生成し直す。前処理の版が古い分（区切り記号の間が0.5秒でない
+      // 生成し直す。前処理の版が古い分（区切り記号の間が0.5秒でない
       // 旧音声）は、手動のまとめて生成・再生成でだけ
       // 作り直し、自動生成では作り直さない。
       if (
@@ -2256,10 +2240,9 @@ export async function createVoiceJobs(
 }
 
 /**
- * 返信が生成されたタイミングの自動生成（2026-12-20、利用者要望）。
- * 以前はチャットを開いた時に直近バッチを自動生成していたが、既に
- * あるチャットは自動生成しなくてよいとのことで、返信の保存直後
- * （completeRequest）にそのバッチ分だけ仕事を作る形へ変えた。
+ * 返信が生成されたタイミングの自動生成。
+ * チャットを開いた時ではなく、返信の保存直後（completeRequest）に
+ * そのバッチ分だけ仕事を作る（既にあるチャットは自動生成しない）。
  * 実効モードが auto でない・全体OFF・ツール無しの場合は何もしない
  * （返信の保存自体は失敗させない）。バッチのきっかけになった直前の
  * 自分で打った発言も対象に含まれる（自分の声がONなら自分の声で、
@@ -2317,10 +2300,10 @@ export async function cancelPendingVoiceJobsForCharacter(
     finishedAt: new Date(),
   };
   // 自分の声の仕事（自分で打った発言）はキャラの未設定化では
-  // 取り消さない（2026-12-20）。個人チャットはキャラ発言分だけを
+  // 取り消さない。個人チャットはキャラ発言分だけを
   // 対象にする。グループの自分の発言はキャラIDを持たないため
   // 対象に入らず、なりきり発言はキャラの声で生成する仕事なので
-  // AIが書いた台詞と同じく対象に含める（2026-12-20、利用者要望）。
+  // AIが書いた台詞と同じく対象に含める。
   const dmMessageIds = (
     await db
       .select({ id: schema.messages.id })
@@ -2523,7 +2506,7 @@ export async function claimVoiceJobs(
     if (busyReplies.length || busyReviews.length || busyRegens.length) return [];
   }
 
-  // 1回の取得でアダプタへ渡す総量を抑える（2026-12-19、小説読み上げ）。
+  // 1回の取得でアダプタへ渡す総量を抑える（小説読み上げ）。
   // 小説の塊は1件で約500字あり、20件まとめて渡すと合成に長く掛かって
   // 仲介（返信など）を塞ぐ。文の総字数が上限を超えたらそこで切り、
   // 残りは次の取得で処理する（最低1件は必ず渡す）。
@@ -2608,8 +2591,8 @@ export async function currentMessageBody(
 
 /**
  * 期限切れ・総量上限超過・対象消滅の音声を blob ごと掃除する。
- * signalAll に相乗りする主経路（§8.6）。再実行可能で、生成中・
- * 生成直後（1時間以内）の音声は容量掃除の対象にしない（§12.6）。
+ * signalAll に相乗りする主経路。再実行可能で、生成中・
+ * 生成直後（1時間以内）の音声は容量掃除の対象にしない。
  */
 export async function sweepVoiceAssets(ctx: Ctx, db: Db): Promise<number> {
   const settings = await readVoiceSettings(db);
@@ -2637,8 +2620,8 @@ export async function sweepVoiceAssets(ctx: Ctx, db: Db): Promise<number> {
   const toDelete = new Set<number>();
   for (const a of assets) {
     if (a.targetType === "novel") {
-      // 小説の音声は保持期限・総量上限の掃除対象にしない（2026-12-19。
-      // 全章分を作るのに時間が掛かるため、期限で消えると作り直しになる）。
+      // 小説の音声は保持期限・総量上限の掃除対象にしない
+      // （全章分を作るのに時間が掛かるため、期限で消えると作り直しになる）。
       // 作品自体が消えた時だけ孤児として消す。
       if (!existingNovels.has(a.targetId)) toDelete.add(a.id);
       continue;
@@ -2749,9 +2732,9 @@ export async function latestVoiceJobsForTarget(
     .limit(200);
 }
 
-// ------------------------------------------------------- 小説の読み上げ（2026-12-19）
+// ------------------------------------------------------- 小説の読み上げ
 //
-// 利用者要望: 本文ページの設定で音声設定（未設定か生成するボイス。
+// 本文ページの設定で音声設定（未設定か生成するボイス。
 // SEは指定できない。速さなどは通常のキャラと同じ）を有効化すると、
 // ヘッダーにその章の音声生成・再生ボタン、目次の各章セルと上部に
 // 全章の音声生成ボタンが出る。
@@ -2759,8 +2742,8 @@ export async function latestVoiceJobsForTarget(
 // 小説の文章は量が多いため、章まるごと1仕事にはせず、章本文を
 // 約500字の塊に小分けして1塊＝1仕事＝1 MP3 にする。500字は目安で、
 // 塊の境目は段落・文の終わりにそろえ、文の途中では切らない
-// （2026-12-19、利用者要望。合成単位も文にし、間は区切りの強さで
-// 変える）。シーンの境目では必ず塊を分ける（同日要望。短いシーンは
+// （合成単位も文にし、間は区切りの強さで
+// 変える）。シーンの境目では必ず塊を分ける（短いシーンは
 // そのシーンだけの塊になり、次のシーンとは混ざらない。フッターの
 // 「次へ」をシーン単位で移動できるようにするため）。
 // 小分けの方が融通が効く: 出来た塊から順に再生でき、
@@ -2844,8 +2827,8 @@ export interface NovelVoiceChunk {
   sceneIndex: number;
   /**
    * この塊がシーンの分かれ目（そのシーンの最初の塊）か。
-   * フッターの「次へ」をシーン単位で移動する時の行き先になる
-   * （2026-12-19、利用者要望）。章タイトルと最初のシーンが同じ塊に
+   * フッターの「次へ」をシーン単位で移動する時の行き先になる。
+   * 章タイトルと最初のシーンが同じ塊に
    * 入る場合はその塊が true。
    */
   sceneStart: boolean;
@@ -2874,13 +2857,13 @@ export function decodeNovelChunkMessageId(
 
 /**
  * 章本文（章タイトル＋生成済みシーン本文の並び）を約500字の塊へ
- * 小分けする（2026-12-19、利用者要望で切り方を見直し）。
+ * 小分けする。
  *
  * 500字ちょうどでは切らない。塊の境目は段落の終わりを優先し、
  * 長い段落では文の終わり、それでも上限（750字）を超える文だけ
  * 読点などの節で割る。節の境目も無い文だけ字数で割るため、
  * 文章の途中で切れるのはその場合だけになる。
- * シーンの境目では必ず塊を分ける（2026-12-19、利用者要望）。
+ * シーンの境目では必ず塊を分ける。
  * 短いシーンはそのシーンだけの塊になり、次のシーンとは混ざらない
  * （章タイトルだけは最初のシーンと同じ塊に入る）。各塊には
  * シーン番号と、シーンの分かれ目の塊かどうかを持たせ、フッターの
@@ -3062,7 +3045,7 @@ export function splitNovelVoiceChunks(title: string, sceneBodies: string[]): Nov
     currentChars = 0;
   };
   pieces.forEach((piece, pieceIndex) => {
-    // シーンの境目で必ず分ける（2026-12-19、利用者要望）。
+    // シーンの境目で必ず分ける。
     // 章タイトルだけの塊へは最初のシーンを取り込む。
     if (piece.sceneStart && current.some((p) => !p.isTitle)) {
       closeChunk(piece);
@@ -3168,7 +3151,7 @@ export interface NovelVoiceChunkState {
   /**
    * 生成仕事の状態。既存音声がある塊（ready/stale）の再生成中も
    * status は既存音声側を保つため、生成待ち・生成中はこちらで示す
-   * （生成ウィンドウのセルの表示用、2026-12-19 利用者要望）。
+   * （生成ウィンドウのセルの表示用）。
    */
   job_status: "none" | "queued" | "running";
   audio_url: string | null;
@@ -3183,8 +3166,7 @@ export interface NovelVoiceChunkState {
   lines: number;
   /**
    * 塊の本文の先頭の抜粋（章タイトルを除く）。再生中の場所へ
-   * 本文表示を追随させるため、画面側が本文中から探す目印に使う
-   * （2026-12-19、利用者要望）。
+   * 本文表示を追随させるため、画面側が本文中から探す目印に使う。
    */
   start_snippet: string;
   /** 次の塊へ移る時に空ける間（ms）。境目の強さで決まる。 */
@@ -3257,10 +3239,10 @@ export async function novelVoiceState(
       let durationMs = 0;
       let errorKind = "";
       // 生成待ちの数は仕事で数え、塊の状態は既存音声を優先する。
-      // 旧形式（stale）の塊を再生成すると、従来は状態が queued に
-      // 置き換わって生成済みの数が減り（22/23 → 生成開始で20/23）、
-      // 再生対象からも一時的に外れていた（2026-12-19 利用者報告）。
-      // 既存音声は新しい音声が出来るまで再生できるままにする。
+      // 旧形式（stale）の塊を再生成しても、状態を queued に
+      // 置き換えない（生成済みの数が減り、再生対象からも一時的に
+      // 外れてしまうため）。既存音声は新しい音声が出来るまで
+      // 再生できるままにする。
       if (job && (job.status === "pending" || job.status === "running")) {
         queuedCount++;
       }
@@ -3329,8 +3311,7 @@ export async function novelVoiceState(
  * 小説の章（chapterNo 指定時）または全章の読み上げ仕事を作る。
  * 生成済み（本文が同じ）・生成待ちの塊は飛ばし、force の時だけ
  * 生成済みも作り直す。chunkIndex 指定時はその塊だけを対象にし、
- * 生成済みでも作り直す（生成ウィンドウの各セルの再生成、
- * 2026-12-19 利用者要望）。全体OFF・ツール無し・声未設定は例外で拒否。
+ * 生成済みでも作り直す（生成ウィンドウの各セルの再生成）。全体OFF・ツール無し・声未設定は例外で拒否。
  */
 export async function createNovelVoiceJobs(
   ctx: Ctx,
@@ -3367,7 +3348,7 @@ export async function createNovelVoiceJobs(
       const text = chapter.chunks[index]!.text;
       const messageId = novelChunkMessageId(args.novelId, chapter.chapterNo, index);
       // 小説本文の括弧内（心内語・補足など）も本文として読む。
-      // 合成単位は文で、間は区切りの強さで変える（2026-12-19）。
+      // 合成単位は文で、間は区切りの強さで変える。
       const prepared = prepareSpeech(text, {
         readActionDesc: true,
         reading: profile.reading,

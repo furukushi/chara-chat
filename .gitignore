@@ -23,7 +23,6 @@ icon.webp
 *.muse-github-snapshot-sync.json
 __pycache__/
 *.pyc
-client/dist-cvm/
 server/.generated/
 *.voice.gguf
 *.gguf

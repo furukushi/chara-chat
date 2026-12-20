@@ -6,7 +6,7 @@ import type { Db, RequestRow } from "./core";
 import { engineLabel, readReplyAiSettings, recordEngineAuthError } from "./reply-ai";
 
 
-// ------------------------------------------------------- Claude への通知（v2.1 / v2.2 / v2.3）
+// ------------------------------------------------------- Claude への通知
 //
 // 返信が届いた時（生成の成功時）に、Muse 側（メインのチャット）へ通知
 // メッセージを送る。全体設定「返信が届いたらClaudeに通知する」（meta の
@@ -17,7 +17,7 @@ import { engineLabel, readReplyAiSettings, recordEngineAuthError } from "./reply
 // 認証失敗の通知は、失敗が連続しても煩くならないようエンジンごとに
 // 30分に1回まで。
 //
-// v2.2 での経路変更（2026-11-25 の実発生を受けた修復）: v2.1 は
+// での経路変更（実発生を受けた修復）: は
 // completeRequest / failRequest の処理中から ctx.agent.spawnTask で通知専用
 // タスクを起動し、そのタスクの報告がユーザーのチャットへ届く想定だった。
 // しかし completeRequest 等を呼ぶのは仲介エージェント自身であり、その文脈
@@ -25,8 +25,8 @@ import { engineLabel, readReplyAiSettings, recordEngineAuthError } from "./reply
 // 返信が完了しても通知が1件も届かなかった）。そのため通知文は meta の
 // notify_outbox（未送信の通知キュー）へ積む方式に変えた。
 //
-// v2.3 での経路変更（2026-11-25、v2.2 でも届かなかった実発生を受けた修復）:
-// v2.2 は「仲介エージェントが処理の最後に getPendingNotifications で受け
+// での経路変更（でも届かなかった実発生を受けた修復）:
+// は「仲介エージェントが処理の最後に getPendingNotifications で受け
 // 取り、自分の最終報告へ原文のまま含めて ackNotifications で受け渡し済みに
 // する。仲介の最終報告はメインのエージェントへ届くため、そこからユーザー
 // のチャットへ通知される」という前提だった。しかし仲介は、チャット配送を
@@ -35,7 +35,7 @@ import { engineLabel, readReplyAiSettings, recordEngineAuthError } from "./reply
 // かった。実地でも、通知はキューへ積まれ仲介が受け渡し済みにした（キュー
 // が空に戻った）にもかかわらず、ユーザーのチャットには1件も表示されな
 // かった。つまり欠けていたのは「報告→チャット表示」の最後の一区間である。
-// そのため v2.3 では通知の受け渡しを仲介から完全に切り離した。配送は、
+// そのため では通知の受け渡しを仲介から完全に切り離した。配送は、
 // チャット配送先（ユーザーのメインチャット）を明示したエージェント型の
 // 定期実行 chara-chat-notify-delivery（1分間隔、所有者はこのスペース）
 // が担う: getPendingNotifications で未送信の通知を読み、あれば
@@ -44,7 +44,7 @@ import { engineLabel, readReplyAiSettings, recordEngineAuthError } from "./reply
 // 何も報告せずに終わる。仲介は通知に一切触れない（仲介が先に受け渡し済み
 // にしてしまうと、配送経路から通知が消えてしまうため）。
 //
-// 別環境への移行時の前提（2026-12-12 コード見直し）: 次の2つの定期実行は
+// 別環境への移行時の前提: 次の2つの定期実行は
 // コードの外（スケジューラ側）にあり、移行先でも同じものを作成しないと
 // 生成の合図と通知配送が動かない。(1) 合図の掃除: 1分間隔でこのアプリの
 // signalAll アクションを呼ぶ。(2) 通知配送: 1分間隔で
@@ -122,8 +122,8 @@ export async function notifyNovelCompleted(db: Db, novelId: number, title: strin
  */
 export async function notifyAuthFailure(db: Db, where: string, engineArg?: string) {
   const engine = engineArg ?? (await readReplyAiSettings(db)).engine;
-  // 設定画面の赤色表示用に、ログイン切れが起きたエンジンを記録する
-  // （2026-12-12）。通知のクールダウン中でも記録は毎回行う。
+  // 設定画面の赤色表示用に、ログイン切れが起きたエンジンを記録する。
+  // 通知のクールダウン中でも記録は毎回行う。
   await recordEngineAuthError(db, engine);
   const name = engineLabel(engine);
   const cooldownKey = `last_auth_notify_at:${engine}`;

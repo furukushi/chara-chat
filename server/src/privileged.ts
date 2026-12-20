@@ -8,7 +8,7 @@
 // は actions.ts 側で行う。解決に失敗・超過した場合は ok=false を返し、
 // 呼び出し側は取得しない側へ倒す（fail closed）。
 //
-// resolveMediatorPaths（公開リポジトリ向け対策1、2026-12-08）: 仲介手順文
+// resolveMediatorPaths（公開リポジトリ向け対策1）: 仲介手順文
 // （mediator.ts の MEDIATOR_MESSAGE）に埋め込まれていた環境固有の絶対パスを、
 // 環境変数で上書き可能にするための解決口。環境変数の読み取りとパスの存在
 // 確認はホスト側でしかできないため、解決そのものをここへ置き、アクション
@@ -17,7 +17,7 @@
 // 汎用的なデフォルト」。この環境では既存パスがそのまま返るため、従来の
 // 動作は変わらない。
 //
-// checkEngineAvailability（2026-12-12、利用者要望）: 生成AI（Claude Code /
+// checkEngineAvailability: 生成AI（Claude Code /
 // GitHub Copilot / Codex CLI / Gemini API）がこの環境で実行できるかの判定口。解決済み
 // バイナリが見つかるか（パスなら実在確認、コマンド名だけなら PATH 上を
 // 探す）と、認証情報ファイル（~/.claude/.credentials.json /
@@ -28,15 +28,14 @@
 // （選択していないAIの警告は出さない。選択自体は禁止しない）。
 // Muse は常時実行可能として扱うため対象外。
 //
-// synthesizeVoiceSample / synthesizeVoiceSpeedSamples（2026-12-18、
-// 利用者要望）: キャラ音声設定で選んだ声のサンプル（固定文
+// synthesizeVoiceSample / synthesizeVoiceSpeedSamples: キャラ音声設定で選んだ声のサンプル（固定文
 // 「ボイスのサンプルです」と、速度別の「速度nの読み上げです」）を
 // アダプタ契約で直接合成する口。速度別は選べる全速度分を1回の
 // アダプタ起動でまとめて合成する。成果物はアクション側が blobs へ
 // 固定保存し、以降は即時再生する。吹き出し音声の仲介経路とは別で、
 // LLM の文脈に音声データを通すことはない。
 //
-// checkAvatarManagerAvailability（2026-12-17、利用者要望）: 連携先の
+// checkAvatarManagerAvailability: 連携先の
 // アバター管理ツール（アバター総合管理アプリ）がこの実行環境にあるかの
 // 判定口。連携先スペース（slug は環境変数 CHARA_CHAT_AVATAR_MANAGER_SLUG
 // で指定する。未指定時は空＝連携先なしで、判定は false）のフォルダが
@@ -45,12 +44,12 @@
 // 「アバター管理から一括取り込み」を選択できない形（グレーアウト）で
 // 出し、説明は「アバター管理ツールが必要です」だけにする。
 //
-// checkVoiceAvailability（2026-12-18、音声読み上げ）: 音声生成ツール
+// checkVoiceAvailability: 音声生成ツール
 // （第一版は irodori-cpu＋同梱アダプタ tools/tts-adapter-irodori.py）
 // がこの環境で使えるかと、登録済み声ファイルが声フォルダに在るかの
 // 判定口。声フォルダに在る .voice.gguf の一覧も返し、未登録の声
 // （その環境で既に読み上げに使っている声など）を各環境で任意に
-// 登録できるようにする（2026-12-18、利用者要望。声そのものは
+// 登録できるようにする（声そのものは
 // コードに埋め込まない）。環境差はホスト側アダプタの入出力契約で吸収し、別ツール
 // 環境は環境変数 CHARA_CHAT_TTS_CMD で同じ契約のアダプタへ差し替える
 // （その場合はアダプタ自体の実在で利用可能と判定する）。声フォルダは
@@ -58,7 +57,7 @@
 // 汎用デフォルト。ツール無し環境では画面でグレーアウト＋「音声生成
 // ツールが必要です」とし、サーバ側でも生成を拒否する。
 //
-// Claude の長期トークン（2026-12-14、利用者要望）: 生成用設定フォルダへ
+// Claude の長期トークン: 生成用設定フォルダへ
 // ~/.claude/.credentials.json を毎回上書きコピーする運用は、更新用
 // トークンのローテーションと競合して更新が失敗し、アクセストークンの
 // 寿命（約8時間）でログイン切れになっていた。対策として、claude
@@ -177,7 +176,7 @@ export const privileged = definePrivilegedContracts({
     }),
   },
 
-  // synthesizeVoiceSample（2026-12-18、利用者要望）: 声ごとの固定
+  // synthesizeVoiceSample: 声ごとの固定
   // サンプル文をアダプタ契約で1件だけ合成し、成果物を base64 で
   // 返す口。吹き出し音声と違い仲介（LLM）を経由しないため、短い
   // 固定文の成果物（数KB〜数百KB）を直接受け渡す。合成は声ごとに
@@ -201,7 +200,7 @@ export const privileged = definePrivilegedContracts({
     }),
   },
 
-  // synthesizeVoiceSpeedSamples（2026-12-18、利用者要望）: 速度別
+  // synthesizeVoiceSpeedSamples: 速度別
   // サンプル（「速度nの読み上げです」）を選べる速度の不足分だけ
   // まとめて合成し、速度ごとに成果物を base64 で返す口。アダプタを
   // 速度ごとに起動し直さず、1回の起動で全件を処理する。
@@ -393,7 +392,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
     });
     return {
       // Claude の認証有無は、credentials.json か長期トークン
-      // ファイルのどちらかがあれば有りとする（2026-12-14）。
+      // ファイルのどちらかがあれば有りとする。
       // 長期トークンだけの環境（本体へログインしていない等）でも
       // 生成できるため。どちらも中身は読まない。
       claude: {
@@ -596,7 +595,7 @@ function resolvePaths(slug?: string) {
     claude_bin: pick("CHARA_CHAT_CLAUDE_BIN", join(home, ".local", "bin", "claude"), "claude"),
     config_dir: pick("CHARA_CHAT_CLAUDE_CONFIG_DIR", join(legacyBase, "claude-config"), join(home, ".config", "chara-chat", "claude-config")),
     credentials_path: pick("CHARA_CHAT_CREDENTIALS_PATH", join(home, ".claude", ".credentials.json"), join(home, ".claude", ".credentials.json")),
-    // 長期トークン（2026-12-14）: 既定の保存先は
+    // 長期トークン: 既定の保存先は
     // ~/.config/chara-chat/claude-oauth-token。ファイルが無い環境でも
     // パス自体はこの既定値を返し、仲介手順側が有無で分岐する
     // （無ければ従来通り credentials.json のコピーで認証する）。
@@ -607,7 +606,7 @@ function resolvePaths(slug?: string) {
     ),
     runtime_dir: runtimeDir,
     work_dir: workDir,
-    // GitHub Copilot（2026-12-12 追加）: 生成専用 COPILOT_HOME は、
+    // GitHub Copilot: 生成専用 COPILOT_HOME は、
     // 既存の作業フォルダ群（legacyBase）がある環境ではその配下に置き、
     // 無い環境では汎用フォルダ配下に置く（フォルダ自体は仲介が作る）。
     // 認証情報は ~/.copilot/config.json（ログイン時に保存される）に
@@ -625,7 +624,7 @@ function resolvePaths(slug?: string) {
       join(home, ".copilot", "config.json"),
       join(home, ".copilot", "config.json"),
     ),
-    // Codex CLI（2026-12-12 追加）: 生成専用 CODEX_HOME は Copilot と
+    // Codex CLI: 生成専用 CODEX_HOME は Copilot と
     // 同じく、既存の作業フォルダ群（legacyBase）がある環境ではその
     // 配下に置き、無い環境では汎用フォルダ配下に置く（フォルダ自体は
     // 仲介が作る）。認証情報は ~/.codex/auth.json（ログイン時に
@@ -644,7 +643,7 @@ function resolvePaths(slug?: string) {
       join(home, ".codex", "auth.json"),
       join(home, ".codex", "auth.json"),
     ),
-    // Gemini（2026-12-20 追加）: APIキーファイルの既定は
+    // Gemini: APIキーファイルの既定は
     // ~/.config/chara-chat/gemini-api-key（Claude の長期トークンと
     // 同じ置き場所）。ファイルが無い環境でもパス自体はこの既定値を
     // 返す。キーの値は読まない・返さない。
@@ -653,7 +652,7 @@ function resolvePaths(slug?: string) {
       join(home, ".config", "chara-chat", "gemini-api-key"),
       join(home, ".config", "chara-chat", "gemini-api-key"),
     ),
-    // Gemini 接続ヘルパー（2026-12-20）: キーを代理交換する接続
+    // Gemini 接続ヘルパー: キーを代理交換する接続
     // ヘルパーが在る環境ではアダプタがそれを優先し、無い環境では
     // 環境変数キー等で直接APIを呼ぶ。既定パスは持たず、環境変数
     // CHARA_CHAT_GEMINI_HELPER_PATH で指定した時だけ使う（未指定は
@@ -726,7 +725,7 @@ function resolveVoicePaths(slug?: string) {
   };
 }
 
-// Gemini 生成アダプタの解決（2026-12-20）。使うのは、環境変数
+// Gemini 生成アダプタの解決。使うのは、環境変数
 // CHARA_CHAT_GEMINI_ADAPTER_PATH で明示指定されたパスと、自アプリ
 // 同梱アダプタ（自 slug の tools/gemini-generate.py）だけ。他の
 // Space のフォルダを走査したり、旧配置（workspace/your_files/

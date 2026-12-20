@@ -41,10 +41,7 @@ export function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onC
   // ようにする（全文出力シートと同じフォールバック）。
   const [promptFallback, setPromptFallback] = useState<string | null>(null);
   // 生成用プロンプト（指示書＋形式説明）のコピー: 正本はサーバ側
-  // （settings-guide.ts）にある。以前は押した時に取得してから
-  // コピーしていたが、取得を待つ間にタップ操作の有効期限が切れ、
-  // iOS ではクリップボード書き込みが拒否されて「コピーできません
-  // でした」になっていた（2026-12-20 利用者報告）。シートを開いた
+  // （settings-guide.ts）にある。シートを開いた
   // 時点で先に取得しておき、押した直後に手元の本文をコピーする。
   const generationPrompt = useQuery({
     queryKey: ["profile-generation-prompt"],
@@ -168,14 +165,13 @@ export function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onC
   });
   const avatarLinkEnabled = globalSettings.data?.avatar_link_enabled ?? false;
   // アバター管理ツールが無い環境では連携は使えない。連携していない
-  // 時はカテゴリ反映の導線を出さず、注記も出さない（2026-12-20
-  // 利用者要望。「取り込む」の下に「アバター管理ツールが必要です」
+  // 時はカテゴリ反映の導線を出さず、注記も出さない（「取り込む」の下に「アバター管理ツールが必要です」
   // だけ出ても何を指すか分からないため。全体設定の表示は従来通り）。
   const avatarToolAvailable = globalSettings.data?.avatar_tool_available ?? true;
   const avatarLinkUsable = avatarLinkEnabled && avatarToolAvailable;
   return (
     // 閉じる操作は右上の×と、シート外（オーバーレイ）のクリックのみ。
-    // 下部の「閉じる」ボタンは置かない（2026-12-12 利用者要望）。
+    // 下部の「閉じる」ボタンは置かない。
     <div
       className="sheet-overlay"
       role="dialog"

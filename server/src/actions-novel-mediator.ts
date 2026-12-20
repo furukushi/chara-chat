@@ -76,7 +76,7 @@ const workItemShape = z.object({
   user_prompt: z.string(),
   engine: z.string(),
   model: z.string(),
-  // JSON形式の自動修正（2026-12-11）: true の item は新規生成ではなく、
+  // JSON形式の自動修正: true の item は新規生成ではなく、
   // 前回出力の形式だけを直す修正指示（プロンプトに材料と仕様が入っている）。
   json_fix: z.boolean(),
 });
@@ -183,7 +183,7 @@ async function applyPlanReviewResult(db: Db, novel: NovelRow, work: NovelWorkRow
   const oldData = oldPlan ? await planDataFromRow(db, oldPlan) : null;
   const diffs = oldData ? diffPlans(oldData, data) : [];
   // タイトル: ユーザーが書き直したタイトルは上書きしない。ただしレビューで
-  // 「タイトルを変えて」と明示的に指摘した場合は更新する（設計書 4.8）。
+  // 「タイトルを変えて」と明示的に指摘した場合は更新する。
   const allowTitle = feedback.includes("タイトル");
   const plan = await savePlanVersion(db, novel, data, work, { allowTitleOverwrite: allowTitle });
   await db.update(schema.novelPlans).set({ rawResponse: output }).where(eq(schema.novelPlans.id, plan.id));
@@ -233,7 +233,7 @@ async function applyResearchResult(db: Db, novel: NovelRow, work: NovelWorkRow, 
         };
       })
       .filter((i) => i.heading);
-    // 調べ切れなかった点（note）は作品メモの項目にしない（2026-12-08）。
+    // 調べ切れなかった点（note）は作品メモの項目にしない。
     // finishResearch 経由で、その回のメモ版の履歴要約にだけ残す。
     note = o.note;
   } catch (e) {
@@ -265,7 +265,7 @@ async function applyMaterialResult(db: Db, novel: NovelRow, work: NovelWorkRow, 
 }
 
 /**
- * シーン生成の出力をシーンごとの本文・要約へ分割する（2026-12-11、改善案2）。
+ * シーン生成の出力をシーンごとの本文・要約へ分割する。
  * 形式は ===シーンN=== 本文 ===要約N=== 要約 を対象シーンの順に並べたもの。
  * マーカーの欠落・順序やシーン数の不一致・空の本文や要約・マーカー前の
  * 前置きがある出力は例外にし、部分保存せず生成失敗として再試行させる。
@@ -322,7 +322,7 @@ function parseSceneBatchOutput(
 }
 
 async function applySceneResult(db: Db, novel: NovelRow, work: NovelWorkRow, output: string) {
-  // まとまり全体を1件の仕事として扱う（2026-12-11、改善案2）: 出力を
+  // まとまり全体を1件の仕事として扱う: 出力を
   // 全て検証してからシーンごとに保存する。分割できない出力は例外になり、
   // どのシーンも保存されないまま生成失敗として再試行される。
   const payload = parseJsonObjectSafe(work.payloadJson);
@@ -529,8 +529,8 @@ async function applyPolishFixResult(db: Db, novel: NovelRow, work: NovelWorkRow,
     const sections = splitSections(output);
     const intent = sections.get("意図") ?? "";
     const reason = sections.get("修正理由") ?? "";
-    // 保存する本文からは段落頭の字下げ（全角スペース）を機械的に除去する
-    // （2026-12-08）。推敲履歴の rawResponse には元の出力がそのまま残る。
+    // 保存する本文からは段落頭の字下げ（全角スペース）を機械的に除去する。
+    // 推敲履歴の rawResponse には元の出力がそのまま残る。
     const body = stripParagraphIndents(sections.get("本文") ?? "");
     const summary = sections.get("要約") ?? "";
     if (!body) throw new Error("推敲の修正本文が空です");
@@ -606,8 +606,7 @@ export const novelMediatorActions = {
       // 仲介の仕事取得でも行う）。
       await releaseDueRateHeldNovelWork(db);
       // 低優先度: 返信・レビュー・再生成の待ちがある間は小説を取り出さない。
-      // 音声仕事（voice_jobs）はこの判定から必ず除外する（2026-12-18、
-      // 設計書 §4。除外しないと自動音声が常に pending の環境で小説が
+      // 音声仕事（voice_jobs）はこの判定から必ず除外する（除外しないと自動音声が常に pending の環境で小説が
       // 永久に止まる。自動音声は仲介手順で再生成の後・小説の前に処理
       // されるため、優先順位は手順側で保たれる）。
       const busyReplies = await db
@@ -641,7 +640,7 @@ export const novelMediatorActions = {
         // 完成済みの作品は通常の仕事を取り出さないが、紹介文の生成
         // （blurb）と表紙の生成（cover）は完成後にも処理する仕事なので取り出す。
         if (novel.status === "done" && work.kind !== "blurb" && work.kind !== "cover") continue;
-        // JSON形式の自動修正（2026-12-11）: payload に修正状態がある仕事は、
+        // JSON形式の自動修正: payload に修正状態がある仕事は、
         // 新規生成ではなく前回出力の形式だけを直す修正指示として渡す。使うAIは
         // 元の仕事と同じ判定（resolveWorkAi）。修正指示のプロンプトも全体ログへ
         // 記録する（取得のたびに重複しないよう、見出しの有無で判定する）。
@@ -713,7 +712,7 @@ export const novelMediatorActions = {
       const novel = await getPlanNovel(db, work.novelId);
       if (!novel) return { ok: false };
       // 生成結果が返ってきた＝そのエンジンのログインは生きているため、
-      // 赤色表示用のログイン切れ記録を消す（2026-12-12。リサーチ・表紙は
+      // 赤色表示用のログイン切れ記録を消す（リサーチ・表紙は
       // 仲介固定でエンジンを使わないため対象外）。
       if (work.kind !== "research" && work.kind !== "cover" && args.output.trim()) {
         const ai = await resolveWorkAi(db, novel, work);
@@ -727,14 +726,14 @@ export const novelMediatorActions = {
         await applyWorkResult(db, novel, work, args.output);
       } catch (e) {
         const detail = e instanceof Error ? e.message : String(e);
-        // JSON形式の自動修正（2026-12-11）: JSON形式の工程で形式違反だった
+        // JSON形式の自動修正: JSON形式の工程で形式違反だった
         // 場合、失敗として確定せず、違反した出力と理由を payload へ保持して
         // 同じ仕事を pending へ戻し、修正指示を1回だけ自動実行する。工程ごと
         // の失敗処理（handleWorkFailure: 自動再生成の回数・要対応化）は通ら
         // ないため、修正指示は自動再生成の回数を消費しない。修正後も形式
         // 違反なら、payload に修正状態があるためここへは入らず、下の失敗
         // 処理で自動再生成（最大5回、再生成ごとに修正指示も改めて1回入る）
-        // へ進む（2026-12-17）。
+        // へ進む。
         if (e instanceof JsonFormatError && JSON_WORK_KINDS.has(work.kind) && !jsonFixStateOf(work)) {
           const payload = parseJsonObjectSafe(work.payloadJson);
           await db
@@ -766,7 +765,7 @@ export const novelMediatorActions = {
           .where(eq(schema.novelWorkItems.id, work.id));
         await appendNovelWorkLog(db, work, "失敗", `理由: generation_error\n${detail}`);
         const fresh = await getNovelOrThrow(db, novel.id);
-        // 失敗しても停止せず、最大5回まで自動で再生成する（2026-12-17）。
+        // 失敗しても停止せず、最大5回まで自動で再生成する。
         // 再生成が投入されたら、仲介の取得し直し任せにせず即時に蹴る
         // （JSON形式の修正指示と同じ扱い）。
         const autoRetry = await handleWorkFailure(db, fresh, work, "generation_error", detail);
@@ -851,7 +850,7 @@ export const novelMediatorActions = {
         return { ok: true };
       }
       if (args.reason === "rate_limited") {
-        // 使用量上限の制限待ち（2026-12-08）: auth_error と同様に失敗と
+        // 使用量上限の制限待ち: auth_error と同様に失敗と
         // して確定せず rate_wait で残す。工程ごとの失敗処理
         // （handleWorkFailure: 自動再試行の回数・要対応化）は通らない。
         // 再開は signalAll の見張りと getNovelWorkItems の
@@ -873,7 +872,7 @@ export const novelMediatorActions = {
       await appendNovelWorkLog(db, work, "失敗", `理由: ${args.reason}${detail ? `\n${detail}` : ""}`);
       let autoRetry: number | null = null;
       if (novel) {
-        // 失敗しても停止せず、最大5回まで自動で再生成する（2026-12-17）。
+        // 失敗しても停止せず、最大5回まで自動で再生成する。
         autoRetry = await handleWorkFailure(db, novel, work, args.reason, detail);
       }
       invalidateScopedQueries(ctx, [["home"], ["novels"], ["novel"], ["novel-header"], ["novel-detail"], ["novel-plan"], ["novelCompletionNotices"], ["last-read-novel"], ["queue"]]);

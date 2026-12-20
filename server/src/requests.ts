@@ -9,7 +9,7 @@ import { lastDoneUpto, chatRequestTargets, groupRequestTargets } from "./state-b
 /**
  * 自動生成リクエストの決着（成功/失敗）を自動生成ログへ残す。新規チャット型では
  * 成功時に schedules.last_group_id を今回のグループへ更新する（前回生成した
- * グループの記録として保持する。設計書 v3.2 以降、生成の履歴参照には使わない）。
+ * グループの記録として保持する）。
  * manual リクエストでは何もしない。
  */
 export async function closeOutAutoRequest(db: Db, req: RequestRow, ok: boolean, reason = "") {
@@ -99,8 +99,7 @@ export type RequestStateLite = { id: number; status: string };
 
 /**
  * 一覧（listHome）用: 全対象のリクエスト状態（有効なもの・最新のもの・
- * 失敗の表示済み位置）を定数回のクエリでまとめて返す（2026-12-11、
- * 個人タブの高速化）。キーは `${kind}:${targetId}`。対象ごとの
+ * 失敗の表示済み位置）を定数回のクエリでまとめて返す（個人タブの高速化）。キーは `${kind}:${targetId}`。対象ごとの
  * resolveRequestState + buildRequestInfo と同じ判定材料で、有効な
  * リクエストは対象ごとに id が最大のもの、最新は対象ごとの最大 id の行。
  * resolveRequestState と違い、有効なものがある対象でも latest を返す
@@ -110,7 +109,7 @@ export async function requestStatesBulk(
   db: Db,
   scope?: { chatIds?: readonly number[]; groupIds?: readonly number[] },
 ): Promise<Map<string, { active: RequestStateLite | null; latest: RequestStateLite | null; failAcked: number }>> {
-  // scope（2026-12-11、個人タブの逐次表示）: 渡した対象分だけに絞る。
+  // scope（個人タブの逐次表示）: 渡した対象分だけに絞る。
   // 省略した側は従来通り全件（listHome は両方省略）。
   const chatIds = scope?.chatIds;
   const groupIds = scope?.groupIds;
@@ -196,7 +195,7 @@ export function homeRequestStatus(
   return "none";
 }
 
-// ------------------------------------------------------- 戻し下書き（v1.4）
+// ------------------------------------------------------- 戻し下書き
 
 /**
  * リクエストが failed に確定した時点で呼ぶ。対象だった利用者発言
@@ -205,7 +204,7 @@ export function homeRequestStatus(
  * 対象の発言が既に無い（削除済み等）場合は何もしない。
  */
 export async function materializeFailedDraft(db: Db, req: RequestRow, reason: string) {
-  // 自動生成（auto）は送信取り消し・戻し下書きの対象外（設計書 v2.0 / B）。
+  // 自動生成（auto）は送信取り消し・戻し下書きの対象外。
   // 対象となる利用者発言が無いため、下書きは作らない。
   if (req.origin === "auto") return;
   const doneUpto = await lastDoneUpto(db, req.targetKind, req.targetId);
@@ -274,11 +273,11 @@ export async function clearDraft(db: Db, kind: "chat" | "group", targetId: numbe
     .where(and(eq(schema.drafts.targetKind, kind), eq(schema.drafts.targetId, targetId)));
 }
 
-// ------------------------------------------------------- 失敗通知の表示済み管理（v1.19）
+// ------------------------------------------------------- 失敗通知の表示済み管理
 //
 // 返信に失敗した時の通知（チャット画面の失敗バナー・一覧の「失敗」バッジ・
 // 下書きの失敗理由）は、その会話を一度開いて状態取得したら表示済みにする。
-// 利用者が何もしなくても、次に開いた時からは失敗の表示が消える（利用者要望）。
+// 利用者が何もしなくても、次に開いた時からは失敗の表示が消える。
 // 表示済みの位置は meta の `fail_ack:<kind>:<targetId>` に、表示済みにした
 // failed リクエストのIDを保持する。新しい失敗（IDが大きい）は再び表示される。
 

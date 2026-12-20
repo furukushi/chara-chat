@@ -11,7 +11,7 @@ import { SheetHeader, useBackdropClose } from "./sheets";
 import { useVoiceSettings } from "./voice";
 
 
-// ------------------------------------------------------------------ character settings menu (v1.8)
+// ------------------------------------------------------------------ character settings menu
 
 export function GearIcon() {
   return (
@@ -25,9 +25,8 @@ export function GearIcon() {
 type MenuSheetItem = { label: string; description: string; onSelect: () => void; danger?: boolean; disabled?: boolean };
 
 /** メニューシート共通の土台（タイトル＋右上の×＋項目ボタン列＋閉じるボタン）。
- * その他などの設定メニューはこの土台を使う（チャット／グループ画面の
- * 設定は2026-12-17に吹き出しへ移した）。ウィンドウの外（背景）を押しても閉じる
- * （2026-12-17、利用者要望。閉じる判定は useBackdropClose で、押し始めも
+ * その他などの設定メニューはこの土台を使う。ウィンドウの外（背景）を押しても閉じる
+ * （閉じる判定は useBackdropClose で、押し始めも
  * 離した場所も背景自身の時だけ閉じる）。
  * leading はタイトル左に置く要素（キャラのアバターなど）。titleTruncate は
  * 長いタイトルを1行で省略表示するかどうか。 */
@@ -93,7 +92,7 @@ export type PopoverMenuItem = {
   onSelect: () => void;
   danger?: boolean;
   disabled?: boolean;
-  // 右端に出す現在の状態（ON/OFF・件数など。2026-12-17、チャット／
+  // 右端に出す現在の状態（ON/OFF・件数など。チャット／
   // グループ設定の吹き出し用）。説明文は付けない方針のまま、状態だけ添える。
   trailing?: string;
   // この項目の上に区切り線を引く（danger 項目は従来通り自動で引く）。
@@ -148,7 +147,7 @@ export const popoverIcons = {
       <path d="M15.5 9.5a4 4 0 0 1 0 5M18 7a7.5 7.5 0 0 1 0 10" />
     </PopoverIcon>
   ),
-  // 以下はチャット／グループ画面の設定吹き出し用（2026-12-17）。
+  // 以下はチャット／グループ画面の設定吹き出し用。
   autoTopic: (
     <PopoverIcon>
       <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z" />
@@ -222,16 +221,15 @@ export const popoverIcons = {
 };
 
 /**
- * 設定吹き出し（2026-12-17、利用者要望。Discord の操作メニューを
+ * 設定吹き出し（Discord の操作メニューを
  * 参考にした形）。個人タブ・グループタブの各セルの「⋯」と、個人／
- * グループチャット画面上部の「設定」ボタンがこれを使う（同日追加要望で
- * チャット側もシートから吹き出しへ移した。その他メニュー等の他の
+ * グループチャット画面上部の「設定」ボタンがこれを使う（その他メニュー等の他の
  * 設定ウィンドウは従来のシートのまま）。項目を押すと吹き出しを閉じて
  * からその項目のウィンドウを開き（トグル項目はその場で切り替わり）、
  * 外側を押す・Esc・スクロール・画面回転で閉じる。位置はボタンの真下
  * （下に収まらなければ真上）に、ボタンのある側へ寄せて画面内に収める。
  * 下端は他のウィンドウと同じく Muse のフッター分
- * （--host-footer-bottom）を避ける（2026-12-20、利用者要望）。
+ * （--host-footer-bottom）を避ける。
  * 項目数が多く画面に収まらない時は吹き出し内をスクロールさせる。
  * anchorId はボタン側の data-cell-menu-anchor と対応させ、ボタン自身の
  * 押下（開閉の切り替え）を外側押下として扱わないために使う。
@@ -294,8 +292,7 @@ export function CellMenuPopover({
   useEffect(() => {
     const close = () => onCloseRef.current();
     // 外側を押して閉じるのは、押し始めも離した場所も外側の時だけ
-    // （2026-12-19、利用者要望。シートの useBackdropClose と同じ扱い。
-    // 外側で押して内側で離した場合と、内側で押して外側で離した場合は
+    // （シートの useBackdropClose と同じ扱い。外側で押して内側で離した場合と、内側で押して外側で離した場合は
     // 閉じない）。タッチでは離した時の target が押し始めの要素に固定
     // されるため、離した座標が吹き出しの内側かどうかでも判定する。
     let pressOutside = false;
@@ -412,7 +409,7 @@ export function CellMenuPopover({
   );
 }
 
-/** チャット上部の状態表示（2026-12-17、利用者要望）。自動設定・
+/** チャット上部の状態表示。自動設定・
  * フレーバーは設定吹き出しへ移したが、設定されている場合だけ上部に
  * 「自動」「フレーバー：N」とそれぞれ表示する（押せるボタンではない）。 */
 export function ActiveSettingBadges({
@@ -439,7 +436,7 @@ export function ActiveSettingBadges({
   );
 }
 
-/** 個人タブのセル「⋯」から開く設定の吹き出し（2026-12-17、利用者要望）。
+/** 個人タブのセル「⋯」から開く設定の吹き出し。
  * 項目はアイコン＋名前だけで、押すと各項目のウィンドウが開く。 */
 export function CharacterCellMenuPopover({
   character,
@@ -464,7 +461,7 @@ export function CharacterCellMenuPopover({
   onVoiceSettings: () => void;
   onDelete: () => void;
 }) {
-  // 音声読み上げ（2026-12-18）: 全体ONの時だけ「音声設定」を出す。
+  // 音声読み上げ: 全体ONの時だけ「音声設定」を出す。
   // シート自体は呼び出し側が持つ（吹き出しを閉じるとこの部品ごと
   // アンマウントされるため、内部状態では開けない）。
   const voiceSettings = useVoiceSettings();
@@ -501,7 +498,7 @@ function SettingsReviewSection({ characterId, characterName }: { characterId: nu
   const [showHistory, setShowHistory] = useState(false);
   const [tidyError, setTidyError] = useState("");
   const [tidyDone, setTidyDone] = useState(false);
-  // 指示書の本文表示（2026-12-16 利用者要望）: 「指示書に沿って整理」欄で
+  // 指示書の本文表示: 「指示書に沿って整理」欄で
   // 指示書そのものを読めるようにする。正本はサーバ側（settings-guide.ts）
   // にあるため、開いた時に getSettingsGuide で取得して欄内に展開する
   // （文面はビルドで固定のため、取得後は再取得しない）。
@@ -673,16 +670,15 @@ function SettingsReviewSection({ characterId, characterName }: { characterId: nu
 }
 
 /** レビューの画面（「設定を編集する」画面の保存ボタンの上にある「レビュー」
- * ボタンから移動する。2026-12-16 に「詳細設定」から改名。中身がレビュー
+ * ボタンから移動する。中身がレビュー
  * だけのため）。設定全体へのレビューだけを集めた画面で、この画面で変更して
  * そのまま保存できる（レビューは送信ボタン）。本体の編集フォームとは
  * 独立しており、戻ると編集画面へ戻る。右上の×も下の「設定の編集に
- * 戻る」ボタンと同じく編集画面へ戻す（2026-12-16 利用者要望。以前は
- * ×で設定画面まで閉じていた）。
+ * 戻る」ボタンと同じく編集画面へ戻す。
  * 自動レビューの ON/OFF はここには無い: 自動レビューはキャラ設定ではなく、
  * チャット画面のレビューモードを ON にして送信した時に実行される。
  * 下余白は設定画面と同じく Muse のフッター分を避ける
- * （2026-12-20 利用者要望。theme.css 参照）。 */
+ * （theme.css 参照）。 */
 export function CharacterReviewSheet({
   character,
   onBack,

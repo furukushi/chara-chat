@@ -7,17 +7,17 @@ import type { Db } from "./core";
 import { deleteConversationData } from "./conversation-deletion";
 import { GROUP_RETENTION_LAST_SWEEP_KEY, readGlobalPrefs } from "./global-prefs";
 
-// 古いグループチャットの自動削除（2026-12-16 追加）。
+// 古いグループチャットの自動削除。
 // 全体設定で ON にした時だけ、保持期間（7 / 30 / 60 / 90 / 180日）を過ぎた
 // グループを削除する。既定は OFF で、OFF の間は何も消えない。
 // 判定基準は最終活動時刻（最後の発言時刻。発言が無いグループは作成時刻）。
 // 次のグループは保持期間を過ぎていても削除しない:
 // - お気に入りのグループ
 // - 既存グループ型スケジュールの対象になっているグループ
-//   （有効・無効を問わない。スケジュールの対象を勝手に消さないため）
+// （有効・無効を問わない。スケジュールの対象を勝手に消さないため）
 // - 生成待ち／生成中のグループ（返信リクエスト・再生成が
-//   pending / processing / auth_wait / rate_wait のもの、議題の準備中・
-//   ログイン待ち・制限待ちのもの）
+// pending / processing / auth_wait / rate_wait のもの、議題の準備中・
+// ログイン待ち・制限待ちのもの）
 // 実行は signalAll の共通経路（runSignalAll）に相乗りし、走査は最大で
 // 6時間に1回へ間引く（保持期間の単位が日のため十分。全体設定で
 // 自動削除まわりを変更した時は間引きをリセットし、次の signalAll で

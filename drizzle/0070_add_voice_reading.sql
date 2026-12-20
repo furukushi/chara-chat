@@ -1,3 +1,10 @@
+-- 音声読み上げの導入（配布版では最終形を1本に統合）。
+-- 声の登録簿（voices）は種類・性別感・出所を持たず、どの場面で
+-- どの声を使うかは別枠の役割（voice_roles: モブ／ナレーター）で
+-- 決める。デフォルトの声項目は用意せず、各環境で任意に登録した
+-- 声だけを持つ。未設定キャラ用の役割は無く、声が未設定のキャラは
+-- 読み上げを生成しない。声の実体ファイルはアプリ外（環境側の
+-- 声フォルダ）に置き、voices は登録簿だけを持つ。
 ALTER TABLE characters ADD COLUMN voice_mode TEXT NOT NULL DEFAULT 'inherit';
 --> statement-breakpoint
 ALTER TABLE characters ADD COLUMN voice_profile_json TEXT NOT NULL DEFAULT '';
@@ -19,12 +26,17 @@ ALTER TABLE groups ADD COLUMN voice_reading_json TEXT NOT NULL DEFAULT '{}';
 CREATE TABLE voices (
   id TEXT PRIMARY KEY,
   display_name TEXT NOT NULL,
-  kind TEXT NOT NULL DEFAULT 'generic',
-  gender TEXT NOT NULL DEFAULT 'neutral',
   file_name TEXT NOT NULL DEFAULT '',
-  source TEXT NOT NULL DEFAULT '',
   caption TEXT NOT NULL DEFAULT '',
   seed INTEGER,
+  created_at INTEGER NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE voice_roles (
+  id TEXT PRIMARY KEY,
+  purpose TEXT NOT NULL DEFAULT 'mob',
+  voice_id TEXT NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
 --> statement-breakpoint
@@ -80,5 +92,29 @@ CREATE TABLE mob_voice_assignments (
   speaker_name TEXT NOT NULL,
   voice_id TEXT NOT NULL,
   created_at INTEGER NOT NULL,
+  role_id TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (group_id, speaker_name)
+);
+--> statement-breakpoint
+CREATE TABLE `voice_samples` (
+	`voice_id` text PRIMARY KEY NOT NULL,
+	`blob_key` text NOT NULL,
+	`voice_file` text DEFAULT '' NOT NULL,
+	`mime` text DEFAULT 'audio/mpeg' NOT NULL,
+	`duration_ms` integer DEFAULT 0 NOT NULL,
+	`byte_size` integer DEFAULT 0 NOT NULL,
+	`created_at` integer NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE `voice_speed_samples` (
+	`voice_id` text NOT NULL,
+	`speed_x100` integer NOT NULL,
+	`blob_key` text NOT NULL,
+	`voice_file` text DEFAULT '' NOT NULL,
+	`seed` integer NOT NULL,
+	`mime` text DEFAULT 'audio/mpeg' NOT NULL,
+	`duration_ms` integer DEFAULT 0 NOT NULL,
+	`byte_size` integer DEFAULT 0 NOT NULL,
+	`created_at` integer NOT NULL,
+	PRIMARY KEY(`voice_id`, `speed_x100`)
 );
