@@ -10,11 +10,11 @@ import { splitPromptResponseLog } from "./log-split";
 import type { SplitLogBody } from "./log-split";
 
 
-// ------------------------------------------------------------------ review (v1.5)
+// ------------------------------------------------------------------ review
 
 type ReviewHistoryData = ApiResponse<typeof api, "getReviewHistory">;
 
-// 表示文は display-texts.ts に集約（設計書 v3.3）。失敗理由の解決は
+// 表示文は display-texts.ts に集約。失敗理由の解決は
 // 返信側の failReasonLabel と共通の labelFrom を使う。
 function reviewFailLabel(reason: string): string {
   return labelFrom(T.review.failReasons, reason, T.review.failWithDetail, T.review.failFallback);
@@ -26,7 +26,7 @@ export function formatDateTime(iso: string): string {
 }
 
 /** 選択した発言へのレビューパネル。
- * まずグッド／バッドの二択を選ばせる（2026-12-04）。バッドは従来通り
+ * まずグッド／バッドの二択を選ばせる。バッドは従来通り
  * 改善点の指摘（必須）を書いて送り、設定の見直しが行われる。グッドは
  * 良かった理由を選ぶプルダウンを出し、理由を選ぶまで送信できない。
  * 「自分で入力」を選んだ時だけ自由記入欄（入力必須）を出す。送信しても
@@ -173,7 +173,7 @@ export function ReviewPanel({
               onSubmit(feedback.trim(), verdict);
             }}
             className="rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
+            style={{ background: "var(--accent-bg)" }}
           >
             {busy ? T.review.sending : verdict === "bad" ? T.review.badSubmit : T.review.submit}
           </button>
@@ -464,7 +464,7 @@ export function RereviewPanel({ reviewId, revision }: { reviewId: number; revisi
                 submit.mutate(text.trim());
               }}
               className="rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
-              style={{ background: "var(--accent)" }}
+              style={{ background: "var(--accent-bg)" }}
             >
               {submit.isPending ? T.reviewHistory.rereviewSending : T.reviewHistory.rereviewSubmit}
             </button>
@@ -512,7 +512,7 @@ function ReviewHistoryEntry({ r, showCharacterName = false }: { r: ReviewHistory
   const [confirmRevert, setConfirmRevert] = useState(false);
   const [copied, setCopied] = useState(false);
   const [revertError, setRevertError] = useState("");
-  // レビュー結果の承認・却下（2026-12-16、全経路共通）: 確認を挟んで
+  // レビュー結果の承認・却下: 確認を挟んで
   // から実行する。メインページの確認待ちセルからも同じ操作ができる。
   const [confirmApproval, setConfirmApproval] = useState<"approve" | "reject" | null>(null);
   const [approvalError, setApprovalError] = useState("");
@@ -657,7 +657,7 @@ function ReviewHistoryEntry({ r, showCharacterName = false }: { r: ReviewHistory
                     disabled={approveReview.isPending || rejectReview.isPending}
                     onClick={() => (confirmApproval === "approve" ? approveReview.mutate(r.id) : rejectReview.mutate(r.id))}
                     className="flex-1 rounded-full px-3 py-2 text-sm font-bold text-white disabled:opacity-50"
-                    style={{ background: confirmApproval === "approve" ? "var(--accent)" : "var(--danger)" }}
+                    style={{ background: confirmApproval === "approve" ? "var(--accent-bg)" : "var(--danger)" }}
                   >
                     {confirmApproval === "approve" ? T.reviewHistory.approveDo : T.reviewHistory.rejectDo}
                   </button>
@@ -669,7 +669,7 @@ function ReviewHistoryEntry({ r, showCharacterName = false }: { r: ReviewHistory
                   type="button"
                   onClick={() => { setConfirmApproval("approve"); setApprovalError(""); }}
                   className="flex-1 rounded-full px-4 py-2 text-sm font-bold text-white"
-                  style={{ background: "var(--accent)" }}
+                  style={{ background: "var(--accent-bg)" }}
                 >
                   {T.reviewHistory.approveButton}
                 </button>
@@ -767,14 +767,13 @@ export function ConversationReviewHistorySheet({ targetKind, targetId, messageId
 type PendingApprovalData = ApiResponse<typeof api, "listPendingReviewApprovals">;
 type PendingApprovalEntry = PendingApprovalData["reviews"][number];
 
-/** 承認待ちレビューの差分ウィンドウ（2026-12-16）。メインページの
+/** 承認待ちレビューの差分ウィンドウ。メインページの
  * 確認待ちセルから開き、差分と改訂の意図を見て承認・却下する。
  * 承認ボタンはウィンドウの上と下に2つ置く（差分が長くても、読み
  * 終えた位置と開いた直後のどちらからでも押せるように。却下も同じ
  * 並びで上下に置く）。承認すると設定へ適用されてセルごと消える。
  * 下余白はキャラ設定・レビュー画面と同じく Muse のフッター分を
- * 無視し、セーフエリア分だけにする（2026-12-16 利用者要望。
- * theme.css の sheet-overlay-ignore-host-footer 参照）。 */
+ * 避ける（theme.css の sheet-overlay 参照）。 */
 function ReviewApprovalSheet({ entry, onClose }: { entry: PendingApprovalEntry; onClose: () => void }) {
   const queryClient = useQueryClient();
   const [error, setError] = useState("");
@@ -805,7 +804,7 @@ function ReviewApprovalSheet({ entry, onClose }: { entry: PendingApprovalEntry; 
         disabled={busy}
         onClick={() => { setError(""); approve.mutate(); }}
         className="flex-1 rounded-full px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"
-        style={{ background: "var(--accent)" }}
+        style={{ background: "var(--accent-bg)" }}
       >
         {approve.isPending ? T.reviewApproval.approving : T.reviewApproval.approveButton}
       </button>
@@ -823,7 +822,7 @@ function ReviewApprovalSheet({ entry, onClose }: { entry: PendingApprovalEntry; 
   );
   const isTidy = entry.review_kind === "tidy";
   return (
-    <div className="sheet-overlay sheet-overlay-ignore-host-footer" role="dialog" aria-modal="true" aria-label={T.reviewApproval.sheetAria(entry.character_name)}>
+    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.reviewApproval.sheetAria(entry.character_name)}>
       <div ref={panelRef} className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.reviewApproval.sheetTitle(entry.character_name)} closeAria={T.reviewApproval.closeAria} onClose={onClose} size="sm" />
         <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
@@ -867,11 +866,11 @@ function ReviewApprovalSheet({ entry, onClose }: { entry: PendingApprovalEntry; 
   );
 }
 
-/** メインページのタブ下に出す、承認待ちレビュー結果の確認待ちセル
- * （2026-12-16）。承認待ちごとに「〇〇のレビュー結果の確認待ちです」
+/** メインページのタブ下に出す、承認待ちレビュー結果の確認待ちセル。
+ *承認待ちごとに「〇〇のレビュー結果の確認待ちです」
  * と赤字で表示し、押すと差分ウィンドウが開く。セルだけではタップ
  * できるか分かりにくいため、右端に「確認」ボタンも表示する
- * （2026-12-16 利用者要望。本文側のタップも従来通り有効）。
+ * （本文側のタップも従来通り有効）。
  * 承認・却下するとセルは消える。承認待ちが無ければ何も表示しない。 */
 export function ReviewApprovalCells() {
   const approvals = useQuery({

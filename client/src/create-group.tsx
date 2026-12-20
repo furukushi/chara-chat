@@ -16,18 +16,18 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
   const [name, setName] = useState("");
   const [selected, setSelected] = useState<number[]>([]);
   const [autoTitle, setAutoTitle] = useState(false);
-  // 友好度（2026-12-07 追加要望）: 作成時点で全体レベルを指定できる。
-  // 既定は 3（ふつう）・ランダム無効。ランダムボタンは「有効化」のトグル
-  // （2026-12-07 変更）: 有効にした時点では値は決まらず、グループが作られる
+  // 友好度: 作成時点で全体レベルを指定できる。
+  // 既定は 3（ふつう）・ランダム無効。ランダムボタンは「有効化」のトグル:
+  // 有効にした時点では値は決まらず、グループが作られる
   // 時点でサーバが 1〜5 を振って決め、グループには具体値が保存される。
   // スライダーを手で動かすか、ボタンをもう一度押すとランダムは解除される。
   const [friendliness, setFriendliness] = useState(3);
   const [friendlinessRandom, setFriendlinessRandom] = useState(false);
-  // 友好度のメンバー別上書き（2026-12-07 追加要望）: 初期状態は全員未設定
+  // 友好度のメンバー別上書き: 初期状態は全員未設定
   // （キー自体が無い＝全体に合わせる）。スライダーを動かしたメンバーだけ
   // ここに 1〜5 が入り、作成時に上書きとして送る。「未設定に戻す」でキーを消す。
   const [memberOverrides, setMemberOverrides] = useState<Record<number, number>>({});
-  // トーン（2026-12-07）: 友好度とは独立した第2のゲージ。全体レベル（初期値3、
+  // トーン: 友好度とは独立した第2のゲージ。全体レベル（初期値3、
   // ランダムあり）とメンバー別上書き（初期は全員未設定）を友好度と対称に持つ。
   const [tone, setTone] = useState(3);
   // トーンのランダムも友好度と同じトグル方式（独立）。
@@ -35,15 +35,14 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
   const [memberToneOverrides, setMemberToneOverrides] = useState<Record<number, number>>({});
   const [error, setError] = useState("");
   const [step, setStep] = useState<1 | 2>(1);
-  // ページ切り替え時はシート内のスクロールを一番上へ戻す（2026-12-08、
-  // 利用者要望）。2ページ目へ進んだ時も、1ページ目へ戻った時も同じ。
+  // ページ切り替え時はシート内のスクロールを一番上へ戻す。2ページ目へ進んだ時も、1ページ目へ戻った時も同じ。
   // このシートはページではなくシート内パネルがスクロールするため、
   // パネル要素の scrollTop を直接戻す。
   const scrollRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
   }, [step]);
-  // シート内のカテゴリ絞り込み（v1.23、階層対応 v1.26）: "all" = 未指定（全員）/
+  // シート内のカテゴリ絞り込み（階層対応 ）: "all" = 未指定（全員）/
   // "none" = 未分類のみ / 数値 = そのカテゴリ（子孫カテゴリを含む）。
   // 一覧側の絞り込み・並び替え設定とは独立に持ち、並びは設定に関わらず常に五十音順にする。
   const [catFilter, setCatFilter] = useState<CategoryFilter>("all");
@@ -51,15 +50,14 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
     characters.filter((c) => charMatchesFilter(c, categories, catFilter)),
     "gojuon",
   );
-  // 誰も選ばずに「次へ」を押した時のランダム選択の確認（2026-12-17、
-  // 利用者要望）。表示中のキャラ（選択中のカテゴリ）から、最低〜最大の
+  // 誰も選ばずに「次へ」を押した時のランダム選択の確認。表示中のキャラ（選択中のカテゴリ）から、最低〜最大の
   // 範囲で人数をランダムに決めて選ぶ。既定は従来のランダム作成と同じ
   // 3〜8人で、表示中が少ない時はその人数までに寄せる。
   const [showRandomConfirm, setShowRandomConfirm] = useState(false);
   const [randomMin, setRandomMin] = useState(3);
   const [randomMax, setRandomMax] = useState(8);
   const create = useMutation({
-    // ゲスト・モブ・ナレーション・Web検索は作成時には指定しない（全て
+    // モブ・ナレーション・Web検索は作成時には指定しない（全て
     // オフで作成し、必要なら作成後にグループ設定から変える）。
     // メンバー別上書きは、スライダーを動かした（＝ memberOverrides にある）
     // メンバー分だけを送る。未設定のメンバーは送らない（サーバ側で null）。
@@ -67,7 +65,6 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
       await api.createGroup({
         name: name.trim(),
         character_ids: selected,
-        allow_guests: false,
         allow_mobs: false,
         allow_narration: false,
         web_search: false,
@@ -226,13 +223,13 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
                 </span>
               </label>
 
-      {/* ゲージ設定は2つの開閉枠に分ける（2026-12-08、利用者要望）:
+      {/* ゲージ設定は2つの開閉枠に分ける:
                   「グループ全体の設定」に全体の友好度・トーン、「メンバー別の
                   設定」にメンバー別の友好度・トーンを入れる。どちらも初期状態は
                   閉じている（CollapsibleFrame の既定）。 */}
               <CollapsibleFrame title={T.createGroup.overallSettingsHeading} className="mt-5">
-      {/* 友好度（2026-12-07 追加要望）: スライダーで全体レベルを指定する。
-                  ランダムボタンは有効化のトグル（2026-12-07 変更）: 有効中は値は
+      {/* 友好度: スライダーで全体レベルを指定する。
+                  ランダムボタンは有効化のトグル: 有効中は値は
                   まだ決まらず、スライダー側のバッジが「ランダム」になる。作成の
                   時点で値が決まる。スライダーを手で動かすとランダムは解除され、
                   その値の固定になる。ボタンの再押下でも解除できる。 */}
@@ -247,7 +244,7 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
                     className="rounded-full px-3 py-1.5 text-xs font-bold"
                     style={
                       friendlinessRandom
-                        ? { background: "var(--accent)", color: "#fff", border: "1px solid var(--accent)" }
+                        ? { background: "var(--accent-bg)", color: "#fff", border: "1px solid var(--accent)" }
                         : { background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }
                     }
                   >
@@ -266,7 +263,7 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
                   />
                 </div>
               </div>
-      {/* トーン（2026-12-07）: 友好度と対称に、全体レベルをスライダーで
+      {/* トーン: 友好度と対称に、全体レベルをスライダーで
                   指定する。友好度とは独立で、片方を動かしてももう片方は変わらない。
                   ランダムボタンも友好度と同じ有効化トグル。 */}
               <div className="mt-5">
@@ -280,7 +277,7 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
                     className="rounded-full px-3 py-1.5 text-xs font-bold"
                     style={
                       toneRandom
-                        ? { background: "var(--accent)", color: "#fff", border: "1px solid var(--accent)" }
+                        ? { background: "var(--accent-bg)", color: "#fff", border: "1px solid var(--accent)" }
                         : { background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }
                     }
                   >
@@ -301,7 +298,7 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
               </div>
               </CollapsibleFrame>
               <CollapsibleFrame title={T.createGroup.memberSettingsHeading} className="mt-4">
-      {/* 友好度のメンバー別上書き（2026-12-07 追加要望）: 選んだ参加者ごとに
+      {/* 友好度のメンバー別上書き: 選んだ参加者ごとに
                   スライダーを出す。初期状態は全員「未設定（全体に合わせる）」で、
                   スライダーは実効レベル（上書き ?? 全体）の位置から始まる。
                   動かした時点でそのメンバーは上書き状態になり、「未設定に戻す」で
@@ -330,7 +327,7 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
                           <div className="flex flex-wrap items-center gap-2">
                             <Avatar imageUrl={c.image_url} name={c.display_name} themeColor={c.theme_color} size={32} />
                             <span className="min-w-20 flex-1 truncate text-sm font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
-                            {/* 実効レベルはアイコン横の簡潔バッジ [友:3 ト:3] で出す（2026-12-07 変更要望）。 */}
+                            {/* 実効レベルはアイコン横の簡潔バッジ [友:3 ト:3] で出す。 */}
                             <MemberGaugeBadge
                               name={c.display_name}
                               friendliness={effectiveIsRandom ? "random" : effective}
@@ -371,7 +368,7 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
                   </div>
                 </div>
               )}
-      {/* トーンのメンバー別上書き（2026-12-07）: 友好度のメンバー別上書きと
+      {/* トーンのメンバー別上書き: 友好度のメンバー別上書きと
                   対称。初期状態は全員「未設定（全体に合わせる）」で、スライダーを
                   動かしたメンバーだけが上書きとして作成に反映される。 */}
               {selectedCharacters.length > 0 && (
@@ -396,7 +393,7 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
                           <div className="flex flex-wrap items-center gap-2">
                             <Avatar imageUrl={c.image_url} name={c.display_name} themeColor={c.theme_color} size={32} />
                             <span className="min-w-20 flex-1 truncate text-sm font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
-                            {/* 実効レベルはアイコン横の簡潔バッジ [友:3 ト:3] で出す（2026-12-07 変更要望）。 */}
+                            {/* 実効レベルはアイコン横の簡潔バッジ [友:3 ト:3] で出す。 */}
                             <MemberGaugeBadge
                               name={c.display_name}
                               friendliness={friendlinessEffectiveIsRandom ? "random" : friendlinessEffective}

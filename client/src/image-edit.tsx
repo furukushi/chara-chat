@@ -122,7 +122,7 @@ export function ImageCropEditor({
             // 描画されず、ドラッグで最初に表示されていた領域の外が空白になる。
             // 実寸描画なら枠外にはみ出した部分も描画済みで、ドラッグで現れる。
             // maxWidth/maxHeight: none は Tailwind プリフライトの
-            // img { max-width: 100% } に幅だけ潰される事故（v1.6.1）の再発防止。
+            // img { max-width: 100% } に幅だけ潰される事故の再発防止。
             width: dispW,
             height: dispH,
             maxWidth: "none",
@@ -157,10 +157,7 @@ export function ImageCropEditor({
 
 /**
  * 戻し下書きを入力欄へ復元する。本文が変わった時だけ復元する。
- * 失敗の通知はここでは出さない: 同じ失敗は画面上部のリクエストバナー
- * （RequestBanner）が理由・詳細つきで表示しており、入力欄の上でも出すと
- * 同じ失敗が上下に二重表示になるため、通知はバナー側に一本化した
- * （2026-12-02 修正）。バナーは「送った文章は入力欄に戻してあります」も
+ *バナーは「送った文章は入力欄に戻してあります」も
  * 併記しているため、下書きが戻った理由もバナーで伝わる。
  */
 export function useDraftRestore(
@@ -181,9 +178,8 @@ export function useDraftRestore(
 }
 
 /** キャラ画像の変更（トリミング）シート。下余白はキャラ設定・
- * レビュー画面と同じく Muse のフッター分を無視し、セーフエリア分
- * だけにする（2026-12-16 利用者要望。theme.css の
- * sheet-overlay-ignore-host-footer 参照）。 */
+ * 他のウィンドウと同じく Muse のフッター分を避ける
+ * （theme.css の sheet-overlay 参照）。 */
 export function ImageEditSheet({
   characterId,
   characterName,
@@ -287,7 +283,7 @@ export function ImageEditSheet({
   };
 
   return (
-    <div className="sheet-overlay sheet-overlay-ignore-host-footer" role="dialog" aria-modal="true" aria-label={T.imageEdit.title(characterName)}>
+    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.imageEdit.title(characterName)}>
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.imageEdit.title(characterName)} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
@@ -364,7 +360,7 @@ export function ImageEditSheet({
         ) : (
           currentImageUrl && (
             <div className="mt-4 flex items-center gap-3">
-              <img src={currentImageUrl} alt={T.imageEdit.currentAlt(characterName)} width={64} height={64} className="rounded-full object-cover" style={{ width: 64, height: 64 }} />
+              <img src={currentImageUrl} alt={T.imageEdit.currentAlt(characterName)} draggable={false} width={64} height={64} className="rounded-full object-cover" style={{ width: 64, height: 64 }} />
               <p className="text-sm" style={{ color: "var(--dim)" }}>{T.imageEdit.currentNote}</p>
             </div>
           )
@@ -380,7 +376,7 @@ export function ImageEditSheet({
             disabled={!img || save.isPending}
             onClick={doSave}
             className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
+            style={{ background: "var(--accent-bg)" }}
           >
             {save.isPending ? T.common.saving : T.imageEdit.saveCropped}
           </button>

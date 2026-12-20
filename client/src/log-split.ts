@@ -1,6 +1,6 @@
 // 全体ログの生成記録（チャット生成・再生成・小説の各工程・レビューの
 // JSON形式修正）を「リクエスト（AIへ送った内容）」と「レスポンス
-// （AIから貰った返信）」のブロック列へ分ける共通ロジック（2026-12-11）。
+// （AIから貰った返信）」のブロック列へ分ける共通ロジック。
 //
 // 保存形式は全経路共通で、本文は `--- 見出し ---` 区切りの節の並び:
 // システムプロンプト／ユーザープロンプトがリクエスト、生レスポンスや
@@ -32,6 +32,10 @@ export type SplitLogBody = {
 const REQUEST_TITLES = new Set(["システムプロンプト", "ユーザープロンプト"]);
 const RESPONSE_TITLES = new Set([
   "生レスポンス",
+  // 推敲: 生成ログ内の「推敲前の原文」節と、推敲ログの
+  // 「推敲結果」節。
+  "推敲前の原文",
+  "推敲結果",
   "失敗",
   "保留",
   "ログイン待ち",
@@ -62,7 +66,12 @@ export function splitPromptResponseLog(body: string): SplitLogBody | null {
   // 生成記録とみなせる節（プロンプト／生レスポンス／違反した出力）が
   // 無い本文は分けない。
   const hasRecord = sections.some(
-    (s) => REQUEST_TITLES.has(s.title) || s.title === "生レスポンス" || s.title === "違反した出力",
+    (s) =>
+      REQUEST_TITLES.has(s.title) ||
+      s.title === "生レスポンス" ||
+      s.title === "違反した出力" ||
+      s.title === "推敲結果" ||
+      s.title === "推敲前の原文",
   );
   if (!hasRecord) return null;
 

@@ -11,7 +11,7 @@ import type { CharacterRow } from "./core";
 import { sweepTimeouts } from "./failures";
 import { parseFlavors, registerFlavorHistory, readFlavorHistory } from "./flavor-history";
 import { regenBatchInfo, isRegenLocked } from "./regen";
-import { applyMarkRead, resolveRequestState, resolveInfoAndDraft, activeRequest, guardDestructive, clearDraft } from "./requests";
+import { applyMarkRead, resolveRequestState, resolveInfoAndDraft, activeRequest, guardDestructive } from "./requests";
 import { FLAVOR_TEXT_MAX, FLAVOR_MAX_PER_TARGET } from "./schedule-io";
 import { createRandomGroup } from "./scheduling";
 import { recordUserPost, runSignalAll, finishPost } from "./signal";
@@ -19,26 +19,29 @@ import { requestInfoOut, draftOut, regenBatchOut, groupMemberRows, charImageUrl,
 import { effectiveFriendliness, rollGaugeLevel } from "./friendliness";
 import { effectiveTone } from "./tone";
 import { isTopicPending } from "./topics";
+import { deleteConversationData } from "./conversation-deletion";
+import { voiceAutoplayWithholdForTarget } from "./voice";
 export const groupActions = {
 
   createGroup: defineAction({
-    description: "1〜8人のキャラクターでグループチャットを作成します（なりきり機能で利用者自身も参加できるため、1人から作成できます）。ゲスト・モブの許可（allow_guests / allow_mobs）とナレーションの許可（allow_narration）、Web検索の許可（web_search。true の時は返信生成で生成するAIが必要に応じてWeb検索できます。既定は false）も作成時に指定できます。auto_title=true（名前おまかせ）の時は、返信が生成されるたびに、その掛け合いの内容を要約したタイトルがグループ名として代入され直します。member_friendliness_overrides を渡すと、作成と同時にメンバー別の友好度上書き（1〜5）も保存できます（未指定のメンバーは全体レベルに従います）。tone_level / member_tone_overrides も同様に、友好度とは独立した第2のゲージ「トーン（シリアス⇔コメディ）」の全体レベルとメンバー別上書きを作成時に保存できます。friendliness_random / tone_random=true のゲージは、レベル指定を使わず作成時点で 1〜5 を振って決めた具体値を保存します。",
+    description: "1〜8人のキャラクターでグループチャットを作成します（なりきり機能で利用者自身も参加できるため、1人から作成できます）。モブの許可（allow_mobs）とナレーションの許可（allow_narration）、Web検索の許可（web_search。true の時は返信生成で生成するAIが必要に応じてWeb検索できます。既定は false）も作成時に指定できます。auto_title=true（名前おまかせ）の時は、返信が生成されるたびに、その掛け合いの内容を要約したタイトルがグループ名として代入され直します。member_friendliness_overrides を渡すと、作成と同時にメンバー別の友好度上書き（1〜5）も保存できます（未指定のメンバーは全体レベルに従います）。tone_level / member_tone_overrides も同様に、友好度とは独立した第2のゲージ「トーン（シリアス⇔コメディ）」の全体レベルとメンバー別上書きを作成時に保存できます。friendliness_random / tone_random=true のゲージは、レベル指定を使わず作成時点で 1〜5 を振って決めた具体値を保存します。",
     request: z.object({
       name: z.string().trim().max(60).default(""),
       character_ids: z.array(z.number().int().positive()).min(1).max(8),
-      allow_guests: z.boolean().default(false),
+      // 旧ゲスト許可（機能削除済み）。互換のため受け取るが無視する。
+      allow_guests: z.boolean().optional(),
       allow_mobs: z.boolean().default(false),
       allow_narration: z.boolean().default(false),
-      // Web検索（2026-12-13）: 作成時に指定できる。既定オフ。
+      // Web検索: 作成時に指定できる。既定オフ。
       web_search: z.boolean().default(false),
       auto_title: z.boolean().default(false),
-      // 友好度（2026-12-07）: グループ全体の雰囲気レベル 1〜5。既定 3（ふつう）。
+      // 友好度: グループ全体の雰囲気レベル 1〜5。既定 3（ふつう）。
       friendliness_level: z.number().int().min(1).max(5).default(3),
-      // 友好度のランダム（2026-12-07 変更）: true の時は friendliness_level を
+      // 友好度のランダム: true の時は friendliness_level を
       // 使わず、この作成の時点で 1〜5 を振って決めた具体値をグループへ保存
       // する（グループ側にランダム設定自体は残らない）。未指定は false。
       friendliness_random: z.boolean().default(false),
-      // 友好度のメンバー別上書き（2026-12-07 追加要望）: 作成時にメンバーごと
+      // 友好度のメンバー別上書き: 作成時にメンバーごと
       // の上書きも受け取る。後方互換のため任意（未指定・空配列なら従来どおり
       // 全員 friendliness_override=null＝全体に従う）。character_ids に含まれ
       // ないキャラへの指定は無視し、重複した場合は最後の指定を採用する。
@@ -51,13 +54,13 @@ export const groupActions = {
         )
         .max(8)
         .default([]),
-      // トーン（2026-12-07）: グループ全体のシリアス⇔コメディレベル 1〜5。
+      // トーン: グループ全体のシリアス⇔コメディレベル 1〜5。
       // 既定 3（ふつう）。友好度とは完全に独立。
       tone_level: z.number().int().min(1).max(5).default(3),
-      // トーンのランダム（2026-12-07 変更）: 友好度のランダムと同じ規則。
+      // トーンのランダム: 友好度のランダムと同じ規則。
       // true の時は作成時点で 1〜5 を振って決めた具体値を保存する。
       tone_random: z.boolean().default(false),
-      // トーンのメンバー別上書き（2026-12-07）: 友好度の上書きと同形式。
+      // トーンのメンバー別上書き: 友好度の上書きと同形式。
       // 未指定・空配列なら全員 tone_override=null＝全体に従う。
       member_tone_overrides: z
         .array(
@@ -85,7 +88,7 @@ export const groupActions = {
       const toneLevel = args.tone_random ? rollGaugeLevel() : args.tone_level;
       const ins = await db
         .insert(schema.groups)
-        .values({ name, status: "active", allowGuests: args.allow_guests ? 1 : 0, allowMobs: args.allow_mobs ? 1 : 0, allowNarration: args.allow_narration ? 1 : 0, webSearchEnabled: args.web_search ? 1 : 0, autoTitle: args.auto_title ? 1 : 0, friendlinessLevel, toneLevel })
+        .values({ name, status: "active", allowGuests: 0, allowMobs: args.allow_mobs ? 1 : 0, allowNarration: args.allow_narration ? 1 : 0, webSearchEnabled: args.web_search ? 1 : 0, autoTitle: args.auto_title ? 1 : 0, friendlinessLevel, toneLevel })
         .returning({ id: schema.groups.id });
       const gid = ins[0]!.id;
       // メンバー別上書きの解決: 参加メンバーへの指定だけを採用する。
@@ -109,16 +112,16 @@ export const groupActions = {
   // ランダム作成。
   // スケジュールの新規チャット型と同じサーバ側の共通経路（createRandomGroup）で
   // グループを作成する。条件はボタン専用に固定: 対象は全キャラ（カテゴリ指定
-  // なし）、人数は3〜8人からランダム、ゲスト/モブ/ナレーションの可否は
+  // なし）、人数は3〜8人からランダム、モブ/ナレーションの可否は
   // ランダム、フレーバーなし。作成のみで、生成（返信リクエスト）は開始しない。
-  // 友好度（2026-12-07 追加要望）: 全体レベルも 1〜5 からランダムに決める
-  // （従来は未指定で既定 3 固定だった）。トーン（2026-12-07）も同様に
+  // 友好度: 全体レベルも 1〜5 からランダムに決める。
+  // トーンも同様に
   // 1〜5 からランダムに決める（友好度とは独立に振る）。
-  // Web検索（2026-12-13）はランダムにしない: 返信が遅くなり使用量枠を
+  // Web検索はランダムにしない: 返信が遅くなり使用量枠を
   // 消費し、検索の言葉が外部へ送られるため、利用者が明示的にオンに
   // したチャット／グループだけで有効にする（ここでは常にオフ）。
   createRandomGroupNow: defineAction({
-    description: "登録済みの全キャラクターからランダムに3〜8人を選び、ゲスト/モブ/ナレーションの可否と全体の友好度（1〜5）、全体のトーン（1〜5）もランダムに決めて、グループチャットをその場で1件作成します（スケジュールの新規チャット型と共通の作成経路）。作成のみで会話の生成は開始しません。キャラクターが3人未満の場合は作成せずエラーを返します。",
+    description: "登録済みの全キャラクターからランダムに3〜8人を選び、モブ/ナレーションの可否と全体の友好度（1〜5）、全体のトーン（1〜5）もランダムに決めて、グループチャットをその場で1件作成します（スケジュールの新規チャット型と共通の作成経路）。作成のみで会話の生成は開始しません。キャラクターが3人未満の場合は作成せずエラーを返します。",
     request: z.object({}),
     response: z.object({ id: z.number() }),
     async handler(ctx) {
@@ -128,7 +131,6 @@ export const groupActions = {
         population: allChars,
         minMembers: 3,
         maxMembers: 8,
-        allowGuests: Math.random() < 0.5 ? 1 : 0,
         allowMobs: Math.random() < 0.5 ? 1 : 0,
         allowNarration: Math.random() < 0.5 ? 1 : 0,
         webSearchEnabled: 0,
@@ -146,16 +148,19 @@ export const groupActions = {
   }),
 
   getGroupState: defineAction({
-    description: "グループチャットの参加者・ログ・リクエスト状態を返します。members には現在の参加者（in_group=true）に加え、参加者変更で外れた元参加者も in_group=false で含めます（過去の発言の名前・画像の参照用。生成には参加しません）。ゲスト発言のうち、照合集合（その回に送ったゲスト候補と、参加者と同カテゴリの非参加キャラ全員）と名前が一致したものには guest_character_id と、そのキャラの画像URL・テーマカラー（guest_image_url / guest_theme_color）が付きます（アイコン表示用）。",
-    request: z.object({ group_id: z.number().int().positive() }),
+    description: "グループチャットの参加者・ログ・リクエスト状態を返します。members には現在の参加者（in_group=true）に加え、参加者変更で外れた元参加者も in_group=false で含めます（過去の発言の名前・画像の参照用。生成には参加しません）。過去のゲスト発言（ゲスト機能は削除済みで新規生成では出ません）には、guest_character_id と、そのキャラの画像URL・テーマカラー（guest_image_url / guest_theme_color）が付く場合があります（過去発言のアイコン表示用）。device_key を渡し、その端末で新しい返信の自動再生がONかつこのグループの音声が自動生成の場合は、voice_autoplay_eligible=true と、音声自動生成が終わるまで表示を伏せる発言・バッチ（voice_withheld_message_ids / voice_withheld_request_ids）を返し、既読化も保留バッチの手前で止めます。",
+    request: z.object({
+      group_id: z.number().int().positive(),
+      device_key: z.string().max(128).optional(),
+    }),
     response: z.object({
       group: z.object({ id: z.number(), name: z.string(), status: z.string() }),
-      // お気に入り（2026-12-04）: グループ設定メニューの登録／解除の現在値。
+      // お気に入り: グループ設定メニューの登録／解除の現在値。
       is_favorite: z.boolean(),
-      // 友好度（2026-12-07）: グループ全体の雰囲気レベル 1〜5（既定 3）。
+      // 友好度: グループ全体の雰囲気レベル 1〜5（既定 3）。
       // 画面のインジケーターと設定シートの初期値に使う。
       friendliness_level: z.number(),
-      // トーン（2026-12-07）: グループ全体のシリアス⇔コメディレベル 1〜5
+      // トーン: グループ全体のシリアス⇔コメディレベル 1〜5
       // （既定 3）。友好度とは独立。用途は友好度と同じ。
       tone_level: z.number(),
       // 名前おまかせ: true の時は、返信が生成されるたびに掛け合いの要約
@@ -164,11 +169,11 @@ export const groupActions = {
       // フレーバー: このグループで指定されているフレーバー一式（貼られた
       // テキストそのままの配列）。生成時は全件が絶対のルールとして含まれる。
       flavors: z.array(z.string()),
-      // なりきり設定（v1.19 / v1.20）: なりきり中のキャラID（未設定は null）と、
+      // なりきり設定: なりきり中のキャラID（未設定は null）と、
       // 「なりきりキャラの台詞」の扱い（true = AIも演じる / false = 自分だけが演じる）。
       roleplay_character_id: z.number().nullable(),
       roleplay_continue: z.boolean(),
-      // 自分も会話に入る（2026-11-30）: なりきり未選択の時だけ効く参加設定。
+      // 自分も会話に入る: なりきり未選択の時だけ効く参加設定。
       // self_join = 参加する / self_name = 参加者としての名前（空は名前なし）/
       // self_profile = 参加者としての短い設定（空は設定なし）。
       self_join: z.boolean(),
@@ -177,19 +182,18 @@ export const groupActions = {
       // 直近の生成で提示された「次の返事の候補」（最大2件）。利用者が何か
       // 送信すると消え、次の生成で新しい候補に置き換わる。
       pending_choices: z.array(z.string()),
-      // ゲスト・モブの許可（v1.24）: true の時、生成で参加者以外のキャラや
-      // 名前のない人々が場面に応じて混じることがある。
-      allow_guests: z.boolean(),
+      // モブの許可: true の時、生成で名前のない人々が場面に応じて
+      // 混じることがある。
       allow_mobs: z.boolean(),
-      // ナレーションの許可（v3.1）: true の時、生成で会話の背景説明・場面転換・
+      // ナレーションの許可: true の時、生成で会話の背景説明・場面転換・
       // 時間経過の説明（ナレーション）が入ることがある。
       allow_narration: z.boolean(),
-      // Web検索（2026-12-13）: true の時、返信生成で生成するAIが
+      // Web検索: true の時、返信生成で生成するAIが
       // 必要に応じてWeb検索して調べられる。既定オフ。
       web_search_enabled: z.boolean(),
-      // 履歴の使用設定（設計書 v3.2）: false の間は生成に過去の履歴を含めない。
+      // 履歴の使用設定: false の間は生成に過去の履歴を含めない。
       use_history: z.boolean(),
-      // レビューモードの保持状態（2026-11-28）: 1対1と同じくグループごとに保存された ON/OFF。
+      // レビューモードの保持状態: 1対1と同じくグループごとに保存された ON/OFF。
       review_mode: z.boolean(),
       members: z.array(
         z.object({
@@ -203,12 +207,12 @@ export const groupActions = {
           // in_group: 現在このグループに参加しているか。参加者変更で外れた
           // 元参加者は false で、過去の発言の名前・画像の参照用にだけ含める。
           in_group: z.boolean(),
-          // 友好度のメンバー別上書き（2026-12-07）: 1〜5、未設定は null。
+          // 友好度のメンバー別上書き: 1〜5、未設定は null。
           // 元参加者（in_group=false）では常に null。
           friendliness_override: z.number().nullable(),
           // 実効レベル（上書き ?? 全体レベル）。元参加者では全体レベルを返す。
           effective_friendliness: z.number(),
-          // トーンのメンバー別上書き（2026-12-07）: 友好度と同形式。
+          // トーンのメンバー別上書き: 友好度と同形式。
           tone_override: z.number().nullable(),
           effective_tone: z.number(),
         }),
@@ -218,11 +222,8 @@ export const groupActions = {
           id: z.number(),
           kind: z.string(),
           character_id: z.number().nullable(),
-          // ゲスト候補のアイコン表示（2026-12-03）: その回の生成で送った
-          // ゲスト候補と名前が一致したゲスト発言に付く登録キャラのIDと、
-          // そのキャラの画像URL・テーマカラー（画像が無いキャラは
-          // guest_image_url が null で、画面では頭文字アバターになる）。
-          // ゲストでない発言・候補に無いゲスト・モブでは全て null / ""。
+          // 過去のゲスト発言のアイコン表示用（ゲスト機能は削除済み）。
+          // 新規発言では全て null / ""。
           guest_character_id: z.number().nullable(),
           guest_image_url: z.string().nullable(),
           guest_theme_color: z.string(),
@@ -233,13 +234,13 @@ export const groupActions = {
           // 発言はその回のリクエストIDを持ち、利用者の発言は null。
           request_id: z.number().nullable(),
           split_status: z.string(),
-          // なりきり発言かどうか（v1.19）: 利用者本人が書いたキャラ発言。
+          // なりきり発言かどうか: 利用者本人が書いたキャラ発言。
           user_authored: z.boolean(),
-          // AIが書いた利用者の続き発言かどうか（2026-11-30）: kind="user" の
+          // AIが書いた利用者の続き発言かどうか: kind="user" の
           // 行のうち、生成の中でAIが続きとして書いた行。表示は利用者自身の
           // 発言と同一で、画面側は送信取り消しの対象判定から外すために使う。
           ai_authored: z.boolean(),
-          // 区間と区切り線（設計書 v3.2）: 1対1と同じ意味。
+          // 区間と区切り線: 1対1と同じ意味。
           segment_no: z.number(),
           no_history: z.boolean(),
           segment_date: z.string().nullable(),
@@ -247,7 +248,7 @@ export const groupActions = {
           // 自動議題の投稿かどうかと、その出所。
           is_topic: z.boolean(),
           topic_source: z.string(),
-          // 大声の発言かどうか（2026-11-30）: kind="character" の発言だけに付く。
+          // 大声の発言かどうか: kind="character" の発言だけに付く。
           is_loud: z.boolean(),
         }),
       ),
@@ -255,19 +256,25 @@ export const groupActions = {
       draft: draftOut,
       // 自動議題: 自動投稿の設定と、議題の準備中かどうか。
       auto_topic_enabled: z.boolean(),
-      // 関係ない話題の頻度（2026-11-29）: 「自動設定」の現在値。
+      // 関係ない話題の頻度: 「自動設定」の現在値。
       auto_topic_unrelated: z.enum(["none", "sometimes", "often", "always"]),
       auto_topic_request: z.string(),
       topic_pending: z.boolean(),
-      // 自動レビュー（2026-11-27）: このグループで走った自動レビューの結果。
+      // 自動レビュー: このグループで走った自動レビューの結果。
       // 発言の request_id と突き合わせて、その回のバッチの後に結果ボタンを出す。
       auto_reviews: z.array(autoReviewOut),
-      // レビュー対象になった発言のID一覧（2026-11-30）: 対象の発言の
+      // レビュー対象になった発言のID一覧: 対象の発言の
       // 吹き出しの下に「レビュー履歴」ボタンを出すために使う。
       reviewed_message_ids: z.array(z.number()),
-      // 再生成のバッチ情報（再生成機能 設計書 v0.2）: 1対1と同じ。
+      // 再生成のバッチ情報: 1対1と同じ。
       regen_batches: z.array(regenBatchOut),
+      // 自動再生の表示保留: 1対1と同じ。
+      first_unread_seq: z.number().nullable(),
+      voice_autoplay_eligible: z.boolean(),
+      voice_withheld_message_ids: z.array(z.number()),
+      voice_withheld_request_ids: z.array(z.number()),
     }),
+    privileged: [privileged.checkVoiceAvailability],
     async handler(ctx, args) {
       const db = getDb(ctx);
       await sweepTimeouts(db);
@@ -302,7 +309,7 @@ export const groupActions = {
         .from(schema.groupMessages)
         .where(eq(schema.groupMessages.groupId, g.id))
         .orderBy(asc(schema.groupMessages.seq));
-      // 元参加者の参照（v1.22）: 参加者変更で外れたキャラは会話には参加しないが、
+      // 元参加者の参照: 参加者変更で外れたキャラは会話には参加しないが、
       // 過去の発言の名前・画像は引き続き参照できるよう、発言履歴に残っている
       // キャラを in_group=false で members に含める。生成の対象にはならない
       // （生成材料は groupMemberRows の現在参加者だけから作る）。
@@ -323,10 +330,9 @@ export const groupActions = {
           members.push(await memberElement(fid, formerById.get(fid) ?? null, false));
         }
       }
-      // ゲスト候補のアイコン表示（2026-12-03）: ゲスト発言に付いた
-      // guest_character_id のキャラの画像・テーマカラーを引けるよう、
-      // 発言に現れるゲストキャラをまとめて解決する。members には含めない
-      // （参加者・元参加者の一覧とは別物として扱うため）。
+      // 過去のゲスト発言のアイコン表示用に、guest_character_id の
+      // キャラの画像・テーマカラーをまとめて解決する。members には
+      // 含めない（参加者・元参加者の一覧とは別物として扱うため）。
       const guestInfoById = new Map<number, { image_url: string | null; theme_color: string }>();
       const guestIds = [...new Set(msgs.map((m) => m.guestCharacterId).filter((x): x is number => x != null))];
       if (guestIds.length) {
@@ -338,9 +344,29 @@ export const groupActions = {
           guestInfoById.set(gc.id, { image_url: await charImageUrl(ctx, gc), theme_color: gc.themeColor });
         }
       }
-      // 既読化（設計書 v1.5 / 4.5章）: 1対1と同様、状態取得で既読にする。
+      const voiceWithhold = await voiceAutoplayWithholdForTarget(ctx, db, {
+        targetKind: "group",
+        targetId: g.id,
+        voiceMode: g.voiceMode,
+        deviceKey: args.device_key,
+        messages: msgs.map((m) => ({
+          id: m.id,
+          seq: m.seq,
+          requestId: m.requestId,
+          generated:
+            m.isTopic !== 1 &&
+            m.userAuthored !== 1 &&
+            (m.kind === "character" || m.kind === "narration" || m.aiAuthored === 1),
+        })),
+      });
+      // 既読化: 1対1と同様、状態取得で既読にする。ただし自動再生の
+      // 表示保留中は、伏せている返信を既読にしない。
       const maxSeq = msgs.length ? msgs[msgs.length - 1]!.seq : 0;
-      await applyMarkRead(db, "group", g.id, g.lastReadSeq, maxSeq);
+      const readUpto =
+        voiceWithhold.firstWithheldSeq != null
+          ? Math.min(maxSeq, voiceWithhold.firstWithheldSeq - 1)
+          : maxSeq;
+      await applyMarkRead(db, "group", g.id, g.lastReadSeq, readUpto);
       // 未返信数は、読み込み済みの発言行から数える（同じ表の再読み込みをしない）。
       // AIが書いた利用者の続き発言は未返信に数えない（groupUnreplied と同じ）。
       const un = unrepliedFromRows(
@@ -363,7 +389,6 @@ export const groupActions = {
         self_name: g.selfName,
         self_profile: g.selfProfile,
         pending_choices: parseFlavors(g.pendingChoices).slice(0, 2),
-        allow_guests: g.allowGuests === 1,
         allow_mobs: g.allowMobs === 1,
         allow_narration: g.allowNarration === 1,
         web_search_enabled: g.webSearchEnabled === 1,
@@ -403,6 +428,13 @@ export const groupActions = {
         regen_batches: [
           ...(await regenBatchInfo(db, "group", g.id, msgs.map((m) => m.requestId).filter((x): x is number => x != null))).entries(),
         ].map(([request_id, v]) => ({ request_id, can_regenerate: v.can_regenerate, has_history: v.has_history, has_regen: v.has_regen, running: v.running })),
+        // 画面を直接復元した場合も、この取得で既読にする前の未読位置を使う。
+        first_unread_seq: msgs.find((m) =>
+          m.seq > g.lastReadSeq && m.isTopic !== 1 && (m.kind === "character" || m.kind === "narration" || m.aiAuthored === 1) && m.userAuthored !== 1
+        )?.seq ?? null,
+        voice_autoplay_eligible: voiceWithhold.eligible,
+        voice_withheld_message_ids: voiceWithhold.withheldMessageIds,
+        voice_withheld_request_ids: voiceWithhold.withheldRequestIds,
       };
     },
   }),
@@ -413,7 +445,7 @@ export const groupActions = {
       group_id: z.number().int().positive(),
       character_id: z.number().int().positive().nullable(),
       continue_mode: z.boolean(),
-      // 「自分も会話に入る」（2026-11-30）: なりきり設定シートから一緒に
+      // 「自分も会話に入る」: なりきり設定シートから一緒に
       // 保存する。未指定の呼び出し（旧クライアント）では変更しない。
       self_join: z.boolean().optional(),
       self_name: z.string().trim().max(30).optional(),
@@ -425,7 +457,7 @@ export const groupActions = {
       const g = await getGroupOrThrow(db, args.group_id);
       if (g.status !== "active") throw new Error("解散したグループではなりきり設定を変更できません");
       if (args.character_id !== null) {
-        // スケジューリングとの相互排他（設計書 v2.0 / B）: 有効なスケジュールの
+        // スケジューリングとの相互排他: 有効なスケジュールの
         // 対象グループには、なりきりを設定できない。
         const scheds = await db
           .select()
@@ -501,9 +533,9 @@ export const groupActions = {
       }
       const active = await activeRequest(db, "group", g.id);
       if (active) throw new Error("返信待ち・生成中は参加者を変更できません。返信が届いてからお試しください。");
-      // 友好度のメンバー別上書き（2026-12-07）: 差し替え後も参加し続ける
+      // 友好度のメンバー別上書き: 差し替え後も参加し続ける
       // メンバーの上書きは保持する。外れたメンバーの上書きは行ごと消える。
-      // トーンのメンバー別上書き（2026-12-07）も同じ規則で保持する。
+      // トーンのメンバー別上書きも同じ規則で保持する。
       const beforeRows = await groupMemberRows(db, g.id);
       const overrideById = new Map(beforeRows.map((m) => [m.characterId, m.friendlinessOverride]));
       const toneOverrideById = new Map(beforeRows.map((m) => [m.characterId, m.toneOverride]));
@@ -608,10 +640,11 @@ export const groupActions = {
   }),
 
   setGroupGuestMob: defineAction({
-    description: "グループチャットのゲスト・モブ・ナレーション設定を保存します。allow_guests=true の時は参加者以外のキャラクター（登録済み・未登録を問わない実在の人物名のキャラ）が、allow_mobs=true の時は名前のない一般の人々（住民・生徒・兵士などの一般名詞）が、生成の場面に応じて会話に混じることがあります（混じらないこともあります）。allow_narration=true の時は、会話の背景説明・場面転換・時間経過の説明（ナレーション）が入ることがあります。web_search は任意で、渡した時だけWeb検索設定も一緒に保存します（省略時は現在のWeb検索設定を変えません。画面ではWeb検索はオプション設定から取り出され、設定吹き出しの単体項目で切り替えます。Web検索だけを変える時は setWebSearch を使ってください）。参加者・会話履歴には影響しません。",
+    description: "グループチャットのモブ・ナレーション設定を保存します（アクション名は互換のため従来のまま）。allow_mobs=true の時は名前のない一般の人々（住民・生徒・兵士などの一般名詞）が、生成の場面に応じて会話に混じることがあります（混じらないこともあります）。参加者以外の名前のあるキャラクターは登場しません。allow_narration=true の時は、会話の背景説明・場面転換・時間経過の説明（ナレーション）が入ることがあります。web_search は任意で、渡した時だけWeb検索設定も一緒に保存します（省略時は現在のWeb検索設定を変えません。画面ではWeb検索はオプション設定から取り出され、設定吹き出しの単体項目で切り替えます。Web検索だけを変える時は setWebSearch を使ってください）。参加者・会話履歴には影響しません。",
     request: z.object({
       group_id: z.number().int().positive(),
-      allow_guests: z.boolean(),
+      // 旧ゲスト許可（機能削除済み）。互換のため受け取るが無視する。
+      allow_guests: z.boolean().optional(),
       allow_mobs: z.boolean(),
       allow_narration: z.boolean(),
       web_search: z.boolean().optional(),
@@ -621,10 +654,9 @@ export const groupActions = {
       const db = getDb(ctx);
       const g = await getGroupOrThrow(db, args.group_id);
       if (g.status !== "active") throw new Error("解散したグループの設定は変更できません");
-      // web_search 省略時は現在のWeb検索設定を保持する（2026-12-17、
-      // オプション設定シートの保存で単体項目側の切り替えを上書きしないため）。
+      // web_search 省略時は現在のWeb検索設定を保持する（オプション設定シートの保存で単体項目側の切り替えを上書きしないため）。
       const patch: { allowGuests: number; allowMobs: number; allowNarration: number; webSearchEnabled?: number } = {
-        allowGuests: args.allow_guests ? 1 : 0,
+        allowGuests: 0,
         allowMobs: args.allow_mobs ? 1 : 0,
         allowNarration: args.allow_narration ? 1 : 0,
       };
@@ -704,7 +736,7 @@ export const groupActions = {
   }),
 
   setReviewMode: defineAction({
-    description: "1対1チャット／グループチャットのレビューモード ON/OFF を保存します（2026-11-28）。レビューモードはチャットごとに保持され、一度 ON にしたら利用者が OFF にするまで ON のままです（画面を離れて戻っても維持されます）。レビューモードは再生成・バッチ削除などの表示条件に使うもので、送信の扱いは ON/OFF で変わりません（送信時の自動レビューは廃止済み）。",
+    description: "1対1チャット／グループチャットのレビューモード ON/OFF を保存します。レビューモードはチャットごとに保持され、一度 ON にしたら利用者が OFF にするまで ON のままです（画面を離れて戻っても維持されます）。レビューモードは再生成・バッチ削除などの表示条件に使うもので、送信の扱いは ON/OFF で変わりません（送信時の自動レビューは廃止済み）。",
     request: z.object({
       target_kind: z.enum(["chat", "group"]),
       target_id: z.number().int().positive(),
@@ -724,7 +756,7 @@ export const groupActions = {
   }),
 
   setWebSearch: defineAction({
-    description: "1対1チャット／グループチャットのWeb検索 ON/OFF を保存します（2026-12-13）。オンの間は、そのチャット／グループの返信生成で、生成するAIが必要に応じてWeb検索して調べられます（検索しないと分からない事を調べるための設定です）。代償として返信が遅くなり、使用量枠も余分に消費します。検索の言葉は外部へ送られ、結果が誤ることもあります。GitHub Copilot では検索できず、オンでも検索なしで生成されます。既定はオフで、チャット／グループごとに保持されます。レビューの見直し・小説の生成には影響しません。再生成は元の生成時点のON/OFFを引き継ぎます。",
+    description: "1対1チャット／グループチャットのWeb検索 ON/OFF を保存します。オンの間は、そのチャット／グループの返信生成で、生成するAIが必要に応じてWeb検索して調べられます（検索しないと分からない事を調べるための設定です）。代償として返信が遅くなり、使用量枠も余分に消費します。検索の言葉は外部へ送られ、結果が誤ることもあります。GitHub Copilot では検索できず、オンでも検索なしで生成されます。既定はオフで、チャット／グループごとに保持されます。レビューの見直し・小説の生成には影響しません。再生成は元の生成時点のON/OFFを引き継ぎます。",
     request: z.object({
       target_kind: z.enum(["chat", "group"]),
       target_id: z.number().int().positive(),
@@ -744,8 +776,11 @@ export const groupActions = {
   }),
 
   markChatRead: defineAction({
-    description: "1対1チャットを、その時点の最新発言まで既読にします。会話画面を開いた時にクライアントが呼び、一覧へ戻った直後から新着バッジが消えた状態で表示されるようにします。",
-    request: z.object({ character_id: z.number().int().positive() }),
+    description: "1対1チャットを既読にします。upto_seq を省略するとその時点の最新発言まで、指定するとその seq までだけ既読にします（自動再生の表示保留中など、まだ表示していない返信を既読にしないため）。会話画面を開いた時にクライアントが呼び、一覧へ戻った直後から新着バッジが消えた状態で表示されるようにします。",
+    request: z.object({
+      character_id: z.number().int().positive(),
+      upto_seq: z.number().int().min(0).max(100000000).optional(),
+    }),
     response: okResponse,
     async handler(ctx, args) {
       const db = getDb(ctx);
@@ -755,14 +790,17 @@ export const groupActions = {
         .from(schema.messages)
         .where(eq(schema.messages.characterId, c.id));
       const maxSeq = msgs.reduce((m, r) => Math.max(m, r.seq), 0);
-      await applyMarkRead(db, "chat", c.id, c.lastReadSeq, maxSeq);
+      await applyMarkRead(db, "chat", c.id, c.lastReadSeq, Math.min(maxSeq, args.upto_seq ?? maxSeq));
       return { ok: true as const };
     },
   }),
 
   markGroupRead: defineAction({
-    description: "グループチャットを、その時点の最新発言まで既読にします。会話画面を開いた時にクライアントが呼び、一覧へ戻った直後から新着バッジが消えた状態で表示されるようにします。",
-    request: z.object({ group_id: z.number().int().positive() }),
+    description: "グループチャットを既読にします。upto_seq を省略するとその時点の最新発言まで、指定するとその seq までだけ既読にします（自動再生の表示保留中など、まだ表示していない返信を既読にしないため）。会話画面を開いた時にクライアントが呼び、一覧へ戻った直後から新着バッジが消えた状態で表示されるようにします。",
+    request: z.object({
+      group_id: z.number().int().positive(),
+      upto_seq: z.number().int().min(0).max(100000000).optional(),
+    }),
     response: okResponse,
     async handler(ctx, args) {
       const db = getDb(ctx);
@@ -772,7 +810,7 @@ export const groupActions = {
         .from(schema.groupMessages)
         .where(eq(schema.groupMessages.groupId, g.id));
       const maxSeq = msgs.reduce((m, r) => Math.max(m, r.seq), 0);
-      await applyMarkRead(db, "group", g.id, g.lastReadSeq, maxSeq);
+      await applyMarkRead(db, "group", g.id, g.lastReadSeq, Math.min(maxSeq, args.upto_seq ?? maxSeq));
       return { ok: true as const };
     },
   }),
@@ -820,7 +858,7 @@ export const groupActions = {
         if (!showNames) return m.body;
         if (m.kind === "user") return `あなた:${m.body}`;
         if (m.kind === "character") return `${m.speakerName}:${m.body}`;
-        // ナレーション（v3.1）は発言者名を付けず、その文面のまま1行として出す。
+        // ナレーションは発言者名を付けず、その文面のまま1行として出す。
         // raw も原文のまま。
         return m.body;
       });
@@ -835,18 +873,18 @@ export const groupActions = {
       body: z.string().trim().min(1).max(2000),
     }),
     response: z.object({ seq: z.number(), request_id: z.number() }),
-    // 仲介手順文のパス解決（環境変数化、2026-12-08）に privileged を使う。
+    // 仲介手順文のパス解決に privileged を使う。
     privileged: [privileged.resolveMediatorPaths],
     async handler(ctx, args) {
       const db = getDb(ctx);
       await sweepTimeouts(db);
       const g = await getGroupOrThrow(db, args.group_id);
       if (g.status !== "active") throw new Error("解散したグループには投稿できません");
-      // 選び直しの適用ロック中は新規生成を受け付けない（再生成機能 設計書 v0.2）。
+      // 選び直しの適用ロック中は新規生成を受け付けない。
       if (await isRegenLocked(db, "group", g.id)) throw new Error("再生成の選び直しを適用中のため投稿できません。少し待ってからお試しください。");
       // 返信待ち（pending / 生成中）がある間は投稿できない（二重送信の防止）。
       // ただし pending の自動生成（auto）がある場合は、その auto を取り消して
-      // 通常返信を優先する（設計書 v2.0 / B）。processing 中の auto は取り消さず、
+      // 通常返信を優先する。processing 中の auto は取り消さず、
       // 完了後に通常側が処理される（投稿自体は生成中のため従来通り不可）。
       let active = await activeRequest(db, "group", g.id);
       if (active && active.origin === "auto" && active.status === "pending") {
@@ -858,7 +896,7 @@ export const groupActions = {
         if (res.length) active = null;
       }
       if (active) throw new Error("返信待ちの発言があるため投稿できません。掛け合いが届いてから投稿してください。");
-      // なりきり（v1.19 / v1.20）: なりきり中のキャラが設定されていれば、投稿は
+      // なりきり: なりきり中のキャラが設定されていれば、投稿は
       // 話題ではなくそのキャラ本人の発言として保存する（user_authored=1）。
       // 「なりきりキャラの台詞」の設定にかかわらず、AIが返信するリクエストを作る。
       // 違いは生成時にAIがなりきりキャラの台詞まで書くかどうかだけ
@@ -882,7 +920,7 @@ export const groupActions = {
               .update(schema.groups)
               // 利用者が発言したら、自動議題の連続自動投稿の数え直しをする。
               // あわせて、前回の生成で提示された返事の選択肢は消す（利用者が
-              // 何か送信したらその回の選択肢は消える。2026-11-30）。
+              // 何か送信したらその回の選択肢は消える）。
               .set({ nextSeq: seq + 1, lastReadSeq: Math.max(g.lastReadSeq, seq), autoTopicCount: 0, pendingChoices: "[]" })
               .where(eq(schema.groups.id, g.id)),
           ];
@@ -927,7 +965,7 @@ export const groupActions = {
       const stmts: [BatchItem<"sqlite">, ...BatchItem<"sqlite">[]] = [
         db.insert(schema.groupMessages).values({ groupId: g.id, kind: "user", speakerName: "", body: args.body, seq, segmentNo: g.currentSegmentNo }),
         // 利用者が発言したら、自動議題の連続自動投稿の数え直しをする。
-        // あわせて、前回の生成で提示された返事の選択肢は消す（2026-11-30）。
+        // あわせて、前回の生成で提示された返事の選択肢は消す。
         db.update(schema.groups).set({ nextSeq: seq + 1, autoTopicCount: 0, pendingChoices: "[]" }).where(eq(schema.groups.id, g.id)),
       ];
       await db.batch(stmts);
@@ -942,20 +980,19 @@ export const groupActions = {
   }),
 
   deleteGroup: defineAction({
-    description: "グループチャットを削除します（ログも消えます）。生成中は実行できません。",
+    description: "グループと掛け合い・生成記録・関連する全体ログ・レビュー履歴・音声を削除します。生成中は実行できません。",
     request: z.object({ group_id: z.number().int().positive() }),
     response: okResponse,
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       const db = getDb(ctx);
       await sweepTimeouts(db);
+      await getGroupOrThrow(db, args.group_id);
       await guardDestructive(db, "group", args.group_id);
-      await db.delete(schema.groupMessages).where(eq(schema.groupMessages.groupId, args.group_id));
-      await db.delete(schema.groupMembers).where(eq(schema.groupMembers.groupId, args.group_id));
-      await db
-        .delete(schema.replyRequests)
-        .where(and(eq(schema.replyRequests.targetKind, "group"), eq(schema.replyRequests.targetId, args.group_id)));
-      await clearDraft(db, "group", args.group_id);
-      await db.delete(schema.groups).where(eq(schema.groups.id, args.group_id));
+      await deleteConversationData(ctx, db, "group", args.group_id);
+      await db.batch([
+        db.delete(schema.groupMembers).where(eq(schema.groupMembers.groupId, args.group_id)),
+        db.delete(schema.groups).where(eq(schema.groups.id, args.group_id)),
+      ]);
       ctx.invalidateQueries();
       return { ok: true };
     },

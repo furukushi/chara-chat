@@ -1,6 +1,7 @@
 import { defineAction, z } from "@hatch/space-sdk";
 import type { Ctx } from "@hatch/space-sdk";
-import { asc, eq, inArray, sql } from "drizzle-orm";
+import { privileged } from "@space/privileged";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { categoryDescendantIds, pruneAncestorCategoryIds } from "./category-tree";
 import { normalizeKanaForSearch, sortCharacterLike, sortCharacterOccurrencesByCategory } from "./character-list";
@@ -13,6 +14,8 @@ import { sweepTimeouts } from "./failures";
 import { requestStatesBulk, homeRequestStatus } from "./requests";
 import { characterOut, categoryIdsByCharacter, homeStatsBulk, allCategoryRows, normalizeAllCharacterCategories, replaceCharacterCategories } from "./state-builders";
 import { TOPIC_MAX_AUTO, autoTopicActive } from "./topics";
+import { voiceAutoplayWithheldBatches } from "./voice";
+import type { VoiceMode, VoiceWithheldBatches } from "./voice";
 
 // 一覧表示に必要なキャラ列だけ（設定本文・保持JSONは読まない）。
 // source_image_url は保持JSON（source_json）全体を読まず、SQL の
@@ -28,6 +31,7 @@ const characterLightSelect = {
   isFavorite: schema.characters.isFavorite,
   autoTopicEnabled: schema.characters.autoTopicEnabled,
   autoTopicCount: schema.characters.autoTopicCount,
+  voiceMode: schema.characters.voiceMode,
   sourceImageFile: sql<string | null>`case
     when json_valid(${schema.characters.sourceJson})
       and json_extract(${schema.characters.sourceJson}, '$.format') = 'avatar-profile'
@@ -58,11 +62,47 @@ type CharacterLightRow = {
   isFavorite: number;
   autoTopicEnabled: number;
   autoTopicCount: number;
+  voiceMode: VoiceMode;
   sourceImageFile: string | null;
 };
 
 type HomeStats = Awaited<ReturnType<typeof homeStatsBulk>>;
 type RequestStates = Awaited<ReturnType<typeof requestStatesBulk>>;
+
+/**
+ * 音声生成中（生成待ち・生成中の音声仕事が1件でもある）チャットの
+ * ID集合。一覧セルの「音声生成中」タグ用。手動・自動・まとめて生成の
+ * 区別なく数え、小説の読み上げは対象外。chatIds を渡すとその
+ * 1対1チャット分だけを読む（逐次表示の小単位取得用）。
+ */
+async function voiceGeneratingTargets(
+  db: Db,
+  chatIds?: number[],
+): Promise<{ chat: Set<number>; group: Set<number> }> {
+  const rows = await db
+    .select({ targetType: schema.voiceJobs.targetType, targetId: schema.voiceJobs.targetId })
+    .from(schema.voiceJobs)
+    .where(
+      chatIds
+        ? and(
+            eq(schema.voiceJobs.targetType, "dm"),
+            inArray(schema.voiceJobs.targetId, chatIds),
+            inArray(schema.voiceJobs.status, ["pending", "running"]),
+          )
+        : and(
+            inArray(schema.voiceJobs.targetType, ["dm", "group"]),
+            inArray(schema.voiceJobs.status, ["pending", "running"]),
+          ),
+    )
+    .groupBy(schema.voiceJobs.targetType, schema.voiceJobs.targetId);
+  const chat = new Set<number>();
+  const group = new Set<number>();
+  for (const r of rows) {
+    if (r.targetType === "dm") chat.add(r.targetId);
+    else if (r.targetType === "group") group.add(r.targetId);
+  }
+  return { chat, group };
+}
 
 const emptyHomeStats = {
   unrepliedCount: 0,
@@ -71,8 +111,31 @@ const emptyHomeStats = {
   lastActivityAt: null,
   lastMessagePreview: "",
   lastMessageSpeaker: "",
+  lastMessageId: null,
+  lastMessageRequestId: null,
+  lastMessageGenerated: false,
   lastIsCharacter: false,
 };
+
+/**
+ * 最後の発言が、自動再生ONの端末で音声自動生成完了まで伏せる
+ * 生成発言かどうか。一覧プレビュー本文と発言者名を返さない判定。
+ */
+function lastPreviewHidden(
+  st: {
+    lastMessageGenerated: boolean;
+    lastMessageId: number | null;
+    lastMessageRequestId: number | null;
+  },
+  entry: VoiceWithheldBatches | undefined,
+): boolean {
+  return (
+    !!entry &&
+    st.lastMessageGenerated &&
+    ((st.lastMessageId != null && entry.messageIds.has(st.lastMessageId)) ||
+      (st.lastMessageRequestId != null && entry.batchIds.has(st.lastMessageRequestId)))
+  );
+}
 
 /**
  * キャラ行（軽い列）から一覧項目を組み立てる（listHome 全件と
@@ -85,6 +148,8 @@ async function buildCharacterItems(
   catMap: Map<number, number[]>,
   statsChat: HomeStats["chat"],
   requestStates: RequestStates,
+  voiceGeneratingChatIds: Set<number>,
+  withheldChat: Map<number, VoiceWithheldBatches>,
 ) {
   const imageUrls = await Promise.all(
     chars.map((c) =>
@@ -94,6 +159,7 @@ async function buildCharacterItems(
   return chars.map((c, i) => {
     const st = statsChat.get(c.id) ?? emptyHomeStats;
     const req = requestStates.get(`chat:${c.id}`);
+    const previewHidden = lastPreviewHidden(st, withheldChat.get(c.id));
     return {
       id: c.id,
       name: c.name,
@@ -109,12 +175,15 @@ async function buildCharacterItems(
       unreplied_count: st.unrepliedCount,
       unread_count: st.unreadCount,
       request_status: homeRequestStatus(req?.active ?? null, req?.latest ?? null, req?.failAcked ?? 0),
+      // 返信保存直後で音声仕事を作っている最中も「音声生成中」にする。
+      voice_generating: voiceGeneratingChatIds.has(c.id) || withheldChat.has(c.id),
       category_ids: catMap.get(c.id) ?? [],
       // カテゴリ順の区画。逐次表示のカテゴリ順の時だけ出現ごとに上書きする。
       category_section_id: null as number | null,
       first_unread_seq: st.firstUnreadSeq,
       last_activity_at: st.lastActivityAt,
-      last_message_preview: st.lastMessagePreview,
+      last_message_preview: previewHidden ? "" : st.lastMessagePreview,
+      last_message_preview_hidden: previewHidden,
       auto_topic_enabled: c.autoTopicEnabled === 1,
       auto_topic_remaining: Math.max(0, TOPIC_MAX_AUTO - c.autoTopicCount),
       auto_topic_active: autoTopicActive({
@@ -127,9 +196,9 @@ async function buildCharacterItems(
   });
 }
 
-/** 保存済みの一覧表示設定（並び替え・向き・簡易表示）を meta から読む。 */
-async function readListPrefs(db: Db): Promise<{ sort: CharSort; dir: CharSortDir; compact: boolean }> {
-  const prefs = await getMetaMany(db, ["pref_char_sort", "pref_char_sort_dir", "pref_char_compact"]);
+/** 保存済みの一覧表示設定（並び替え・向き）を meta から読む。 */
+async function readListPrefs(db: Db): Promise<{ sort: CharSort; dir: CharSortDir }> {
+  const prefs = await getMetaMany(db, ["pref_char_sort", "pref_char_sort_dir"]);
   const savedSortRaw = prefs.get("pref_char_sort") ?? "";
   return {
     sort:
@@ -141,7 +210,6 @@ async function readListPrefs(db: Db): Promise<{ sort: CharSort; dir: CharSortDir
             ? "category"
             : "added",
     dir: prefs.get("pref_char_sort_dir") === "desc" ? "desc" : "asc",
-    compact: prefs.get("pref_char_compact") === "1",
   };
 }
 
@@ -150,12 +218,11 @@ const categoriesOut = z.array(
 );
 export const homeActions = {
   listHome: defineAction({
-    description: "キャラ一覧とグループ一覧（未返信数・リクエスト状態つき）を返します。",
-    request: z.object({}),
+    description: "キャラ一覧とグループ一覧（未返信数・リクエスト状態・音声生成中かどうかつき）を返します。voice_generating はそのチャットに生成待ち・生成中の音声仕事が1件でもあれば true で、一覧セルの「音声生成中」タグ表示用です。device_key を渡し、その端末で新しい返信の自動再生がONの場合は、音声自動生成中の返信について last_message_preview を空にし last_message_preview_hidden=true を返します。",
+    request: z.object({ device_key: z.string().max(128).optional() }),
     response: z.object({
       char_sort: z.enum(["added", "gojuon", "recent", "category"]),
       char_sort_dir: z.enum(["asc", "desc"]),
-      char_compact: z.boolean(),
       categories: categoriesOut,
       characters: z.array(characterOut),
       groups: z.array(
@@ -165,10 +232,16 @@ export const homeActions = {
           status: z.string(),
           member_names: z.array(z.string()),
           member_image_urls: z.array(z.string().nullable()),
+          // 各メンバーのイメージカラー（一覧セルのアイコン枠の色。
+          // member_names / member_image_urls と同じ並び。未設定は空文字）。
+          member_theme_colors: z.array(z.string()),
           unreplied_count: z.number(),
           unread_count: z.number(),
           request_status: z.string(),
-          // お気に入り（2026-12-04）: 一覧の⭐️表示と、お気に入り優先の
+          // 音声生成中かどうか（characters 側と同じ意味）。一覧セルの
+          // 「音声生成中」タグ表示用。
+          voice_generating: z.boolean(),
+          // お気に入り: 一覧の⭐️表示と、お気に入り優先の
           // 並び替えに使う（characters 側と同じ意味）。
           is_favorite: z.boolean(),
           // 「自動設定」（自動投稿）が有効かどうか。一覧で有効なグループの
@@ -186,7 +259,7 @@ export const homeActions = {
           // 枠色を優先し、バッジは両方付ける）。
           scheduled: z.boolean(),
           first_unread_seq: z.number().nullable(),
-          // 一覧の更新順ソート用（設計書 v2.0 / A）: 最終発言時刻（自動生成分も
+          // 一覧の更新順ソート用: 最終発言時刻（自動生成分も
           // 含む）。発言が無い場合はグループ作成時刻で代用する。
           last_activity_at: z.string(),
           // 最後の発言のプレビュー（一覧用、LINE風）: 最後の発言本文（空白・
@@ -194,23 +267,24 @@ export const homeActions = {
           // （それ以外は空文字）。発言が無い場合は本文は空文字。
           last_message_preview: z.string(),
           last_message_speaker: z.string(),
+          // 自動再生ONの端末で音声自動生成中の返信を伏せているか。
+          // true の時はプレビュー本文と発言者名を返さない。
+          last_message_preview_hidden: z.boolean(),
         }),
       ),
     }),
-    async handler(ctx) {
+    privileged: [privileged.checkVoiceAvailability],
+    async handler(ctx, args) {
       const db = getDb(ctx);
       await sweepTimeouts(db);
-      // 一覧表示の速さ（2026-12-11、個人タブの高速化）: 以前はキャラ・
-      // グループごとに発言全件（本文込み）・リクエスト状態・失敗表示済み
-      // 位置・画像URLを直列に取得し、キャラ行も設定本文・保持JSON込みの
-      // 全列を読んでいた。キャラ59人・グループ数十件では何百回もの
+      // キャラ59人・グループ数十件では何百回もの
       // クエリが初回表示と20秒ごとの再取得のたびに走るため、必要な列と
       // 集計だけを定数回のクエリで並行取得する形に変えた。返却項目と
       // 判定規則（未読・未返信・リクエスト状態・自動タグ等）は従来と同一。
       // キャラ列の切り出しと項目の組み立ては、逐次表示の小単位取得
       // （listHomeCharacters）と共用の characterLightSelect /
       // buildCharacterItems が担う。
-      const [chars, groupRows, catMap, stats, requestStates, memberRows, schedRows, categoryRows, prefs] =
+      const [chars, groupRows, catMap, stats, requestStates, memberRows, schedRows, categoryRows, prefs, voiceGenerating] =
         await Promise.all([
           db
             .select(characterLightSelect)
@@ -224,6 +298,7 @@ export const homeActions = {
               isFavorite: schema.groups.isFavorite,
               autoTopicEnabled: schema.groups.autoTopicEnabled,
               autoTopicCount: schema.groups.autoTopicCount,
+              voiceMode: schema.groups.voiceMode,
               createdAt: schema.groups.createdAt,
             })
             .from(schema.groups)
@@ -243,11 +318,25 @@ export const homeActions = {
             .where(eq(schema.schedules.targetType, "existing")),
           db.select().from(schema.categories).orderBy(asc(schema.categories.id)),
           readListPrefs(db),
+          voiceGeneratingTargets(db),
         ]);
       const scheduledGroupIds = new Set(
         schedRows.map((s) => s.targetGroupId).filter((id): id is number => id != null),
       );
-      const charList = await buildCharacterItems(ctx, chars, catMap, stats.chat, requestStates);
+      const withheld = await voiceAutoplayWithheldBatches(ctx, db, {
+        deviceKey: args.device_key,
+        chats: chars.map((c) => ({ id: c.id, voiceMode: c.voiceMode })),
+        groups: groupRows.map((g) => ({ id: g.id, voiceMode: g.voiceMode })),
+      });
+      const charList = await buildCharacterItems(
+        ctx,
+        chars,
+        catMap,
+        stats.chat,
+        requestStates,
+        voiceGenerating.chat,
+        withheld.chat,
+      );
       // グループのメンバー画像は同じキャラのURLを使い回す。
       const imageUrlByCharId = new Map(charList.map((c) => [c.id, c.image_url]));
       const charById = new Map(chars.map((c) => [c.id, c]));
@@ -261,6 +350,7 @@ export const homeActions = {
         const st = stats.group.get(g.id) ?? emptyHomeStats;
         const req = requestStates.get(`group:${g.id}`);
         const memberIds = membersByGroup.get(g.id) ?? [];
+        const previewHidden = lastPreviewHidden(st, withheld.group.get(g.id));
         return {
           id: g.id,
           name: g.name,
@@ -269,9 +359,11 @@ export const homeActions = {
           member_image_urls: memberIds.map((id) =>
             charById.has(id) ? (imageUrlByCharId.get(id) ?? null) : null,
           ),
+          member_theme_colors: memberIds.map((id) => charById.get(id)?.themeColor ?? ""),
           unreplied_count: st.unrepliedCount,
           unread_count: st.unreadCount,
           request_status: homeRequestStatus(req?.active ?? null, req?.latest ?? null, req?.failAcked ?? 0),
+          voice_generating: voiceGenerating.group.has(g.id) || withheld.group.has(g.id),
           is_favorite: g.isFavorite === 1,
           auto_topic_enabled: g.autoTopicEnabled === 1,
           auto_topic_remaining: Math.max(0, TOPIC_MAX_AUTO - g.autoTopicCount),
@@ -284,14 +376,14 @@ export const homeActions = {
           scheduled: scheduledGroupIds.has(g.id),
           first_unread_seq: st.firstUnreadSeq,
           last_activity_at: st.lastActivityAt ?? g.createdAt.toISOString(),
-          last_message_preview: st.lastMessagePreview,
-          last_message_speaker: st.lastMessageSpeaker,
+          last_message_preview: previewHidden ? "" : st.lastMessagePreview,
+          last_message_speaker: previewHidden ? "" : st.lastMessageSpeaker,
+          last_message_preview_hidden: previewHidden,
         };
       });
       return {
         char_sort: prefs.sort,
         char_sort_dir: prefs.dir,
-        char_compact: prefs.compact,
         categories: categoryRows.map((c) => ({ id: c.id, name: c.name, parent_id: c.parentId ?? null })),
         characters: charList,
         groups: groupList,
@@ -299,7 +391,7 @@ export const homeActions = {
     },
   }),
 
-  // 個人タブの逐次表示（2026-12-11、利用者要望）: キャラ一覧を最終表示順
+  // 個人タブの逐次表示: キャラ一覧を最終表示順
   // （検索・カテゴリ絞り込み・並び替え・お気に入り優先を適用済み）のまま
   // 小さな単位に切って返す。画面は先頭の単位から順に取得して上から追加
   // 表示するため、一括取得（listHome）の完了を待たずに上位のキャラから
@@ -311,8 +403,9 @@ export const homeActions = {
   // 画面がまだ設定を知らないため）。応答には毎回、実効の表示設定と
   // カテゴリ一覧を含める（画面のコントロールを先行表示するため）。
   listHomeCharacters: defineAction({
-    description: "キャラ一覧を最終表示順（検索・カテゴリ絞り込み・お気に入りのみ表示・並び替え適用済み）のまま、offset から limit 人分だけ返します。個人タブの初回表示用で、表示中ページ分（最大100人）を1回で取得します。favorites_only=true の時はお気に入りのキャラだけに絞ります。",
+    description: "キャラ一覧を最終表示順（検索・カテゴリ絞り込み・お気に入りのみ表示・並び替え適用済み）のまま、offset から limit 人分だけ返します。個人タブの初回表示用で、表示中ページ分（最大100人）を1回で取得します。favorites_only=true の時はお気に入りのキャラだけに絞ります。device_key を渡し、その端末で新しい返信の自動再生がONの場合は、音声自動生成中の返信について last_message_preview を空にし last_message_preview_hidden=true を返します。",
     request: z.object({
+      device_key: z.string().max(128).optional(),
       offset: z.number().int().min(0).max(100000),
       limit: z.number().int().min(1).max(100),
       sort: z.enum(["added", "gojuon", "recent", "category"]).optional(),
@@ -320,7 +413,7 @@ export const homeActions = {
       search: z.string().max(200).optional(),
       // "all" = 全員 / "none" = 未分類のみ / 数値 = そのカテゴリ（子孫含む）。
       category_filter: z.union([z.literal("all"), z.literal("none"), z.number().int().positive()]).optional(),
-      // お気に入りのみ表示（2026-12-17、個人タブにも追加）。
+      // お気に入りのみ表示（個人タブにも追加）。
       favorites_only: z.boolean().optional(),
     }),
     response: z.object({
@@ -332,9 +425,9 @@ export const homeActions = {
       offset: z.number(),
       char_sort: z.enum(["added", "gojuon", "recent", "category"]),
       char_sort_dir: z.enum(["asc", "desc"]),
-      char_compact: z.boolean(),
       categories: categoriesOut,
     }),
+    privileged: [privileged.checkVoiceAvailability],
     async handler(ctx, args) {
       const db = getDb(ctx);
       const [prefs, orderRows, categoryRows, catMap] = await Promise.all([
@@ -400,13 +493,14 @@ export const homeActions = {
       const sliceIds = slice.map((o) => o.item.id);
       let characters: Awaited<ReturnType<typeof buildCharacterItems>> = [];
       if (sliceIds.length > 0) {
-        const [rows, stats, requestStates] = await Promise.all([
+        const [rows, stats, requestStates, voiceGenerating] = await Promise.all([
           db
             .select(characterLightSelect)
             .from(schema.characters)
             .where(inArray(schema.characters.id, sliceIds)),
           homeStatsBulk(db, { chatIds: sliceIds, groupIds: [] }),
           requestStatesBulk(db, { chatIds: sliceIds, groupIds: [] }),
+          voiceGeneratingTargets(db, sliceIds),
         ]);
         // 取得順ではなく確定済みの表示順に並べ直す。カテゴリ順では
         // 同じキャラが区画ごとに複数回現れるため、出現（slice）と
@@ -415,12 +509,19 @@ export const homeActions = {
         const slicePairs = slice
           .map((o) => ({ row: byId.get(o.item.id), sectionId: o.sectionId }))
           .filter((p): p is { row: CharacterLightRow; sectionId: number | null } => p.row != null);
+        const withheld = await voiceAutoplayWithheldBatches(ctx, db, {
+          deviceKey: args.device_key,
+          chats: slicePairs.map((p) => ({ id: p.row.id, voiceMode: p.row.voiceMode })),
+          groups: [],
+        });
         characters = await buildCharacterItems(
           ctx,
           slicePairs.map((p) => p.row),
           catMap,
           stats.chat,
           requestStates,
+          voiceGenerating.chat,
+          withheld.chat,
         );
         // カテゴリ順の区画を出現ごとに付ける（同じキャラの出現でも
         // 区画が違えば値が変わる）。
@@ -436,7 +537,6 @@ export const homeActions = {
         offset: args.offset,
         char_sort: sort,
         char_sort_dir: dir,
-        char_compact: prefs.compact,
         categories: categoryRows.map((c) => ({ id: c.id, name: c.name, parent_id: c.parentId ?? null })),
       };
     },
@@ -473,18 +573,16 @@ export const homeActions = {
   }),
 
   saveListPrefs: defineAction({
-    description: "キャラ一覧の並び替え（種類と昇順／降順）・表示形式（グリッド／一覧）の選択をサーバ側に保存し、次回開いた時も保持します。",
+    description: "キャラ一覧の並び替え（種類と昇順／降順）の選択をサーバ側に保存し、次回開いた時も保持します。表示形式は一覧表示のみです。",
     request: z.object({
       char_sort: z.enum(["added", "gojuon", "recent", "category"]),
       char_sort_dir: z.enum(["asc", "desc"]),
-      char_compact: z.boolean(),
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
       const db = getDb(ctx);
       await setMeta(db, "pref_char_sort", args.char_sort);
       await setMeta(db, "pref_char_sort_dir", args.char_sort_dir);
-      await setMeta(db, "pref_char_compact", args.char_compact ? "1" : "0");
       return { ok: true };
     },
   }),
@@ -503,7 +601,7 @@ export const homeActions = {
       const parentId = args.parent_id ?? null;
       if (parentId !== null && !rows.some((r) => r.id === parentId)) throw new Error("親カテゴリが見つかりません");
       const ins = await db.insert(schema.categories).values({ name: args.name, parentId }).returning({ id: schema.categories.id });
-      // 親を指定して作った場合も、既存の全割り当てへ祖先除外ルールを適用し直す（v1.27）。
+      // 親を指定して作った場合も、既存の全割り当てへ祖先除外ルールを適用し直す。
       if (parentId !== null) await normalizeAllCharacterCategories(db);
       ctx.invalidateQueries();
       return { id: ins[0]!.id, name: args.name, parent_id: parentId };
@@ -540,7 +638,7 @@ export const homeActions = {
       }
       const parentChanged = nextParent !== (target.parentId ?? null);
       await db.update(schema.categories).set({ name: nextName, parentId: nextParent }).where(eq(schema.categories.id, target.id));
-      // 親子関係が変わったら、既存の全割り当てを子だけに整理し直す（v1.27）。
+      // 親子関係が変わったら、既存の全割り当てを子だけに整理し直す。
       if (parentChanged) await normalizeAllCharacterCategories(db);
       ctx.invalidateQueries();
       return { id: target.id, name: nextName, parent_id: nextParent };
@@ -562,7 +660,7 @@ export const homeActions = {
       // 旧カラム（characters.category_id）の再同期は行わない（同期自体を停止済み。
       // 読み側は character_categories のみを参照する）。
       await db.delete(schema.categories).where(eq(schema.categories.id, args.category_id));
-      // 子の付け替えで親子関係が変わるため、残った割り当ても子だけに整理し直す（v1.27）。
+      // 子の付け替えで親子関係が変わるため、残った割り当ても子だけに整理し直す。
       await normalizeAllCharacterCategories(db);
       ctx.invalidateQueries();
       return { ok: true };
@@ -605,7 +703,7 @@ export const homeActions = {
       if (uniq.length > 0 && uniq.some((id) => !catRows.some((c) => c.id === id))) {
         throw new Error("カテゴリが見つかりません");
       }
-      // 祖先除外（v1.27）: 子と祖先が両方含まれていたら祖先側を落としてから保存する。
+      // 祖先除外: 子と祖先が両方含まれていたら祖先側を落としてから保存する。
       const pruned = pruneAncestorCategoryIds(catRows, uniq);
       await replaceCharacterCategories(db, args.character_id, pruned);
       const catNames = pruned.map((id) => catRows.find((c) => c.id === id)?.name).filter(Boolean);

@@ -1,8 +1,8 @@
 import * as schema from "./schema";
 import { objVal, strVal, parseJsonRecord } from "./core";
+import type { CharacterRow, Db } from "./core";
 
 export { parseJsonRecord };
-import type { CharacterRow, Db } from "./core";
 
 
 // ------------------------------------------------------- profile conversion
@@ -16,10 +16,7 @@ if (!s) return null;
 return `「${title}」\n${s}`;
 }
 
-/**
- * 見た目の要素（image_base.elements、2026-12-16、利用者要望）:
- * 以前はメモ欄で生成に渡らなかったが、キャラ同士が互いの見た目を
- * 判別できるよう設定本文の「見た目」節として生成に含める。外見の
+/**外見の
  * 正本はこの欄で、人物設定（background.text）冒頭の外見要点1文とは
  * 重複させない（指示書 settings-guide.ts 参照）。細部まで伝える
  * 必要が無ければ書かない／空にする事で調整できるよう、書かれた
@@ -49,7 +46,7 @@ if (appearance.length) {
 parts.push(`「見た目」\n${appearance.map((e) => `${e.key}: ${e.value}`).join("\n")}`);
 }
 parts.push(section("参考情報の要約", bg["link_summary"]));
-// 演じる姿・状況（v3.0）: portrayal_focus_status が "failed" の時は、資料に
+// 演じる姿・状況: portrayal_focus_status が "failed" の時は、資料に
 // 当たる部分が無いと判定済みで指定は無効のため、含めない。
 const portrayalFocus = strVal(bg["portrayal_focus"]).trim();
 if (portrayalFocus && strVal(bg["portrayal_focus_status"])!== "failed") {
@@ -70,11 +67,10 @@ strVal(st["catchphrase"])? `口癖: ${strVal(st["catchphrase"])}`: null,
 strVal(st["memo"])? `話し方のメモ: ${strVal(st["memo"])}`: null,
 ].filter(Boolean);
 if (structuredLines.length) parts.push(`「話し方の要点」\n${structuredLines.join("\n")}`);
-// 話し方チューニング（speech.tuning）はこのアプリでは使わない
-// （2026-12-16 に一度組み込んだが、アバター管理でも適切に使われて
-// いないため同日に撤回）。保持JSON内の値は壊さず残すが、表示・生成の
+// 話し方チューニング（speech.tuning）はこのアプリでは使わない。
+// 保持JSON内の値は壊さず残すが、表示・生成の
 // どちらにも出さない。
-// 性格・態度の所見（2026-12-16、利用者要望）: background.video_notes の
+// 性格・態度の所見: background.video_notes の
 // 役割を「口調の参考資料（参考動画の所見）」から「性格・態度の所見
 // （出典不問）」へ改めた。生成には渡すが、話し方・言い回しの根拠には
 // させない。見出し1行で、話し方の正本が上の欄である事だけを示す
@@ -87,7 +83,7 @@ parts.push(
 );
 }
 const flavor = objVal(profile["flavor"]);
-// 実効頻度（v3.0）: 書き出しJSONに effective_frequency があればそれを正とし、
+// 実効頻度: 書き出しJSONに effective_frequency があればそれを正とし、
 // 無ければ frequency ?? level（level の既定は新形式の既定値 3）。
 const flavorLevel = typeof flavor["level"] === "number"? (flavor["level"] as number): 3;
 const traitsRaw = Array.isArray(flavor["traits"])? flavor["traits"]: [];

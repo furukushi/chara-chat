@@ -78,7 +78,7 @@ async function fireExistingSchedule(ctx: Ctx, db: Db, s: ScheduleRow, slotKey: s
   if (g.roleplayCharacterId != null) {
     return skip(`グループ「${g.name}」になりきり設定が有効なため、この回は生成しませんでした。`);
   }
-  // 選び直しの適用ロック中は自動生成しない（再生成機能 設計書 v0.2: ロックは
+  // 選び直しの適用ロック中は自動生成しない（ロックは
   // スケジューラの自動生成も従う）。
   if (await isRegenLocked(db, "group", g.id)) {
     return skip(`グループ「${g.name}」で再生成の選び直しを適用中のため、この回は生成しませんでした。`);
@@ -88,7 +88,7 @@ async function fireExistingSchedule(ctx: Ctx, db: Db, s: ScheduleRow, slotKey: s
     return skip(`グループ「${g.name}」に返信待ち・生成中のリクエストがあるため、この回は生成しませんでした。`);
   }
   if (s.autoTopicStart === 1) {
-    // 冒頭に議題を自動投稿（PR #6 取り込み）: 通常の冒頭生成の代わりに、
+    // 冒頭に議題を自動投稿: 通常の冒頭生成の代わりに、
     // 「自動」ボタンが押されたときと同じ議題の処理（kickTopic → 仲介が
     // 議題を生成・投稿 → postTopic が返信生成を開始）を行う。通常の冒頭
     // 生成は重ねて行わない。議題の準備中は投下できないため、この回は
@@ -135,7 +135,7 @@ async function fireExistingSchedule(ctx: Ctx, db: Db, s: ScheduleRow, slotKey: s
 /**
  * ランダム抽選でグループを作成する共通経路。
  * スケジュールの新規チャット型（fireNewSchedule）と
- * createRandomGroupNow アクション（画面のボタンは2026-12-17に撤去）が共用する。母集団から
+ * createRandomGroupNow アクションが共用する。母集団から
  * minMembers〜maxMembers の人数をランダムに決めて抽選し、グループと参加者を
  * 保存する。生成（返信リクエストの作成）は含まない — 必要な呼び出し側が
  * 別途行う。母集団が minMembers 未満なら null を返す。
@@ -147,16 +147,15 @@ export async function createRandomGroup(
     population: CharacterRow[];
     minMembers: number;
     maxMembers: number;
-    allowGuests: number;
     allowMobs: number;
     allowNarration: number;
-    // Web検索（2026-12-13）: 作成するグループの web_search_enabled。
+    // Web検索: 作成するグループの web_search_enabled。
     // 未指定の呼び出しは従来どおりオフ（0）。
     webSearchEnabled?: number;
-    // 友好度（2026-12-07 追加要望）: 作成するグループ全体の友好度レベル。
+    // 友好度: 作成するグループ全体の友好度レベル。
     // 未指定の呼び出しは従来どおり既定 3（ふつう）。
     friendlinessLevel?: number;
-    // トーン（2026-12-07）: 作成するグループ全体のトーンレベル。友好度とは
+    // トーン: 作成するグループ全体のトーンレベル。友好度とは
     // 独立。未指定の呼び出しは従来どおり既定 3（ふつう）。
     toneLevel?: number;
     flavors: string[];
@@ -180,7 +179,7 @@ export async function createRandomGroup(
     .values({
       name,
       status: "active",
-      allowGuests: opts.allowGuests,
+      allowGuests: 0,
       allowMobs: opts.allowMobs,
       allowNarration: opts.allowNarration,
       webSearchEnabled: opts.webSearchEnabled ?? 0,
@@ -229,7 +228,7 @@ async function fireNewSchedule(ctx: Ctx, db: Db, s: ScheduleRow, slotKey: string
   }
   const jp = jstParts(nowMs);
   const stamp = `${jp.month}/${jp.day} ${pad2(jp.hours)}:${pad2(jp.minutes)}`;
-  // ゲージのランダム設定（2026-12-07 変更）: スケジュールにランダム設定が
+  // ゲージのランダム設定: スケジュールにランダム設定が
   // 保存されているゲージは、発火のたびにこの回用に 1〜5 を振り直す。
   // ランダムでないゲージは保存されている固定値をそのまま使う。
   const firedFriendliness = s.friendlinessRandom === 1 ? rollGaugeLevel() : s.friendlinessLevel;
@@ -240,7 +239,6 @@ async function fireNewSchedule(ctx: Ctx, db: Db, s: ScheduleRow, slotKey: string
     population,
     minMembers: s.minMembers,
     maxMembers: s.maxMembers,
-    allowGuests: s.allowGuests,
     allowMobs: s.allowMobs,
     allowNarration: s.allowNarration,
     // Web検索: スケジュール側の設定を作成されるグループへ引き継ぐ。
@@ -257,7 +255,7 @@ async function fireNewSchedule(ctx: Ctx, db: Db, s: ScheduleRow, slotKey: string
   if (!created) return null;
   const { groupId: gid, name, picked } = created;
   if (s.autoTopicStart === 1) {
-    // 冒頭に議題を自動投稿（PR #6 取り込み）: 通常の冒頭生成の代わりに、
+    // 冒頭に議題を自動投稿: 通常の冒頭生成の代わりに、
     // 作成したグループへ「自動」ボタンと同じ議題の処理（kickTopic）を
     // 行う。通常の冒頭生成は重ねて行わない。フレーバーは
     // createRandomGroup がスケジュール側の指定をグループへ引き継ぎ済みで、

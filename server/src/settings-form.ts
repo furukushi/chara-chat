@@ -28,7 +28,7 @@ export const characterSettingsFormFields = {
   speech_second_person: z.string().max(100),
   speech_catchphrase: z.string().max(1000),
   speech_memo: z.string().max(2000),
-  // テーマカラー（2026-12-16）: #rrggbb か空文字（未設定）。設定があれば
+  // テーマカラー: #rrggbb か空文字（未設定）。設定があれば
   // アバターの枠色等に使う（表示側は従来から theme_color を参照している）。
   theme_color: z
     .string()
@@ -84,7 +84,7 @@ export function applySettingsFormToProfile(
   bg["text"] = args.background_text;
   bg["links"] = args.background_links.map((l) => l.trim()).filter(Boolean);
   bg["link_summary"] = orNull(args.link_summary);
-  // 新形式の項目（v3.0）。portrayal_focus_status などフォーム外の項目は
+  // 新形式の項目。portrayal_focus_status などフォーム外の項目は
   // bg の既存値をそのまま保持する（この代入では触れない）。
   bg["portrayal_focus"] = orNull(args.portrayal_focus);
   bg["video_urls"] = args.video_urls.map((l) => l.trim()).filter(Boolean);

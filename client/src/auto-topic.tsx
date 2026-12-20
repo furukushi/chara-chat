@@ -6,15 +6,15 @@ import { deviceKey, errMsg, FIELDS } from "./shared";
 import { SheetHeader } from "./sheets";
 
 
-/** ゲスト・モブ・ナレーション・Web検索の許可チェック（スケジュール作成・
+/** モブ・ナレーション・Web検索の許可チェック（スケジュール作成・
  * グループ設定で共用）。variant は行の見た目:
  * "simple" はラベルだけの行、"described" は説明つきの行。
  * グループのオプション設定では Web検索を取り出して設定吹き出しの
- * 単体項目にしたため（2026-12-17、利用者要望）、showSearch=false で
+ * 単体項目にしたため、showSearch=false で
  * Web検索の行を出さない（スケジュール作成では従来通り出す）。 */
-type GuestMobFlags = { guests: boolean; mobs: boolean; narration: boolean; search?: boolean };
+type MobNarrationFlags = { mobs: boolean; narration: boolean; search?: boolean };
 
-export function GuestMobToggles({
+export function MobNarrationToggles({
   value,
   onChange,
   labels,
@@ -22,14 +22,12 @@ export function GuestMobToggles({
   containerClassName,
   showSearch = true,
 }: {
-  value: GuestMobFlags;
-  onChange: (next: GuestMobFlags) => void;
+  value: MobNarrationFlags;
+  onChange: (next: MobNarrationFlags) => void;
   labels: {
-    guests: string;
     mobs: string;
     narration: string;
     search?: string;
-    guestsDesc?: string;
     mobsDesc?: string;
     narrationDesc?: string;
     searchDesc?: string;
@@ -39,10 +37,9 @@ export function GuestMobToggles({
   showSearch?: boolean;
 }) {
   const rows = [
-    { key: "guests" as const, checked: value.guests, aria: T.guestMob.allowGuestsAria, label: labels.guests, desc: labels.guestsDesc },
-    { key: "mobs" as const, checked: value.mobs, aria: T.guestMob.allowMobsAria, label: labels.mobs, desc: labels.mobsDesc },
-    { key: "narration" as const, checked: value.narration, aria: T.guestMob.allowNarrationAria, label: labels.narration, desc: labels.narrationDesc },
-    { key: "search" as const, checked: value.search ?? false, aria: T.guestMob.allowWebSearchAria, label: labels.search ?? "", desc: labels.searchDesc },
+    { key: "mobs" as const, checked: value.mobs, aria: T.mobNarration.allowMobsAria, label: labels.mobs, desc: labels.mobsDesc },
+    { key: "narration" as const, checked: value.narration, aria: T.mobNarration.allowNarrationAria, label: labels.narration, desc: labels.narrationDesc },
+    { key: "search" as const, checked: value.search ?? false, aria: T.mobNarration.allowWebSearchAria, label: labels.search ?? "", desc: labels.searchDesc },
   ].filter((r) => showSearch || r.key !== "search");
   return (
     <div className={containerClassName}>
@@ -80,7 +77,7 @@ export function GuestMobToggles({
   );
 }
 
-/** 関係ない話題の頻度（2026-11-29）: スライダーの位置（0〜3）と保存値の対応。
+/** 関係ない話題の頻度: スライダーの位置（0〜3）と保存値の対応。
  *  1（時々）が従来の挙動と同等で、既定値でもある。 */
 export const UNRELATED_LEVELS = ["none", "sometimes", "often", "always"] as const;
 export type UnrelatedFrequency = (typeof UNRELATED_LEVELS)[number];
@@ -240,7 +237,7 @@ export function AutoTopicSheet({
             onClick={() => save.mutate()}
             disabled={save.isPending}
             className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
+            style={{ background: "var(--accent-bg)" }}
           >
             {save.isPending ? T.common.saving : T.common.save}
           </button>
@@ -250,7 +247,7 @@ export function AutoTopicSheet({
   );
 }
 
-/** 発言欄のWeb検索表示（2026-12-13、利用者要望）。検索が有効な
+/** 発言欄のWeb検索表示。検索が有効な
  *  チャット／グループの入力欄の上に出す。現在の生成AIが
  *  GitHub Copilot の時は検索できないため、代わりに使えない旨を
  *  赤系で出す。生成AIは全体設定（App・ホームと同じ

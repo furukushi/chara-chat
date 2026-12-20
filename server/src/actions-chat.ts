@@ -13,12 +13,20 @@ import { validImageMime, sha256Hex, fetchImageBytesDetailed } from "./images-fet
 import { replaceCharacterImage, withProfileSourceImageUrl, insertCharacterFromParts } from "./import-profile";
 import { parseAvatarProfile, parseJsonRecord, buildExportProfileJson, profileToParts, uniqueDisplayName } from "./profile";
 import { regenBatchInfo, isRegenLocked } from "./regen";
-import { applyMarkRead, resolveRequestState, resolveInfoAndDraft, activeRequest, takeBackRequestMessages, guardDestructive, clearDraft } from "./requests";
+import { applyMarkRead, resolveRequestState, resolveInfoAndDraft, activeRequest, takeBackRequestMessages, guardDestructive } from "./requests";
 import { applyProfileToCharacter } from "./reviews";
 import { characterSettingsFormFields, applySettingsFormToProfile, characterSettingsFormSchema } from "./settings-form";
 import { finishPost } from "./signal";
 import { requestInfoOut, draftOut, regenBatchOut, unrepliedFromRows, lastDoneUpto, segmentDateLabels, charImageUrl, allCategoryRows, categoryIdsByCharacter, categoryNamePath } from "./state-builders";
 import { isTopicPending } from "./topics";
+import { voiceAutoplayWithholdForTarget } from "./voice";
+import {
+  deleteAllCharacterReviews,
+  deleteConversationData,
+  pastGroupWorkContainingCharacter,
+  relatedGroupIdsForCharacter,
+  scrubCharacterFromSurvivingGroup,
+} from "./conversation-deletion";
 
 /** migrateVideoNotes の想定値照合用ハッシュ（FNV-1a 64bit、UTF-8）。
  * 想定値そのものを引数で運ばずに、移行準備後に編集されたキャラを
@@ -37,8 +45,11 @@ function videoNotesHash(s: string): string {
 export const chatActions = {
 
   getChatState: defineAction({
-    description: "1対1チャットの履歴と返信リクエスト状態を返します。",
-    request: z.object({ character_id: z.number().int().positive() }),
+    description: "1対1チャットの履歴と返信リクエスト状態を返します。device_key を渡し、その端末で新しい返信の自動再生がONかつこのチャットの音声が自動生成の場合は、voice_autoplay_eligible=true と、音声自動生成が終わるまで表示を伏せる発言・バッチ（voice_withheld_message_ids / voice_withheld_request_ids）を返し、既読化も保留バッチの手前で止めます。",
+    request: z.object({
+      character_id: z.number().int().positive(),
+      device_key: z.string().max(128).optional(),
+    }),
     response: z.object({
       character: z.object({
         id: z.number(),
@@ -47,14 +58,14 @@ export const chatActions = {
         image_url: z.string().nullable(),
         theme_color: z.string(),
       }),
-      // 履歴の使用設定（設計書 v3.2）: false の間は生成に過去の履歴を含めない。
+      // 履歴の使用設定: false の間は生成に過去の履歴を含めない。
       use_history: z.boolean(),
-      // お気に入り（2026-12-04）: チャット内の設定メニューの登録／解除の現在値。
+      // お気に入り: チャット内の設定メニューの登録／解除の現在値。
       is_favorite: z.boolean(),
-      // レビューモードの保持状態（2026-11-28）: チャットごとに保存された
+      // レビューモードの保持状態: チャットごとに保存された
       // ON/OFF。画面はこれを初期値として表示し、切り替えは setReviewMode で保存する。
       review_mode: z.boolean(),
-      // Web検索（2026-12-13）: このチャットの返信生成でWeb検索を
+      // Web検索: このチャットの返信生成でWeb検索を
       // 許可するか。切り替えは setWebSearch で保存する。既定オフ。
       web_search_enabled: z.boolean(),
       // フレーバー: このチャットで指定されているフレーバー一式（貼られた
@@ -69,7 +80,7 @@ export const chatActions = {
           // 生成リクエストとの紐付け（自動レビューの結果表示用）: 生成された
           // 発言はその回のリクエストIDを持ち、利用者の発言は null。
           request_id: z.number().nullable(),
-          // 区間と区切り線（設計書 v3.2）: segment_no は所属区間。no_history の
+          // 区間と区切り線: segment_no は所属区間。no_history の
           // 発言の直前には区切り線を出し、segment_date はその区間で最初に
           // 生成された掛け合いの生成日時（JST、"YYYY/MM/DD HH:MM"）を載せる。
           segment_no: z.number(),
@@ -79,7 +90,7 @@ export const chatActions = {
           // 自動議題の投稿かどうかと、その出所。
           is_topic: z.boolean(),
           topic_source: z.string(),
-          // 大声の発言かどうか（2026-11-30）: キャラの発言だけに付く。
+          // 大声の発言かどうか: キャラの発言だけに付く。
           // 表示側は本文10文字以内の時だけ太字・大きめで表示する。
           is_loud: z.boolean(),
         }),
@@ -88,21 +99,28 @@ export const chatActions = {
       draft: draftOut,
       // 自動議題: 自動投稿の設定と、議題の準備中かどうか。
       auto_topic_enabled: z.boolean(),
-      // 関係ない話題の頻度（2026-11-29）: 「自動設定」の現在値。
+      // 関係ない話題の頻度: 「自動設定」の現在値。
       auto_topic_unrelated: z.enum(["none", "sometimes", "often", "always"]),
-      // リクエスト（2026-11-29）: 「自動設定」の自由文の現在値。
+      // リクエスト: 「自動設定」の自由文の現在値。
       auto_topic_request: z.string(),
       topic_pending: z.boolean(),
-      // 自動レビュー（2026-11-27）: この会話で走った自動レビューの結果。
+      // 自動レビュー: この会話で走った自動レビューの結果。
       // 発言の request_id と突き合わせて、その回のバッチの後に結果ボタンを出す。
       auto_reviews: z.array(autoReviewOut),
-      // レビュー対象になった発言のID一覧（2026-11-30）: 対象の発言の
+      // レビュー対象になった発言のID一覧: 対象の発言の
       // 吹き出しの下に「レビュー履歴」ボタンを出すために使う。
       reviewed_message_ids: z.array(z.number()),
-      // 再生成のバッチ情報（再生成機能 設計書 v0.2）: 生成バッチ（request_id）
+      // 再生成のバッチ情報: 生成バッチ（request_id）
       // ごとの再生成可否・履歴の有無・実行中かどうか。
       regen_batches: z.array(regenBatchOut),
+      // 自動再生の表示保留: この端末・このチャットが自動再生対象かと、
+      // 音声自動生成が終わるまで伏せる生成発言・バッチ。
+      first_unread_seq: z.number().nullable(),
+      voice_autoplay_eligible: z.boolean(),
+      voice_withheld_message_ids: z.array(z.number()),
+      voice_withheld_request_ids: z.array(z.number()),
     }),
+    privileged: [privileged.checkVoiceAvailability],
     async handler(ctx, args) {
       const db = getDb(ctx);
       await sweepTimeouts(db);
@@ -112,10 +130,29 @@ export const chatActions = {
         .from(schema.messages)
         .where(eq(schema.messages.characterId, c.id))
         .orderBy(asc(schema.messages.seq));
-      // 既読化（設計書 v1.5 / 4.5章）: 会話画面の状態取得をもって、その時点までの
+      const voiceWithhold = await voiceAutoplayWithholdForTarget(ctx, db, {
+        targetKind: "chat",
+        targetId: c.id,
+        voiceMode: c.voiceMode,
+        deviceKey: args.device_key,
+        messages: msgs.map((m) => ({
+          id: m.id,
+          seq: m.seq,
+          requestId: m.requestId,
+          generated: m.speaker === "character" && m.isTopic !== 1,
+        })),
+      });
+      // 既読化: 会話画面の状態取得をもって、その時点までの
       // 全発言を既読にする。開いたまま到着した返信も次の状態取得で既読になる。
+      // ただし自動再生の表示保留中は、伏せている返信を既読にしない。
+      // 生成中に一度入って離れても未読が残り、完了後の再入室で
+      // 自動再生できるようにするため。
       const maxSeq = msgs.length ? msgs[msgs.length - 1]!.seq : 0;
-      await applyMarkRead(db, "chat", c.id, c.lastReadSeq, maxSeq);
+      const readUpto =
+        voiceWithhold.firstWithheldSeq != null
+          ? Math.min(maxSeq, voiceWithhold.firstWithheldSeq - 1)
+          : maxSeq;
+      await applyMarkRead(db, "chat", c.id, c.lastReadSeq, readUpto);
       // 未返信数は、読み込み済みの発言行から数える（同じ表の再読み込みをしない）。
       const un = unrepliedFromRows(
         msgs.filter((m) => m.speaker === "user"),
@@ -162,6 +199,13 @@ export const chatActions = {
         regen_batches: [
           ...(await regenBatchInfo(db, "chat", c.id, msgs.map((m) => m.requestId).filter((x): x is number => x != null))).entries(),
         ].map(([request_id, v]) => ({ request_id, can_regenerate: v.can_regenerate, has_history: v.has_history, has_regen: v.has_regen, running: v.running })),
+        // 画面を直接復元した場合も、この取得で既読にする前の未読位置を使う。
+        first_unread_seq: msgs.find((m) =>
+          m.seq > c.lastReadSeq && m.isTopic !== 1 && m.speaker === "character"
+        )?.seq ?? null,
+        voice_autoplay_eligible: voiceWithhold.eligible,
+        voice_withheld_message_ids: voiceWithhold.withheldMessageIds,
+        voice_withheld_request_ids: voiceWithhold.withheldRequestIds,
       };
     },
   }),
@@ -173,13 +217,13 @@ export const chatActions = {
       body: z.string().trim().min(1).max(2000),
     }),
     response: z.object({ seq: z.number(), request_id: z.number() }),
-    // 仲介手順文のパス解決（環境変数化、2026-12-08）に privileged を使う。
+    // 仲介手順文のパス解決に privileged を使う。
     privileged: [privileged.resolveMediatorPaths],
     async handler(ctx, args) {
       const db = getDb(ctx);
       await sweepTimeouts(db);
       const c = await getCharacterOrThrow(db, args.character_id);
-      // 選び直しの適用ロック中は新規生成を受け付けない（再生成機能 設計書 v0.2）。
+      // 選び直しの適用ロック中は新規生成を受け付けない。
       if (await isRegenLocked(db, "chat", c.id)) throw new Error("再生成の選び直しを適用中のため送信できません。少し待ってからお試しください。");
       // 返信待ち（pending / 生成中）がある間は送信できない（二重送信の防止）。
       // 画面側でも送信を止めるが、サーバ側でも保証する。
@@ -218,7 +262,7 @@ export const chatActions = {
       await sweepTimeouts(db);
       const active = await activeRequest(db, args.target_kind, args.target_id);
       if (!active) return { cancelled: false, reason: "no_pending", restored_text: "" };
-      // 自動生成（auto）は送信取り消しの対象外（設計書 v2.0 / B）。
+      // 自動生成（auto）は送信取り消しの対象外。
       if (active.origin === "auto") return { cancelled: false, reason: "auto", restored_text: "" };
       if (active.status === "processing") return { cancelled: false, reason: "processing", restored_text: "" };
       // pending / auth_wait / rate_wait → cancelled の原子的遷移。仲介が
@@ -242,27 +286,24 @@ export const chatActions = {
   }),
 
   clearChatHistory: defineAction({
-    description: "1対1チャットの履歴をクリアします（seq の採番は戻しません）。生成中は実行できません。",
+    description: "1対1チャットの会話・生成記録・関連する全体ログ・レビュー履歴・音声を削除します（キャラクター設定は残ります）。生成中は実行できません。",
     request: z.object({ character_id: z.number().int().positive() }),
     response: okResponse,
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       const db = getDb(ctx);
       await sweepTimeouts(db);
+      await getCharacterOrThrow(db, args.character_id);
       await guardDestructive(db, "chat", args.character_id);
-      await db.delete(schema.messages).where(eq(schema.messages.characterId, args.character_id));
-      await db
-        .delete(schema.replyRequests)
-        .where(and(eq(schema.replyRequests.targetKind, "chat"), eq(schema.replyRequests.targetId, args.character_id)));
+      await deleteConversationData(ctx, db, "chat", args.character_id);
       // 履歴が無くなったので、自動議題の連続自動投稿も数え直す。
       await db.update(schema.characters).set({ autoTopicCount: 0 }).where(eq(schema.characters.id, args.character_id));
-      await clearDraft(db, "chat", args.character_id);
       ctx.invalidateQueries();
       return { ok: true };
     },
   }),
 
   deleteCharacter: defineAction({
-    description: "キャラクターを削除します。1対1のログも消え、参加グループからは除外されます（2人未満になったグループは解散）。生成中は実行できません。",
+    description: "キャラクターと1対1会話・生成記録・関連する全体ログ・レビュー履歴・音声を削除します。現在参加しているグループだけでなく、過去に参加・発言したグループ（元参加者・過去のゲスト発言を含む）からも、そのキャラの設定・生成材料・音声を切り離します。過去の発言は名前を残して保持します。残りの参加者が1人以上ならグループは存続し、0人になったら解散状態にして履歴を保持します（解散済みグループも保持します）。キャラクターの削除によってグループ自体が削除されることはありません。グループは個別の削除操作、または有効にした自動削除設定によって削除されます。生成中は実行できません。",
     request: z.object({ character_id: z.number().int().positive() }),
     response: okResponse,
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
@@ -270,37 +311,78 @@ export const chatActions = {
       await sweepTimeouts(db);
       const c = await getCharacterOrThrow(db, args.character_id);
       await guardDestructive(db, "chat", c.id);
-      const links = await db.select().from(schema.groupMembers).where(eq(schema.groupMembers.characterId, c.id));
-      const groupIds = [...new Set(links.map((l) => l.groupId))];
+      // 現在の参加グループだけでなく、過去に関係したグループも対象に
+      // する（元参加者・過去のゲスト発言・生成材料・音声材料から洗い出す）。
+      const groupIds = await relatedGroupIdsForCharacter(db, c);
+      // 削除ガード（返信待ちの取り消し・生成中の拒否）は現在参加
+      // しているグループだけに適用する。過去に関係しただけの
+      // グループでは、当該キャラ関連の生成材料だけを除去し、現在の
+      // 生成仕事に削除キャラの設定が含まれる場合に限りその仕事を
+      // 取り消す（生成中で取り消せない場合は削除自体を止める）。
+      const memberLinks = await db
+        .select({ groupId: schema.groupMembers.groupId })
+        .from(schema.groupMembers)
+        .where(eq(schema.groupMembers.characterId, c.id));
+      const currentGroupIds = new Set(memberLinks.map((l) => l.groupId));
+      const pastCancellableRequestIds: number[] = [];
       for (const gid of groupIds) {
-        await guardDestructive(db, "group", gid);
+        if (currentGroupIds.has(gid)) continue;
+        const work = await pastGroupWorkContainingCharacter(db, gid, c);
+        if (work.processing) {
+          throw new Error("返信の生成中はこの操作はできません。生成が終わるか、10分経ってタイムアウトになってからお試しください。");
+        }
+        pastCancellableRequestIds.push(...work.cancellableRequestIds);
       }
-      await db.delete(schema.messages).where(eq(schema.messages.characterId, c.id));
-      await db
-        .delete(schema.replyRequests)
-        .where(and(eq(schema.replyRequests.targetKind, "chat"), eq(schema.replyRequests.targetId, c.id)));
-      await db.delete(schema.reviews).where(eq(schema.reviews.characterId, c.id));
-      await db.delete(schema.settingRevisions).where(eq(schema.settingRevisions.characterId, c.id));
-      await db.delete(schema.characterCategories).where(eq(schema.characterCategories.characterId, c.id));
-      await clearDraft(db, "chat", c.id);
-      // このキャラになりきっていたグループは、なりきりを解除する（v1.19）。
-      await db
-        .update(schema.groups)
-        .set({ roleplayCharacterId: null })
-        .where(eq(schema.groups.roleplayCharacterId, c.id));
-      await db.delete(schema.groupMembers).where(eq(schema.groupMembers.characterId, c.id));
       for (const gid of groupIds) {
-        const remain = await db.select().from(schema.groupMembers).where(eq(schema.groupMembers.groupId, gid));
-        // 残った参加者のキャラ行はまとめて引く（このキャラの参加行は上で
-        // 削除済みのため、残りは全て他のキャラ）。
-        const remainIds = [...new Set(remain.map((r) => r.characterId))];
-        const present = remainIds.length
-          ? await db.select().from(schema.characters).where(inArray(schema.characters.id, remainIds))
-          : [];
-        if (present.length < 2) {
-          await db.update(schema.groups).set({ status: "dissolved" }).where(eq(schema.groups.id, gid));
+        if (currentGroupIds.has(gid)) await guardDestructive(db, "group", gid);
+      }
+      if (pastCancellableRequestIds.length) {
+        const cancelStmts = pastCancellableRequestIds.map((requestId) =>
+          db
+            .update(schema.replyRequests)
+            .set({ status: "cancelled", finishedAt: new Date() })
+            .where(
+              and(
+                eq(schema.replyRequests.id, requestId),
+                inArray(schema.replyRequests.status, ["pending", "auth_wait", "rate_wait"]),
+              ),
+            ),
+        );
+        const [firstCancel, ...restCancel] = cancelStmts;
+        if (firstCancel) await db.batch([firstCancel, ...restCancel]);
+      }
+
+      for (const gid of groupIds) {
+        const groupRows = await db.select().from(schema.groups).where(eq(schema.groups.id, gid));
+        const group = groupRows[0];
+        if (!group) {
+          await db.delete(schema.groupMembers).where(eq(schema.groupMembers.groupId, gid));
+          continue;
+        }
+        // グループ自体は完全削除しない。過去発言は名前を残して保持し、
+        // 当該キャラ分として特定できる生成材料・音声だけを取り除く。
+        await scrubCharacterFromSurvivingGroup(ctx, db, group, c);
+        await db
+          .delete(schema.groupMembers)
+          .where(and(eq(schema.groupMembers.groupId, gid), eq(schema.groupMembers.characterId, c.id)));
+        if (group.roleplayCharacterId === c.id) {
+          await db.update(schema.groups).set({ roleplayCharacterId: null }).where(eq(schema.groups.id, gid));
+        }
+        // 残りの参加者が1人以上なら存続、0人なら解散状態で履歴を
+        // 保持する。既に解散済みのグループはそのまま保持する。
+        if (group.status === "active") {
+          const members = await db.select().from(schema.groupMembers).where(eq(schema.groupMembers.groupId, gid));
+          const otherIds = [...new Set(members.map((m) => m.characterId).filter((id) => id !== c.id))];
+          const others = otherIds.length
+            ? await db.select({ id: schema.characters.id }).from(schema.characters).where(inArray(schema.characters.id, otherIds))
+            : [];
+          if (others.length === 0) {
+            await db.update(schema.groups).set({ status: "dissolved" }).where(eq(schema.groups.id, gid));
+          }
         }
       }
+      await deleteConversationData(ctx, db, "chat", c.id, { deleteCharacterLogs: true });
+      await deleteAllCharacterReviews(db, c.id);
       if (c.imageBlobKey) {
         try {
           await ctx.blobs.delete(c.imageBlobKey);
@@ -308,11 +390,21 @@ export const chatActions = {
           /* 画像削除の失敗は無視する */
         }
       }
-      await db.delete(schema.characters).where(eq(schema.characters.id, c.id));
-      // 画像まわりの付随行（失敗記録・分割転送ステージング）も一緒に消す。
-      await db.delete(schema.imageFetchFailures).where(eq(schema.imageFetchFailures.characterId, c.id));
-      await db.delete(schema.imageUploads).where(eq(schema.imageUploads.characterId, c.id));
-      await addAppLog(db, "settings", `キャラを削除: ${c.displayName}`, `キャラクター「${c.displayName}」を削除しました。`, "character", c.id);
+      // キャラ行と付随行は batch で原子的に消す（参加行が残る経路も含める。
+      // 画像まわりの付随行＝失敗記録・分割転送ステージングも一緒に消す）。
+      await db.batch([
+        db.delete(schema.characterCategories).where(eq(schema.characterCategories.characterId, c.id)),
+        db.delete(schema.groupMembers).where(eq(schema.groupMembers.characterId, c.id)),
+        db
+          .update(schema.groups)
+          .set({ roleplayCharacterId: null })
+          .where(eq(schema.groups.roleplayCharacterId, c.id)),
+        db.delete(schema.characters).where(eq(schema.characters.id, c.id)),
+        db.delete(schema.imageFetchFailures).where(eq(schema.imageFetchFailures.characterId, c.id)),
+        db.delete(schema.imageUploads).where(eq(schema.imageUploads.characterId, c.id)),
+      ]);
+      // 削除した対象の名前・関連IDは全体ログへ残さない。
+      await addAppLog(db, "settings", "キャラクターを削除", "キャラクターを1件削除しました。");
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -465,6 +557,11 @@ export const chatActions = {
           if (parsed) {
             // 保持JSONに古い categories があっても、現在の割り当てで上書きする。
             parsed["categories"] = paths;
+            // 声設定: 設定JSONには入れず、
+            // 書き出しJSONの voice_profile として同梱し、取り込みで戻す。
+            const vp = parseJsonRecord(c.voiceProfileJson ?? "");
+            if (vp) parsed["voice_profile"] = vp;
+            else delete parsed["voice_profile"];
             json = JSON.stringify(parsed, null, 2);
           } else {
             json = raw;
@@ -476,6 +573,8 @@ export const chatActions = {
           const built = parseJsonRecord(buildExportProfileJson(c));
           if (built) {
             built["categories"] = paths;
+            const vp = parseJsonRecord(c.voiceProfileJson ?? "");
+            if (vp) built["voice_profile"] = vp;
             json = JSON.stringify(built, null, 2);
           } else {
             json = buildExportProfileJson(c);
@@ -752,7 +851,7 @@ export const chatActions = {
     },
   }),
 
-  // 性格・態度の所見への移行（2026-12-16、利用者要望）: background.video_notes
+  // 性格・態度の所見への移行: background.video_notes
   // の役割変更に合わせ、既存値をキャラごとに指定した新しい値へ置き換える
   // 保守用アクション。作業メモ型は空にし、口調分析型は態度の部分だけを
   // 残し、口調の未反映分は speech_style_append で話し方の説明へ移す。

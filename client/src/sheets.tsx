@@ -1,10 +1,43 @@
-import { useState } from "react";
-import type { ReactNode } from "react";
+import { useRef, useState } from "react";
+import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { TEXTS as T } from "./display-texts";
 
 
-/** チャット画面内の「新着」区切り（LINE風、設計書 v1.8 / 4.9章）。未読の先頭発言の直前に置く。 */
+/** ウィンドウ外（背景オーバーレイ）を押して閉じる処理の共通部品。
+ *背景の div へ {...useBackdropClose(onClose)}
+ * の形で付ける。閉じるのは「押し始めも離した場所も背景自身」の時だけ。
+ * click イベントは押し始めと離した場所の共通祖先へ届くため、従来の
+ * 「click の target が背景自身なら閉じる」判定では、外側で押して内側で
+ * 離しても、内側で押して外側で離しても click の target が背景になり
+ * 閉じてしまっていた（テキスト選択のドラッグ等で誤って閉じる）。
+ * 押し始めが背景自身だったかを pointerdown で控え、click では離した
+ * 座標がウィンドウ本体（背景の直下の要素）の内側なら閉じない。
+ * 内側に重なるシートの背景を押した時は押し始めの target がこの背景
+ * 自身でないため閉じない（従来通り）。 */
+export function useBackdropClose(onClose: () => void) {
+  const pressOnBackdropRef = useRef(false);
+  return {
+    onPointerDown: (e: ReactPointerEvent<HTMLDivElement>) => {
+      pressOnBackdropRef.current = e.target === e.currentTarget;
+    },
+    onClick: (e: ReactMouseEvent<HTMLDivElement>) => {
+      const pressedOnBackdrop = pressOnBackdropRef.current;
+      pressOnBackdropRef.current = false;
+      if (!pressedOnBackdrop || e.target !== e.currentTarget) return;
+      // 離した場所がウィンドウ本体の内側なら閉じない（外側で押して
+      // 内側で離した形）。本体は背景の直下の要素で判定する（表紙拡大
+      // 表示のように×ボタンと画像が並ぶ形でも効くよう全ての子を見る）。
+      for (const child of Array.from(e.currentTarget.children)) {
+        const r = child.getBoundingClientRect();
+        if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) return;
+      }
+      onClose();
+    },
+  };
+}
+
+/** チャット画面内の「新着」区切り。未読の先頭発言の直前に置く。 */
 export function NewMessageDivider() {
   return (
     <div className="flex items-center gap-3 py-1" role="separator" aria-label={T.divider.newMessagesAria}>
@@ -54,7 +87,7 @@ function formatSegmentDateTime(iso: string): string {
 
 type SegmentGroup<M> = { segmentNo: number; date: string | null; messages: M[] };
 
-/** 発言列を区間（segment_no の連続した並び）ごとにまとめる（設計書 v3.3）。
+/** 発言列を区間（segment_no の連続した並び）ごとにまとめる。
  * 帯に載せる日時 date は、その区間の segment_date（サーバが付けた、その区間で
  * 最初に履歴なし生成された掛け合いの生成日時）を優先し、区間に履歴なし生成が
  * 無い場合は区間先頭の発言の作成日時（JST）を使う。 */
@@ -77,7 +110,7 @@ export function groupIntoSegments<M extends { segment_no: number; segment_date: 
   return groups;
 }
 
-/** チャット全文出力シート（設計書 v1.8 / 4.12章）。全履歴をプレーンテキストで表示し、全文コピーできる。 */
+/** チャット全文出力シート。全履歴をプレーンテキストで表示し、全文コピーできる。 */
 export function ExportSheet({
   title,
   queryKey,
@@ -121,7 +154,7 @@ export function ExportSheet({
             className="shrink-0 rounded-full px-3 py-1.5 text-xs font-bold whitespace-nowrap"
             style={
               showNames
-                ? { background: "var(--accent)", color: "#fff" }
+                ? { background: "var(--accent-bg)", color: "#fff" }
                 : { background: "var(--surface-alt)", color: "var(--dim)" }
             }
           >
@@ -155,7 +188,7 @@ export function ExportSheet({
               type="button"
               onClick={copyAll}
               className="mt-3 w-full rounded-full px-4 py-2.5 font-bold text-white"
-              style={{ background: "var(--accent)" }}
+              style={{ background: "var(--accent-bg)" }}
             >
               {copied ? T.exportSheet.copied : T.exportSheet.copy}
             </button>
@@ -183,7 +216,7 @@ export function ConfirmSheet({
   onCancel: () => void;
   busy?: boolean;
   // 既定は削除などの危険操作向けの赤。ランダム選択の確認のような
-  // 通常操作では "accent" を渡す（2026-12-17）。
+  // 通常操作では "accent" を渡す。
   confirmTone?: "danger" | "accent";
   // 本文とボタンの間に入れる追加の入力（人数の選択など）。
   children?: ReactNode;
@@ -210,7 +243,7 @@ export function ConfirmSheet({
             className="flex-1 rounded-full px-4 py-2.5 font-bold disabled:opacity-50"
             style={
               confirmTone === "accent"
-                ? { background: "var(--accent)", color: "var(--on-accent)" }
+                ? { background: "var(--accent-bg)", color: "var(--on-accent)" }
                 : { background: "var(--danger)", color: "#fff" }
             }
           >
@@ -222,7 +255,7 @@ export function ConfirmSheet({
   );
 }
 
-/** 作成・編集シート／画面の上部固定アクションバー（2026-12-06）。
+/** 作成・編集シート／画面の上部固定アクションバー。
  * 戻る（キャンセル）と主操作（次へ／保存／作成など）を上部に置き、
  * 本文（キャラ一覧など）をスクロールしても操作ボタンが常に見えるようにする。
  * シート内では flex レイアウトの先頭に置いて固定し、ページ内では
@@ -230,7 +263,7 @@ export function ConfirmSheet({
  * 右ボタンが無効（rightDisabled）の時はグレー地＋淡色文字にして、押せない
  * ことが見て分かるようにする（キャラ選択の最小人数不足など）。
  * onClose を渡した時（シートとして使う時）は、主操作ボタンの右に
- * ×閉じるボタンを置く（2026-12-17、利用者要望: ウィンドウは基本的に
+ * ×閉じるボタンを置く（ウィンドウは基本的に
  * 右上に×を配置する）。ページとして使う小説作成画面では渡さない。 */
 export function TopActionBar({
   title,
@@ -286,7 +319,7 @@ export function TopActionBar({
           style={
             rightDisabled
               ? { background: "var(--surface-alt)", color: "var(--dim)" }
-              : { background: "var(--accent)", color: "#fff" }
+              : { background: "var(--accent-bg)", color: "#fff" }
           }
         >
           {rightLabel}
@@ -331,8 +364,7 @@ function SheetCloseButton({
   );
 }
 
-/** シート共通の見出し行（タイトル＋右上の×閉じるボタン。2026-12-17
- * 利用者要望で、全シート／ダイアログの見出しは基本的にこの形に統一）。
+/** シート共通の見出し行（タイトル＋右上の×閉じるボタン）。
  * size はボタンの大きさと行の間隔: "lg" は h-9 w-9・gap-3、
  * "sm" は h-8 w-8・gap-2。leading はタイトル左に置く要素
  * （キャラのアバターなど）。titleTruncate は長いタイトルを1行で

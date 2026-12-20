@@ -12,7 +12,7 @@ import { allCategoryRows } from "./state-builders";
 export const FLAVOR_MAX_PER_TARGET = 20;
 export const FLAVOR_TEXT_MAX = 20000;
 
-// ------------------------------------------------------- スケジュール入出力（設計書 v2.0 / B・E）
+// ------------------------------------------------------- スケジュール入出力
 
 export const scheduleOutSchema = z.object({
   id: z.number(),
@@ -27,16 +27,15 @@ export const scheduleOutSchema = z.object({
   category_ids: z.array(z.number()),
   min_members: z.number(),
   max_members: z.number(),
-  allow_guests: z.boolean(),
   allow_mobs: z.boolean(),
   allow_narration: z.boolean(),
-  // Web検索（2026-12-13）: 新規チャット型で作成されるグループへ引き継ぐ。
+  // Web検索: 新規チャット型で作成されるグループへ引き継ぐ。
   web_search: z.boolean(),
-  // 友好度（2026-12-07 追加要望）: 新規チャット型で作成されるグループの全体レベル。
+  // 友好度: 新規チャット型で作成されるグループの全体レベル。
   friendliness_level: z.number(),
-  // トーン（2026-12-07）: 新規チャット型で作成されるグループの全体レベル。
+  // トーン: 新規チャット型で作成されるグループの全体レベル。
   tone_level: z.number(),
-  // ゲージのランダム設定（2026-12-07 変更）: true の間はそのゲージは
+  // ゲージのランダム設定: true の間はそのゲージは
   // 「ランダム」として保存され、発火のたびに 1〜5 を振り直す。
   // friendliness_level / tone_level はランダム解除時に戻る固定値として保持。
   friendliness_random: z.boolean(),
@@ -63,7 +62,6 @@ export function scheduleToOut(s: ScheduleRow, targetGroupName: string | null): z
     category_ids: parseJsonIntArray(s.categoryIds),
     min_members: s.minMembers,
     max_members: s.maxMembers,
-    allow_guests: s.allowGuests === 1,
     allow_mobs: s.allowMobs === 1,
     allow_narration: s.allowNarration === 1,
     web_search: s.webSearchEnabled === 1,
@@ -94,21 +92,22 @@ export const scheduleInputSchema = z.object({
   category_ids: z.array(z.number().int().positive()).max(100),
   min_members: z.number().int().min(1).max(8),
   max_members: z.number().int().min(1).max(8),
-  allow_guests: z.boolean(),
+  // 旧ゲスト許可（機能削除済み）。互換のため受け取るが無視する。
+  allow_guests: z.boolean().optional(),
   allow_mobs: z.boolean(),
   allow_narration: z.boolean(),
-  // Web検索（2026-12-13）: 新規チャット型でのみ意味を持ち、作成される
+  // Web検索: 新規チャット型でのみ意味を持ち、作成される
   // グループの web_search_enabled へ引き継ぐ。既存グループ型では使わない
   // （保存はする）。default(false) により、未指定の呼び出しでもオフになる。
   web_search: z.boolean().default(false),
-  // 友好度（2026-12-07 追加要望）: 新規チャット型で作成されるグループ全体の
+  // 友好度: 新規チャット型で作成されるグループ全体の
   // 友好度レベル（1〜5）。既定 3。既存グループ型では使わない（保存はする）。
   // .default(3) により、未指定の呼び出し（旧クライアント等）でも従来どおり 3。
   friendliness_level: z.number().int().min(1).max(5).default(3),
-  // トーン（2026-12-07）: 新規チャット型で作成されるグループ全体のトーン
+  // トーン: 新規チャット型で作成されるグループ全体のトーン
   // レベル（1〜5）。既定 3。友好度とは独立。既存グループ型では使わない。
   tone_level: z.number().int().min(1).max(5).default(3),
-  // ゲージのランダム設定（2026-12-07 変更）: true の間はそのゲージは
+  // ゲージのランダム設定: true の間はそのゲージは
   // 「ランダム」として保存され、発火してグループを作るたびに 1〜5 を
   // 振り直す。レベル側はランダム解除時に戻る固定値として保持される。
   // .default(false) により、未指定の呼び出し（旧クライアント等）でも
@@ -162,7 +161,7 @@ export function scheduleInputToValues(input: ScheduleInput) {
     categoryIds: JSON.stringify([...new Set(input.category_ids)]),
     minMembers: input.min_members,
     maxMembers: input.max_members,
-    allowGuests: input.allow_guests ? 1 : 0,
+    allowGuests: 0,
     allowMobs: input.allow_mobs ? 1 : 0,
     allowNarration: input.allow_narration ? 1 : 0,
     webSearchEnabled: input.web_search ? 1 : 0,
@@ -190,7 +189,6 @@ export function scheduleRowToInput(s: ScheduleRow): ScheduleInput {
     category_ids: parseJsonIntArray(s.categoryIds),
     min_members: s.minMembers,
     max_members: s.maxMembers,
-    allow_guests: s.allowGuests === 1,
     allow_mobs: s.allowMobs === 1,
     allow_narration: s.allowNarration === 1,
     web_search: s.webSearchEnabled === 1,

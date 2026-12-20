@@ -7,9 +7,10 @@ import type { Db } from "./core";
 import { materializeFailedDraft } from "./requests";
 import { topicPendingStartedAt, clearTopicState, topicAuthWaitKey, topicRateWaitKey, topicClaimedKey, topicAutoKey, topicScheduleIdKey } from "./topics";
 import { rateLimitResumeAt } from "./rate-limit";
+import { VOICE_JOB_TERMINAL_SCRUB } from "./voice";
 
 
-// ------------------------------------------------------- 生成待ちキュー（2026-12-02）
+// ------------------------------------------------------- 生成待ちキュー
 //
 // キュー画面（listQueue / cancelQueueItem / cancelAllQueueItems）で共用する
 // 一覧の組み立てとキャンセル処理。待ちの正は既存の各テーブル・meta で、
@@ -18,18 +19,18 @@ import { rateLimitResumeAt } from "./rate-limit";
 // - review: reviews の pending / processing / auth_wait / rate_wait（自動レビュー含む）
 // - regen: regenerations の pending / processing / auth_wait / rate_wait（候補 seq>=1）
 // - topic: meta の topic_pending が立っている対象（保留は topic_auth_wait、
-//   制限待ちは topic_rate_wait）
+// 制限待ちは topic_rate_wait）
 //
-// auth_wait（2026-12-02）: 生成AI（Claude / GitHub Copilot / Codex CLI）のログイン切れ（auth_error）で失敗と
+// auth_wait: 生成AI（Claude / GitHub Copilot / Codex CLI / Gemini）のログイン切れ（auth_error）で失敗と
 // せず保留している状態。キュー画面では「ログイン待ち」として通常の
 // 待機中・処理中と区別して表示する。再開は runSignalAll の保留再開判定
 // （releaseAuthHeld*）が担い、ここでは表示と取りやめだけを行う。
-// rate_wait（2026-12-08）: 生成AIの使用量上限（rate_limited）で失敗と
+// rate_wait: 生成AIの使用量上限（rate_limited）で失敗と
 // せず保留している状態。キュー画面では「制限待ち」として区別し、再開
 // 予定時刻（resume_at）も示す。再開は releaseRateHeld* が担う。
 
 export type QueueItemRow = {
-  kind: "reply" | "review" | "regen" | "topic" | "novel";
+  kind: "reply" | "review" | "regen" | "topic" | "novel" | "voice";
   /** reply=リクエストID / review=レビューID / regen=再生成ID / topic=対象ID。 */
   id: number;
   /** reply・regen・topic は対象の種別（chat / group）。review は対象種別
@@ -74,7 +75,11 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
       id: r.id,
       target_kind: r.targetKind,
       target_label: await targetLabel(db, r.targetKind, r.targetId, "request"),
-      detail: fromSchedule ? (scheduleName.get(r.scheduleId!) ?? "") : "",
+      // 推敲中（原文を預かっている）は detail の先頭に "polish:" を付け、
+      // 画面側で「推敲中」と表示する（スケジュール名はその後に続く）。
+      detail:
+        (r.polishDraft != null ? "polish:" : "") +
+        (fromSchedule ? (scheduleName.get(r.scheduleId!) ?? "") : ""),
       status: queueStatusOf(r.status),
       origin: fromSchedule ? "schedule" : r.origin === "auto" ? "auto" : "manual",
       created_at: r.createdAt.toISOString(),
@@ -201,13 +206,19 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
   for (const w of novelWorks) {
     const nrows = await db.select().from(schema.novels).where(eq(schema.novels.id, w.novelId));
     const n = nrows[0];
-    // シーン生成はまとまり単位（2026-12-11、改善案2）: 対象シーンの
+    // シーン生成はまとまり単位: 対象シーンの
     // 範囲が分かるよう detail へ範囲を添える。
     let detail = novelKindLabels[w.kind] ?? w.kind;
-    // JSON形式の自動修正中（payload に json_fix がある仕事）はその旨を添える。
+    // JSON形式の自動修正中（payload に json_fix がある仕事）はその旨を
+    // 添える。自動再生成の仕事はその回数を添える。
+    // シーン生成の detail 上書きで消えないよう、接尾辞として最後に付ける。
+    let detailSuffix = "";
     try {
       const payload = JSON.parse(w.payloadJson || "{}") as Record<string, unknown>;
-      if (payload.json_fix && typeof payload.json_fix === "object") detail = `${detail}（JSON修正）`;
+      if (payload.json_fix && typeof payload.json_fix === "object") detailSuffix = "（JSON修正）";
+      else if (typeof payload.auto_retry === "number" && payload.auto_retry > 0) {
+        detailSuffix = `（自動再生成${payload.auto_retry}回目）`;
+      }
     } catch {
       // payload が読めない場合は通常表示のまま。
     }
@@ -232,11 +243,40 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
       id: w.id,
       target_kind: "novel",
       target_label: `小説「${n ? n.title || "（タイトル未定）" : "（削除済みの作品）"}」`,
-      detail,
+      detail: `${detail}${detailSuffix}`,
       status: queueStatusOf(w.status),
       origin: "manual",
       created_at: w.createdAt.toISOString(),
       resume_at: w.status === "rate_wait" ? resumeAtIso(w.failDetail, w.finishedAt, w.createdAt) : "",
+    });
+  }
+
+  // 音声読み上げ: voice_jobs の pending / running。detail は話者名、origin は手動／自動。
+  const voiceJobs = await db
+    .select()
+    .from(schema.voiceJobs)
+    .where(inArray(schema.voiceJobs.status, ["pending", "running"]))
+    .orderBy(asc(schema.voiceJobs.id));
+  for (const j of voiceJobs) {
+    // 小説の読み上げは作品名を出し、detail は章名。
+    let voiceTargetLabel: string;
+    if (j.targetType === "novel") {
+      const nrows = await db.select().from(schema.novels).where(eq(schema.novels.id, j.targetId));
+      const n = nrows[0];
+      voiceTargetLabel = `小説「${n ? n.title || "（タイトル未定）" : "（削除済みの作品）"}」`;
+    } else {
+      voiceTargetLabel = await targetLabel(db, j.targetType === "dm" ? "chat" : "group", j.targetId, "request");
+    }
+    items.push({
+      kind: "voice",
+      id: j.id,
+      target_kind: j.targetType === "dm" ? "chat" : j.targetType === "novel" ? "novel" : "group",
+      target_label: voiceTargetLabel,
+      detail: j.speakerLabel,
+      status: j.status === "running" ? "processing" : "pending",
+      origin: j.priority === "auto" ? "auto" : "manual",
+      created_at: j.createdAt.toISOString(),
+      resume_at: "",
     });
   }
 
@@ -263,8 +303,21 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
  */
 export async function cancelQueueItem(
   db: Db,
-  ref: { kind: "reply" | "review" | "regen" | "topic" | "novel"; id: number; target_kind: string },
+  ref: { kind: "reply" | "review" | "regen" | "topic" | "novel" | "voice"; id: number; target_kind: string },
 ): Promise<boolean> {
+  if (ref.kind === "voice") {
+    const res = await db
+      .update(schema.voiceJobs)
+      .set({ ...VOICE_JOB_TERMINAL_SCRUB, status: "cancelled", finishedAt: new Date() })
+      .where(
+        and(
+          eq(schema.voiceJobs.id, ref.id),
+          inArray(schema.voiceJobs.status, ["pending", "running"]),
+        ),
+      )
+      .returning({ id: schema.voiceJobs.id });
+    return res.length > 0;
+  }
   if (ref.kind === "novel") {
     const res = await db
       .update(schema.novelWorkItems)

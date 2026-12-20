@@ -1,4 +1,4 @@
-// 表示文専用ファイル（設計書 v3.3）
+// 表示文専用ファイル
 //
 // このアプリの画面に表示される静的な文章は、全てこのファイルに名前付きの
 // 定数として集約する。画面側（App.tsx 等）はこのファイルだけを参照し、
@@ -16,7 +16,8 @@
 const GENERATION_FAILED = "生成に失敗しました";
 const IMPORT_DONE = "取り込みが完了しました。";
 const IMPORT_FAILED = "取り込みに失敗しました。";
-const GROUP_DELETE_DESC = "このグループを削除します。元には戻せません";
+const GROUP_DELETE_DESC =
+  "このグループを削除します。履歴に加え、生成・再生成記録、関連する全体ログ、レビュー履歴、関連する音声も消えます。元には戻せません。";
 const SCHEDULE_CREATE = "スケジュールを作成";
 // レビューまわりで名前空間をまたいで使う同一文言（通常レビュー・設定全体
 // レビュー・レビュー履歴・自動レビューの結果で共通）。
@@ -63,6 +64,23 @@ export const CODEX_MODEL_OPTIONS: { value: string; label: string }[] = [
   { value: "gpt-6.1-sol", label: "GPT-6.1 Sol" },
 ];
 
+// Gemini（APIキー方式）のモデル選択肢（全体設定・再生成・小説のAI指定で共用。
+// サーバ側 reply-ai.ts の GEMINI_MODEL_LABELS と値・表示名を揃えること。
+// 2026-12時点で公式価格ページに記載のある現行IDだけを載せている。
+// 「自動」はアダプタ側の既定モデル（gemini-3.8-flash）を使う）。
+export const GEMINI_MODEL_OPTIONS: { value: string; label: string }[] = [
+  { value: "auto", label: "自動（auto）" },
+  { value: "gemini-4-argon", label: "Gemini 4 Argon" },
+  { value: "gemini-4-carbon", label: "Gemini 4 Carbon" },
+  { value: "gemini-4-neon", label: "Gemini 4 Neon" },
+  { value: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
+  { value: "gemini-3.8-flash", label: "Gemini 3.8 Flash" },
+  { value: "gemini-3.6-flash", label: "Gemini 3.6 Flash" },
+  { value: "gemini-3.5-flash", label: "Gemini 3.5 Flash" },
+  { value: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite" },
+  { value: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro Preview" },
+];
+
 // Claude のモデル選択肢（全体設定・再生成・小説のAI指定で共用。
 // サーバ側 reply-ai.ts の CLAUDE_MODEL_LABELS と値・表示名を揃えること。
 // sonnet / opus / haiku はエイリアスで、その時点の最新版を指す）。
@@ -81,6 +99,9 @@ export const TEXTS = {
     save: "保存する",
     saving: "保存中…",
     loading: "読み込み中…",
+    loadingList: "一覧を読み込み中…",
+    loadingChat: "チャットを読み込み中…",
+    loadingNovel: "小説を読み込み中…",
     loadFailed: "読み込みに失敗しました。",
     renderFailed: "表示に失敗しました。",
     reload: "再読み込み",
@@ -105,7 +126,7 @@ export const TEXTS = {
       "まだカテゴリが登録されていません。「その他」メニューの「カテゴリ管理」からカテゴリを追加してください。",
     categoryAria: (name: string) => `カテゴリ「${name}」`,
     categoryFilterGroupAria: "カテゴリの選択（複数選択可）",
-    // キャラ選択を使う作成・編集画面のステップ分けと上部固定バー（2026-12-06）。
+    // キャラ選択を使う作成・編集画面のステップ分けと上部固定バー。
     // 一覧をスクロールしても戻る／次へ／保存などの操作は上部に残る。
     next: "次へ",
     back: "戻る",
@@ -145,6 +166,7 @@ export const TEXTS = {
   status: {
     pending: "返信待ち",
     processing: "生成中",
+    voiceGenerating: "音声生成中",
     failed: "失敗",
     unreplied: (n: number) => `未返信 ${n}`,
   },
@@ -157,6 +179,8 @@ export const TEXTS = {
     generating: (word: string, elapsed: string) => `${word}を生成中です…（${elapsed}経過）`,
     waiting: (word: string, elapsed: string) =>
       `${word}待ちです（発言から${elapsed}）。生成には数分かかることがあります。`,
+    voiceGenerating: "音声生成中です…",
+    showWithoutVoice: "音声を待たずに表示",
   },
 
   // ------------------------------------------------------------ 区切り表示
@@ -177,10 +201,10 @@ export const TEXTS = {
   exportSheet: {
     closeAria: "全文出力を閉じる",
     description:
-      "このチャットの全履歴を時系列順に並べたプレーンテキストです。「キャラ名表示」をOFFにすると、各行の発言者名が外れて文章だけになります。",
+      "このチャットの全発言のテキストです。",
     textLabel: "チャット全文",
     copyFailed:
-      "コピーできませんでした。上のテキストを長押し（または全選択）してコピーしてください。",
+      "コピーできませんでした。上のテキストを全選択してコピーしてください。",
     copy: "全文をコピー",
     copied: "コピーしました",
     showNames: "キャラ名表示",
@@ -231,7 +255,7 @@ export const TEXTS = {
     setCategory: "カテゴリを設定",
     setCategoryDesc: "カテゴリを選んで分類します（複数選択可）",
     deleteCharacter: "キャラを削除する",
-    deleteCharacterDesc: "このキャラクターと会話ログを削除します。元には戻せません",
+    deleteCharacterDesc: "このキャラクターと会話・生成記録・音声を削除します。元には戻せません",
   },
 
   // ------------------------------------------------------------ キャラ設定の閲覧シート
@@ -244,7 +268,7 @@ export const TEXTS = {
     relationTextHeading: "関係・呼び方",
     reviewHeading: "設定全体へのレビュー",
     reviewDesc:
-      "このキャラクターの設定全体に対する指摘を送れます。送信すると、AIが設定全体を見直します。変更が出たら確認待ちになり、承認すると適用されます。結果と差分はレビュー履歴に残り、適用後は履歴から取り消せます。",
+      "このキャラクターの設定全体に対する指摘を送れます。送信するとAIが設定全体を見直します。変更が出たら確認して承認すると適用されます。",
     reviewLabel: "設定全体への指摘",
     reviewPlaceholder: "例: 一人称は「オレ」のはずが「ボク」になっている",
     reviewRequired: REVIEW_REQUIRED,
@@ -253,10 +277,10 @@ export const TEXTS = {
     reviewRegistered: REVIEW_REGISTERED,
     reviewFailed: REVIEW_FAILED,
     reviewOpenHistory: "レビュー履歴を見る",
-    // 指示書に沿って整理（2026-12-16）: 結果は他のレビューと同じく承認待ちにする。
+    // 指示書に沿って整理: 結果は他のレビューと同じく承認待ちにする。
     tidyHeading: "指示書に沿って整理",
     tidyDesc:
-      "設定の作り方の指示書に沿って、全欄の整理（不要な情報の削除・欄の移動・圧縮・重複の排除・関係の一元化）を行います。結果は確認待ちになり、差分を確認して承認した時に適用されます。",
+      "設定の作り方の指示書に沿って、全欄の整理（不要な情報の削除・欄の移動・圧縮・重複の排除・関係の一元化）を行います。",
     tidyGuideShow: "指示書を見る",
     tidyGuideHide: "指示書を閉じる",
     tidyButton: "整理を実行する",
@@ -273,8 +297,6 @@ export const TEXTS = {
     title: "設定を編集する",
     notEditable:
       "このキャラクターは設定データ（avatar-profile形式）を保持していないため、ここからは編集できません。",
-    // 保存ボタンの下に出す注記。未保存の変更がある時だけ表示する
-    // （2026-12-17、利用者要望。以前はフォーム上部の説明文だった）。
     saveNote:
       "保存すると、このアプリ内の設定が書き換わり、次の返信から反映されます。",
     sectionOverview: "概要",
@@ -294,8 +316,8 @@ export const TEXTS = {
     sectionFlavor: "フレーバー",
     sectionDetail: "詳細設定",
     sectionMemo: "メモ",
-    hintMemo: "生成には使われません。記録用です。",
-    hintAppearance: "生成に渡ります。伝えたい要点だけ書き、細部は書かないでください。",
+    hintMemo: "生成には使われない記録用です。",
+    hintAppearance: "生成に渡ります。伝えたい要点だけ書いてください。",
     foldCount: (n: number) => `${n}件`,
     labelName: "名前",
     labelSummary: "概要",
@@ -362,7 +384,7 @@ export const TEXTS = {
   // ------------------------------------------------------------ 表示名の変更シート
   renameCharacter: {
     title: "表示名を変更",
-    description: "一覧やチャットで表示される名前を変えます（設定には影響しません）。",
+    description: "一覧やチャットで表示される名前を変えます。",
     label: "表示名",
     nameRequired: "表示名を入力してください。",
   },
@@ -372,7 +394,7 @@ export const TEXTS = {
     title: "カテゴリ管理",
     closeAria: "カテゴリ管理を閉じる",
     description:
-      "カテゴリはキャラ一覧の絞り込みに使います。\n1キャラに複数のカテゴリを設定でき、各キャラへの割り当てはキャラの設定メニュー「カテゴリを設定」から行います。",
+      "カテゴリを設定する事で絞り込みが可能になります。",
     newNameLabel: "新しいカテゴリ名",
     namePlaceholder: "例: ゲーム",
     parentLabel: "親カテゴリ",
@@ -400,7 +422,7 @@ export const TEXTS = {
     sheetAria: (name: string) => `${name}のカテゴリを設定`,
     title: (name: string) => `${name}のカテゴリ`,
     description:
-      "複数のカテゴリを選べます。複数に登録したキャラは、どのカテゴリで絞り込んでも表示されます。何も選ばなければ未分類になります。",
+      "複数のカテゴリを選べます。",
     blockedByChild: (name: string) => `子カテゴリ「${name}」を選択中のため選べません`,
     currentlyUncategorized: "現在は未分類です（カテゴリ未選択）。",
     setFailed: "設定に失敗しました",
@@ -417,13 +439,12 @@ export const TEXTS = {
     doneNote: (note: string) => (note ? note : IMPORT_DONE),
     failedNote: (note: string) => (note ? note : IMPORT_FAILED),
     dismissAria: "取り込み結果の表示を閉じる",
-    imageFailedNotice: (count: number) => `画像を取得できなかったキャラが${count}件あります`,
   },
 
   // ------------------------------------------------------------ カテゴリのアバター管理への反映
   categoryPush: {
     button: "カテゴリをアバター管理へ反映",
-    desc: "このアプリで登録したカテゴリ割り当てを、アバター管理の同名プロファイルへ適用します（カテゴリ以外は変更しません）。",
+    desc: "このアプリで登録したカテゴリ割り当てをアバター管理の同名プロファイルへ適用します。",
     running: "反映中…",
     runningBanner: (elapsed: string) =>
       elapsed ? `カテゴリをアバター管理へ反映中です…（${elapsed}経過）` : "カテゴリをアバター管理へ反映中です…",
@@ -484,13 +505,13 @@ export const TEXTS = {
     submit: REVIEW_SUBMIT,
     // バッド選択時の送信ボタンは「要望を送る」と表示する。
     badSubmit: "要望を送る",
-    // グッド／バッドの二択（2026-12-04）: レビュー入力の前に選ばせる。
+    // グッド／バッドの二択: レビュー入力の前に選ばせる。
     verdictPrompt: "この発言はどうでしたか？",
     goodButton: "グッド",
     badButton: "バッド",
     goodButtonAria: "良かった（グッド）として送る",
     badButtonAria: "悪い点がある（バッド）として送る",
-    // グッドの理由はプルダウンで選ばせる（2026-12-04）: 選ぶまで送信できない。
+    // グッドの理由はプルダウンで選ばせる: 選ぶまで送信できない。
     // 「自分で入力」を選んだ時だけ自由記入欄を出す。
     goodReasonLabel: "良かった理由",
     goodReasonUnselected: "理由を選んでください",
@@ -527,7 +548,6 @@ export const TEXTS = {
     articleAria: (date: string) => `レビュー ${date}`,
     revertedBadge: "取り消し済み",
     autoBadge: "自動",
-    // グッド／バッドのバッジ（2026-12-04）: 手動の発言レビューにだけ付く。
     goodBadge: "グッド",
     badBadge: "バッド",
     goodFeedbackHeading: "良かった理由",
@@ -565,15 +585,13 @@ export const TEXTS = {
     revertButton: "この改訂を取り消す",
     revertedNote: (date: string) => `${date} に取り消され、変更前の設定に戻っています。`,
     rereviewBadge: "再レビュー",
-    // 指示書に沿って整理（2026-12-16）
     tidyBadge: "指示書整理",
     tidyFeedbackHeading: "整理の内容",
-    // レビュー結果の承認・却下（2026-12-16、全経路共通）
     awaitingNote:
-      "見直しが終わり、承認待ちです。差分と改訂の意図を確認して、承認すると設定に適用されます。",
+      "見直しが終わりました。差分と改訂の意図を確認して、承認すると設定に適用されます。",
     approveButton: "承認して適用",
     rejectButton: "却下",
-    approveConfirm: "このレビュー結果を設定に適用しますか？（適用後は、この改訂を取り消して変更前に戻せます）",
+    approveConfirm: "このレビュー結果を設定に適用しますか？",
     rejectConfirm: "このレビュー結果を却下しますか？（設定は変更されません）",
     approveDo: "適用する",
     rejectDo: "却下する",
@@ -610,10 +628,6 @@ export const TEXTS = {
   },
 
   // ------------------------------------------------------------ レビュー結果の確認待ち（メインページ）
-  // 承認待ちのレビュー結果はタブ下に赤字セルで出し、押すと差分
-  // ウィンドウ（承認ボタンは上と下の2つ）で承認・却下する（2026-12-16）。
-  // セルだけではタップできるか分かりにくいため、右端に「確認」ボタンも
-  // 表示する（2026-12-16 利用者要望。セル本文のタップも従来通り有効）。
   reviewApproval: {
     cellText: (name: string) => `${name}のレビュー結果の確認待ちです`,
     cellButton: "確認",
@@ -621,7 +635,7 @@ export const TEXTS = {
     sheetTitle: (name: string) => `${name}のレビュー結果`,
     sheetAria: (name: string) => `${name}のレビュー結果の確認`,
     closeAria: "レビュー結果の確認を閉じる",
-    note: "承認すると、この変更が設定に適用されます。却下すると設定は変更されません。",
+    note: "承認するとこの変更が設定に適用されます。",
     approveButton: "承認して適用",
     rejectButton: "却下",
     // 承認・却下ボタンはウィンドウの上下に置くため、読み上げ名で区別する。
@@ -638,6 +652,13 @@ export const TEXTS = {
     targetHeading: "対象の発言",
     settingsTargetBody: "（特定の発言ではなく、設定全体へのレビューです）",
     novelTargetBody: (body: string) => body || "（対象作品）",
+  },
+
+  // ------------------------------------------------------------ 小説の完成通知（メインページ）
+  novelCompletion: {
+    cellText: (title: string) => `小説「${title}」が完成しました！`,
+    cellButton: "開く",
+    cellAria: (title: string) => `小説「${title}」を開く`,
   },
 
   // ------------------------------------------------------------ 自動レビューの結果（会話画面）
@@ -687,6 +708,7 @@ export const TEXTS = {
     engineMuse: "Muse",
     engineCopilot: "GitHub Copilot",
     engineCodex: "Codex CLI",
+    engineGemini: "Gemini",
     start: "生成",
     starting: "開始中…",
     startFailed: "再生成を開始できませんでした",
@@ -756,9 +778,6 @@ export const TEXTS = {
     sortDirLabel: "並び順の向き",
     sortAsc: "昇順",
     sortDesc: "降順",
-    // 個人タブの表示形式トグル。ボタンには現在の形式を出す
-    // （カードのグリッド／1行ずつの一覧。2026-12-17 名称変更）。
-    compactToggle: (on: boolean) => (on ? "一覧" : "グリッド"),
     openChatAria: (name: string, unread: number) =>
       `${name}とのチャットを開く${unread > 0 ? `（未読の返信${unread}件）` : ""}`,
     favoriteMarkAria: "お気に入り",
@@ -804,44 +823,47 @@ export const TEXTS = {
     pageIndicator: (page: number, count: number, total: number) =>
       `${page} / ${count} ページ（全${total}件）`,
     footerNote:
-      "発言を送るとAIが自動で返信を書きます（数分かかることがあります）。生成に渡される履歴は直近20発言までで、それより前の会話は参照されません。",
+      "発言を送るとAIが自動で返信を書きます（数分かかることがあります）。生成に渡される履歴は直近20発言までです",
     globalSettingsAria: "全体設定",
     globalSettingsHeading: "全体設定",
     notifyReply: "返信が届いたらMuseに通知する",
     notifyReplyDesc:
-      "ONにすると、キャラからの返信が届いた時に、Muse側へメッセージが送られます。なお、生成AIのログイン切れで生成に失敗した場合はOFFでも通知されます。",
+      "ONにするとキャラからの返信が届いた時に、Museからメッセージが送られます。なおログイン切れで生成に失敗した場合はOFFでも通知されます。",
     replyEngine: "返信を考えるAI",
     replyEngineDesc:
-      "すべてのチャットの返信生成・レビューの見直し・小説の生成（作品ごとに指定が無い場合）に使うAIです。自動の議題作成と、小説のリサーチ・表紙には影響しません。",
+      "すべてのチャットの返信生成・小説の生成に使うAIです。自動の議題作成には影響しません。",
+    polishAfterGeneration: "生成後に推敲する",
+    polishAfterGenerationDesc:
+      "ONにすると、返信の生成後にフォーマットや文章の破綻、キャラ設定との矛盾などをチェックして補正します。生成に時間がかかります。",
     engineClaude: "Claude",
     engineMuse: "Muse",
     engineCopilot: "GitHub Copilot",
     engineCodex: "Codex CLI",
+    engineGemini: "Gemini",
     claudeModel: "Claudeのモデル",
     copilotModel: "Copilotのモデル",
     codexModel: "Codexのモデル",
+    geminiModel: "Geminiのモデル",
     engineClaudeCaution:
       "Claudeの注意点: 生成にはClaudeの契約とログインが必要です。ログインが切れると返信が作れなくなります。生成は履歴とは完全に切り離されたヘッドレス実行で行われるため、普段の会話の記憶や人格がキャラの返信に混ざることはありません。キャラ設定と会話履歴だけを材料に返信を作ります。",
     engineMuseCaution:
-      "Museの注意点: 生成は実行側のMuseがそのまま自分で考えて行います。実行側は生成専用ではなくエージェント側で要約されて渡ることもあるため、専用の生成プロセスで作るClaudeよりキャラの再現精度が落ちることがあります。また、実行側のモデルは選べません。",
+      "Museの注意点: 生成は実行側のMuseがそのまま自分で考えて行います。実行側は生成専用ではなくエージェント側で要約されて渡ることもあるため、専用の生成プロセスで作るAIよりキャラの再現精度が落ちることがあります。",
     engineCopilotCaution:
-      "GitHub Copilotのメリット: 課金中のCopilot枠を使え、GPT・Claude・Geminiなどモデルを選べます。デメリット: システムプロンプトを分離して渡せないため、キャラ設定と会話履歴を連結して渡します。その分、履歴に引っ張られて設定から外れやすくなる可能性があります。また月次AIクレジットを消費し、小説のような長文生成は消費が重くなります。使うにはCopilot CLIへのログインが別途必要で、認証が切れたりクレジットを使い切ったりすると生成が止まります（ログイン待ち・制限待ちとして保留され、復旧後に自動で再開します）。",
+      "GitHub Copilotのメリット: 課金中のCopilot枠を使え、GPT・Claude・Geminiなどモデルを選べます。デメリット: システムプロンプトを分離して渡せないため、キャラ設定と会話履歴を連結して渡します。その分、履歴に引っ張られて設定から外れやすくなる可能性があります。また月次AIクレジットを消費し、小説のような長文生成は消費が重くなります。使うにはCopilot CLIへのログインが別途必要で、認証が切れたりクレジットを使い切ったりすると生成が止まります。",
     engineCodexCaution:
-      "Codex CLIのメリット: ChatGPTの契約枠（Plus等）でGPT系モデルを使えます。システムプロンプトを分離して渡せるため、キャラ設定が会話履歴に引っ張られにくくなります。デメリット: ChatGPTの使用量枠を消費し、小説のような長文生成は消費が重くなります。使うにはCodex CLIへのログインが別途必要で、認証が切れたり使用量上限に達したりすると生成が止まります（ログイン待ち・制限待ちとして保留され、復旧後に自動で再開します）。",
+      "Codex CLIのメリット: ChatGPTの契約枠（Plus等）でGPT系モデルを使えます。システムプロンプトを分離して渡せるため、キャラ設定が会話履歴に引っ張られにくくなります。デメリット: ChatGPTの使用量枠を消費し、小説のような長文生成は消費が重くなります。使うにはCodex CLIへのログインが別途必要で、認証が切れたり使用量上限に達したりすると生成が止まります。",
+    engineGeminiCaution:
+      "Geminiのメリット: システムプロンプトを分離して渡せるためキャラ設定が会話履歴に引っ張られにくく、モデルも幅広く選べます。デメリット: トークン課金で、思考トークンも含まれるため長文生成は費用が積み上がります。無料枠は使えるモデルと上限が限られ、送信内容と返答が製品改善に使われます。使うにはGemini APIキーの設定が別途必要で、キーが無い・無効な場合や上限に達した場合は生成が止まります。Web検索はAPIキーを直接使う環境でのみ効き、接続ヘルパー経由の環境では検索なしで生成します。",
     globalSettingsSaveFailed: "設定の保存に失敗しました。もう一度お試しください。",
     avatarLink: "アバター管理との連携",
     avatarLinkDesc:
       "ONの時は、アバター管理からの一括取り込みとカテゴリの反映が使えます。OFFにするとそれらの導線が消え、連携先からの受け取りも止まります。書き出しJSONを貼る手動の取り込みはOFFでも使えます。",
-    // アバター管理ツールが無い環境での説明はこの一文だけにする
-    // （2026-12-17 利用者要望）。
     avatarToolRequired: "アバター管理ツールが必要です",
     groupAutoDelete: "古いグループチャットを自動削除",
-    // グループタブ「その他」のチャット保持期間（2026-12-17、利用者要望で
-    // 全体設定から移設）。説明文は利用者指定の文面そのまま。
     groupRetention: "チャット保持期間",
     groupRetentionPeriod: "保持期間",
     groupRetentionDesc:
-      "設定した期間を過ぎたグループチャットは削除されます。お気に入りのチャットは消えません。",
+      "設定した期間を過ぎたグループは、会話・生成記録・関連する全体ログ・音声も含めて削除されます。お気に入りは消えません。",
     groupRetentionDays: (days: number) => `${days}日`,
     themeColor: "テーマカラー",
     themeColorDesc: "システム全体の色を変更します。",
@@ -853,12 +875,12 @@ export const TEXTS = {
     logsLink: "履歴（全体ログ）",
     deleteCharacterTitle: (name: string) => `${name}を削除しますか？`,
     deleteCharacterBody:
-      "このキャラクターとの会話ログも一緒に削除されます。参加しているグループからは除外され、過去の発言は名前を残して保持されます。",
+      "1対1の会話、生成・再生成記録、関連する全体ログ、レビュー履歴、音声も削除されます。参加グループからは除外され、過去の発言は名前を残して保持されます。",
   },
 
   // ------------------------------------------------------------ 生成AIの選択（全体設定・小説・再生成で共用）
-  // モデル名の自由入力と、未導入・未ログイン・ログイン切れの赤色警告
-  // （2026-12-12）。警告文は engine-picker.tsx が engine_status から
+  // モデル名の自由入力と、未導入・未ログイン・ログイン切れの赤色警告。
+  // 警告文は engine-picker.tsx が engine_status から
   // 選んで出す。選択自体は禁止しないため、文言も警告に留める。
   enginePicker: {
     modelLabel: "モデル",
@@ -871,6 +893,7 @@ export const TEXTS = {
       claude: "Claude",
       copilot: "GitHub Copilot",
       codex: "Codex CLI",
+      gemini: "Gemini",
     } as Record<string, string>,
     notInstalled: (name: string) =>
       `${name}は未設定です（見つかりません）。Museに「${name}を設定して」と頼んでください。`,
@@ -878,6 +901,11 @@ export const TEXTS = {
       `${name}は未設定です（ログインしていません）。Museに「${name}を設定して」と頼んでください。`,
     authExpired: (name: string) =>
       `${name}のログインが切れています。Museに「${name}へ再ログインして」と頼んでください。`,
+    // Gemini はログインではなくAPIキー方式のため、警告文を分ける。
+    geminiNotSet:
+      "Geminiは未設定です（APIキーがありません）。Museに「Geminiを設定して」と頼んでください。",
+    geminiAuthExpired:
+      "GeminiのAPIキーが無効です。Museに「Geminiを設定し直して」と頼んでください。",
   },
 
   // ------------------------------------------------------------ スケジューリング
@@ -890,7 +918,6 @@ export const TEXTS = {
     targetNew: "毎回新規チャット",
     drawFromCategories: (min: number, max: number) => `カテゴリから${min}〜${max}人を抽選`,
     drawFromAll: (min: number, max: number) => `全キャラから${min}〜${max}人を抽選`,
-    guestsOn: "ゲストあり",
     mobsOn: "モブあり",
     narrationOn: "ナレーションあり",
     searchOn: "Web検索あり",
@@ -940,25 +967,23 @@ export const TEXTS = {
       "なりきり設定が有効なグループは対象にできません。フレーバーはグループ側の設定を使います。",
     targetGroupUnavailable: (name: string) => `${name}（現在は対象に選べません）`,
     unknownGroup: "（不明なグループ）",
-    // 新規チャット型の設定は4つの開閉枠にまとめる（2026-12-08、利用者要望）。
-    // 枠の見出しは短い名前にし、補足は枠の中の説明文で出す。
     drawCategoriesTitle: "抽選するカテゴリ",
     gaugesTitle: "友好度・トーン",
     drawCategoriesNote:
-      "指定なし＝全キャラが対象です。カテゴリを選んだ場合は、そのカテゴリ（子カテゴリを含む）に属するキャラクターの中から抽選します。",
+      "指定なしでは全キャラが対象です。カテゴリを選んだ場合は、そのカテゴリ（子カテゴリを含む）に属するキャラクターの中から抽選します。",
     noCategorySelected: "指定なし＝全キャラが対象です",
     membersLabel: "人数",
     minMembersAria: "人数の最小",
     maxMembersAria: "人数の最大",
     autoTopicStartLabel: "冒頭に議題を自動投稿",
     autoTopicStartNote:
-      "オンにすると、発火したとき通常の冒頭生成の代わりに、会話の冒頭で自動ボタンが押されたときと同じ処理を行います。議題を生成して投稿します。",
+      "オンにすると、会話の冒頭で自動ボタンが押されたときと同じ様に議題を生成して投稿します。",
     automationSettingsButton: "自動化の設定",
-    guestMobNarrationTitle: "ゲスト・モブ・ナレーション・Web検索",
-    guestMobNarrationNote: "作成されるグループに引き継がれます。",
+    mobNarrationTitle: "モブ・ナレーション・Web検索",
+    mobNarrationNote: "作成されるグループに引き継がれます。",
     flavorsTitle: "フレーバー",
     flavorsNote:
-      "ここで指定したフレーバー一式が正で、作成されるグループへそのまま引き継がれます。",
+      "ここで指定したフレーバー一式が、作成されるグループへそのまま引き継がれます。",
     nameRequired: "スケジュール名を入力してください。",
     timeRequired: "生成時刻を1つ以上入れてください。",
     weekdayRequired: "曜日を1つ以上選んでください。",
@@ -1089,6 +1114,7 @@ export const TEXTS = {
     aiMuse: "Muse",
     aiCopilot: "GitHub Copilot",
     aiCodex: "Codex CLI",
+    aiGemini: "Gemini",
     createSubmit: "構想を作る",
     creating: "作成中…",
     errNoCharacter: "メインの登場人物を1人以上選んでください",
@@ -1117,10 +1143,6 @@ export const TEXTS = {
     pauseButton: "一時停止",
     resumeButton: "生成を再開",
     planHeading: "構想",
-    // 構想の中の開閉項目の見出し。最初の項目はタイトル案から登場キャラ
-    // 一覧までの範囲をまとめたもので、見出しは「概要」とだけ出す
-    // （2026-12-08 利用者要望。章立て・シーン割りは既存の
-    // chaptersHeading / scenesHeading を使う）。
     planOverviewHeading: "概要",
     planVersion: (v: number, when: string) => `第${v}版（${when}）`,
     planTitleDraft: "タイトル案",
@@ -1141,10 +1163,7 @@ export const TEXTS = {
       const stripped = title.replace(/^第[0-9０-９]+章[\s　]*[：:]?[\s　]*/, "").trim();
       return `第${no}章「${stripped || title}」`;
     },
-    // なぜこの話にしたか（2026-12-10）: 構想をまとめた AI の思考を
-    // 利用者が読むための別枠。表示専用で、生成には使われない。
     planReasoningHeading: "なぜこの話にしたか",
-    // 開示の設計（2026-12-10）: 物語の仕組みごとの開示時期の設計。
     planDisclosuresHeading: "開示の設計",
     disclosureKnownFrom: (s: string) => `語り手が知る時期: ${s}`,
     disclosureFalseBelief: (s: string) => `それまでの誤った理解: ${s}`,
@@ -1157,7 +1176,7 @@ export const TEXTS = {
     sceneBelief: (s: string) => `語り手が信じていること: ${s}`,
     sceneErrand: (s: string) => `まだ済んでいない用事: ${s}`,
     sceneSurroundings: (s: string) => `今、目の前にあるもの: ${s}`,
-    // シーン生成の対象範囲（まとまり単位、2026-12-11）。
+    // シーン生成の対象範囲。
     sceneRange: (nos: number[]) =>
       nos.length === 0 ? "" : nos.length === 1 ? `（シーン${nos[0]}）` : `（シーン${nos[0]}〜${nos[nos.length - 1]}）`,
     missingInfo: "不足情報",
@@ -1166,7 +1185,7 @@ export const TEXTS = {
     diffHeading: "前版との差分",
     diffEmpty: "前版との差分はありません。",
     reviewHeading: "構想レビュー",
-    reviewDesc: "指摘を送ると、AIが構想全体を練り直します。修正の意図と変更差分は履歴に残ります。",
+    reviewDesc: "指摘を送るとAIが構想全体を練り直します。",
     reviewPlaceholder: "例: 結末を変える、シーンを増やす、特定キャラの出番を増やす",
     reviewSubmit: "指摘を送る",
     reviewLocked: "生成中は指摘できません",
@@ -1178,7 +1197,7 @@ export const TEXTS = {
     reviewIntent: "修正の意図",
     revertButton: "この版に戻す",
     revertConfirmTitle: "構想を前の版に戻しますか",
-    revertConfirmBody: "戻した版が現在の構想になります。復帰の操作は履歴に残り、後の版も履歴からは消えません。戻した版の不足情報について再リサーチを行います。",
+    revertConfirmBody: "戻した版が現在の構想になります。戻した版の不足情報について再リサーチを行います。",
     memoReviewHeading: "作品メモへの指摘（再リサーチ）",
     memoReviewDesc: "不足や誤りがあれば、調べ直してほしい事を書いてください。AIがWeb検索で調べ直し、作品メモを更新します。執筆中の場合は、次のシーンの生成は再リサーチの完了まで待たせます。",
     memoReviewPlaceholder: "例: 舞台になる駅の構造を調べてほしい",
@@ -1207,7 +1226,7 @@ export const TEXTS = {
     frozenMemoEmpty: "確定時のメモはありません。",
     materialHeading: "執筆用資料",
     styleSample: "文体見本（任意）",
-    styleSampleDesc: "真似てほしい文章を貼ると、シーン生成の時の手本として渡します。参考にするのは文の長さと文体だけで内容や固有名詞は真似ません。本文の文体が見本によって変化します。文字の目安は1,200字以内です。",
+    styleSampleDesc: "真似てほしい文章を貼ると、シーン生成の時の文体の手本として渡します。参考にするのは文の長さと文体だけで内容や固有名詞は真似ません。文字の目安は1,200字以内です。",
     styleSamplePlaceholder: "手本にしたい文章（原作の試し読みなど）",
     styleSampleHeading: "文体見本",
     styleSampleEmpty: "文体見本は未設定です。「作品の設定」から設定できます。",
@@ -1240,11 +1259,7 @@ export const TEXTS = {
     bodyHeading: "本文",
     bodyEmpty: "本文はまだ生成されていません。",
     readBodyButton: "本文を読む",
-    // 作品ページの本文欄に出す、最後に本文ページで開いた章の表示。
     lastReadChapter: (title: string) => `最後に読んだ章："${title}"`,
-    // 目次ページの戻るボタンの aria-label（作品ページから入った時）。
-    // 「作品ページに移動」ボタンは廃止し、戻るボタンで戻る形にした
-    // （2026-12-08 利用者要望）ため、文言も「戻る」に合わせる。
     readerBackToNovel: "作品ページに戻る",
     // 目次ページ・本文ページ（章単位の閲覧）
     tocHeading: "目次",
@@ -1313,7 +1328,7 @@ export const TEXTS = {
     genSettingsButton: "生成設定",
     genSettingsTitle: "生成設定",
     genSettingsDesc: "生成間隔と生成に使うAIを変更できます。変更は次の生成から反映されます。",
-    completedSettingsNote: "完成した作品では、生成間隔・文体・生成に使うAIは変更できません。文体見本は変更できます。",
+    completedSettingsNote: "完成した作品では、生成間隔・文体・生成に使うAIは変更できません。",
     sectionToggleAria: (title: string, open: boolean) => `「${title}」を${open ? "閉じる" : "開く"}`,
     polishHeading: "推敲",
     polishStageLabels: { overall: "全体チェック", style: "文体チェック", fix: "修正" } as Record<string, string>,
@@ -1326,7 +1341,7 @@ export const TEXTS = {
     polishChapter: (no: number) => `第${no}章`,
     // 再推敲（完成後に指示を添えて推敲をやり直す。章の指定もできる）
     rePolishHeading: "再推敲",
-    rePolishDesc: "直してほしい点を書いて送信すると、その指示を踏まえて全体チェックから推敲をやり直します。章を選ぶと、その章だけが推敲の対象になります（指示と併用できます）。指示・対象の章・再推敲の結果は推敲履歴に残ります。",
+    rePolishDesc: "直してほしい点を書いて送信すると、その指示を踏まえて全体チェックから推敲をやり直します。章を選ぶとその章だけが推敲の対象になります。",
     rePolishPlaceholder: "例: 終盤の会話が説明的になっているので、もっと自然なやり取りにしてほしい",
     rePolishSubmit: "この指示で再推敲する",
     rePolishSubmitChapterOnly: "この章だけ再推敲する",
@@ -1351,7 +1366,7 @@ export const TEXTS = {
     workReviewBadButtonAria: "悪い点がある（バッド）として送る",
     workReviewCharacterLabel: "対象の登場キャラ（任意）",
     workReviewCharacterNone: "選ばない（作品へのレビューとして残す）",
-    workReviewCharacterNote: "選ぶと、そのキャラの設定に対する指摘として見直しが行われ、変更が出たら確認待ちになります。選ばない場合は記録だけが残ります。",
+    workReviewCharacterNote: "選ぶと、そのキャラの設定に対する指摘として見直しが行われます",
     workReviewNovelOnlyNote: "この小説限りのキャラは選べません。",
     workReviewSceneLabel: "対象のシーン（任意）",
     workReviewSceneNone: "選ばない",
@@ -1382,10 +1397,10 @@ export const TEXTS = {
     snapshotLabel: (engine: string, names: string) => `生成条件スナップショット: ${engine}／キャラ: ${names}`,
     returnToPlanButton: "構想に戻す",
     returnToPlanTitle: "構想に戻しますか",
-    returnToPlanBody: "生成済みの本文・章要約・推敲履歴は破棄記録へ保存してから削除します。作品メモは保持します。再確定の時に生成条件スナップショットを取り直します。実行中の生成がある間は戻せません。",
+    returnToPlanBody: "生成済みの本文・章要約・推敲履歴は破棄記録へ保存してから削除します。作品メモは保持します。再確定の時に生成条件スナップショットを取り直します。",
     duplicateForRewriteButton: "執筆前に戻して複製",
     duplicateForRewriteTitle: "執筆前に戻して複製しますか",
-    duplicateForRewriteBody: "この作品のコピーを作り一覧に加えます。コピー側は構想のレビュー中の状態に戻り、作品設定・構想・作品メモは引き継ぎます。元の作品はそのまま残ります。",
+    duplicateForRewriteBody: "この作品のコピーを作り一覧に加えます。コピー側は構想のレビュー中の状態に戻ります。元の作品はそのまま残ります。",
     exportHeading: "ファイル出力",
     exportTxt: "txtで出力",
     exportMd: "mdで出力",
@@ -1395,7 +1410,7 @@ export const TEXTS = {
     // 小説JSONの取り込み（一覧から）
     importButton: "作品を取り込む",
     importTitle: "小説JSONを取り込む",
-    importDesc: "完成した作品を「JSONで出力」したファイルを取り込むと完成済みの作品として再現されます。JSONに表紙画像が含まれていれば再現されます。登場キャラは登録キャラとIDまたは名前で対応付けます。",
+    importDesc: "完成した作品を「JSONで出力」したファイルを取り込むと完成済みの作品として再現されます。",
     importFileButton: ".jsonファイルを選ぶ",
     importJsonLabel: "書き出しJSON",
     importJsonPlaceholder: '{"format": "chara-chat-novel/1.0", ...}',
@@ -1434,7 +1449,7 @@ export const TEXTS = {
     filterAria: (label: string) => `「${label}」のログだけ表示`,
     title: "履歴（全体ログ）",
     description:
-      "あなたの送信、生成・再生成・小説の各工程に使ったプロンプトと生レスポンス、レビュー、キャラクター設定の変更、自動生成、取り込みの記録です。新しい順に最大500件まで残ります（古い物から消えます）。上のボタンで種別ごとに絞り込めます。",
+      "あなたの送信、生成・再生成・小説の各工程に使ったプロンプトと生レスポンス、レビュー、キャラクター設定の変更、自動生成、取り込みの記録です。新しい順に最大500件まで残ります。",
     empty:
       "まだログがありません。チャットで送信したり、設定を変更したりすると、ここに記録されます。",
     emptyForKind: (label: string) => `「${label}」のログはまだありません。`,
@@ -1464,6 +1479,7 @@ export const TEXTS = {
       regen: "再生成",
       topic: "議題作成",
       novel: "小説生成",
+      voice: "音声生成",
     } as Record<string, string>,
     statusLabels: {
       pending: "待機中",
@@ -1480,6 +1496,8 @@ export const TEXTS = {
     queuedAtLabel: (when: string) => `投入: ${when}`,
     resumeAtLabel: (when: string) => `再開予定: ${when}`,
     scheduleDetail: (name: string) => `スケジュール「${name}」`,
+    polishDetail: "推敲中",
+    polishScheduleDetail: (name: string) => `推敲中・スケジュール「${name}」`,
     regenDetail: (seq: number) => `候補 ${seq}`,
     settingsReviewNote: "設定全体のレビュー",
     tidyReviewNote: "指示書に沿って整理",
@@ -1512,16 +1530,18 @@ export const TEXTS = {
       `ファイルから取り込みました（追加 ${added}件・更新 ${updated}件）。`,
     multiPartial: (added: number, updated: number, failedNames: string[]) =>
       `追加 ${added}件・更新 ${updated}件を取り込みましたが、${failedNames.length}件は取り込めませんでした（${failedNames.join("、")}）。`,
-    avatarLinkOffNote:
-      "アバター管理との連携はOFFです（全体設定で変更できます）。書き出しJSONでの取り込みはそのまま使えます。",
     createNewButton: "一から作成する",
-    // 生成用プロンプトのコピー（2026-12-16）: 指示書＋形式説明を外部AIへ
+    // 生成用プロンプトのコピー: 指示書＋形式説明を外部AIへ
     // 貼って設定JSONを作らせるためのもの。
     generationPromptButton: "AI生成用プロンプトをコピー",
     generationPromptNote:
       "外部AIに貼ると、設定の指示書に沿った設定JSONを作らせられます。末尾に対象キャラを書いてください。",
     generationPromptCopied: "コピーしました。",
-    generationPromptFailed: "コピーできませんでした。",
+    generationPromptFailed:
+      "コピーできませんでした。下のテキストを長押し（または全選択）してコピーしてください。",
+    generationPromptLoadFailed:
+      "プロンプトを取得できませんでした。もう一度お試しください。",
+    generationPromptTextAria: "AI生成用プロンプトの本文",
   },
 
   // ------------------------------------------------------------ キャラ新規作成シート
@@ -1569,9 +1589,6 @@ export const TEXTS = {
     joinAria: (name: string) => `${name}を参加させる`,
     maxMembersError: "グループは最大8人までです。",
     selectRequired: "キャラクターを1人以上選んでください。",
-    // 誰も選ばずに「次へ」を押した時の確認（2026-12-17、利用者要望）。
-    // 表示中のキャラ（選択中のカテゴリ）から、最低〜最大の範囲で人数を
-    // ランダムに決めて選ぶ。
     randomConfirmTitle: "今表示されているキャラでランダムに選択しますか？",
     randomConfirmBody: (visible: number) =>
       `表示中の${visible}人から、最低人数〜最大人数の範囲で人数をランダムに決めて選びます。`,
@@ -1582,35 +1599,22 @@ export const TEXTS = {
     randomNoVisible: "表示されているキャラクターがいません。",
     createFailed: "作成に失敗しました",
     create: "作成する",
-    // 作成2ページ目の開閉枠の見出し（2026-12-08、利用者要望）: 全体の
-    // ゲージとメンバー別のゲージを2つの枠に分ける。
     overallSettingsHeading: "グループ全体の設定",
     memberSettingsHeading: "メンバー別の設定",
   },
 
-  // ------------------------------------------------------------ ゲスト・モブ許可の共通ラベル
-  guestMob: {
-    allowGuestsAria: "ゲストを許可する",
+  // ------------------------------------------------------------ モブ・ナレーション許可の共通ラベル
+  mobNarration: {
     allowMobsAria: "モブを許可する",
     allowNarrationAria: "ナレーションを許可する",
     allowWebSearchAria: "Web検索を許可する",
   },
 
-  // ------------------------------------------------------------ Web検索（2026-12-13）
+  // ------------------------------------------------------------ Web検索
   webSearch: {
-    // 個人・グループとも設定吹き出しの単体項目で、押した瞬間に
-    // ON/OFF が切り替わる（2026-12-17、利用者要望。専用シートと
-    // グループのオプション設定内のトグルは廃止）。
     button: "Web検索",
     saveFailed: "Web検索の切り替えに失敗しました",
-    // 説明文は利用者指定の文面そのまま（2026-12-13）。検索の言葉が
-    // 外部へ送られる・結果が誤ることがある等の追記は入れない。
-    // 現在はスケジュール作成のゲスト・モブ・ナレーション・Web検索の
-    // 枠内でのみ表示する。
     desc: "分からない事があった時、生成するAIが必要に応じてWeb検索して調べます。返信が遅くなり、使用量枠も余分に消費します。",
-    // 発言欄の表示（2026-12-13、利用者要望）: 検索が有効なチャット／
-    // グループでは入力欄の上に有効である旨を出し、現在の生成AIが
-    // GitHub Copilot の時は代わりに使えない旨を出す。無効時は出さない。
     inputNoteEnabled: "Web検索機能が有効です",
     inputNoteCopilot: "Web検索機能はGitHub Copilotでは使えません",
   },
@@ -1632,14 +1636,12 @@ export const TEXTS = {
     sheetAria: AUTO_TOPIC_SETTINGS,
     sheetTitle: AUTO_TOPIC_SETTINGS,
     sheetIntro: (hint: string) =>
-      `「自動」は、話題を自動で出してくれる機能です。${hint}出所は、時事ネタ（人気記事から）・キャラのプロフィールや興味・季節や今日は何の日・もしも、二択・キャラ同士の対比などです。`,
+      `「自動」は、話題を自動で出してくれる機能です。${hint}出所は、時事ネタ・キャラのプロフィールや興味・季節や今日は何の日・キャラ同士の対比などです。`,
     sheetAutoPostDesc:
-      "自動投稿をオンにすると、あなたの入力待ちのまま30分動きがなかった時に議題が自動で投稿されてキャラクターが反応します。あなたの発言がないままの自動投稿は連続3回までで止まります。生成中・返信待ちの間は投稿されません。",
+      "自動投稿をオンにすると、あなたの入力待ちのまま30分動きがなかった時に議題が自動で投稿されてキャラクターが反応します。あなたの発言がないままの自動投稿は連続3回までで止まります。",
     autoPostToggleAria: "自動の自動投稿をオンにする",
     autoPostLabel: "自動投稿",
-    autoPostDesc: "入力待ちが30分続いたら、議題を自動で投稿します（既定はオフ）。",
-    // 関係ない話題の頻度（2026-11-29）: スライダーの見出しと4段階のラベル。
-    // 説明文は付けない（利用者の指定）。
+    autoPostDesc: "入力待ちが30分続いたら、議題を自動で投稿します。",
     unrelatedLabel: "関係ない話題",
     unrelatedAria: "関係ない話題の頻度",
     unrelatedLevels: ["無し", "時々", "多い", "常に"],
@@ -1654,7 +1656,7 @@ export const TEXTS = {
     pendingBanner: "議題を準備中です…少し待つと議題が投稿されます。",
     buttonAria: "自動で議題を投下する",
     buttonLabel: "自動",
-    // 上部の表示（2026-12-17）: 自動設定が有効な時だけ「自動」と出す。
+    // 上部の表示: 自動設定が有効な時だけ「自動」と出す。
     headerBadge: "自動",
     chatTargetName: (name: string) => `${name}とのチャット`,
     groupTargetName: GROUP_TARGET_NAME,
@@ -1676,7 +1678,10 @@ export const TEXTS = {
     cancelSendAria: "この送信を取り消す",
     closeNoticeAria: "通知を閉じる",
     inputLabel: "メッセージ",
+    typingAria: "返信を生成中",
+    voiceTypingAria: "音声を生成中",
     waitingPlaceholder: "返信待ちです（返信が来るまで送信できません）",
+    voiceWaitingPlaceholder: "音声生成中です（表示されるまで送信できません）",
     inputPlaceholder: "メッセージを書く",
     send: "送信",
     cancelDoneNotice: "送信を取り消しました。文章を入力欄に戻しました。",
@@ -1685,9 +1690,11 @@ export const TEXTS = {
     cancelFailed: "取り消しに失敗しました",
     historyChangeFailed: "履歴設定の変更に失敗しました",
     waitingError: "返信が来るまで送信できません。",
+    voiceWaitingError: "音声生成が終わって返信が表示されるまで送信できません。",
     emptyMessageError: "メッセージを入力してください。",
     clearConfirmTitle: "履歴をクリアしますか？",
-    clearConfirmBody: "このキャラクターとの会話ログが全て消えます。元には戻せません。",
+    clearConfirmBody:
+      "チャット内の履歴に加え、生成・再生成記録、関連する全体ログ、レビュー履歴、関連する音声も消えます。元には戻せません。",
     clearConfirm: "クリアする",
   },
 
@@ -1700,7 +1707,7 @@ export const TEXTS = {
       "トークの前ならランダム、トーク中なら会話にちなんだ議題を自動で出します。入力待ちが30分続いた時の自動投稿もここで設定します",
     exportDesc: "このチャットとの全履歴をプレーンテキストで表示し、全文コピーできます",
     clearHistory: "チャット履歴を削除",
-    clearHistoryDesc: "このキャラクターとの会話ログを全て消します（元には戻せません）",
+    clearHistoryDesc: "会話・生成記録・関連する全体ログ・音声を消します（設定は残ります）",
   },
 
   // ------------------------------------------------------------ なりきり設定シート
@@ -1715,19 +1722,19 @@ export const TEXTS = {
     linesHeading: "なりきりキャラの台詞",
     aiAlsoLabel: "AIも演じる",
     aiAlsoDesc:
-      "続きのなりきりキャラの台詞もAIが考えて続けます。なりきりキャラはあなたとAIの共同になります。",
+      "続きのなりきりキャラの台詞もAIが考えて続けます。",
     selfOnlyLabel: "自分だけが演じる",
     selfOnlyDesc:
-      "AIは他のキャラだけで返信して続けます。なりきりキャラの台詞はAIは書きません。",
+      "なりきりキャラの台詞をAIは書きません。",
     selfJoinLabel: "自分も会話に入る",
     selfJoinAria: "自分も会話に入る",
     selfJoinDesc: "あなた自身が参加者の一人として会話に入ります",
     selfJoinDisabledNote:
-      "なりきるキャラクターを選んでいる間は使えません（なりきりが優先されます）。",
+      "なりきるキャラクターを選んでいる間は使えません。",
     selfNameLabel: "あなたの名前",
-    selfNamePlaceholder: "名前（空欄なら名前なしで参加）",
+    selfNamePlaceholder: "名前（空欄なら名前なし）",
     selfProfileLabel: "あなたの設定",
-    selfProfilePlaceholder: "設定（空欄なら設定なしで参加）",
+    selfProfilePlaceholder: "設定（空欄なら設定なし）",
     apply: "設定する",
   },
 
@@ -1744,39 +1751,30 @@ export const TEXTS = {
     friendlinessDesc: "グループの友好度を設定します",
     tone: "雰囲気設定",
     toneDesc: "グループのトーン(シリアス⇔コメディ)を設定します",
-    guestMob: "オプション設定",
-    guestMobDesc:
+    options: "オプション設定",
+    optionsDesc:
       "会話生成のルールを設定します。",
     autoTopic: AUTO_TOPIC_SETTINGS,
     autoTopicDesc:
-      "トーク前ならランダム、トーク中なら会話にちなんだ議題を自動で出します。入力待ちが30分続いた時の自動投稿もここで設定します。",
+      "トーク前ならランダム、トーク中なら会話にちなんだ議題を自動で出します。",
     exportDesc: "このグループの全履歴をプレーンテキストで表示し、全文コピーできます",
     deleteGroup: "グループを削除",
     deleteGroupDesc: GROUP_DELETE_DESC,
   },
 
-  // ------------------------------------------------------------ 生成内容の設定シート（ゲスト・モブ・ナレーション）
-  groupGuestMob: {
+  // ------------------------------------------------------------ 生成内容の設定シート（モブ・ナレーション）
+  groupOptions: {
     title: "オプション設定",
     intro: "生成される会話に細かい設定を組み込む事が出来ます",
-    guestLabel: "ゲスト",
-    guestDesc:
-      "参加していないキャラクターが会話に入ることがあります。同じカテゴリのキャラクター達の設定も同時に送信します。",
     mobLabel: "モブ",
     mobDesc: "名前のない人々が会話に入ることがあります。",
     narrationLabel: "ナレーション",
     narrationDesc:
       "背景説明や時間経過の説明が、誰の台詞でもない形で入ることがあります。",
-    // Web検索はオプション設定から取り出し、設定吹き出しの単体項目に
-    // した（2026-12-17、利用者要望）。
   },
 
-  // ------------------------------------------------------------ 友好度（2026-12-07）
+  // ------------------------------------------------------------ 友好度
   friendliness: {
-    // レベルの短いラベル（1=殺伐 〜 5=和気あいあい）。3 は「未指定」として
-    // 扱うため（2026-12-08 利用者要望）、設定画面の現在値バッジ等では
-    // 「ふつう(未指定)」と出す。グループ画面の常時表示インジケーターと
-    // メンバー別バッジでは、3 の項目自体を表示しない。
     labels: { 1: "殺伐", 2: "ピリピリ", 3: "ふつう(未指定)", 4: "和やか", 5: "和気あいあい" } as Record<number, string>,
     indicatorLabel: (level: number, label: string) => `友好度 ${level} ${label}`,
     indicatorAria: (level: number, label: string) =>
@@ -1794,8 +1792,7 @@ export const TEXTS = {
     memberOverrideAria: (name: string) => `${name}の友好度の上書き`,
     effectiveLabel: (level: number, label: string) => `実効: ${level} ${label}`,
     saveFailed: "友好度の保存に失敗しました",
-    // スライダー形式（2026-12-07 追加要望）: 番号選択をやめ、1〜5のゲージを
-    // スライドさせる形に統一した。現在値のラベルはスライダーの横に常時出す。
+    // 現在値のラベルはスライダーの横に常時出す。
     currentLabel: (level: number, label: string) => `${level} ${label}`,
     unsetButton: "未設定に戻す",
     unsetState: "未設定（全体に従う）",
@@ -1804,42 +1801,27 @@ export const TEXTS = {
     createAria: "作成するグループの友好度",
     randomButton: "🎲 ランダム",
     randomAria: "友好度のランダムを有効／解除する",
-    // ランダム有効中の表示（2026-12-07 変更）: ランダムは「有効化」のトグルで、
-    // 有効中は値がまだ決まっていないため、スライダー側のバッジは具体的な
-    // 数字ではなく「ランダム」と出す。スケジュール一覧の要約でも同じ語を使う。
     randomBadge: "ランダム",
     randomEffectiveLabel: "実効: ランダム",
     scheduleRandomSummary: "友好度 ランダム",
-    // 作成時のメンバー別上書き（2026-12-07 追加要望）: 初期状態は全員
-    // 「未設定（全体に合わせる）」で、スライダーを動かしたメンバーだけが
-    // 上書きとして作成に反映される。「未設定に戻す」で未設定へ戻せる。
     createMemberHeading: "メンバー別の友好度",
-    // 説明文は1行に省略（2026-12-08、利用者指定）。
     createMemberDesc:
       "未設定のメンバーは全体の友好度に合わせます。",
     createMemberUnset: "未設定（全体に合わせる）",
     createMemberOverrideAria: (name: string) => `${name}の友好度の上書き（作成時）`,
-    // 専用シート「友好度設定」（2026-12-07 追加要望）: 全体レベルとメンバー別
-    // 上書きをここへ一本化した。全体は保存ボタンで確定し、メンバー別は
-    // 動かした時点でその場で保存される（参加者変更シート時代と同じ扱い）。
     sheetTitle: "友好度設定",
     sheetDesc: "グループの友好度を設定します",
     sheetOverallAria: "グループ全体の友好度（友好度設定）",
-    // スケジュール作成時の全体友好度（2026-12-07 追加要望）: 新規チャット型の
-    // スケジュールが作るグループの全体レベル。メンバーは決まらないため
-    // メンバー別上書きは無い。
     scheduleHeading: "友好度（作成されるグループ全体）",
     scheduleDesc: "グループの友好度を設定します",
     scheduleAria: "スケジュールが作るグループの友好度",
     scheduleSummary: (level: number, label: string) => `友好度 ${level} ${label}`,
   },
 
-  // ------------------------------------------------------------ トーン（2026-12-07）
+  // ------------------------------------------------------------ トーン
   // 友好度とは独立した第2のゲージ（シリアス⇔コメディ）。文言の構成は
   // friendliness 名前空間と対称にし、ラベルだけが異なる。
   tone: {
-    // レベルの短いラベル（1=シリアス 〜 5=コメディ）。3 は友好度と同じく
-    // 「ふつう(未指定)」と出す（2026-12-08 利用者要望）。
     labels: { 1: "シリアス", 2: "ややシリアス", 3: "ふつう(未指定)", 4: "ややコメディ", 5: "コメディ" } as Record<number, string>,
     indicatorLabel: (level: number, label: string) => `トーン ${level} ${label}`,
     indicatorAria: (level: number, label: string) =>
@@ -1865,41 +1847,27 @@ export const TEXTS = {
     createAria: "作成するグループのトーン",
     randomButton: "🎲 ランダム",
     randomAria: "トーンのランダムを有効／解除する",
-    // ランダム有効中の表示（2026-12-07 変更）: 友好度と同じ規則。
     randomBadge: "ランダム",
     randomEffectiveLabel: "実効: ランダム",
     scheduleRandomSummary: "トーン ランダム",
     createMemberHeading: "メンバー別のトーン",
-    // 説明文は1行に省略（2026-12-08、利用者指定）。
     createMemberDesc:
       "未設定のメンバーは全体のトーンに合わせます。",
     createMemberUnset: "未設定（全体に合わせる）",
     createMemberOverrideAria: (name: string) => `${name}のトーンの上書き（作成時）`,
-    // 専用シート「雰囲気設定」: 友好度設定シートと対称。全体は保存ボタンで
-    // 確定し、メンバー別は動かした時点でその場で保存される。
     sheetTitle: "雰囲気設定",
     sheetDesc: "グループのトーン(シリアス⇔コメディ)を設定します",
     sheetOverallAria: "グループ全体のトーン（雰囲気設定）",
-    // スケジュール作成時の全体トーン: 新規チャット型のスケジュールが作る
-    // グループの全体レベル。メンバー別上書きは無い。
     scheduleHeading: "トーン（作成されるグループ全体）",
     scheduleDesc: "グループのトーン(シリアス⇔コメディ)を設定します",
     scheduleAria: "スケジュールが作るグループのトーン",
     scheduleSummary: (level: number, label: string) => `トーン ${level} ${label}`,
   },
 
-  // ------------------------------------------------------------ メンバー別ゲージの簡潔表示（2026-12-07 変更要望）
-  // キャラごとの友好度・トーンは、アイコンの横に [友:3 ト:3] の形式で
-  // 実効レベルを並べる小さなバッジで出す（以前の「名前: 実効: 3 和やか」
-  // チップやメーターは場所を取り、スマホで隠れやすかったための変更）。
-  // グループ全体の表示は従来どおりで、このバッジはメンバー別表示専用。
-  // 値 3 の項目は「未指定」として出さず、両方 3 ならバッジ自体を出さない
-  // （2026-12-08 利用者要望）。
+  // ------------------------------------------------------------ メンバー別ゲージの簡潔表示
+
   memberGauge: {
     badge: (friendliness: string, tone: string) => `[友:${friendliness} ト:${tone}]`,
-    // 値 3 は「未指定」としてその項目を出さない（2026-12-08 利用者要望）。
-    // 片方だけが 3 の時は、残る片方だけのバッジになる。両方 3 なら
-    // バッジ自体を出さない（MemberGaugeBadge が null を返す）。
     badgeFriendlinessOnly: (friendliness: string) => `[友:${friendliness}]`,
     badgeToneOnly: (tone: string) => `[ト:${tone}]`,
     aria: (name: string, parts: string[]) => `${name}の実効レベル: ${parts.join("、")}`,
@@ -1910,7 +1878,6 @@ export const TEXTS = {
   // ------------------------------------------------------------ フレーバー（旧「背景情報」）
   flavors: {
     button: "フレーバー",
-    // 上部の表示（2026-12-17）: フレーバーが設定されている時だけ件数を出す。
     buttonWithCount: (n: number) => `フレーバー：${n}`,
     buttonAria: "フレーバーを選ぶ",
     title: "フレーバー",
@@ -1931,7 +1898,7 @@ export const TEXTS = {
     saveFailed: "フレーバーの保存に失敗しました",
     historyHeading: "フレーバー履歴",
     historyNote:
-      "新しく指定したフレーバーが、アプリ全体で最大10件まで残ります。選ぶと、このチャットに追加されます。",
+      "新しく指定したフレーバーが、アプリ全体で最大10件まで残ります。",
     historyEmpty: "履歴はまだありません。",
     historyAddAria: (title: string) => `履歴から「${title}」を追加`,
     historyAdded: "指定中",
@@ -1959,7 +1926,7 @@ export const TEXTS = {
     roleplayRemovedWarning: (name: string) =>
       `なりきり中の「${name}」を外すと、なりきりは解除され未選択に戻ります。`,
     roleplayClearedNotice:
-      "参加者を変更しました。なりきり中のキャラクターが外れたため、なりきりは解除されました。",
+      "参加者を変更しました。なりきり中のキャラクターが外れたため解除されました。",
     minMembersError: "参加者は1人以上選んでください。",
     overMembersError: "参加者は8人までです。",
   },
@@ -1976,8 +1943,7 @@ export const TEXTS = {
     roleplayChip: (name: string, mode: string) => `なりきり中: ${name}（${mode}）`,
     selfJoinChip: (name: string) => `参加中: ${name}（あなた）`,
     selfJoinChipAnon: "参加中: あなた",
-    dissolvedNote:
-      "このグループは解散済みです（参加キャラクターが2人未満になりました）。ログの閲覧のみできます。",
+    dissolvedNote: "このグループは解散済みです。過去の会話を閲覧できます。",
     empty: "まだ掛け合いがありません。下の入力欄に話題や指示を書いて投稿すると、自動で掛け合いが始まります。",
     topicTime: (clock: string) => `話題 ${clock}`,
     rawHeading: "分割できなかった出力",
@@ -1985,15 +1951,260 @@ export const TEXTS = {
     inputLabel: "話題・指示",
     choicesLabel: "次の返事の候補（タップでそのまま送信）",
     waitingPlaceholder: "掛け合い待ちです（届くまで投稿できません）",
+    voiceWaitingPlaceholder: "音声生成中です（表示されるまで投稿できません）",
     roleplayPlaceholder: (name: string) => `${name}として発言する`,
     selfJoinPlaceholder: "参加者として発言する",
     inputPlaceholder: "話題や指示を書く（例: 初めて会った時の話をして）",
     post: "投稿",
     speak: "発言",
     waitingError: "掛け合いが来るまで投稿できません。",
+    voiceWaitingError: "音声生成が終わって掛け合いが表示されるまで投稿できません。",
     emptySpeechError: "発言を入力してください。",
     emptyTopicError: "話題や指示を入力してください。",
     deleteConfirmTitle: "グループを削除しますか？",
-    deleteConfirmBody: "グループと掛け合いログが全て消えます。元には戻せません。",
+    deleteConfirmBody:
+      "グループの全履歴に加え、生成・再生成記録、関連する全体ログ、レビュー履歴、関連する音声も消えます。元には戻せません。",
+  },
+
+  // ------------------------------------------------------------ 音声読み上げ
+  voice: {
+    heading: "音声読み上げ",
+    settingsPageButton: "音声設定",
+    backToGlobalSettings: "全体設定に戻る",
+    enabled: "音声読み上げを使う",
+    enabledDesc: "吹き出しごとに音声を生成して読み上げます。オフの間は何も表示しません。",
+    toolRequired: "音声生成ツールが必要です",
+    autoDefault: "自動生成をオンにする",
+    autoDefaultDesc:
+      "音声モードが有効なチャットで、返信が生成された時に音声を自動で生成します。",
+    autoTiming: "自動生成のタイミング: 返信が生成された時",
+    autoTargetCount: (n: number) => `自動生成の対象になるチャット: ${n}件`,
+    emotion: "感情付け",
+    emotionOff: "オフ",
+    emotionWeak: "弱",
+    emotionStandard: "標準",
+    commaPause: (sec: string) => `読点の間: ${sec}秒`,
+    commaPauseAria: "読点の間",
+    periodPause: (sec: string) => `句点の間: ${sec}秒`,
+    periodPauseAria: "句点の間",
+    pauseDesc: "次に生成する音声から反映されます。",
+    retention: (days: number) => `保持期間: ${days}日`,
+    autoplay: "新しい返信を自動再生する",
+    autoplayDesc: "この端末で、音声を自動生成するチャットの新しい返信を自動再生しながら表示します。声が無い発言は文字送りで表示します。",
+    novelPlaybackUnit: "小説の再生表示",
+    novelPlaybackUnitDesc: "番号と「次へ」の単位です。",
+    novelPlaybackScene: "シーン分け",
+    novelPlaybackChunk: "塊分け",
+    voicesHeading: "声の一覧",
+    voiceListCount: (n: number) => `${n}件`,
+    openVoiceList: "開く",
+    openVoiceListAria: "声の一覧を開く",
+    openSeListAria: "SEの一覧を開く",
+    listErrorDismissAria: "エラーの表示を閉じる",
+    voiceAvailable: "使えます",
+    voiceUnavailable: "声ファイルがありません",
+    saveFailed: "音声設定を保存できませんでした",
+    settingsButton: "音声",
+    chatSettingsTitle: "音声の設定",
+    mode: "音声モード",
+    modeInherit: (current: string) => `全体に従う（現在: ${current}）`,
+    modeOff: "オフ",
+    modeManual: "手動",
+    modeAuto: "自動",
+    mobVoice: "モブの読み上げ",
+    narrationVoice: "ナレーションの読み上げ",
+    selfVoice: "自分のテキスト",
+    selfVoiceDesc: "自分で打ったテキストも読み上げます。なりきり発言は、そのキャラの声で読み上げます。",
+    selfVoiceEnabled: "自分のテキストを読み上げる",
+    selfVoiceUse: "使う声",
+    selfVoiceInherit: (current: string) => `全体に従う（現在: ${current}）`,
+    selfVoiceCustom: "個別に変更する",
+    selfVoiceChatVoice: "このチャットの声",
+    actionDesc: "括弧内の動作描写",
+    overrideInherit: (current: string) => `全体に従う（現在: ${current}）`,
+    overrideInheritRole: "声の設定に従う（未設定なら読まない）",
+    overrideRead: "読む",
+    overrideSkip: "読まない",
+    readingHeading: "読み辞書（このグループ）",
+    readingDesc: "表記と読みを1行に1つ、「表記=よみ」の形で書きます。",
+    generate: "音声を生成",
+    generating: "生成中…",
+    queued: "生成待ち…",
+    play: "再生",
+    stop: "停止",
+    retry: "再試行",
+    regenerate: "再生成",
+    regenerateAria: (name: string) => `${name}の音声を再生成`,
+    nowPlayingAria: (name: string) => `${name}の音声を再生中`,
+    nowPlayingPausedAria: (name: string) => `${name}の音声を一時停止中`,
+    nowPlayingPause: "一時停止する",
+    nowPlayingResume: "再生を再開する",
+    nowPlayingNext: "連続再生の次の会話を再生",
+    nowPlayingNextScene: "次のシーンを再生",
+    nowPlayingNextChunk: "次の塊を再生",
+    nowPlayingNextChapter: "次の章へ進む",
+    nowPlayingSeek: "再生位置",
+    nowPlayingMinimize: "再生セルを小さくする",
+    nowPlayingExpand: (name: string) => `${name}の再生セルを大きくする（ドラッグで移動）`,
+    nowPlayingOpen: (name: string) => `${name}を開く`,
+    nowPlayingStop: (name: string) => `${name}の音声の再生を止める`,
+    expired: "期限切れ・再生成できます",
+    stale: "設定変更あり・再生成できます",
+    failed: "音声の生成に失敗しました",
+    noVoice: "使える声がありません",
+    voiceMissing: "声ファイルがありません",
+    seMissing: "SEがありません",
+    generateAria: (name: string) => `${name}の音声を生成`,
+    playAria: (name: string) => `${name}の音声を再生`,
+    stopAria: (name: string) => `${name}の音声を停止して最初に戻る`,
+    batchPlay: "連続再生",
+    batchGenerate: "まとめて生成",
+    batchStop: "停止",
+    batchAria: "この生成分を連続再生",
+    batchPlayWaitingAria: "音声生成の完了後にこの生成分を連続再生する予約を取り消す",
+    batchGenerateAria: "この生成分の音声をまとめて生成",
+    allPlay: "最初から全て連続再生",
+    allPlayAria: "チャットの最初から最後まで連続再生",
+    allPlayWaitingAria: "音声生成の完了後にチャットの最初から最後まで連続再生する予約を取り消す",
+    playAfterGeneration: "生成完了後に再生",
+    allGenerate: "全て生成",
+    allGenerateAria: "チャットの全部の音声を生成",
+    nowPlayingPosition: (index: number, total: number) => `${index}/${total}`,
+    requestFailed: "音声生成を依頼できませんでした",
+    characterSettings: "音声設定",
+    characterTitle: (name: string) => `${name}の音声設定`,
+    backToChatSettings: "音声の設定に戻る",
+    voiceAssign: "声の割当",
+    voiceUnset: "未設定",
+    voiceUnsetNotice: "音声設定がありません",
+    samplePlay: "サンプルを聴く",
+    samplePreparing: "サンプルを用意中…",
+    sampleAria: (name: string) => `${name}のサンプル「ボイスのサンプルです」を再生`,
+    sampleFailed: "サンプルを用意できませんでした",
+    voiceAutoAssigned: (name: string) => `自動割当: ${name}（変更可）`,
+    styleLabel: "話し方（言葉で指定）",
+    stylePlaceholder: "例: 落ち着いた低めの声で、ゆっくり",
+    speedLabel: "速さ",
+    speedSamplesGenerate: "全サンプル生成",
+    speedSamplesGenerating: "生成中…",
+    speedSamplesGenerated: "全サンプル生成済み",
+    speedSamplesFailed: "速度サンプルを生成できませんでした",
+    speedSamplesPartialFailed: "速度サンプルを一部生成できませんでした",
+    speedSamplePlay: (speed: string) => `速度${speed}のサンプル`,
+    speedSampleAria: (name: string, speed: string) =>
+      `${name}の速度${speed}のサンプル「速度${speed}の読み上げです」を再生`,
+    seedLabel: "seed（空欄は自動）",
+    readingLabel: "読み辞書",
+    readingPlaceholder: "表記=よみ（1行に1つ）",
+    registerVoice: "声を登録",
+    unregisteredHeading: "未登録の声ファイル",
+    voiceDirDesc: (dir: string) => `声ファイル（.voice.gguf）の置き場所: ${dir}`,
+    unregisteredDesc: (dir: string) =>
+      `${dir} に在る未登録の声です。表示名を付けて登録すると、キャラの音声設定で選べます。`,
+    unregisteredNameAria: (file: string) => `${file} の表示名`,
+    registerFileAria: (file: string) => `${file} を声として登録`,
+    registerName: "表示名",
+    registerFile: "声ファイル名（.voice.gguf）",
+    voicesEmpty: "登録済みの声はありません。",
+    deleteVoice: "削除",
+    editVoice: "編集",
+    editVoiceAria: (name: string) => `${name}の設定を編集`,
+    voiceIdLabel: (id: string) => `ID: ${id}（変更されません）`,
+    rolesHeading: "モブ・ナレーターの声",
+    rolesDesc: "役割ごとに使う声を選びます。モブは複数用意でき、声の説明に合う声が使い分けられます。",
+    roleMob: "モブ",
+    roleNarrator: "ナレーター",
+    roleVoiceUnset: "未設定",
+    roleVoiceAria: (purpose: string) => `${purpose}に使う声`,
+    addRoleMob: "モブ用を追加",
+    deleteRoleAria: (purpose: string) => `${purpose}の枠を削除`,
+    roleSettings: "設定",
+    roleSettingsAria: (purpose: string) => `${purpose}の設定を開く`,
+    roleSettingsTitle: (purpose: string) => `${purpose}の設定`,
+    roleEmotionInherit: (current: string) => `全体に従う（現在: ${current}）`,
+    voiceCaption: "声の説明",
+    voiceCaptionPlaceholder: "例: 明るく元気な若い女性の声",
+    voiceSeed: "seed（空欄は自動）",
+    seHeading: "SEの一覧",
+    seDesc: "キャラの音声設定でSE再生モードを選ぶと指定したSEを再生します。",
+    seEmpty: "登録済みのSEはありません。",
+    seAdd: "SEを追加",
+    seName: "SEの名前",
+    seFileLabel: "SEの音声ファイル（MP3・WAV・M4A・AAC・OGG）",
+    seFileChoose: "ファイルを選ぶ",
+    sePlayAria: (name: string) => `${name}を再生`,
+    seEditAria: (name: string) => `${name}の名前を編集`,
+    seDeleteAria: (name: string) => `${name}を削除`,
+    seAddFailed: "SEを追加できませんでした",
+    seEditHeading: "トリミングとピッチ",
+    seEditDesc: "波形をドラッグするかスライダーで取り込む範囲を決め、ピッチも変えられます。調整した内容で取り込まれます。",
+    seDecoding: "読み込み中…",
+    seDecodeFailed: "このファイルは調整できません。そのまま取り込みます。",
+    seSourceTooLarge: "ファイルが大きすぎます（30MBまで）",
+    seTrimStart: (sec: string) => `開始: ${sec}秒`,
+    seTrimEnd: (sec: string) => `終了: ${sec}秒`,
+    seTrimStartAria: "トリミングの開始位置",
+    seTrimEndAria: "トリミングの終了位置",
+    seWaveformAria: "SEの波形（ドラッグで取り込む範囲を選択）",
+    sePitch: (semi: string) => `ピッチ: ${semi}半音`,
+    sePitchAria: "ピッチ（半音）",
+    seResultDuration: (sec: string) => `取り込み後の長さ: ${sec}秒`,
+    seEditPreview: "調整結果を再生",
+    seEditPreviewAria: "トリミングとピッチの調整結果を再生",
+    seEditReset: "調整を戻す",
+    seEditedTooLarge: "調整後のファイルが大きすぎます。範囲を短くしてください",
+    characterMode: "再生方法",
+    characterModeUnset: "未設定",
+    characterModeTts: "読み上げ",
+    characterModeSe: "SE再生",
+    novelVoiceSettings: "音声設定",
+    novelVoiceTitle: "小説の音声設定",
+    novelVoiceDesc: "シーンの文や段落の区切りで小分けして生成します。出来た分から再生できます。",
+    novelVoiceGenerate: "生成",
+    novelVoiceGenerateAll: "全章を生成",
+    novelVoicePlay: "再生",
+    novelVoicePlayAll: "全て再生",
+    novelVoiceStop: "停止",
+    novelVoiceRegenerateAria: "音声を再生成",
+    novelVoiceGenerateAria: (label: string) => `${label}の音声を生成`,
+    novelVoicePlayAria: (label: string) => `${label}の音声を再生`,
+    novelVoiceProgress: (ready: number, total: number) => `${ready}/${total}`,
+    novelVoiceGenerating: (ready: number, total: number, queued: number) =>
+      `生成中… ${ready}/${total}（あと${queued}塊）`,
+    novelVoiceGeneratingCompact: (queued: number) => `生成中…あと${queued}塊`,
+    novelVoiceCancelGenerate: "生成を取りやめる",
+    novelVoiceGenerateWindowTitle: (label: string) => `${label}の音声生成`,
+    novelVoiceAllChapters: "全章",
+    novelVoiceGenerateSummary: (planned: number, done: number, total: number) =>
+      `生成予定 ${planned}塊／生成済み ${done}塊（全${total}塊）`,
+    novelVoiceChunkPlanned: "生成予定",
+    novelVoiceChunkDone: "生成済み",
+    novelVoiceChunkQueued: "生成待ち",
+    novelVoiceChunkRunning: "生成中",
+    novelVoiceChunkFailedPlanned: "生成予定・失敗",
+    novelVoiceChunkLines: (n: number) => `${n}行`,
+    novelVoiceChunkRegenerateAria: (n: number) => `${n}塊目の音声を再生成`,
+    novelVoiceGenerateAtOnce: (n: number) => `まとめて生成する（${n}塊）`,
+    novelVoiceGenerateStarting: "生成を開始しています…",
+    novelVoiceGenerateNonePlanned: "全て生成済みです",
+    novelVoiceEmotion: "感情付け",
+    seAssign: "SE",
+    seUnset: "未設定",
+    seNoneRegistered: "SEが登録されていません。全体設定の音声でSEを追加してください。",
+    sePlayMode: "鳴らし方",
+    sePlayOnce: "一回だけ再生",
+    sePlayChars: "台詞の文字数分再生",
+    seInterval: (ms: number) => `SEの間隔: ${ms}ミリ秒`,
+    seIntervalAria: "SE同士の再生間隔",
+    seThin: (n: number) =>
+      n === 0 ? "間引く文字数: 0（全文）" : `間引く文字数: ${n}（${n + 1}文字ごとに鳴らす）`,
+    seThinAria: "間引く文字数",
+    sePreviewSoundCount: (n: number) => `SE: ${n}回`,
+    sePreviewTextLabel: "確認用の台詞",
+    sePreviewDefault: "これは、テストのセリフです。",
+    sePreviewCount: (n: number) => `文字数: ${n}`,
+    sePreviewPlay: "実際に再生して確認",
+    sePreviewAria: "設定したSE再生を実際に再生して確認",
+    queueSection: (n: number) => `音声生成 ${n}件`,
   },
 } as const;

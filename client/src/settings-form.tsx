@@ -7,8 +7,8 @@ import { TEXTS as T } from "./display-texts";
 import { CharacterReviewSheet } from "./character-menu";
 import { CollapsibleFrame } from "./widgets";
 import { FIELDS, errMsg } from "./shared";
-import type { CharacterItem } from "./shared";
-import { SheetHeader } from "./sheets";
+import type { CharacterSettingsTarget } from "./shared";
+import { SheetHeader, useBackdropClose } from "./sheets";
 
 
 type SettingsFormData = ApiResponse<typeof api, "getCharacterSettingsForm">;
@@ -202,7 +202,7 @@ function ThemeColorField({
         <input
           type="color"
           aria-label={T.settingsEdit.themeColorPickAria}
-          value={valid ? value.trim().toLowerCase() : "#d95f33"}
+          value={valid ? value.trim().toLowerCase() : "#2a6baa"}
           onChange={(e) => onChange(e.target.value)}
           className="h-10 w-14 shrink-0 cursor-pointer rounded-2xl"
           style={editInputStyle}
@@ -257,7 +257,7 @@ type ElementDraft = { key: string; value: string };
 /** 設定の編集フォーム本体。初期値は取得済みのフォームデータから作る。
  * character が null の場合は新規作成モードで、同じ項目フォーマットのまま
  * createCharacter へ送る（レビューボタンは出さない）。
- * 項目の並び（2026-12-16、利用者要望）: 生成（出力）に使う項目は常時表示し、
+ * 項目の並び: 生成（出力）に使う項目は常時表示し、
  * フレーバー（量・特性）は「フレーバー」、テーマカラーは「詳細設定」、
  * 生成に使わない項目（関連リンク・参考動画URL）は「メモ」の折りたたみへ
  * 入れる。見た目の要素は同日に生成へ含める形へ改めたため、「メモ」から
@@ -270,7 +270,7 @@ function CharacterSettingsEditForm({
   onClose,
   onOpenReview,
 }: {
-  character: CharacterItem | null;
+  character: CharacterSettingsTarget | null;
   initial: SettingsFormData;
   onClose: () => void;
   onOpenReview?: () => void;
@@ -643,7 +643,7 @@ function CharacterSettingsEditForm({
                           }
                           className="rounded-full px-2.5 py-1 text-xs font-bold"
                           style={{
-                            background: active ? "var(--accent)" : "var(--surface)",
+                            background: active ? "var(--accent-bg)" : "var(--surface)",
                             color: active ? "var(--on-accent)" : "var(--text)",
                             border: "1px solid var(--border)",
                           }}
@@ -692,7 +692,7 @@ function CharacterSettingsEditForm({
                           }
                           className="rounded-full px-2.5 py-1 text-xs font-bold disabled:opacity-40"
                           style={{
-                            background: active ? "var(--accent)" : "var(--surface)",
+                            background: active ? "var(--accent-bg)" : "var(--surface)",
                             color: active ? "var(--on-accent)" : "var(--text)",
                             border: "1px solid var(--border)",
                           }}
@@ -814,12 +814,18 @@ function CharacterSettingsEditForm({
         <button type="button" onClick={onClose} className="flex-1 rounded-full px-4 py-2.5 font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
           {T.common.cancel}
         </button>
+        {/* 新規作成で名前が空の間は押しても効果が無いため、
+            グレーアウトして押せなくする。名前を入れると色が戻る。 */}
         <button
           type="button"
           onClick={submit}
-          disabled={save.isPending}
-          className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-          style={{ background: "var(--accent)" }}
+          disabled={save.isPending || (isCreate && !name.trim())}
+          className={`flex-1 rounded-full px-4 py-2.5 font-bold ${isCreate && !name.trim() ? "" : "disabled:opacity-50"}`}
+          style={
+            isCreate && !name.trim()
+              ? { background: "var(--surface-alt)", color: "var(--dim)" }
+              : { background: "var(--accent-bg)", color: "#fff" }
+          }
         >
           {isCreate
             ? save.isPending
@@ -830,8 +836,8 @@ function CharacterSettingsEditForm({
               : T.common.save}
         </button>
       </div>
-      {/* 保存の注記は保存ボタンの下に、未保存の変更がある時だけ出す
-          （2026-12-17、利用者要望）。新規作成には出さない。 */}
+      {/* 保存の注記は保存ボタンの下に、未保存の変更がある時だけ出す。
+新規作成には出さない。 */}
       {!isCreate && isDirty && (
         <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.settingsEdit.saveNote}
@@ -848,14 +854,15 @@ function CharacterSettingsEditForm({
  * 押した時だけ広げる。レビュー関連の項目（設定全体へのレビュー）は本体
  * フォームには置かず、保存ボタンの上の「レビュー」ボタンからレビューの
  * 画面（CharacterReviewSheet）へ移動して扱う。
- * 下余白は Muse のフッター分を無視し、セーフエリア分だけにする
- * （2026-12-16 利用者要望。theme.css の sheet-overlay-ignore-host-footer
- * 参照。レビュー画面も同じ）。
- * ウィンドウの外（背景）を押しても閉じる（2026-12-17、利用者要望。
- * ×と同じく未保存の入力は破棄される）。レビュー画面を開いている間は
- * レビュー側の背景が上に重なるため、外側を押してもこのシートは
- * 閉じない（target がこの背景自身の時だけ閉じる）。 */
-export function CharacterSettingsEditSheet({ character, onClose }: { character: CharacterItem; onClose: () => void }) {
+ * 下余白は他のウィンドウと同じく Muse のフッター分を避ける
+ * （theme.css の sheet-overlay 参照。レビュー画面も同じ）。
+ * 入口は一覧セルの設定メニューのほか、チャット画面のキャラ
+ * アイコンのタップ（1対1・グループ共通）。
+ * ウィンドウの外（背景）を押しても閉じる（×と同じく未保存の入力は破棄される。閉じる判定は useBackdropClose）。
+ * レビュー画面を開いている間はレビュー側の背景が上に重なるため、
+ * 外側を押してもこのシートは閉じない。 */
+export function CharacterSettingsEditSheet({ character, onClose }: { character: CharacterSettingsTarget; onClose: () => void }) {
+  const backdropClose = useBackdropClose(onClose);
   const [showOutput, setShowOutput] = useState(false);
   const [showReview, setShowReview] = useState(false);
   const q = useQuery({
@@ -869,13 +876,11 @@ export function CharacterSettingsEditSheet({ character, onClose }: { character: 
   const o = overview.data;
   return (
     <div
-      className="sheet-overlay sheet-overlay-ignore-host-footer"
+      className="sheet-overlay"
       role="dialog"
       aria-modal="true"
       aria-label={T.settingsEdit.sheetAria(character.display_name)}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      {...backdropClose}
     >
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.settingsEdit.title} closeAria={T.common.close} onClose={onClose} />
@@ -976,12 +981,13 @@ export function CharacterSettingsEditSheet({ character, onClose }: { character: 
 /** キャラクターを一から作成するシート（キャラ追加の導線から開く）。
  * 「設定を編集する」と同じ項目フォーマットのフォームを使い、名前だけ
  * 必須で作成できる。作成したキャラは取り込みで追加したキャラと同じ扱い。
- * 下余白は設定編集シートと同じく Muse のフッター分を無視し、
- * セーフエリア分だけにする（2026-12-16 利用者要望。theme.css の
- * sheet-overlay-ignore-host-footer 参照）。 */
+ * 下余白は設定編集シートと同じく Muse のフッター分を避ける
+ * （theme.css の sheet-overlay 参照）。
+ * 欄を選択した時の色変えは全画面共通で無くしてある
+ * （theme.css 参照）。 */
 export function CharacterCreateSheet({ onClose }: { onClose: () => void }) {
   return (
-    <div className="sheet-overlay sheet-overlay-ignore-host-footer" role="dialog" aria-modal="true" aria-label={T.createCharacter.sheetAria}>
+    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.createCharacter.sheetAria}>
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.createCharacter.title} closeAria={T.common.close} onClose={onClose} />
         <div className="mt-3">
@@ -1075,7 +1081,7 @@ export function RenameSheet({
             onClick={submit}
             disabled={rename.isPending}
             className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
+            style={{ background: "var(--accent-bg)" }}
           >
             {rename.isPending ? T.common.saving : T.common.change}
           </button>
@@ -1085,7 +1091,7 @@ export function RenameSheet({
   );
 }
 
-export function RenameCharacterSheet({ character, onClose }: { character: CharacterItem; onClose: () => void }) {
+export function RenameCharacterSheet({ character, onClose }: { character: CharacterSettingsTarget; onClose: () => void }) {
   return (
     <RenameSheet
       texts={T.renameCharacter}

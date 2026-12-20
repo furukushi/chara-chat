@@ -10,14 +10,14 @@ import type { ChatState } from "./shared";
 import { SheetHeader } from "./sheets";
 
 
-// ------------------------------------------------------------------ 再生成（設計書 v0.2）
+// ------------------------------------------------------------------ 再生成
 
 export type RegenBatch = ChatState["regen_batches"][number];
 type RegenHistoryData = ApiResponse<typeof api, "getRegenerationHistory">;
 type RegenTarget = { kind: "chat" | "group"; id: number; requestId: number };
 type RegenSlot = {
-  engine: "claude" | "muse" | "copilot" | "codex";
-  // モデルは選択肢の値に加え自由入力の文字列も入る（2026-12-12）。
+  engine: "claude" | "muse" | "copilot" | "codex" | "gemini";
+  // モデルは選択肢の値に加え自由入力の文字列も入る。
   model: string;
 };
 
@@ -140,7 +140,9 @@ export function RegenSheet({ target, onClose }: { target: RegenTarget; onClose: 
               ? settings.data.copilot_model
               : settings.data.reply_engine === "codex"
                 ? settings.data.codex_model
-                : settings.data.claude_model,
+                : settings.data.reply_engine === "gemini"
+                  ? settings.data.gemini_model
+                  : settings.data.claude_model,
         },
       ]);
     }
@@ -153,7 +155,9 @@ export function RegenSheet({ target, onClose }: { target: RegenTarget; onClose: 
         ? (settings.data?.copilot_model ?? "auto")
         : engine === "codex"
           ? (settings.data?.codex_model ?? "auto")
-          : (settings.data?.claude_model ?? "sonnet");
+          : engine === "gemini"
+            ? (settings.data?.gemini_model ?? "auto")
+            : (settings.data?.claude_model ?? "sonnet");
     setSlot(i, { engine, model });
   };
   const slotAt = (i: number): RegenSlot =>
@@ -217,10 +221,11 @@ export function RegenSheet({ target, onClose }: { target: RegenTarget; onClose: 
                       className="mt-1 w-full rounded-xl px-3 py-2 text-base"
                       style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
                     >
-                      <option value="claude">{T.regen.engineClaude}</option>
                       <option value="muse">{T.regen.engineMuse}</option>
-                      <option value="copilot">{T.regen.engineCopilot}</option>
+                      <option value="claude">{T.regen.engineClaude}</option>
                       <option value="codex">{T.regen.engineCodex}</option>
+                      <option value="gemini">{T.regen.engineGemini}</option>
+                      <option value="copilot">{T.regen.engineCopilot}</option>
                     </select>
                   </div>
                   {slot.engine !== "muse" && (
@@ -262,7 +267,7 @@ export function RegenSheet({ target, onClose }: { target: RegenTarget; onClose: 
             start.mutate();
           }}
           className="mt-4 w-full rounded-full px-4 py-3 font-bold text-white disabled:opacity-50"
-          style={{ background: "var(--accent)" }}
+          style={{ background: "var(--accent-bg)" }}
         >
           {start.isPending ? T.regen.starting : T.regen.start}
         </button>
@@ -349,7 +354,7 @@ export function RegenHistorySheet({ target, onClose }: { target: RegenTarget; on
                       {cand.seq_no === 0 ? T.regen.originalLabel : T.regen.regenLabel(cand.seq_no)}
                     </span>
                     {cand.adopted && (
-                      <span className="rounded-full px-2 py-0.5 text-xs font-bold text-white" style={{ background: "var(--accent)" }}>{T.regen.adoptedBadge}</span>
+                      <span className="rounded-full px-2 py-0.5 text-xs font-bold text-white" style={{ background: "var(--accent-bg)" }}>{T.regen.adoptedBadge}</span>
                     )}
                     {cand.orphaned && (
                       <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--surface)", color: "var(--danger)", border: "1px solid var(--danger)" }}>{T.regen.orphanedBadge}</span>
@@ -408,7 +413,7 @@ export function RegenHistorySheet({ target, onClose }: { target: RegenTarget; on
                       disabled={!!data?.running || adopt.isPending}
                       onClick={() => tryAdopt(cand.id)}
                       className="mt-3 w-full rounded-full px-4 py-2 font-bold text-white disabled:opacity-50"
-                      style={{ background: "var(--accent)" }}
+                      style={{ background: "var(--accent-bg)" }}
                     >
                       {T.regen.adopt}
                     </button>

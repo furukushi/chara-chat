@@ -2,20 +2,26 @@ import { getMetaMany, setMeta } from "./core";
 import type { Db } from "./core";
 import * as schema from "./schema";
 
-// 全体設定のうち、デバイスによらない3項目（2026-12-16 追加）。
+// 全体設定のうち、デバイスによらない項目（生成後の
+// 推敲は 追加）。
 // いずれも meta に保持する:
 // - グループの自動削除: 既定 OFF（"1" の時だけ ON。壊れた値で勝手に
-//   消えないようにする）
+// 消えないようにする）
 // - 保持期間: 既定 90日（選択肢は 7 / 30 / 60 / 90 / 180日）
-// - アバター管理との連携: 既定 OFF（2026-12-16 利用者要望で既定を
-//   ON から OFF へ変更）。ただし既存環境の現在の状態は維持する:
-//   設定が未保存でも既存データ（キャラまたはグループ）がある環境は、
-//   従来どおり連携 ON として扱い、その時点で "1" を明示保存して
-//   固定する。データが無い新規環境は OFF として扱い "0" を保存する
-//   （後から手動取り込みでキャラが増えても勝手に ON へ倒れない）。
+// - アバター管理との連携: 既定 OFF（既定を
+// ON から OFF へ変更）。ただし既存環境の現在の状態は維持する:
+// 設定が未保存でも既存データ（キャラまたはグループ）がある環境は、
+// 従来どおり連携 ON として扱い、その時点で "1" を明示保存して
+// 固定する。データが無い新規環境は OFF として扱い "0" を保存する
+// （後から手動取り込みでキャラが増えても勝手に ON へ倒れない）。
 export const GROUP_AUTO_DELETE_KEY = "pref_group_auto_delete";
 export const GROUP_RETENTION_DAYS_KEY = "pref_group_retention_days";
 export const AVATAR_LINK_KEY = "pref_avatar_link_enabled";
+// 生成後に推敲する: 既定 OFF（"1" の時だけ ON）。
+// ON の時は 1対1・グループ返信の生成後に、同じ生成エンジンで推敲パスを
+// 1回実行し、補正後の最終文を保存する（actions-mediator.ts の
+// completeRequest / getWorkItems 参照）。小説生成は対象外。
+export const POLISH_AFTER_GENERATION_KEY = "pref_polish_after_generation";
 // 自動削除の掃除を最後に実行した時刻（ms文字列）。signalAll のたびに
 // 全グループを走査しないための間引き用で、全体設定で自動削除まわりを
 // 変更した時は空に戻して次の signalAll で即座に判定させる。
@@ -29,6 +35,7 @@ export type GlobalPrefs = {
   groupAutoDeleteEnabled: boolean;
   groupRetentionDays: GroupRetentionDays;
   avatarLinkEnabled: boolean;
+  polishAfterGeneration: boolean;
 };
 
 /** 保持期間の保存値を選択肢へ正規化する（選択肢外・未保存は既定の90日）。 */
@@ -65,14 +72,25 @@ async function resolveAvatarLinkEnabled(db: Db, raw: string | undefined): Promis
   return enabled;
 }
 
-/** 全体設定3項目をまとめて読む（meta への1クエリ＋連携未保存時の移行）。 */
+/** 全体設定をまとめて読む（meta への1クエリ＋連携未保存時の移行）。 */
 export async function readGlobalPrefs(db: Db): Promise<GlobalPrefs> {
-  const values = await getMetaMany(db, [GROUP_AUTO_DELETE_KEY, GROUP_RETENTION_DAYS_KEY, AVATAR_LINK_KEY]);
+  const values = await getMetaMany(db, [
+    GROUP_AUTO_DELETE_KEY,
+    GROUP_RETENTION_DAYS_KEY,
+    AVATAR_LINK_KEY,
+    POLISH_AFTER_GENERATION_KEY,
+  ]);
   return {
     groupAutoDeleteEnabled: values.get(GROUP_AUTO_DELETE_KEY) === "1",
     groupRetentionDays: normalizeRetentionDays(values.get(GROUP_RETENTION_DAYS_KEY)),
     avatarLinkEnabled: await resolveAvatarLinkEnabled(db, values.get(AVATAR_LINK_KEY)),
+    polishAfterGeneration: values.get(POLISH_AFTER_GENERATION_KEY) === "1",
   };
+}
+
+/** 生成後に推敲するか（既定 OFF）。 */
+export async function isPolishAfterGenerationEnabled(db: Db): Promise<boolean> {
+  return (await readGlobalPrefs(db)).polishAfterGeneration;
 }
 
 /** アバター管理との連携が有効か（既定 OFF、既存データのある環境は ON を維持）。 */

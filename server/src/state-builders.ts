@@ -3,10 +3,9 @@ import type { Ctx } from "@hatch/space-sdk";
 import { and, asc, desc, eq, inArray, lt, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { pruneAncestorCategoryIds } from "./category-tree";
-import { strVal, objVal, GUEST_CARD_LIMIT, GUEST_CANDIDATE_MAX, HISTORY_LIMIT, jstParts, pad2, stripDialogueQuoteWrap } from "./core";
+import { HISTORY_LIMIT, jstParts, pad2, stripDialogueQuoteWrap } from "./core";
 import type { Db, RequestRow, CharacterRow } from "./core";
 import { NARRATION_MARKER } from "./output-split";
-import { appearanceElements, parseAvatarProfile } from "./profile";
 
 
 /** 最後に done になったリクエストの upto_seq（未返信判定の基準）。
@@ -47,8 +46,7 @@ export async function chatRequestTargets(db: Db, req: RequestRow, doneUpto: numb
 }
 
 /**
- * 保存済みナレーション本文の行頭「▼」除去（2026-12-03、12/2の日次分析の
- * 改善案1）: 「▼」付きの裸行が narration として保存されると、履歴に
+ * 保存済みナレーション本文の行頭「▼」除去: 「▼」付きの裸行が narration として保存されると、履歴に
  * 「【ナレーション】▼…」の行が残り、次の生成がその形を真似て▼裸行を
  * 再発させる（履歴汚染）。履歴を組み立てる時にナレーション行だけ行頭の
  * 「▼」（前後の空白ごと）を取り除き、汚染の連鎖を断つ。台詞行には触らない。
@@ -103,22 +101,26 @@ has_image: z.boolean(),
 // 初期値として使い、「URLから取得」を押すと入力中のURLで上書き保存される。
 source_image_url: z.string().nullable(),
 theme_color: z.string(),
-// お気に入り（2026-12-04）: 一覧の⭐️表示と、お気に入り優先の並び替えに使う。
+// お気に入り: 一覧の⭐️表示と、お気に入り優先の並び替えに使う。
 is_favorite: z.boolean(),
 unreplied_count: z.number(),
 unread_count: z.number(),
 request_status: z.string(),
-// カテゴリ分類（v1.25）: そのキャラが属する全カテゴリのID。複数可。未分類は空配列。
+// 音声生成中かどうか: そのチャットに生成待ち・生成中の音声仕事が
+// 1件でもあれば true。一覧セルの「音声生成中」タグ表示用で、
+// 返信の生成状態（request_status）とは独立。
+voice_generating: z.boolean(),
+// カテゴリ分類: そのキャラが属する全カテゴリのID。複数可。未分類は空配列。
 // 正は character_categories 結合テーブルのみ。旧カラム（characters.category_id）由来の
 // 互換項目 category_id は撤去済み（カラム自体は移行時点の値を保持するだけで読み書きしない）。
 category_ids: z.array(z.number()),
-// カテゴリ順の区画（2026-12-17）: 逐次表示（listHomeCharacters）で
+// カテゴリ順の区画: 逐次表示（listHomeCharacters）で
 // カテゴリ順の時、この出現が属する区画のカテゴリID（未分類は null）。
 // 複数カテゴリのキャラは区画ごとに1件ずつ現れるため、出現ごとに値が
 // 変わる。カテゴリ順でない時と全件取得（listHome）では常に null で、
 // 画面側は category_ids とカテゴリ一覧から区画を組み立てる。
 category_section_id: z.number().nullable(),
-// 「新着」区切り（設計書 v1.8 / 4.9章）: 現時点の未読の先頭キャラ発言の seq。
+// 「新着」区切り: 現時点の未読の先頭キャラ発言の seq。
 // 会話を開く直前に一覧が計算した値をチャット画面へ渡し、区切り位置を固定する。
 // 未読が無ければ null。
 first_unread_seq: z.number().nullable(),
@@ -128,7 +130,10 @@ last_activity_at: z.string().nullable(),
 // 最後の発言のプレビュー（一覧用、LINE風）: その会話の最後の発言本文を
 // 空白・改行を1つの空白へ畳んで先頭200文字までにしたもの。発言が無い
 // 場合は空文字。表示側は行幅に収まらない分を「…」で省略する。
+// 自動再生ONの端末で音声自動生成中の返信は、生成が終わるまで本文を
+// 伏せるため空文字にし、last_message_preview_hidden=true を付ける。
 last_message_preview: z.string(),
+last_message_preview_hidden: z.boolean(),
 // 自動議題の自動投稿がオンかどうか。設定メニューの初期値用。
 auto_topic_enabled: z.boolean(),
 // 自動投稿の残り回数: 連続自動投稿の上限（TOPIC_MAX_AUTO）
@@ -161,7 +166,7 @@ origin: z.string(),
 
 export const draftOut = z.object({ body: z.string(), fail_reason: z.string() }).nullable();
 
-// 再生成のバッチ情報（再生成機能 設計書 v0.2）: 会話画面が、レビューモード中に
+// 再生成のバッチ情報: 会話画面が、レビューモード中に
 // バッチ先頭へ「再生成」ボタン（can_regenerate の時）と「再生成履歴」ボタン
 // （has_regen の時＝実際に再生成した記録がある時だけ）を出すための、
 // request_id 単位の情報。has_history は連番0（元の生成）を含む履歴の有無で、
@@ -182,7 +187,7 @@ export const regenCandidateOut = z.object({
   model: z.string(),
   model_label: z.string(),
   non_isolated: z.boolean(),
-  // Web検索（2026-12-13）: その段の生成でWeb検索がオンだったか
+  // Web検索: その段の生成でWeb検索がオンだったか
   // （元の生成のスナップショットから引き継いだ値）。
   web_search: z.boolean(),
   status: z.string(),
@@ -212,7 +217,7 @@ return null;
 }
 }
 
-/** 全キャラのカテゴリ割り当てを Map<characterId, categoryId[]> で返す（v1.25・複数カテゴリ）。
+/** 全キャラのカテゴリ割り当てを Map<characterId, categoryId[]> で返す（複数カテゴリ）。
  * characterIds を渡すと、そのキャラ分だけに絞る（逐次表示の小単位取得用）。 */
 export async function categoryIdsByCharacter(db: Db, characterIds?: readonly number[]): Promise<Map<number, number[]>> {
   if (characterIds && characterIds.length === 0) return new Map();
@@ -227,10 +232,9 @@ export async function categoryIdsByCharacter(db: Db, characterIds?: readonly num
     arr.push(r.categoryId);
     map.set(r.characterId, arr);
   }
-  // 旧カラム（characters.category_id）にだけ残っている割り当てを拾うフォールバックは
-  // 廃止した。正は character_categories のみ（移行は drizzle/0010 で完了済み）。
+  // 正は character_categories のみ（カテゴリ複数割り当てへの移行で完了済み）。
   // フォールバック除去の前後で全キャラの割り当てが一致することも実データで
-  // 確認済み（2026-11-25、除去前後の listHome 比較で37キャラ全件一致）。
+  // 確認済み（除去前後の listHome 比較で37キャラ全件一致）。
   return map;
 }
 
@@ -246,7 +250,7 @@ export async function allCategoryRows(db: Db): Promise<CategoryRow[]> {
 // 一本化）。CategoryRow は { id, parentId } の形がそのまま渡せる。
 
 /**
- * 全キャラの割り当てへ祖先除外ルールを適用し直す（v1.27・設計書 v1.7.1）。
+ * 全キャラの割り当てへ祖先除外ルールを適用し直す。
  * カテゴリの親子関係が変わった時に呼び、親子で重なった割り当てを子だけに整理する。
  * 変更があったキャラだけ書き直す。
  */
@@ -356,7 +360,7 @@ export async function applyProfileCategories(db: Db, profile: Record<string, unk
 // ------------------------------------------------------- 未返信・未読・最終活動の共通計算
 //
 // 一覧（listHome）では対象ごとに発言を読むと、キャラ・グループの数だけ
-// クエリが直列に積み重なって初回表示が遅くなる（2026-12-11、個人タブの
+// クエリが直列に積み重なって初回表示が遅くなる（個人タブの
 // 高速化）。そのため一覧用の集計は homeStatsBulk が全対象分をまとめて
 // 定数回のクエリで済ませる: 発言は本文を含まない軽い列だけを全件読み、
 // 未返信・未読・先頭未読・最終活動を JS 側で数え、最後の発言の本文
@@ -378,6 +382,12 @@ type TargetHomeStats = {
   // 発言が無い会話では本文は空文字。
   lastMessagePreview: string;
   lastMessageSpeaker: string;
+  // 自動再生の表示保留でプレビューを伏せる判定用。最後の発言のID・
+  // 生成バッチIDと、それが生成された発言かどうか（自分の発言・議題
+  // カードは伏せない）。
+  lastMessageId: number | null;
+  lastMessageRequestId: number | null;
+  lastMessageGenerated: boolean;
   // 最後の発言がキャラ側かどうか（発言が無い会話では false）。自動投稿の
   // 走査（scanAutoTopics）は「最後の発言がキャラ側」の会話にしか投下
   // しないため、一覧の「自動」タグ表示条件（auto_topic_active）の材料に
@@ -396,10 +406,7 @@ function previewText(body: string): string {
 /**
  * 一覧用: 全キャラ・全グループの未返信数・未読数・先頭未読・最終活動・
  * 最後の発言プレビューを、対象数によらない定数回のクエリでまとめて算出する
- * （2026-12-11、個人タブの高速化）。以前は対象ごとに「発言全件（本文込み）＋
- * 最後に完了したリクエスト」を直列に読んでおり、キャラ59人・グループ数十件で
- * 何百回ものクエリと全会話本文の読み込みが初回表示と20秒ごとの再取得の
- * たびに走っていた。判定規則は従来と同一:
+ * （個人タブの高速化）。判定規則は従来と同一:
  * - 未返信 = 最後に done になった upto_seq より後の利用者発言
  *   （グループでは AI が書いた利用者の続き発言 ai_authored=1 を除く）。
  * - 未読 = 既読位置より後のキャラ発言（グループではナレーションも含む）。
@@ -409,7 +416,7 @@ function previewText(body: string): string {
  * 戻り値の Map は全キャラ・全グループ分の項目を持つ（発言が無い対象は
  * ゼロ値）。削除済み対象の発言行は無視する。
  *
- * scope（2026-12-11、個人タブの逐次表示）: chatIds / groupIds を渡すと、
+ * scope（個人タブの逐次表示）: chatIds / groupIds を渡すと、
  * その対象分だけに絞って集計する。逐次表示の小単位取得では、表示する
  * 数人分の発言だけを読めば済むため、全会話の走査を避けられる。
  * 省略した側は従来通り全件（listHome は両方省略）。
@@ -488,7 +495,15 @@ export async function homeStatsBulk(
     // 最後の発言（プレビュー用）だけ本文を読む: 対象ごとの最大 seq の行に絞る。
     chatIds && chatIds.length === 0
       ? Promise.resolve(
-          [] as { id: number; characterId: number; seq: number; speaker: "user" | "character"; body: string }[],
+          [] as {
+            id: number;
+            characterId: number;
+            seq: number;
+            speaker: "user" | "character";
+            body: string;
+            requestId: number | null;
+            isTopic: number;
+          }[],
         )
       : db
           .select({
@@ -497,6 +512,8 @@ export async function homeStatsBulk(
             seq: schema.messages.seq,
             speaker: schema.messages.speaker,
             body: schema.messages.body,
+            requestId: schema.messages.requestId,
+            isTopic: schema.messages.isTopic,
           })
           .from(schema.messages)
           .where(
@@ -516,6 +533,10 @@ export async function homeStatsBulk(
             kind: "user" | "character" | "raw" | "narration";
             speakerName: string;
             body: string;
+            requestId: number | null;
+            userAuthored: number;
+            aiAuthored: number;
+            isTopic: number;
           }[],
         )
       : db
@@ -526,6 +547,10 @@ export async function homeStatsBulk(
             kind: schema.groupMessages.kind,
             speakerName: schema.groupMessages.speakerName,
             body: schema.groupMessages.body,
+            requestId: schema.groupMessages.requestId,
+            userAuthored: schema.groupMessages.userAuthored,
+            aiAuthored: schema.groupMessages.aiAuthored,
+            isTopic: schema.groupMessages.isTopic,
           })
           .from(schema.groupMessages)
           .where(
@@ -545,6 +570,9 @@ export async function homeStatsBulk(
     lastActivityAt: null,
     lastMessagePreview: "",
     lastMessageSpeaker: "",
+    lastMessageId: null,
+    lastMessageRequestId: null,
+    lastMessageGenerated: false,
     lastIsCharacter: false,
   });
   const chat = new Map(charRows.map((c) => [c.id, emptyStats()]));
@@ -577,7 +605,7 @@ export async function homeStatsBulk(
     if (m.kind === "user" && m.aiAuthored !== 1 && m.seq > (doneUpto.get(`group:${m.groupId}`) ?? 0)) {
       stats.unrepliedCount++;
     }
-    // ナレーション（v3.1）も通常発言と同じく未読に数える。
+    // ナレーションも通常発言と同じく未読に数える。
     if ((m.kind === "character" || m.kind === "narration") && m.seq > (groupReadSeq.get(m.groupId) ?? 0)) {
       noteUnread(stats, m.seq);
     }
@@ -593,6 +621,9 @@ export async function homeStatsBulk(
     const stats = chat.get(characterId);
     if (!stats) continue;
     stats.lastMessagePreview = previewText(r.body);
+    stats.lastMessageId = r.id;
+    stats.lastMessageRequestId = r.requestId;
+    stats.lastMessageGenerated = r.speaker === "character";
     stats.lastIsCharacter = r.speaker === "character";
   }
   const groupLastById = new Map<number, (typeof groupLast)[number]>();
@@ -607,6 +638,14 @@ export async function homeStatsBulk(
     // キャラ発言（なりきり発言を含む）の時だけ発言者名を付け、それ以外
     // （利用者自身の発言・ナレーション・raw）は名前なしで本文だけ見せる。
     stats.lastMessageSpeaker = r.kind === "character" ? r.speakerName : "";
+    stats.lastMessageId = r.id;
+    stats.lastMessageRequestId = r.requestId;
+    // なりきり発言（userAuthored）は利用者が打った発言なので伏せない。
+    // 議題カードも伏せない。AIが書いた利用者の続き発言は生成発言。
+    stats.lastMessageGenerated =
+      r.isTopic !== 1 &&
+      r.userAuthored !== 1 &&
+      (r.kind === "character" || r.kind === "narration" || r.aiAuthored === 1);
     stats.lastIsCharacter = r.kind === "character";
   }
 
@@ -636,7 +675,7 @@ const rows = await db
 return unrepliedFromRows(rows, doneUpto);
 }
 
-// ------------------------------------------------------- 未読（設計書 v1.5 / 4.5章）
+// ------------------------------------------------------- 未読
 //
 // 未読 = 利用者が最後にその会話を開いてから到着したキャラ発言の数。
 // 既読位置は characters.last_read_seq / groups.last_read_seq に保持し、
@@ -651,186 +690,8 @@ const byId = new Map(chars.map((c) => [c.id, c]));
 return links.map((link) => ({ characterId: link.characterId, character: byId.get(link.characterId) ?? null, friendlinessOverride: link.friendlinessOverride ?? null, toneOverride: link.toneOverride ?? null }));
 }
 
-/** 文字列の先頭1行だけを取り出す（前後の空白は除く）。 */
-function firstLineOf(s: string): string {
-  return (s.split(/\r?\n/)[0] ?? "").trim();
-}
-
-/** 口癖・決め台詞のうち1つだけを取り出す（並列の区切り「 / 」「／」・改行で
- * 最初の1つだけ残す。「、」や「・」は1つの台詞の途中にも現れるため区切らない）。 */
-function firstCatchphrase(raw: string): string {
-  const s = raw.trim();
-  if (!s) return "";
-  return (s.split(/\s*\/\s*|／|\n/)[0] ?? "").trim();
-}
-
-/** 設定本文から「タイトル」節の本文を取り出す（節が無ければ空文字）。
- * 節は profileToParts が `「タイトル」\n本文` の形で "\n\n" 連結したもの。 */
-function settingsSectionBody(text: string, title: string): string {
-  const head = `「${title}」`;
-  const start = text.indexOf(head);
-  if (start < 0) return "";
-  const rest = text.slice(start + head.length);
-  const next = rest.indexOf("\n\n「");
-  return (next >= 0 ? rest.slice(0, next) : rest).trim();
-}
-
-/** ゲスト候補カードの外見1句（2026-12-16、利用者要望）: 見た目の要素欄
- * （image_base.elements）の先頭3件までを「項目名: 内容」でつなぎ、60字で
- * 切る。要素欄が外見の正本のため、人物設定冒頭の文などからは作らない
- * （要素欄が空のキャラは外見行自体を出さない）。 */
-const GUEST_APPEARANCE_LIMIT = 60;
-function guestAppearancePhrase(profile: Record<string, unknown>): string {
-  const phrase = appearanceElements(profile)
-    .slice(0, 3)
-    .map((e) => `${e.key}: ${firstLineOf(e.value)}`)
-    .join("、");
-  return phrase.length > GUEST_APPEARANCE_LIMIT ? `${phrase.slice(0, GUEST_APPEARANCE_LIMIT - 1)}…` : phrase;
-}
-
 /**
- * ゲスト候補の要約カード（2026-11-30、利用者指定で設定抜粋800字から差し替え）:
- * ゲスト候補として生成材料へ送るのは、1人あたり次の項目だけの要約カードにする。
- * 名前（表示名）／概要1行（所属と役割）／外見1句（見た目の要素欄の先頭3件
- * まで、60字まで。2026-12-16 追加）／一人称／口癖・決め台詞1つ／話し方1行
- * （語尾・敬語か否か・荒さ）／性格の核1行（頻度が最も高い特徴を最大2つ）。
- * 1人あたり約240字を上限とする（外見1句の追加に合わせて200字から拡大）。
- * 送らないもの: 人物設定の全文、参考情報の要約、挨拶の例、性格特徴の
- * 全リスト、二人称と関係性（相手依存で誤用を招くため。参加者は名前で
- * 呼ばせる）。
- * カードは保持しているプロフィールJSON（無ければ設定本文の節）からの機械的な
- * 抜き出しで作り、新たな要約生成はしない。
- */
-export function guestSummaryCard(c: CharacterRow): string {
-  let summary = "";
-  let appearance = "";
-  let firstPerson = "";
-  let catchphrase = "";
-  let speechStyle = "";
-  let coreTraits: string[] = [];
-  const profile = c.sourceJson ? parseAvatarProfile(c.sourceJson) : null;
-  if (profile) {
-    summary = firstLineOf(strVal(profile["summary"]));
-    appearance = guestAppearancePhrase(profile);
-    const speech = objVal(profile["speech"]);
-    speechStyle = firstLineOf(strVal(speech["style"]));
-    const st = objVal(speech["structured"]);
-    firstPerson = strVal(st["first_person"]).trim();
-    catchphrase = firstCatchphrase(strVal(st["catchphrase"]));
-    // 性格の核: 実効頻度が最も高い特徴を最大2つ（実効頻度の求め方は
-    // profileToParts と同一: effective_frequency ?? frequency ?? レベル）。
-    const flavor = objVal(profile["flavor"]);
-    const flavorLevel = typeof flavor["level"] === "number" ? (flavor["level"] as number) : 3;
-    const traitsRaw = Array.isArray(flavor["traits"]) ? flavor["traits"] : [];
-    coreTraits = traitsRaw
-      .map((t) => objVal(t))
-      .filter((t) => t["enabled"] !== false)
-      .map((t) => {
-        const eff =
-          typeof t["effective_frequency"] === "number"
-            ? (t["effective_frequency"] as number)
-            : typeof t["frequency"] === "number"
-              ? (t["frequency"] as number)
-              : flavorLevel;
-        return { eff, label: strVal(t["label"]).trim() };
-      })
-      .filter((t) => t.eff > 0 && t.label !== "")
-      .sort((a, b) => b.eff - a.eff)
-      .slice(0, 2)
-      .map((t) => t.label);
-  } else {
-    // 保持JSONが無いキャラは、設定本文の節から同じ項目を機械的に抜き出す。
-    summary = firstLineOf(settingsSectionBody(c.settingsText, "概要"));
-    const appearanceLines = settingsSectionBody(c.settingsText, "見た目")
-      .split("\n")
-      .map((l) => l.trim())
-      .filter(Boolean)
-      .slice(0, 3)
-      .join("、");
-    appearance =
-      appearanceLines.length > GUEST_APPEARANCE_LIMIT
-        ? `${appearanceLines.slice(0, GUEST_APPEARANCE_LIMIT - 1)}…`
-        : appearanceLines;
-    speechStyle = firstLineOf(settingsSectionBody(c.settingsText, "話し方"));
-    const points = settingsSectionBody(c.settingsText, "話し方の要点");
-    for (const line of points.split("\n")) {
-      if (line.startsWith("一人称:")) firstPerson = line.slice("一人称:".length).trim();
-      if (line.startsWith("口癖:")) catchphrase = firstCatchphrase(line.slice("口癖:".length));
-    }
-    const traitSection = settingsSectionBody(c.settingsText, "性格の特徴");
-    coreTraits = traitSection
-      .split("\n")
-      .map((line) => {
-        const m = line.match(/^- (.+?)（頻度: (\d+)\/5/);
-        return m ? { label: m[1]!.trim(), eff: Number(m[2]) } : null;
-      })
-      .filter((t): t is { label: string; eff: number } => t !== null && t.eff > 0)
-      .sort((a, b) => b.eff - a.eff)
-      .slice(0, 2)
-      .map((t) => t.label);
-  }
-  const lines = [
-    `【${c.displayName}】`,
-    summary ? `概要: ${summary}` : null,
-    appearance ? `外見: ${appearance}` : null,
-    firstPerson ? `一人称: ${firstPerson}` : null,
-    catchphrase ? `口癖: ${catchphrase}` : null,
-    speechStyle ? `話し方: ${speechStyle}` : null,
-    coreTraits.length ? `性格: ${coreTraits.join("、")}` : null,
-  ].filter((l): l is string => l !== null);
-  const card = lines.join("\n");
-  return card.length > GUEST_CARD_LIMIT ? `${card.slice(0, GUEST_CARD_LIMIT - 1)}…` : card;
-}
-
-/** ゲスト候補の母集団: 参加者を除く全キャラクター。 */
-async function guestCandidateRows(db: Db, memberIds: Set<number>): Promise<CharacterRow[]> {
-  const allChars = await db.select().from(schema.characters);
-  return allChars.filter((c) => !memberIds.has(c.id));
-}
-
-/** 生成材料へ送信するゲスト候補（2026-11-26、利用者指定で送信量を削減）:
- * 参加者のいずれかと「完全に同じカテゴリに直接属する」非参加キャラだけを
- * 返す。全員分の設定を送ると無駄が多いため、候補から外れたキャラの設定は
- * 生成材料に含めない。同カテゴリの判定は直接の所属だけを見る: 祖先
- * カテゴリへの展開も、子孫カテゴリへの展開もしない（2026-11-26 再調整で、
- * 階層を考慮する旧判定から変更）。カテゴリを持たない参加者・候補は
- * どのカテゴリとも一致しない。
- * 候補が上限（GUEST_CANDIDATE_MAX = 6人）を超える場合は、生成リクエスト
- * ごとにランダムに6人を選ぶ（2026-11-30、利用者指定）。 */
-/** ゲスト候補の母集団（上限・抽選なし）: 参加者のいずれかと完全に同じ
- * カテゴリへ直接属する非参加キャラ全員。プロンプトへ送る候補はこの
- * 母集団から抽選で上限まで選ぶ（guestPromptCandidateRows）。アイコン表示の
- * 名前照合（guestIconMatchCandidates）も同じ母集団を対象にするため、
- * 抽選で送られなかった同カテゴリの登録キャラがゲストとして登場した場合
- * でも、その発言へアイコンを付けられる（2026-12-03 拡張: 抽選外れの
- * 同カテゴリの登録キャラにアイコンが付かなかった事象への対応）。 */
-export async function guestCandidatePoolRows(db: Db, memberIds: Set<number>): Promise<CharacterRow[]> {
-  const candidates = await guestCandidateRows(db, memberIds);
-  if (!candidates.length || !memberIds.size) return [];
-  const catMap = await categoryIdsByCharacter(db);
-  const memberCats = new Set<number>();
-  for (const mid of memberIds) {
-    for (const cid of catMap.get(mid) ?? []) memberCats.add(cid);
-  }
-  if (!memberCats.size) return [];
-  return candidates.filter((c) => (catMap.get(c.id) ?? []).some((cid) => memberCats.has(cid)));
-}
-
-export async function guestPromptCandidateRows(db: Db, memberIds: Set<number>): Promise<CharacterRow[]> {
-  const matched = await guestCandidatePoolRows(db, memberIds);
-  if (matched.length <= GUEST_CANDIDATE_MAX) return matched;
-  const shuffled = [...matched];
-  for (let i = shuffled.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    const tmp = shuffled[i]!;
-    shuffled[i] = shuffled[j]!;
-    shuffled[j] = tmp;
-  }
-  return shuffled.slice(0, GUEST_CANDIDATE_MAX);
-}
-
-/**
- * 生成の文脈に含める履歴の範囲（設計書 v3.2）: 対象（キャラ／グループ）の
+ * 生成の文脈に含める履歴の範囲: 対象（キャラ／グループ）の
  * 「過去の履歴を使う」設定と境界から決まる。使わない設定なら常に空。
  * 使う設定なら、境界（history_boundary_seq）より後の発言だけが範囲で、
  * その中から直近 HISTORY_LIMIT 件。自動生成（auto）でも同じ規則で、
@@ -843,7 +704,7 @@ export function historyRange<T extends { seq: number }>(useHistory: boolean, bou
 }
 
 /**
- * 区間の生成日時ラベル（設計書 v3.2 追補 / v3.3 改訂）: 区間ごとに、その区間で
+ * 区間の生成日時ラベル: 区間ごとに、その区間で
  * 最初に生成された掛け合い（no_history の先頭発言）の生成日時を JST の
  * "YYYY/MM/DD HH:MM" で返す。戻り値は segment_no → 日時ラベルの Map。
  * no_history の発言が無い区間は含まない。

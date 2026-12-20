@@ -1,4 +1,4 @@
-import { Component, useEffect, useState } from "react";
+import { Component, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim, setFailureNoticeText } from "@hatch/space-sdk/client";
@@ -10,7 +10,8 @@ import { HomeView } from "./home";
 import { LogsView } from "./logs";
 import { NovelCreateView, NovelReaderView, NovelTocView, NovelView } from "./novel";
 import { QueueView } from "./queue";
-import { cacheThemeColor, deviceKey, readCachedThemeColor, type View } from "./shared";
+import { cacheThemeColor, cacheView, deviceKey, parseViewValue, readCachedThemeColor, readCachedView, VIEW_RESTORE_MAX_AGE_MS, type HomeTab, type View } from "./shared";
+import { NowPlayingBar, VoicePlayerProvider } from "./voice";
 
 
 setFailureNoticeText((error) => {
@@ -20,13 +21,9 @@ setFailureNoticeText((error) => {
   return T.notice.genericFailure;
 });
 
-// 描画中の例外で画面全体が真っ白になるのを防ぐ受け皿（2026-12-12）。
+// 描画中の例外で画面全体が真っ白になるのを防ぐ受け皿。
 // 例外が出た画面はこの表示に置き換わり、一覧へ戻る／再読み込みで
 // 復旧できる。受け皿の key は画面の種類（view.kind）だけにする。
-// 以前は view 全体を key にしていたため、小説本文で章を移動する
-// たびに本文画面が作り直され、「前の章の最後のページから開く」印や
-// メニューの開閉などの状態が消えていた（2026-12-12 利用者報告:
-// ページ端・スライドで前の章へ戻るとその章の最初に戻ってしまう）。
 // 種類が同じ間の移動（章移動）では状態を保ち、種類が変わる移動
 // （一覧へ戻る等）で受け皿を作り直して失敗状態を解除する。
 class ViewErrorBoundary extends Component<
@@ -62,7 +59,7 @@ class ViewErrorBoundary extends Component<
             type="button"
             onClick={() => window.location.reload()}
             className="rounded-full px-5 py-2 font-bold"
-            style={{ background: "var(--accent)", color: "var(--on-accent)" }}
+            style={{ background: "var(--accent-bg)", color: "var(--on-accent)" }}
           >
             {T.common.reload}
           </button>
@@ -74,25 +71,93 @@ class ViewErrorBoundary extends Component<
 
 // ------------------------------------------------------------------ app
 
+/** 画面から決まる一覧の戻り先タブ。グループ画面は、再読み込み後に
+ *  一覧を経ず直接復帰した場合もグループタブへ戻る。 */
+function homeTabForView(view: View): HomeTab | null {
+  if (view.kind === "home") return view.tab ?? null;
+  if (view.kind === "group") return "group";
+  return null;
+}
+
 // 上部スクリムは variant="solid"（マスク無しの不透明な帯）で使うこと。
 // デフォルトの gradient は mask-image のフェード付きで、iOS WebKit では
 // スクロール時にその帯の下を通過する要素（ホームのタブバー等）の再描画が
-// 失敗し、直前の描画が二重に残る残像が出た（2026-12-06 利用者報告）。
+// 失敗し、直前の描画が二重に残る残像が出た。
 // 不透明な帯は下の再描画を必要としないため、この発生条件が消える。
 export function App() {
   const queryClient = useQueryClient();
-  const [view, setView] = useState<View>({ kind: "home" });
+  // 再読み込み（再起動）直後だけ、控えてあった画面から開き直す
+  // （控えが古ければ一覧から）。まず sessionStorage の控えで開き、
+  // 一覧から開いた場合はサーバ側の控え（デバイス別）も確認する。
+  // 埋め込み表示ではブラウザ側ストレージが再読み込みで保持されない
+  // 場合があり、その時はサーバ側の控えだけが元の画面を覚えている。
+  const [view, setViewState] = useState<View>(readCachedView);
+  const [initialView] = useState(view);
+  // サーバ側の控え確認が終わるまでは記録しない。起動直後の一覧を
+  // 先に記録してしまうと、復元すべき控えを上書きしてしまうため。
+  const [restoreSettled, setRestoreSettled] = useState(initialView.kind !== "home");
+  const userNavigatedRef = useRef(false);
+  const lastHomeTabRef = useRef<HomeTab>(homeTabForView(initialView) ?? "personal");
+  const setView = (v: View) => {
+    userNavigatedRef.current = true;
+    const tab = homeTabForView(v);
+    if (tab) lastHomeTabRef.current = tab;
+    setViewState(v);
+  };
+  const lastViewQuery = useQuery({
+    queryKey: ["last-view"],
+    queryFn: () => api.getLastView({ device_key: deviceKey() }),
+    enabled: initialView.kind === "home",
+    staleTime: Infinity,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  useEffect(() => {
+    if (restoreSettled) return;
+    if (lastViewQuery.isError) {
+      setRestoreSettled(true);
+      return;
+    }
+    const data = lastViewQuery.data;
+    if (!data) return;
+    // 確認が終わる前に利用者が移動していたら、そちらを優先する。
+    if (!userNavigatedRef.current && data.view_json && data.age_ms != null && data.age_ms <= VIEW_RESTORE_MAX_AGE_MS) {
+      try {
+        const restored = parseViewValue(JSON.parse(data.view_json));
+        const tab = homeTabForView(restored);
+        if (tab) lastHomeTabRef.current = tab;
+        setViewState(restored);
+      } catch {
+        // 控えが壊れていれば一覧のまま。
+      }
+    }
+    setRestoreSettled(true);
+  }, [lastViewQuery.data, lastViewQuery.isError, restoreSettled]);
+  useEffect(() => {
+    if (!restoreSettled) return;
+    const record = (v: View) => {
+      cacheView(v);
+      void api
+        .recordLastView({ device_key: deviceKey(), view_json: JSON.stringify(v) })
+        .catch(() => {
+          // 記録できなくても表示には影響しない。
+        });
+    };
+    record(view);
+    // 同じ画面に長く留まったまま再読み込みされても復元できるよう、
+    // 表示中は控えの時刻を定期的に更新する。
+    const timer = window.setInterval(() => record(view), 60000);
+    const onHide = () => cacheView(view);
+    window.addEventListener("pagehide", onHide);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("pagehide", onHide);
+    };
+  }, [view, restoreSettled]);
   // テーマカラー（個人タブ「その他」で選択、デバイスごとにサーバ保存）は
   // アプリ全体に効くため、ここで取得して外枠 div の data-theme-color へ
-  // 反映する（theme.css の変数定義も外枠スコープ）。
-  // 以前は <html> に属性を付けて描画後に切り替えており、ルートの
-  // CSS変数と color-scheme が一斉に変わる経路になっていた。iOS の
-  // 埋め込み表示で「チカついて何も表示されなくなる」報告（2026-12-12）
-  // の主因として最も濃いため、ルートを触る経路（index.html の先行
-  // スクリプト含む）と、テーマ確定まで本文を描画しないゲートを撤去
-  // した。ゲートはちらつきこそ消したが、背景だけの面でルート切り替え
-  // が起きてから本文を描く形になり、何も表示されなくなった。
-  // 本文は常時描画し、取得前は localStorage の控え（無ければ
+  // 反映する（theme.css の変数定義も外枠スコープ）。ルート
+  // （<html>）は触らず、本文は常時描画する。取得前は localStorage の控え（無ければ
   // default）を初期値にする。控えが無い端末では初回だけ取得後に
   // 外枠の色が切り替わるが、表示が出ないより優先する。
   const globalSettings = useQuery({
@@ -106,11 +171,15 @@ export function App() {
   useEffect(() => {
     if (themeColor) cacheThemeColor(themeColor);
   }, [themeColor]);
-  // 一覧へ戻るたびに最新の状態を取り直す（設計書 v1.8 / 4.8章）。
+  // 一覧へ戻るたびに最新の状態を取り直す。
   // 並び替え・未読などの表示が、手動更新なしで常に最新になるようにする。
   const goHome = () => {
     queryClient.invalidateQueries({ queryKey: ["home"] });
-    setView({ kind: "home" });
+    setView({ kind: "home", tab: homeTabForView(view) ?? lastHomeTabRef.current });
+  };
+  const onHomeTabChange = (tab: HomeTab) => {
+    lastHomeTabRef.current = tab;
+    setView({ kind: "home", tab });
   };
   return (
     <div
@@ -122,15 +191,16 @@ export function App() {
       }}
     >
       <SafeAreaTopScrim variant="solid" backgroundColor="var(--bg)" />
+      <VoicePlayerProvider>
       <ViewErrorBoundary key={view.kind} back={goHome}>
       {view.kind === "home" && (
-          <HomeView go={setView} />
+          <HomeView go={setView} initialTab={view.tab} onTabChange={onHomeTabChange} />
       )}
       {view.kind === "chat" && (
-          <ChatView characterId={view.characterId} unreadFromSeq={view.unreadFromSeq} back={goHome} />
+          <ChatView key={view.characterId} characterId={view.characterId} unreadFromSeq={view.unreadFromSeq} back={goHome} />
       )}
       {view.kind === "group" && (
-          <GroupView groupId={view.groupId} unreadFromSeq={view.unreadFromSeq} back={goHome} />
+          <GroupView key={view.groupId} groupId={view.groupId} unreadFromSeq={view.unreadFromSeq} back={goHome} />
       )}
       {view.kind === "novel-create" && (
           <NovelCreateView go={setView} back={goHome} />
@@ -149,13 +219,14 @@ export function App() {
       )}
       {view.kind === "novel-read" && (
           <NovelReaderView
+            key={view.novelId}
             novelId={view.novelId}
             chapterNo={view.chapterNo}
             from={view.from}
             resume={view.resume}
             atLast={view.atLast}
             // 一覧下部の「最後に読んだ小説」から直接開いた本文は、戻る
-            // ボタンで目次ではなく一覧ページまで戻す（2026-12-12 利用者要望）。
+            // ボタンで目次ではなく一覧ページまで戻す。
             back={
               view.from === "footer"
                 ? goHome
@@ -176,6 +247,37 @@ export function App() {
           <QueueView back={() => setView({ kind: "logs" })} />
       )}
       </ViewErrorBoundary>
+      {/* 再生中セル: 再生中はどの画面でも
+          画面下に出し、一覧では小説フッターの上に重ねる。
+          ボタン以外の部分を押すと対象のチャット／小説へ移動する
+          （小説は再生中の章の本文。既にその画面なら何もしない）。 */}
+      <NowPlayingBar
+        homeVisible={view.kind === "home"}
+        onOpenTarget={(target) => {
+          if (target.kind === "chat") {
+            if (view.kind === "chat" && view.characterId === target.characterId) return;
+            setView({ kind: "chat", characterId: target.characterId, unreadFromSeq: null });
+          } else if (target.kind === "group") {
+            if (view.kind === "group" && view.groupId === target.groupId) return;
+            setView({ kind: "group", groupId: target.groupId, unreadFromSeq: null });
+          } else {
+            if (
+              view.kind === "novel-read" &&
+              view.novelId === target.novelId &&
+              view.chapterNo === target.chapterNo
+            ) {
+              return;
+            }
+            setView({
+              kind: "novel-read",
+              novelId: target.novelId,
+              chapterNo: target.chapterNo,
+              from: "novel",
+            });
+          }
+        }}
+      />
+      </VoicePlayerProvider>
     </div>
   );
 }

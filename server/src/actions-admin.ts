@@ -5,25 +5,28 @@ import { checkAvatarToolAvailable, deviceKeyArg, okResponse } from "./action-sha
 import { APP_LOG_KINDS, APP_LOG_LIMIT } from "./app-log";
 import { deviceMetaKey, getDb, getDeviceMeta, getMeta, setMeta } from "./core";
 import {
-  AVATAR_LINK_KEY,
-  AVATAR_TOOL_REQUIRED_MESSAGE,
-  GROUP_AUTO_DELETE_KEY,
-  GROUP_RETENTION_DAY_OPTIONS,
-  GROUP_RETENTION_DAYS_KEY,
-  readGlobalPrefs,
-  resetGroupRetentionSweep,
+AVATAR_LINK_KEY,
+AVATAR_TOOL_REQUIRED_MESSAGE,
+GROUP_AUTO_DELETE_KEY,
+GROUP_RETENTION_DAY_OPTIONS,
+GROUP_RETENTION_DAYS_KEY,
+POLISH_AFTER_GENERATION_KEY,
+readGlobalPrefs,
+resetGroupRetentionSweep,
 } from "./global-prefs";
 import { collectQueueItems, cancelQueueItem } from "./queue";
 import { diffEntryOut, parseRevisionDiff } from "./diff";
 import type { DiffEntry } from "./diff";
 import { registerFlavorHistory } from "./flavor-history";
 import { privileged } from "@space/privileged";
-import { REPLY_ENGINES, MODEL_NAME_MAX, MODEL_NAME_PATTERN, readReplyAiSettings, readEngineAuthErrors, REPLY_ENGINE_KEY, CLAUDE_MODEL_KEY, COPILOT_MODEL_KEY, CODEX_MODEL_KEY } from "./reply-ai";
+import { REPLY_ENGINES, MODEL_NAME_MAX, MODEL_NAME_PATTERN, readReplyAiSettings, readEngineAuthErrors, REPLY_ENGINE_KEY, CLAUDE_MODEL_KEY, COPILOT_MODEL_KEY, CODEX_MODEL_KEY, GEMINI_MODEL_KEY } from "./reply-ai";
 import { scheduleOutSchema, scheduleToOut, scheduleInputSchema, validateScheduleInput, scheduleInputToValues, scheduleRowToInput } from "./schedule-io";
 // アプリ全体のテーマカラー。保存値・応答・検証で共用する。
 const THEME_COLORS = ["default", "light", "light2", "dark", "dark2"] as const;
 type ThemeColor = (typeof THEME_COLORS)[number];
 const THEME_COLOR_META_KEY = "pref_theme_color";
+// 再読み込み後に元の画面へ戻るための控え（デバイス別 meta）。
+const LAST_VIEW_META_KEY = "last_view";
 // モデル名（選択肢の値と自由入力の両方）。検証の正は reply-ai.ts の
 // isValidModelName と同じ形（空文字・100文字超・制御文字・空白・
 // シェルで特別な意味を持つ文字を弾く）。
@@ -39,7 +42,7 @@ const engineStatusSchema = z.object({
 
 export const adminActions = {
 
-  // ----------------------------------------------------- scheduling (v2.0 / B)
+  // ----------------------------------------------------- scheduling
 
   listSchedules: defineAction({
     description: "スケジューリング（自動生成）の一覧を返します。各スケジュールの設定値と対象グループ名に加え、対象に選べるグループ（解散しておらず、なりきり設定が有効でないグループ）の一覧も、グループ一覧と同じ最終活動の新しい順で返します。",
@@ -102,7 +105,7 @@ export const adminActions = {
   }),
 
   updateSchedule: defineAction({
-    description: "自動生成のスケジュールの設定を保存します（名前・有効/無効・頻度・曜日・時刻・対象・カテゴリ・人数・ゲスト/モブ/ナレーション/Web検索・冒頭に議題を自動投稿・フレーバー）。発火済みスロットの記録（last_fired_slot）と前回生成グループは保持されます。",
+    description: "自動生成のスケジュールの設定を保存します（名前・有効/無効・頻度・曜日・時刻・対象・カテゴリ・人数・モブ/ナレーション/Web検索・冒頭に議題を自動投稿・フレーバー）。発火済みスロットの記録（last_fired_slot）と前回生成グループは保持されます。",
     request: scheduleInputSchema.extend({ id: z.number().int().positive() }),
     response: okResponse,
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
@@ -154,7 +157,7 @@ export const adminActions = {
     },
   }),
 
-  // ----------------------------------------------------- app logs (v2.0 / D)
+  // ----------------------------------------------------- app logs
 
   listAppLogs: defineAction({
     description: "全体ログの見出し一覧を新しい順に最大500件返します（種別・見出し・時刻のみ。本文は getAppLogBody で個別に取得します）。kind を渡すと、その種別のログだけに絞り込みます（保持上限は全種別合算の最新500件で、絞り込みはその中から行います）。",
@@ -225,15 +228,15 @@ export const adminActions = {
     },
   }),
 
-  // ----------------------------------------------------- 生成待ちキュー（2026-12-02）
+  // ----------------------------------------------------- 生成待ちキュー
 
   listQueue: defineAction({
-    description: "現在生成待ち（pending）・処理中（processing）・ログイン待ち（auth_wait）・制限待ち（rate_wait）のものを全種別まとめて古い順に返します。対象は返信生成（reply_requests）、レビュー見直し（reviews、自動レビュー含む）、再生成（regenerations の候補 seq>=1）、議題作成（meta の topic_pending）、小説生成（novel_work_items）の5種別です。各項目には種別・項目ID（id。topic では対象ID）・対象種別（target_kind）・対象の表示名・状態（pending / processing / auth_wait / rate_wait）・由来（manual / auto / schedule）・投入時刻・再開予定時刻（resume_at。制限待ちの時だけ入り、それ以外は空）が入ります。auth_wait は生成AI（Claude / GitHub Copilot / Codex CLI）のログイン切れで失敗とせず保留している状態で、再ログイン後に自動で再開します。rate_wait は生成AIの使用量上限（Copilot のAIクレジット枯渇・Codex の使用量上限を含む）で失敗とせず保留している状態で、resume_at の時刻に自動で再開します。待ちが無ければ items は空です。",
+    description: "現在生成待ち（pending）・処理中（processing）・ログイン待ち（auth_wait）・制限待ち（rate_wait）のものを全種別まとめて古い順に返します。対象は返信生成（reply_requests）、レビュー見直し（reviews、自動レビュー含む）、再生成（regenerations の候補 seq>=1）、議題作成（meta の topic_pending）、小説生成（novel_work_items）の5種別です。各項目には種別・項目ID（id。topic では対象ID）・対象種別（target_kind）・対象の表示名・状態（pending / processing / auth_wait / rate_wait）・由来（manual / auto / schedule）・投入時刻・再開予定時刻（resume_at。制限待ちの時だけ入り、それ以外は空）が入ります。auth_wait は生成AI（Claude / GitHub Copilot / Codex CLI / Gemini）のログイン切れで失敗とせず保留している状態で、再ログイン後に自動で再開します。rate_wait は生成AIの使用量上限（Copilot のAIクレジット枯渇・Codex の使用量上限を含む）で失敗とせず保留している状態で、resume_at の時刻に自動で再開します。待ちが無ければ items は空です。",
     request: z.object({}),
     response: z.object({
       items: z.array(
         z.object({
-          kind: z.enum(["reply", "review", "regen", "topic", "novel"]),
+          kind: z.enum(["reply", "review", "regen", "topic", "novel", "voice"]),
           id: z.number(),
           target_kind: z.string(),
           target_label: z.string(),
@@ -254,7 +257,7 @@ export const adminActions = {
   cancelQueueItem: defineAction({
     description: "生成待ちキューの1項目を取りやめます（キュー画面の項目ごとのキャンセルボタン用）。kind と id（topic の場合は target_kind と対象ID）で項目を指定します。返信生成を取りやめた場合は「送信を取り消す」と同じ扱いで、対象の利用者発言を取り除いて本文を戻し下書きへ保存します（処理中だった場合は生成結果は破棄され反映されません）。レビュー・再生成・議題作成の取りやめは、その仕事を取りやめるだけで会話データには影響しません。既に終わっていた項目では cancelled=false を返します。",
     request: z.object({
-      kind: z.enum(["reply", "review", "regen", "topic", "novel"]),
+      kind: z.enum(["reply", "review", "regen", "topic", "novel", "voice"]),
       id: z.number().int().positive(),
       target_kind: z.string().max(10),
     }),
@@ -283,10 +286,10 @@ export const adminActions = {
     },
   }),
 
-  // ----------------------------------------------------- 全体設定（v2.1）
+  // ----------------------------------------------------- 全体設定
 
   getGlobalSettings: defineAction({
-    description: "全体設定を返します。notify_reply は「返信が届いたらMuseに通知する」の ON/OFF です（既定は OFF）。生成AI（Claude / GitHub Copilot / Codex CLI）のログイン切れによる生成失敗の通知は、この設定にかかわらず送られます。reply_engine は「返信を考えるAI」（claude = 分離Claude Code / muse = 見張り役のClaudeが自分で考える、未保存時の既定はこちら / copilot = 分離GitHub Copilot CLI / codex = 分離Codex CLI）で、全チャット・グループ共通です。claude_model は reply_engine が claude の時に使うモデル（sonnet = 既定 / opus / haiku / auto = モデルを指定せず Claude Code 側の既定の選択に任せる）、copilot_model は reply_engine が copilot の時に使うモデル（auto = 既定でCopilot側の自動選択 / claude-sonnet-5.5 / gpt-6-luna 等）、codex_model は reply_engine が codex の時に使うモデル（auto = 既定でモデルを指定せずCodex側の既定モデル / gpt-6.1-terra / gpt-6-astra / gpt-6.1-sol）です。レビューの見直し（手動・自動・再レビュー）と、作品ごとにAI指定の無い小説の生成も reply_engine と各モデルに従います。「自動」の議題作成と小説のリサーチ・表紙は reply_engine の影響を受けません。モデルは選択肢に無い文字列も自由入力で保存でき（英数字と . _ - / : @ + のみ、100文字まで）、生成時はそのまま --model / -m へ渡されます。engine_status は Claude / GitHub Copilot / Codex CLI の実行可否で、binary（解決済みバイナリが見つかるか）・credentials（認証情報が在るか。Claude は credentials.json か長期トークンファイル（~/.config/chara-chat/claude-oauth-token）のどちらかがあれば有り。中身は読まない）・auth_error（最後の生成がログイン切れだったか）・available（全て問題なければ true）を返します。未導入・未ログイン・ログイン切れのエンジンは画面で赤色警告を出しますが、選択自体は禁止されません。Muse は常時実行可能として扱い、engine_status には含みません。theme_color はアプリ全体のテーマカラー（default = デフォルト（システムのライト／ダークに合わせ、ダーク側は dark と同じ色） / light = ライト / light2 = ライト2（薄クリーム色） / dark = ダーク / dark2 = ダーク2（紫系）、未保存時と、廃止した「システムに従う」が保存されている場合は default）で、デバイスごとに保持されます。device_key（端末側で作るデバイス識別子のハッシュ）を渡すとそのデバイスの値を返し、デバイス別の値が無い端末では従来の全体共通の値を返します。group_auto_delete_enabled はグループタブ「その他」の「チャット保持期間」欄にある「古いグループチャットを自動削除」の ON/OFF（既定 OFF。全体設定の欄からは移設済み）、group_retention_days はその保持期間（7 / 30 / 60 / 90 / 180日、既定 90日）で、ON の時は最終活動（最後の発言時刻、発言が無ければ作成時刻）から保持期間を過ぎたグループが定期処理で削除されます（お気に入り・既存グループ型スケジュールの対象・生成待ち／生成中のグループは除外）。avatar_link_enabled は「アバター管理との連携」の ON/OFF（既定 OFF。ただし設定未保存でも既存データがある環境では従来どおり ON として明示保存され、既存の状態が維持されます）で、OFF の時は一括取り込み・カテゴリ反映の仲介を開始せず、受け口（importCharactersBulk）も拒否します（手動のJSON取り込みは OFF でも使えます）。avatar_tool_available は連携先のアバター管理ツール（アバター総合管理アプリのスペース）がこの実行環境にあるかどうかで、false の時は画面で「アバター管理との連携」と「アバター管理から一括取り込み」を選択できない形（グレーアウト、説明は「アバター管理ツールが必要です」のみ）で出し、連携を ON にする保存も拒否されます。",
+    description: "全体設定を返します。notify_reply は「返信が届いたらMuseに通知する」の ON/OFF です（既定は OFF）。生成AI（Claude / GitHub Copilot / Codex CLI / Gemini）のログイン切れによる生成失敗の通知は、この設定にかかわらず送られます。reply_engine は「返信を考えるAI」（muse = 見張り役のClaudeが自分で考える、未保存時の既定はこちらで画面でも一番上 / claude = 分離Claude Code / codex = 分離Codex CLI / gemini = Gemini API（APIキー方式） / copilot = 分離GitHub Copilot CLI。muse の下は表示名のアルファベット順）で、全チャット・グループ共通です。claude_model は reply_engine が claude の時に使うモデル（sonnet = 既定 / opus / haiku / auto = モデルを指定せず Claude Code 側の既定の選択に任せる）、copilot_model は reply_engine が copilot の時に使うモデル（auto = 既定でCopilot側の自動選択 / claude-sonnet-5.5 / gpt-6-luna 等）、codex_model は reply_engine が codex の時に使うモデル（auto = 既定でモデルを指定せずCodex側の既定モデル / gpt-6.1-terra / gpt-6-astra / gpt-6.1-sol）、gemini_model は reply_engine が gemini の時に使うモデル（auto = 既定モデル gemini-3.8-flash / gemini-4-hydrogen / gemini-4-neon / gemini-4-carbon / gemini-3.8-flash / gemini-3.5-flash-lite。自由入力も可）です。Gemini のAPIキーは環境変数 GEMINI_API_KEY か ~/.config/chara-chat/gemini-api-key（環境変数 CHARA_CHAT_GEMINI_API_KEY_PATH で上書き可）から読み、キー未設定・無効はログイン待ち、レート制限・quota は制限待ちになります。レビューの見直し（手動・自動・再レビュー）と、作品ごとにAI指定の無い小説の生成も reply_engine と各モデルに従います。「自動」の議題作成と小説のリサーチ・表紙は reply_engine の影響を受けません。モデルは選択肢に無い文字列も自由入力で保存でき（英数字と . _ - / : @ + のみ、100文字まで）、生成時はそのまま --model / -m へ渡されます。engine_status は Claude / GitHub Copilot / Codex CLI / Gemini の実行可否で、binary（解決済みバイナリが見つかるか。Gemini は同梱アダプタの有無）・credentials（認証情報が在るか。Claude は credentials.json か長期トークンファイル（~/.config/chara-chat/claude-oauth-token）のどちらかがあれば有り、Gemini はAPIキー（環境変数 GEMINI_API_KEY かキーファイル）があれば有り。中身は読まない）・auth_error（最後の生成がログイン切れだったか）・available（全て問題なければ true）を返します。選択中のエンジンが未導入・未ログイン・ログイン切れの場合は画面で赤色警告を出し、選択していないエンジンの警告は出しませんが、選択自体は禁止されません。Muse は常時実行可能として扱い、engine_status には含みません。theme_color はアプリ全体のテーマカラー（default = デフォルト（システムのライト／ダークに合わせ、ダーク側は dark と同じ色） / light = ライト / light2 = ライト2（薄クリーム色） / dark = ダーク / dark2 = ダーク2（紫系）、未保存時と、廃止した「システムに従う」が保存されている場合は default）で、デバイスごとに保持されます。device_key（端末側で作るデバイス識別子のハッシュ）を渡すとそのデバイスの値を返し、デバイス別の値が無い端末では従来の全体共通の値を返します。group_auto_delete_enabled はグループタブ「その他」の「チャット保持期間」欄にある「古いグループチャットを自動削除」の ON/OFF（既定 OFF。全体設定の欄からは移設済み）、group_retention_days はその保持期間（7 / 30 / 60 / 90 / 180日、既定 90日）で、ON の時は最終活動（最後の発言時刻、発言が無ければ作成時刻）から保持期間を過ぎたグループが定期処理で削除されます（お気に入り・既存グループ型スケジュールの対象・生成待ち／生成中のグループは除外）。avatar_link_enabled は「アバター管理との連携」の ON/OFF（既定 OFF。ただし設定未保存でも既存データがある環境では従来どおり ON として明示保存され、既存の状態が維持されます）で、OFF の時は一括取り込み・カテゴリ反映の仲介を開始せず、受け口（importCharactersBulk）も拒否します（手動のJSON取り込みは OFF でも使えます）。avatar_tool_available は連携先のアバター管理ツール（アバター総合管理アプリのスペース）がこの実行環境にあるかどうかで、false の時は画面で「アバター管理との連携」と「アバター管理から一括取り込み」を選択できない形（グレーアウト、説明は「アバター管理ツールが必要です」のみ）で出し、連携を ON にする保存も拒否されます。polish_after_generation は「生成後に推敲する」の ON/OFF（既定 OFF）で、ON の時は1対1・グループ返信の生成後に同じ生成エンジンで推敲パスを1回実行し、フォーマット崩れ・文章の破綻・キャラ設定との矛盾・他キャラ（特になりきり先）のセリフ混入をチェックして補正した最終文を保存します（推敲完了まで生成完了とみなさず、通知・音声自動生成も推敲後の文に対して行われます。推敲自体が失敗した場合は原文で完了し、ログイン待ち・制限待ちは既存生成と同様に保留されます。小説生成は対象外です。その分、生成に時間がかかります）。",
     request: z.object({ device_key: deviceKeyArg }),
     response: z.object({
       notify_reply: z.boolean(),
@@ -294,10 +297,12 @@ export const adminActions = {
       claude_model: z.string().max(MODEL_NAME_MAX),
       copilot_model: z.string().max(MODEL_NAME_MAX),
       codex_model: z.string().max(MODEL_NAME_MAX),
+      gemini_model: z.string().max(MODEL_NAME_MAX),
       engine_status: z.object({
         claude: engineStatusSchema,
         copilot: engineStatusSchema,
         codex: engineStatusSchema,
+        gemini: engineStatusSchema,
       }),
       theme_color: z.enum(THEME_COLORS),
       group_auto_delete_enabled: z.boolean(),
@@ -306,6 +311,8 @@ export const adminActions = {
       // アバター管理ツール（連携先スペース）がこの実行環境にあるか。
       // 無い時は連携トグルと一括取り込みを選択できない形で出す。
       avatar_tool_available: z.boolean(),
+      // 生成後に推敲する（既定 OFF）。
+      polish_after_generation: z.boolean(),
     }),
     // 実行可否の判定（バイナリ・認証情報ファイルの有無）とアバター
     // 管理ツールの有無判定に privileged を使う。
@@ -315,7 +322,7 @@ export const adminActions = {
       const ai = await readReplyAiSettings(db);
       const themeRaw = await getDeviceMeta(db, THEME_COLOR_META_KEY, args.device_key);
       // 廃止した「システムに従う」（system）が保存されている場合は
-      // デフォルトとして扱う（2026-12-12 利用者要望）。
+      // デフォルトとして扱う。
       const themeColor: ThemeColor = (THEME_COLORS as readonly string[]).includes(themeRaw ?? "")
         ? (themeRaw as ThemeColor)
         : "default";
@@ -327,9 +334,12 @@ export const adminActions = {
         claude: { binary: true, credentials: true },
         copilot: { binary: true, credentials: true },
         codex: { binary: true, credentials: true },
+        gemini: { binary: true, credentials: true },
       };
       try {
-        availability = await ctx.executePrivileged(privileged.checkEngineAvailability, {});
+        availability = await ctx.executePrivileged(privileged.checkEngineAvailability, {
+          slug: ctx.slug,
+        });
       } catch {
         // 判定できない環境では未設定警告を出さない。
       }
@@ -347,34 +357,39 @@ export const adminActions = {
         claude_model: ai.claudeModel,
         copilot_model: ai.copilotModel,
         codex_model: ai.codexModel,
+        gemini_model: ai.geminiModel,
         engine_status: {
           claude: statusOf(availability.claude, authErrors.claude),
           copilot: statusOf(availability.copilot, authErrors.copilot),
           codex: statusOf(availability.codex, authErrors.codex),
+          gemini: statusOf(availability.gemini, authErrors.gemini),
         },
         theme_color: themeColor,
         group_auto_delete_enabled: prefs.groupAutoDeleteEnabled,
         group_retention_days: prefs.groupRetentionDays,
         avatar_link_enabled: prefs.avatarLinkEnabled,
         avatar_tool_available: await checkAvatarToolAvailable(ctx),
+        polish_after_generation: prefs.polishAfterGeneration,
       };
     },
   }),
 
   saveGlobalSettings: defineAction({
-    description: "全体設定を保存します。notify_reply=true で、返信が届いた時にMuseへ通知メッセージを送るようになります。reply_engine / claude_model / copilot_model / codex_model は「返信を考えるAI」の選択で、モデルは選択肢に無い文字列も自由入力で保存できます（英数字と . _ - / : @ + のみ、100文字まで。空文字・制御文字を含む値は弾かれます）、モデルは選択肢に無い文字列も自由入力で保存でき（英数字と . _ - / : @ + のみ、100文字まで）、生成時はそのまま --model / -m へ渡されます。engine_status は Claude / GitHub Copilot / Codex CLI の実行可否で、binary（解決済みバイナリが見つかるか）・credentials（認証情報が在るか。Claude は credentials.json か長期トークンファイル（~/.config/chara-chat/claude-oauth-token）のどちらかがあれば有り。中身は読まない）・auth_error（最後の生成がログイン切れだったか）・available（全て問題なければ true）を返します。未導入・未ログイン・ログイン切れのエンジンは画面で赤色警告を出しますが、選択自体は禁止されません。Muse は常時実行可能として扱い、engine_status には含みません。theme_color はアプリ全体のテーマカラーの選択で、device_key で指定されたデバイス用として保存されます（他のデバイスには影響しません。device_key を省略すると全体共通の値として保存されます）。省略した項目は現在の値を維持します。group_auto_delete_enabled / group_retention_days（7 / 30 / 60 / 90 / 180）はグループタブ「その他」の「チャット保持期間」欄の古いグループの自動削除と保持期間、avatar_link_enabled はアバター管理との連携の ON/OFF です。自動削除まわりを変更すると、次の定期処理（signalAll）で即座に判定されます。",
+    description: "全体設定を保存します。notify_reply=true で、返信が届いた時にMuseへ通知メッセージを送るようになります。reply_engine / claude_model / copilot_model / codex_model / gemini_model は「返信を考えるAI」の選択で、モデルは選択肢に無い文字列も自由入力で保存できます（英数字と . _ - / : @ + のみ、100文字まで。空文字・制御文字を含む値は弾かれます）、モデルは選択肢に無い文字列も自由入力で保存でき（英数字と . _ - / : @ + のみ、100文字まで）、生成時はそのまま --model / -m へ渡されます。engine_status は Claude / GitHub Copilot / Codex CLI / Gemini の実行可否で、binary（解決済みバイナリが見つかるか。Gemini は同梱アダプタの有無）・credentials（認証情報が在るか。Claude は credentials.json か長期トークンファイル（~/.config/chara-chat/claude-oauth-token）のどちらかがあれば有り、Gemini はAPIキー（環境変数 GEMINI_API_KEY かキーファイル）があれば有り。中身は読まない）・auth_error（最後の生成がログイン切れだったか）・available（全て問題なければ true）を返します。選択中のエンジンが未導入・未ログイン・ログイン切れの場合は画面で赤色警告を出し、選択していないエンジンの警告は出しませんが、選択自体は禁止されません。Muse は常時実行可能として扱い、engine_status には含みません。theme_color はアプリ全体のテーマカラーの選択で、device_key で指定されたデバイス用として保存されます（他のデバイスには影響しません。device_key を省略すると全体共通の値として保存されます）。省略した項目は現在の値を維持します。group_auto_delete_enabled / group_retention_days（7 / 30 / 60 / 90 / 180）はグループタブ「その他」の「チャット保持期間」欄の古いグループの自動削除と保持期間、avatar_link_enabled はアバター管理との連携の ON/OFF、polish_after_generation は「生成後に推敲する」の ON/OFF（既定 OFF。ON の時は1対1・グループ返信の生成後に同じ生成エンジンで推敲して補正した最終文を保存するため、生成に時間がかかります。小説生成は対象外です）です。自動削除まわりを変更すると、次の定期処理（signalAll）で即座に判定されます。",
     request: z.object({
       notify_reply: z.boolean().optional(),
       reply_engine: z.enum(REPLY_ENGINES).optional(),
       claude_model: modelNameSchema.optional(),
       copilot_model: modelNameSchema.optional(),
       codex_model: modelNameSchema.optional(),
+      gemini_model: modelNameSchema.optional(),
       theme_color: z.enum(THEME_COLORS).optional(),
       group_auto_delete_enabled: z.boolean().optional(),
       group_retention_days: z
         .union([z.literal(7), z.literal(30), z.literal(60), z.literal(90), z.literal(180)])
         .optional(),
       avatar_link_enabled: z.boolean().optional(),
+      polish_after_generation: z.boolean().optional(),
       device_key: deviceKeyArg,
     }),
     response: okResponse,
@@ -390,6 +405,7 @@ export const adminActions = {
       if (args.claude_model !== undefined) await setMeta(db, CLAUDE_MODEL_KEY, args.claude_model);
       if (args.copilot_model !== undefined) await setMeta(db, COPILOT_MODEL_KEY, args.copilot_model);
       if (args.codex_model !== undefined) await setMeta(db, CODEX_MODEL_KEY, args.codex_model);
+      if (args.gemini_model !== undefined) await setMeta(db, GEMINI_MODEL_KEY, args.gemini_model);
       if (args.theme_color !== undefined) {
         await setMeta(db, deviceMetaKey(THEME_COLOR_META_KEY, args.device_key), args.theme_color);
       }
@@ -406,6 +422,9 @@ export const adminActions = {
       if (args.group_auto_delete_enabled !== undefined || args.group_retention_days !== undefined) {
         await resetGroupRetentionSweep(db);
       }
+      if (args.polish_after_generation !== undefined) {
+        await setMeta(db, POLISH_AFTER_GENERATION_KEY, args.polish_after_generation ? "1" : "0");
+      }
       if (args.avatar_link_enabled !== undefined) {
         // アバター管理ツールが無い環境では連携を ON にできない
         // （画面でも選択できない形で出す。OFF への変更は常に可能）。
@@ -416,6 +435,56 @@ export const adminActions = {
       }
       ctx.invalidateQueries();
       return { ok: true };
+    },
+  }),
+
+  // ----------------------------------------------------- 画面の控え
+
+  // 再読み込み後に元の画面へ戻るための控え。埋め込み表示では
+  // ブラウザ側ストレージが保持されない場合があるため、現在の画面を
+  // デバイス別 meta へも記録する。画面側が遷移時と表示中の定期更新で
+  // 記録し、起動直後に5分以内の控えだけを復元する。
+  recordLastView: defineAction({
+    description: "現在の画面（個人／グループ／小説などの表示位置）をデバイス別に記録します。再読み込み後に元の画面へ戻るための控えで、表示内容や会話には影響しません。",
+    request: z.object({
+      device_key: deviceKeyArg,
+      view_json: z.string().max(500),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      if (!args.device_key) return { ok: true };
+      const db = getDb(ctx);
+      await setMeta(
+        db,
+        deviceMetaKey(LAST_VIEW_META_KEY, args.device_key),
+        JSON.stringify({ view_json: args.view_json, at: Date.now() }),
+      );
+      return { ok: true };
+    },
+  }),
+
+  getLastView: defineAction({
+    description: "recordLastView で記録した画面の控えと、記録からの経過ミリ秒を返します。控えが無い場合は view_json が空文字、age_ms が null です。",
+    request: z.object({ device_key: deviceKeyArg }),
+    response: z.object({
+      view_json: z.string(),
+      age_ms: z.number().nullable(),
+    }),
+    async handler(ctx, args) {
+      if (!args.device_key) return { view_json: "", age_ms: null };
+      const db = getDb(ctx);
+      // デバイス別の控えだけを見る（全体共通へのフォールバックはしない。
+      // 他のデバイスの画面へ飛ばされないため）。
+      const raw = await getMeta(db, deviceMetaKey(LAST_VIEW_META_KEY, args.device_key));
+      try {
+        const parsed = JSON.parse(raw) as { view_json?: unknown; at?: unknown };
+        if (typeof parsed.view_json !== "string" || typeof parsed.at !== "number") {
+          return { view_json: "", age_ms: null };
+        }
+        return { view_json: parsed.view_json, age_ms: Math.max(0, Date.now() - parsed.at) };
+      } catch {
+        return { view_json: "", age_ms: null };
+      }
     },
   }),
 

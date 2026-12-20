@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { TEXTS as T } from "./display-texts";
 import { useNow, elapsedSecondsSince, formatElapsed, failReasonLabel } from "./shared";
@@ -9,6 +9,80 @@ import type { RequestInfo, CharacterItem } from "./shared";
 // Avatar が作り直されても、読み込み中プレースホルダを出し直してちらつかせない。
 // 再取得でURLのクエリ（署名等）だけが変わる場合もあるため、記録は
 // クエリを除いた部分で照合する（同じ画像なのに毎回消えて見えるのを防ぐ）。
+/**
+ * 読み込み表示の退出フェード（100ms）。表示がパッと消えると目に
+ * 痛いため、アンマウント時にその場の複製をテーマの外枠へ残し、
+ * 不透明度を0へ落としてから取り除く。複製は固定配置で操作を
+ * 受け付けないため、後ろに現れた本文の操作や配置には影響しない。
+ * 登場側は .loading-fade（theme.css）が同じ100msで出す。
+ */
+export function useLoadingFadeOut<T extends HTMLElement>() {
+  const ref = useRef<T | null>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    return () => {
+      if (!el || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return;
+      if (rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) return;
+      const clone = el.cloneNode(true) as HTMLElement;
+      clone.removeAttribute("role");
+      clone.removeAttribute("aria-label");
+      clone.removeAttribute("aria-busy");
+      clone.setAttribute("aria-hidden", "true");
+      clone.classList.remove("loading-fade");
+      Object.assign(clone.style, {
+        position: "fixed",
+        left: `${rect.left}px`,
+        top: `${rect.top}px`,
+        width: `${rect.width}px`,
+        height: `${rect.height}px`,
+        margin: "0",
+        pointerEvents: "none",
+        zIndex: "60",
+        opacity: window.getComputedStyle(el).opacity,
+        animation: "loading-fade-out 100ms var(--ease-out) forwards",
+      });
+      const host = el.closest("[data-theme-color]") ?? document.body;
+      // StrictMode の初回再実行では元の要素が残るので複製を表示しない。
+      queueMicrotask(() => {
+        if (el.isConnected || !host.isConnected) return;
+        host.appendChild(clone);
+        window.setTimeout(() => clone.remove(), 130);
+      });
+    };
+  }, []);
+  return ref;
+}
+
+/**
+ * 画面遷移の読み込み表示。生成待ちの「…」と同じ形で少し大きい
+ * ドットを画面中央に置き、下に遷移先の文言
+ * （「一覧を読み込み中…」等）を出す。配置の大きさは呼び出し側の
+ * className で決める。登場・退出とも100msのフェード。
+ */
+export function LoadingIndicator({
+  label,
+  className = "flex min-h-[50dvh] flex-col items-center justify-center gap-3",
+}: {
+  label: string;
+  className?: string;
+}) {
+  const ref = useLoadingFadeOut<HTMLDivElement>();
+  return (
+    <div ref={ref} className={`loading-fade ${className}`} role="status" aria-label={label} aria-busy="true">
+      <span className="loading-dots" aria-hidden="true">
+        <span />
+        <span />
+        <span />
+      </span>
+      <span className="text-sm font-bold" style={{ color: "var(--dim)" }}>
+        {label}
+      </span>
+    </div>
+  );
+}
+
 const loadedAvatarUrls = new Set<string>();
 function avatarUrlKey(url: string): string {
   return url.split("?")[0] ?? url;
@@ -16,18 +90,20 @@ function avatarUrlKey(url: string): string {
 
 /**
  * キャラの丸アイコン。画像は原寸のまま配信されるため、読み込みに時間が
- * かかることがある（2026-12-11、個人タブの高速化）。表示を画像の読み込みで
+ * かかることがある（個人タブの高速化）。表示を画像の読み込みで
  * ブロックせず、読み込み中は頭文字のプレースホルダを出し、完了後に画像へ
- * 差し替える（フェードは付けない。画像ごとの不透明度遷移は開くたびに
- * 多数の合成レイヤーを作り、表示消失の引き金になり得るため
- * 2026-12-12 に撤去）。画面外の画像は遅延読み込みにし、一覧の先頭など
+ * 差し替える（フェードは付けない）。画面外の画像は遅延読み込みにし、一覧の先頭など
  * すぐ見える位置では eager を渡して優先的に読む。
  * 読み込みに失敗したら従来通り頭文字アバターに落ちる。
  *
- * 枠の大きさは読み込み前後で一切変えない（2026-12-11、チカつき対策）:
+ * 枠の大きさは読み込み前後で一切変えない:
  * 外枠は size×size 固定＋overflow-hidden、画像は絶対配置で枠と同寸に
  * 明示し、自然サイズがレイアウトへ効く余地を無くす。プレースホルダの
  * 明滅も、セルごとにずれて光って見えるため付けない。
+ *
+ * onTapSettings を渡すとアイコン自体がボタンになり、タップでその
+ * キャラのキャラ設定ウィンドウを開く入口になる（チャット画面のヘッダー・発言・参加者チップで使う）。
+ * ボタンの大きさはアイコンと同寸にし、周りのレイアウトは変えない。
  */
 export function Avatar({
   imageUrl,
@@ -35,12 +111,17 @@ export function Avatar({
   themeColor,
   size,
   eager = false,
+  onTapSettings,
+  thinRing = false,
 }: {
   imageUrl: string | null;
   name: string;
   themeColor: string;
   size: number;
   eager?: boolean;
+  onTapSettings?: () => void;
+  /** イメージカラーの枠を細くする（音声再生フッターの小さいアイコン用）。 */
+  thinRing?: boolean;
 }) {
   const ring = themeColor || "var(--accent)";
   const [errorUrl, setErrorUrl] = useState<string | null>(null);
@@ -59,23 +140,42 @@ export function Avatar({
     height: size,
     minWidth: size,
     minHeight: size,
-    boxShadow: `0 0 0 2px var(--surface), 0 0 0 4px ${ring}`,
+    boxShadow: thinRing
+      ? `0 0 0 1px var(--surface), 0 0 0 2.5px ${ring}`
+      : `0 0 0 2px var(--surface), 0 0 0 4px ${ring}`,
   } as const;
+  const wrap = (frame: ReactNode) =>
+    onTapSettings ? (
+      <button
+        type="button"
+        onClick={onTapSettings}
+        aria-label={T.settingsEdit.sheetAria(name)}
+        aria-haspopup="dialog"
+        className="block min-h-0 shrink-0 rounded-full p-0 leading-none"
+        style={{ width: size, height: size, background: "transparent" }}
+      >
+        {frame}
+      </button>
+    ) : (
+      frame
+    );
   if (!imageUrl || errorUrl === imageUrl) {
-    return (
+    return wrap(
       <span
-        aria-label={name}
-        role="img"
+        aria-label={onTapSettings ? undefined : name}
+        role={onTapSettings ? undefined : "img"}
+        aria-hidden={onTapSettings ? true : undefined}
         className="relative block shrink-0 overflow-hidden rounded-full"
         style={frameStyle}
       >
         {initial}
-      </span>
+      </span>,
     );
   }
   const loaded = loadedUrl === imageUrl || loadedAvatarUrls.has(avatarUrlKey(imageUrl));
-  return (
+  return wrap(
     <span
+      aria-hidden={onTapSettings ? true : undefined}
       className="relative block shrink-0 overflow-hidden rounded-full"
       style={frameStyle}
     >
@@ -83,6 +183,7 @@ export function Avatar({
       <img
         src={imageUrl}
         alt={name}
+        draggable={false}
         width={size}
         height={size}
         loading={eager ? "eager" : "lazy"}
@@ -91,7 +192,7 @@ export function Avatar({
           // キャッシュ済みで読み込み完了イベントを取りこぼす場合に備え、
           // 既に表示できる状態ならその場で表示済みにする。表示済み記録に
           // 既にある画像では状態を触らない（再取得のたびに全アバターが
-          // 再描画されるのを防ぐ。2026-12-12 表示消失の調査）。
+          // 再描画されるのを防ぐ）。
           if (img?.complete && img.naturalWidth > 0 && !loadedAvatarUrls.has(avatarUrlKey(imageUrl))) {
             loadedAvatarUrls.add(avatarUrlKey(imageUrl));
             setLoadedUrl(imageUrl);
@@ -113,7 +214,7 @@ export function Avatar({
           opacity: loaded ? 1 : 0,
         }}
       />
-    </span>
+    </span>,
   );
 }
 
@@ -127,28 +228,32 @@ export function StatusBadge({ status }: { status: string }) {
   return null;
 }
 
+/** 「音声生成中」タグ（一覧の個人行・グループ行で共用）。
+ * そのチャットに生成待ち・生成中の音声仕事が1件でもある間だけ出す。
+ * 返信の生成状態（StatusBadge）とは独立で、両方同時に出ることもある。 */
+export function VoiceGeneratingBadge({ active }: { active: boolean }) {
+  if (!active) return null;
+  return (
+    <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold whitespace-nowrap" style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>
+      {T.status.voiceGenerating}
+    </span>
+  );
+}
+
 /**
- * カテゴリチップ列（個人一覧の行／カードで共用。align で寄せ方向だけ変える）。
- * セルの高さを最初から固定するため（2026-12-11、チカつき対策）、カテゴリが
+ * カテゴリチップ列（個人一覧の行用）。
+ * セルの高さを最初から固定するため、カテゴリが
  * 無い時も高さ20pxの空き枠を残し、チップは1行に収める（先頭2件まで表示し、
  * 残りは「+N」。幅が足りなければチップ名を切り詰める）。折り返しでセルの
- * 高さが変わることはない。fit はカードで状態バッジと同じ行に並べる時用で、
- * 行いっぱいに広がらず中身の幅に収まる（呼び出し側が空の行自体を出さない
- * 場合は、空き枠も残らない）。
+ * 高さが変わることはない。
  */
-export function CategoryChips({ ids, nameById, align, fit }: { ids: number[]; nameById: Map<number, string>; align: "end" | "center"; fit?: boolean }) {
+export function CategoryChips({ ids, nameById }: { ids: number[]; nameById: Map<number, string> }) {
   const names = ids.map((cid) => nameById.get(cid)).filter((n): n is string => !!n);
   const shown = names.slice(0, 2);
   const rest = names.length - shown.length;
   return (
     <span
-      className={`flex h-5 shrink-0 flex-nowrap items-center gap-1 overflow-hidden ${
-        align === "end"
-          ? "max-w-[40%] shrink-0 justify-end"
-          : fit
-            ? "min-w-0 max-w-full justify-center"
-            : "w-full justify-center"
-      }`}
+      className="flex h-5 max-w-[40%] shrink-0 flex-nowrap items-center justify-end gap-1 overflow-hidden"
       aria-hidden={names.length === 0 || undefined}
     >
       {shown.map((name, i) => (
@@ -172,12 +277,12 @@ export function CategoryChips({ ids, nameById, align, fit }: { ids: number[]; na
   );
 }
 
-/** 未読件数バッジ（アバター右上の赤丸）。size で行用（小）／カード用（大）を切り替える。 */
-export function UnreadBadge({ count, size }: { count: number; size: "sm" | "lg" }) {
+/** 未読件数バッジ（アバター右上の赤丸）。 */
+export function UnreadBadge({ count }: { count: number }) {
   if (count <= 0) return null;
   return (
     <span
-      className={`absolute -top-1 -right-1 flex items-center justify-center rounded-full px-1 font-black text-white ${size === "sm" ? "h-5 min-w-5 text-[11px]" : "h-6 min-w-6 text-xs"}`}
+      className="absolute -top-1 -right-1 flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-[11px] font-black text-white"
       style={{ background: "var(--danger)" }}
     >
       {count}
@@ -196,7 +301,7 @@ export function UnrepliedBadge({ count, status }: { count: number; status: strin
 }
 
 /**
- * 「自動：N」バッジ（一覧の個人行／カード・グループ行で共用）。
+ * 「自動：N」バッジ（一覧の個人行・グループ行で共用）。
  * 自動投稿が実際に発火し得る状態（サーバ側の auto_topic_active: 自動が
  * オンで、最後の発言がキャラ側で、最後のリクエストが失敗しておらず、
  * 残り回数が残っている）の時だけ表示する。発言がまだ無い会話など、
@@ -289,13 +394,18 @@ export function RequestBanner({ request, isGroup }: { request: RequestInfo; isGr
 }
 
 /** 「自動」の議題の投稿カード。利用者の発言ともキャラの発言とも
- *  区別できるよう、中央に「自動」と分かる形で表示する。 */
+ *  区別できるよう、中央に「自動」と分かる形で表示する。
+ *  枠・見出しが黄色（--gold）のため、地色も青系の --accent-soft では
+ *  なく --gold を面に混ぜた黄色寄りにし、全体を黄色でそろえる。 */
 export function TopicCard({ body, source }: { body: string; source: string }) {
   const label = T.autoTopic.sourceLabels[source];
   return (
     <div
       className="w-full max-w-[92%] rounded-2xl px-4 py-3"
-      style={{ background: "var(--accent-soft)", border: "1.5px dashed var(--gold)" }}
+      style={{
+        background: "color-mix(in srgb, var(--gold) 18%, var(--surface))",
+        border: "1.5px dashed var(--gold)",
+      }}
     >
       <p className="text-xs font-black" style={{ color: "var(--gold)" }}>
         {T.autoTopic.cardHeading(label)}
@@ -305,12 +415,12 @@ export function TopicCard({ body, source }: { body: string; source: string }) {
   );
 }
 
-/** 開閉できる枠（2026-12-08、利用者要望）: 見出しボタンで本文を開閉する
+/** 開閉できる枠: 見出しボタンで本文を開閉する
  * 枠。作成シート類の長い設定群を畳んでおくために使う。初期状態は閉。
  * 開閉状態はこの部品の中だけで持ち、呼び出し側は意識しない。
  * summary は閉じていても見出し右に出す補足（件数や色見本など）。
  * open / onOpenChange を渡すと呼び出し側が開閉を制御できる
- * （入力エラー時に該当の枠を開く等、2026-12-16）。 */
+ * （入力エラー時に該当の枠を開く等）。 */
 export function CollapsibleFrame({
   title,
   children,

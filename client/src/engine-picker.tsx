@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, InputHTMLAttributes } from "react";
-import { CLAUDE_MODEL_OPTIONS, CODEX_MODEL_OPTIONS, COPILOT_MODEL_OPTIONS, TEXTS as T } from "./display-texts";
+import { CLAUDE_MODEL_OPTIONS, CODEX_MODEL_OPTIONS, COPILOT_MODEL_OPTIONS, GEMINI_MODEL_OPTIONS, TEXTS as T } from "./display-texts";
 import type { GlobalSettings } from "./shared";
 
-// -------------------------------------------------- 生成AIの選択部品（2026-12-12）
+// -------------------------------------------------- 生成AIの選択部品
 //
 // 全体設定・小説の作品別AI指定・再生成で共用する、モデル選択と
 // 実行可否の赤色警告。
@@ -19,7 +19,7 @@ import type { GlobalSettings } from "./shared";
 // commitOn="blur"（全体設定）: 入力欄から離れた時／Enter で、
 // 有効な値だけを親へ渡す（親は即保存するため、打鍵ごとに保存しない）。
 
-export type EngineKey = "claude" | "muse" | "copilot" | "codex";
+export type EngineKey = "claude" | "muse" | "copilot" | "codex" | "gemini";
 export type EngineStatus = GlobalSettings["engine_status"];
 
 const CUSTOM_VALUE = "__custom__";
@@ -35,6 +35,7 @@ export function isValidModelName(v: string): boolean {
 function optionsForEngine(engine: EngineKey): { value: string; label: string }[] {
   if (engine === "copilot") return COPILOT_MODEL_OPTIONS;
   if (engine === "codex") return CODEX_MODEL_OPTIONS;
+  if (engine === "gemini") return GEMINI_MODEL_OPTIONS;
   return CLAUDE_MODEL_OPTIONS;
 }
 
@@ -186,6 +187,8 @@ export function ModelPicker({
  * 未導入・未ログイン・ログイン切れのエンジンへの赤色警告。
  * 実行可能（または判定結果がまだ無い／Muse）なら何も出さない。
  * 選択自体は禁止しないため、警告文だけを表示する。
+ * 呼び出し側は選択中のエンジンだけを渡すこと（選択していないAIの
+ * 未設定警告は出さない）。
  */
 export function EngineWarning({
   status,
@@ -195,15 +198,22 @@ export function EngineWarning({
   engine: string;
 }) {
   if (!status) return null;
-  if (engine !== "claude" && engine !== "copilot" && engine !== "codex") return null;
+  if (engine !== "claude" && engine !== "copilot" && engine !== "codex" && engine !== "gemini") return null;
   const s = status[engine];
   if (s.available) return null;
   const name = T.enginePicker.engineNames[engine] ?? engine;
-  const text = !s.binary
-    ? T.enginePicker.notInstalled(name)
-    : !s.credentials
-      ? T.enginePicker.notLoggedIn(name)
-      : T.enginePicker.authExpired(name);
+  // Gemini はAPIキー方式: binary は同梱アダプタの有無、credentials は
+  // キーの有無を表すため、文言もキー向けにする。
+  const text =
+    engine === "gemini"
+      ? !s.binary || !s.credentials
+        ? T.enginePicker.geminiNotSet
+        : T.enginePicker.geminiAuthExpired
+      : !s.binary
+        ? T.enginePicker.notInstalled(name)
+        : !s.credentials
+          ? T.enginePicker.notLoggedIn(name)
+          : T.enginePicker.authExpired(name);
   return (
     <p className="mt-2 text-xs font-bold leading-relaxed" role="alert" style={{ color: "var(--danger)" }}>
       {text}

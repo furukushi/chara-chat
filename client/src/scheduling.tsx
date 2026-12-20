@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
-import { UNRELATED_LEVELS, GuestMobToggles, AutoTopicFrequencyAndRequest } from "./auto-topic";
+import { UNRELATED_LEVELS, MobNarrationToggles, AutoTopicFrequencyAndRequest } from "./auto-topic";
 import type { UnrelatedFrequency } from "./auto-topic";
 import { categoryTreeEntries } from "./categories";
 import type { CategoryItem } from "./categories";
@@ -15,9 +15,9 @@ import type { ScheduleItem, SchedulesData } from "./shared";
 import { ConfirmSheet, SheetHeader, TopActionBar } from "./sheets";
 
 
-// ------------------------------------------------------------------ scheduling (v2.0 / B)
+// ------------------------------------------------------------------ scheduling
 
-// 曜日ラベルは display-texts.ts に集約（設計書 v3.3）。
+// 曜日ラベルは display-texts.ts に集約。
 
 function scheduleSummary(s: ScheduleItem): string {
   const freq = s.frequency === "weekly"
@@ -127,7 +127,6 @@ export function SchedulingSection({
                     ? T.schedule.drawFromAll(s.min_members, s.max_members)
                     : T.schedule.drawFromCategories(s.min_members, s.max_members)
                   : "",
-                s.allow_guests ? T.schedule.guestsOn : "",
                 s.allow_mobs ? T.schedule.mobsOn : "",
                 s.target_type === "new" && s.allow_narration ? T.schedule.narrationOn : "",
                 s.target_type === "new" && s.web_search ? T.schedule.searchOn : "",
@@ -207,20 +206,19 @@ export function ScheduleEditSheet({
   const [categoryIds, setCategoryIds] = useState<number[]>(initial?.category_ids ?? []);
   const [minMembers, setMinMembers] = useState(initial?.min_members ?? 2);
   const [maxMembers, setMaxMembers] = useState(initial?.max_members ?? 4);
-  const [allowGuests, setAllowGuests] = useState(initial?.allow_guests ?? false);
   const [allowMobs, setAllowMobs] = useState(initial?.allow_mobs ?? false);
   const [allowNarration, setAllowNarration] = useState(initial?.allow_narration ?? false);
   const [webSearch, setWebSearch] = useState(initial?.web_search ?? false);
-  // 友好度（2026-12-07 追加要望）: 新規チャット型で作成されるグループ全体の
+  // 友好度: 新規チャット型で作成されるグループ全体の
   // 友好度レベル。既定は 3（ふつう）。メンバーはスケジュール側では決まらない
   // ため、メンバー別上書きは持たない。
   const [friendlinessLevel, setFriendlinessLevel] = useState(initial?.friendliness_level ?? 3);
-  // ゲージのランダム設定（2026-12-07 変更）: ランダムボタンは有効化のトグル。
+  // ゲージのランダム設定: ランダムボタンは有効化のトグル。
   // 有効のまま保存すると、スケジュールには「ランダム」という設定自体が
   // 保存され、発火してグループを作るたびに値が振り直される。レベル側は
   // ランダム解除時に戻る固定値として保持される。既定はどちらも無効。
   const [friendlinessRandom, setFriendlinessRandom] = useState(initial?.friendliness_random ?? false);
-  // トーン（2026-12-07）: 友好度とは独立した第2のゲージ。全体レベルのみ
+  // トーン: 友好度とは独立した第2のゲージ。全体レベルのみ
   // （メンバー別はスケジュール側では決まらない）。既定は 3（ふつう）。
   const [toneLevel, setToneLevel] = useState(initial?.tone_level ?? 3);
   const [toneRandom, setToneRandom] = useState(initial?.tone_random ?? false);
@@ -250,7 +248,6 @@ export function ScheduleEditSheet({
     category_ids: categoryIds,
     min_members: minMembers,
     max_members: maxMembers,
-    allow_guests: allowGuests,
     allow_mobs: allowMobs,
     allow_narration: allowNarration,
     web_search: webSearch,
@@ -378,7 +375,7 @@ export function ScheduleEditSheet({
                   className="h-10 w-10 rounded-full text-sm font-bold"
                   style={
                     on
-                      ? { background: "var(--accent)", color: "#fff" }
+                      ? { background: "var(--accent-bg)", color: "#fff" }
                       : { background: "var(--surface-alt)", color: "var(--text)" }
                   }
                 >
@@ -472,8 +469,7 @@ export function ScheduleEditSheet({
 
         {targetType === "new" && (
           <div className="mt-3 flex flex-col gap-3">
-            {/* 新規チャット型の設定は4つの開閉枠にまとめる（2026-12-08、
-                利用者要望）: 抽選するカテゴリ／ゲスト・モブ・ナレーション／
+            {/* 新規チャット型の設定は4つの開閉枠にまとめる: 抽選するカテゴリ／モブ・ナレーション／
                 友好度・トーン／フレーバー。初期状態は全て閉じている。 */}
             <CollapsibleFrame title={T.scheduleEdit.drawCategoriesTitle}>
             <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
@@ -547,25 +543,25 @@ export function ScheduleEditSheet({
               </select>
             </div>
             </CollapsibleFrame>
-            <CollapsibleFrame title={T.scheduleEdit.guestMobNarrationTitle}>
+            <CollapsibleFrame title={T.scheduleEdit.mobNarrationTitle}>
             <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
-              {T.scheduleEdit.guestMobNarrationNote}
+              {T.scheduleEdit.mobNarrationNote}
             </p>
-            <GuestMobToggles
+            <MobNarrationToggles
               containerClassName="mt-2 flex flex-col gap-1"
               variant="simple"
-              value={{ guests: allowGuests, mobs: allowMobs, narration: allowNarration, search: webSearch }}
-              onChange={(v) => { setAllowGuests(v.guests); setAllowMobs(v.mobs); setAllowNarration(v.narration); setWebSearch(v.search ?? false); }}
-              labels={{ guests: T.schedule.guestsOn, mobs: T.schedule.mobsOn, narration: T.schedule.narrationOn, search: T.schedule.searchOn }}
+              value={{ mobs: allowMobs, narration: allowNarration, search: webSearch }}
+              onChange={(v) => { setAllowMobs(v.mobs); setAllowNarration(v.narration); setWebSearch(v.search ?? false); }}
+              labels={{ mobs: T.schedule.mobsOn, narration: T.schedule.narrationOn, search: T.schedule.searchOn }}
             />
             <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
               {T.webSearch.desc}
             </p>
             </CollapsibleFrame>
             <CollapsibleFrame title={T.scheduleEdit.gaugesTitle}>
-            {/* 友好度（2026-12-07 追加要望）: 新規作成時に全体レベルをスライダーで
+            {/* 友好度: 新規作成時に全体レベルをスライダーで
                 設定でき、作成されるグループへそのまま引き継がれる。既定は 3。
-                ランダムボタンは有効化のトグル（2026-12-07 変更）: 有効のまま
+                ランダムボタンは有効化のトグル: 有効のまま
                 保存すると「ランダム」という設定自体がスケジュールに保存され、
                 発火してグループを作るたびに 1〜5 が振り直される。有効中は
                 スライダー側のバッジが「ランダム」になり、特定の数字は出ない。
@@ -580,7 +576,7 @@ export function ScheduleEditSheet({
                 className="shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold"
                 style={
                   friendlinessRandom
-                    ? { background: "var(--accent)", color: "#fff", border: "1px solid var(--accent)" }
+                    ? { background: "var(--accent-bg)", color: "#fff", border: "1px solid var(--accent)" }
                     : { background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }
                 }
               >
@@ -598,7 +594,7 @@ export function ScheduleEditSheet({
                 isRandom={friendlinessRandom}
               />
             </div>
-            {/* トーン（2026-12-07）: 友好度と対称に、新規作成時に全体レベルを
+            {/* トーン: 友好度と対称に、新規作成時に全体レベルを
                 スライダーで設定でき、作成されるグループへ引き継がれる。既定3。
                 ランダムボタンも友好度と同じ有効化トグル。 */}
             <div className="mt-4 flex items-center justify-between gap-2">
@@ -611,7 +607,7 @@ export function ScheduleEditSheet({
                 className="shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold"
                 style={
                   toneRandom
-                    ? { background: "var(--accent)", color: "#fff", border: "1px solid var(--accent)" }
+                    ? { background: "var(--accent-bg)", color: "#fff", border: "1px solid var(--accent)" }
                     : { background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }
                 }
               >
@@ -693,7 +689,7 @@ export function ScheduleEditSheet({
                     setShowAutomationSettings(false);
                   }}
                   className="flex-1 rounded-full px-4 py-2.5 font-bold text-white"
-                  style={{ background: "var(--accent)" }}
+                  style={{ background: "var(--accent-bg)" }}
                 >
                   {T.common.save}
                 </button>

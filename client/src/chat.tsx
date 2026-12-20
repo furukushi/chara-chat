@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
@@ -10,10 +10,13 @@ import { useDraftRestore } from "./image-edit";
 import { RegenBatchBar, RegenSheet, RegenHistorySheet, DeleteBatchSheet } from "./regen";
 import type { RegenBatch } from "./regen";
 import { ReviewPanel, ReviewHistorySheet, ConversationReviewHistorySheet } from "./review";
-import { useLockBodyScroll, errMsg, formatClock, loudBubbleClass, FIELDS, isTouchPrimary, CHAT_BOTTOM_PADDING } from "./shared";
-import type { ChatState } from "./shared";
+import { CharacterSettingsEditSheet } from "./settings-form";
+import { useLockBodyScroll, errMsg, formatClock, loudBubbleClass, FIELDS, isTouchPrimary, CHAT_BOTTOM_PADDING, deviceKey } from "./shared";
+import type { CharacterSettingsTarget, ChatState } from "./shared";
 import { groupIntoSegments, SegmentBand, NewMessageDivider, ExportSheet, ConfirmSheet } from "./sheets";
-import { Avatar, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice } from "./widgets";
+import { Avatar, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice, LoadingIndicator } from "./widgets";
+import { ChatVoiceSettingsSheet, VoiceAllPlayBar, VoiceBatchBar, VoiceBubbleButton, useVoiceState } from "./voice";
+import { RevealBodyText, TypingIndicator, VoiceGeneratingBanner, useMessageReveal } from "./reveal";
 
 
 export function ChatView({ characterId, unreadFromSeq, back }: { characterId: number; unreadFromSeq: number | null; back: () => void }) {
@@ -21,9 +24,18 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   useLockBodyScroll();
   const state = useQuery({
     queryKey: ["chat", characterId],
-    queryFn: () => api.getChatState({ character_id: characterId }),
-    refetchInterval: 10000,
+    queryFn: () => api.getChatState({ character_id: characterId, device_key: deviceKey() }),
+    // 返信の到着はサーバ側の無効化ではなく定期再取得で拾う
+    // （無効化のたびに再読み込みされる症状のため）。返信待ちと
+    // 音声自動生成の表示保留中は短くする。
+    refetchInterval: (q) => {
+      const data = q.state.data;
+      const r = data?.request;
+      if (data && data.voice_withheld_message_ids.length > 0) return 3000;
+      return r && (r.status === "pending" || r.status === "processing") ? 5000 : 10000;
+    },
     staleTime: 5000,
+    refetchOnMount: "always",
     refetchOnWindowFocus: false,
   });
   const [draft, setDraft] = useState("");
@@ -31,9 +43,11 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   const [topicError, setTopicError] = useState("");
   const [cancelNotice, setCancelNotice] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
-  // 設定吹き出し（2026-12-17）: 開いている間だけ「設定」ボタンの位置を持つ。
+  // 設定吹き出し: 開いている間だけ「設定」ボタンの位置を持つ。
   const [chatMenuAnchor, setChatMenuAnchor] = useState<PopoverAnchor | null>(null);
   const [showChatAutoTopic, setShowChatAutoTopic] = useState(false);
+  const [showVoiceSettings, setShowVoiceSettings] = useState(false);
+  const voice = useVoiceState("chat", characterId);
   const [showExport, setShowExport] = useState(false);
   const [showFlavors, setShowFlavors] = useState(false);
   const [reviewMode, setReviewMode] = useState(false);
@@ -41,9 +55,13 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   const [reviewError, setReviewError] = useState("");
   const [reviewNotice, setReviewNotice] = useState("");
   const [showReviewHistory, setShowReviewHistory] = useState(false);
+  // キャラのアイコン（ヘッダー・発言）のタップで開くキャラ設定
+  // ウィンドウの対象（一覧セルの設定
+  // メニューから開く既存のウィンドウと同じもの）。
+  const [settingsChar, setSettingsChar] = useState<CharacterSettingsTarget | null>(null);
   // 吹き出し下のボタンから開く、発言ごとのレビュー履歴シートの対象発言。
   const [reviewMessageId, setReviewMessageId] = useState<number | null>(null);
-  // 再生成シート（作成／履歴）の対象バッチ（設計書 v0.2）。
+  // 再生成シート（作成／履歴）の対象バッチ。
   const [regenSheet, setRegenSheet] = useState<{ mode: "create" | "history"; requestId: number } | null>(null);
   // バッチ削除の確認ダイアログの対象と、削除範囲の件数（表示用に押下時点で数える）。
   const [deleteSheet, setDeleteSheet] = useState<{ requestId: number; messageCount: number; batchCount: number; hasActive: boolean } | null>(null);
@@ -51,45 +69,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   const dividerRef = useRef<HTMLDivElement | null>(null);
   const initialScrollDoneRef = useRef(false);
   const prevMsgCountRef = useRef(0);
-  const msgCount = state.data?.messages.length ?? 0;
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el || !state.data) return;
-    if (!initialScrollDoneRef.current) {
-      initialScrollDoneRef.current = true;
-      prevMsgCountRef.current = msgCount;
-      // 「新着」区切りがある時は、開いた直後に区切りの位置が見えるようにする。
-      if (unreadFromSeq != null && dividerRef.current) {
-        // scrollIntoView は文書を含む全ての祖先スクロールを動かし画面全体が
-        // ずれるため、このスクロール領域の中だけで区切りが中央に来るよう計算する。
-        const target = dividerRef.current;
-        const delta = target.getBoundingClientRect().top - el.getBoundingClientRect().top;
-        el.scrollTop += delta - (el.clientHeight - target.clientHeight) / 2;
-        return;
-      }
-      el.scrollTop = el.scrollHeight;
-      return;
-    }
-    if (msgCount !== prevMsgCountRef.current) {
-      prevMsgCountRef.current = msgCount;
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [msgCount, state.data, unreadFromSeq]);
   useDraftRestore(state.data?.draft, setDraft);
-
-  // 開いている間に新しい発言が見えたら、その都度サーバへ既読を明示する。
-  // 一覧の新着バッジは遷移時に楽観的に消してあるが、開いたまま届いた返信も
-  // 既読として確定させ、一覧へ戻った時にバッジが残らないようにする。
-  const latestChatSeq = state.data?.messages[state.data.messages.length - 1]?.seq ?? 0;
-  const markChatRead = useMutation({ mutationFn: async () => await api.markChatRead({ character_id: characterId }) });
-  const markedChatSeqRef = useRef(0);
-  const markChatReadMutate = markChatRead.mutate;
-  useEffect(() => {
-    if (latestChatSeq > markedChatSeqRef.current) {
-      markedChatSeqRef.current = latestChatSeq;
-      markChatReadMutate();
-    }
-  }, [latestChatSeq, markChatReadMutate]);
 
   // レビューモードはチャットごとにサーバへ保持される。初回の状態取得で
   // 保持値を取り込み、切り替えのたびに setReviewMode で保存する。送信時の
@@ -162,7 +142,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
       queryClient.invalidateQueries({ queryKey: ["home"] });
     },
   });
-  // 履歴の使用設定の切り替え（設計書 v3.2）。「使わない」へ切り替えた時点で
+  // 履歴の使用設定の切り替え。「使わない」へ切り替えた時点で
   // サーバ側が境界と新しい区間を記録する。
   const historyToggle = useMutation({
     mutationFn: async (v: boolean) => await api.setUseHistory({ target_kind: "chat", target_id: characterId, use_history: v }),
@@ -171,7 +151,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
     },
     onError: (e) => setSendError(errMsg(e, T.chat.historyChangeFailed)),
   });
-  // お気に入りの登録／解除（2026-12-04）: チャット内の設定メニューから切り替える。
+  // お気に入りの登録／解除: チャット内の設定メニューから切り替える。
   const favoriteToggle = useMutation({
     mutationFn: async (v: boolean) => await api.setFavorite({ target_kind: "chat", target_id: characterId, is_favorite: v }),
     onSuccess: () => {
@@ -180,7 +160,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
     },
     onError: (e) => setSendError(errMsg(e, T.favorite.saveFailed)),
   });
-  // Web検索の切り替え（2026-12-17、利用者要望）: 別ウィンドウを出さず、
+  // Web検索の切り替え: 別ウィンドウを出さず、
   // 設定吹き出しの項目を押した瞬間に ON/OFF を切り替える。入力欄の
   // 「Web検索機能が有効です」表示もその場で追随するよう、キャッシュを
   // 先に書き換え（楽観更新）、保存に失敗したら元へ戻して知らせる。
@@ -218,8 +198,100 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   const data: ChatState | undefined = state.data;
   const req = data?.request;
   const chatSegments = groupIntoSegments(data?.messages ?? []);
+  // SE再生の刻み（区切り記号の後はSE間隔の3倍・文字送り表示）と読み上げ再生の文字送り（70ms間隔）用に本文を引く。
+  const voiceBodies = new Map((data?.messages ?? []).map((m) => [m.id, m.body]));
   // 区間フレーム内の発言描画で使うキャラ情報。発言がある時点で data は必ずある。
   const chatCharacter = data?.character;
+  // 再生中セル（画面下）へ出す対象チャット。
+  const voiceChatInfo = chatCharacter
+    ? {
+        name: chatCharacter.display_name,
+        target: { kind: "chat" as const, characterId },
+        icons: [
+          {
+            imageUrl: chatCharacter.image_url,
+            name: chatCharacter.display_name,
+            themeColor: chatCharacter.theme_color,
+          },
+        ],
+      }
+    : undefined;
+  // 新着の表示制御（自動再生・高速文字送り・登場アニメーション）。
+  const revealMessages = useMemo(
+    () =>
+      (data?.messages ?? []).map((m) => ({
+        id: m.id,
+        seq: m.seq,
+        body: m.body,
+        requestId: m.request_id,
+        selfTyped: m.speaker === "user" && !m.is_topic,
+        topic: m.is_topic,
+      })),
+    [data?.messages],
+  );
+  const refetchVoice = useCallback(() => {
+    void voice.query.refetch({ cancelRefetch: false });
+  }, [voice.query]);
+  const refetchState = useCallback(() => {
+    void state.refetch({ cancelRefetch: false });
+  }, [state]);
+  const reveal = useMessageReveal({
+    targetKind: "chat",
+    targetId: characterId,
+    messagesLoaded: !!data && state.isFetchedAfterMount,
+    messages: revealMessages,
+    unreadFromSeq: state.isFetchedAfterMount ? data?.first_unread_seq ?? null : unreadFromSeq,
+    serverEligible: data?.voice_autoplay_eligible,
+    serverWithheldIds: data?.voice_withheld_message_ids ?? [],
+    serverWithheldRequestIds: data?.voice_withheld_request_ids ?? [],
+    refetchState,
+    voiceData: voice.data,
+    voiceByMessage: voice.byMessage,
+    voiceUpdatedAt: voice.query.isFetchedAfterMount ? voice.query.dataUpdatedAt : 0,
+    voiceError: voice.query.isError,
+    refetchVoice,
+    chatInfo: voiceChatInfo,
+    requestProcessing: req?.status === "processing",
+  });
+  const { hiddenIds, enteringIds, showTyping, voiceGenerating, voiceWithheld, visibleCount, visibleUptoSeq } = reveal;
+  // 開いている間に見えた発言まで既読を明示する。音声自動生成中で
+  // 伏せている返信は既読にせず、生成中に離れて戻っても未読として扱う。
+  const markChatRead = useMutation({
+    mutationFn: async (uptoSeq: number) =>
+      await api.markChatRead({ character_id: characterId, upto_seq: uptoSeq }),
+  });
+  const markedChatSeqRef = useRef(0);
+  const markChatReadMutate = markChatRead.mutate;
+  useEffect(() => {
+    if (visibleUptoSeq > markedChatSeqRef.current) {
+      markedChatSeqRef.current = visibleUptoSeq;
+      markChatReadMutate(visibleUptoSeq);
+    }
+  }, [visibleUptoSeq, markChatReadMutate]);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !state.data) return;
+    if (!initialScrollDoneRef.current) {
+      initialScrollDoneRef.current = true;
+      prevMsgCountRef.current = visibleCount;
+      // 「新着」区切りがある時は、開いた直後に区切りの位置が見えるようにする。
+      if (unreadFromSeq != null && dividerRef.current) {
+        const target = dividerRef.current;
+        const delta = target.getBoundingClientRect().top - el.getBoundingClientRect().top;
+        el.scrollTop += delta - (el.clientHeight - target.clientHeight) / 2;
+        return;
+      }
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
+    if (visibleCount !== prevMsgCountRef.current || showTyping) {
+      prevMsgCountRef.current = visibleCount;
+      // 下端付近を見ている時だけ、新着・「…」に合わせて下へ送る。
+      if (el.scrollHeight - el.scrollTop - el.clientHeight < 480) {
+        el.scrollTop = el.scrollHeight;
+      }
+    }
+  }, [visibleCount, showTyping, state.data, unreadFromSeq]);
   // 自動レビュー: その回の生成バッチ（request_id が同じ生成発言の並び）の
   // 最後の発言の後ろに「レビュー結果」ボタンを置く。表示の有無は、その回に
   // 自動レビューが走ったかどうかだけで決まる（現在の ON/OFF には連動しない）。
@@ -231,7 +303,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   // レビュー対象になった発言の集合。その発言の吹き出しの下にだけ
   // 「レビュー履歴」ボタンを出す（ヘッダーには出さない）。
   const reviewedMessageIds = new Set(data?.reviewed_message_ids ?? []);
-  // 再生成（設計書 v0.2）: バッチ（request_id が同じキャラ発言の並び）の
+  // 再生成: バッチ（request_id が同じキャラ発言の並び）の
   // 先頭発言のID集合と、バッチごとの再生成情報。レビューモードの時だけ、
   // 先頭発言の上にボタンを出す。
   const regenBatchMap = new Map((data?.regen_batches ?? []).map((b) => [b.request_id, b]));
@@ -259,10 +331,12 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   const unrepliedMsgs = req?.status === "pending" && req.origin !== "auto" && req.unreplied_count > 0 ? chatUserMsgs.slice(-req.unreplied_count) : [];
   const cancelTargetId = unrepliedMsgs.length ? unrepliedMsgs[unrepliedMsgs.length - 1]!.id : null;
 
-  // 送信ボタンと Enter キーで共用する送信処理。
+  // 送信ボタンと Enter キーで共用する送信処理。音声自動生成を
+  // 待って全文を伏せている間も、次の発言は送信できない。
   const submitDraft = () => {
     if (post.isPending) return;
     if (waiting) { setSendError(T.chat.waitingError); return; }
+    if (voiceWithheld) { setSendError(T.chat.voiceWaitingError); return; }
     if (!draft.trim()) { setSendError(T.chat.emptyMessageError); return; }
     post.mutate(draft.trim());
   };
@@ -279,7 +353,13 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
           </button>
           {data && (
             <>
-              <Avatar imageUrl={data.character.image_url} name={data.character.display_name} themeColor={data.character.theme_color} size={40} />
+              <Avatar
+                imageUrl={data.character.image_url}
+                name={data.character.display_name}
+                themeColor={data.character.theme_color}
+                size={40}
+                onTapSettings={() => setSettingsChar({ id: data.character.id, display_name: data.character.display_name })}
+              />
               <h2 className="font-display min-w-0 flex-1 truncate text-lg font-black" style={{ color: "var(--text)" }}>{data.character.display_name}</h2>
               <button
                 type="button"
@@ -306,9 +386,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
         </div>
         {data && (data.auto_topic_enabled || data.flavors.length > 0) && (
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            {/* 自動設定・Web検索・フレーバー・レビューモード・履歴は
-                「設定」吹き出しへ移した（2026-12-17、利用者要望。
-                レビューモードも同日に追加）。自動設定・フレーバーは
+            {/*自動設定・フレーバーは
                 設定されている場合だけ「自動」「フレーバー：N」と
                 表示し、どちらも無い時はこの行自体を出さない。 */}
             <ActiveSettingBadges autoEnabled={data.auto_topic_enabled} flavorCount={data.flavors.length} />
@@ -334,6 +412,10 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
 
       {req && <RequestBanner request={req} />}
 
+      {/* 音声生成待ちで返信を保留している間は、返信待ち・生成中の
+          バナーと同じ上部に音声生成中であることを出す。 */}
+      {voiceGenerating && <VoiceGeneratingBanner onShow={reveal.showWithoutVoice} />}
+
       {data?.topic_pending && (
         <div className="mx-3 mt-2 rounded-xl px-3 py-2 text-sm" style={{ background: "var(--accent-soft)", color: "var(--text)" }} role="status">
           {T.autoTopic.pendingBanner}
@@ -342,13 +424,17 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
 
 
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-none py-3" style={{ touchAction: "pan-y" }}>
-        {state.isPending && <p className="py-8 text-center text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>}
+        {state.isPending && <LoadingIndicator label={T.common.loadingChat} className="flex h-full flex-col items-center justify-center gap-3" />}
         {state.error && <p className="py-8 text-center text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>}
         {data && data.messages.length === 0 && (
           <p className="py-8 text-center text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
             {T.chat.emptyLine1}
             <br />{T.chat.emptyLine2}
           </p>
+        )}
+        {/* 「最初から全て連続再生」はチャットの一番上（古い側）に置く。 */}
+        {data && (
+          <VoiceAllPlayBar targetKind="chat" targetId={characterId} state={voice.data} bodies={voiceBodies} chat={voiceChatInfo} />
         )}
         <div className="flex flex-col">
           {chatSegments.map((seg, segIndex) => (
@@ -358,13 +444,18 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
                 className={`relative z-10 flex flex-col gap-3 px-4 py-3 ${segIndex > 0 ? "rounded-t-3xl" : ""} ${segIndex < chatSegments.length - 1 ? "rounded-b-3xl" : ""}`}
                 style={{ background: "var(--segment)" }}
               >
-              {seg.messages.map((m) => (
+              {seg.messages.map((m, mi) => {
+              const divider =
+                unreadFromSeq != null && m.seq === unreadFromSeq ? (
+                  <div ref={(el) => { dividerRef.current = el; }}>
+                    <NewMessageDivider />
+                  </div>
+                ) : null;
+              // 自動再生・文字送りの順番が来るまでは吹き出しを出さない。
+              if (hiddenIds.has(m.id)) return <Fragment key={m.id}>{divider}</Fragment>;
+              return (
             <Fragment key={m.id}>
-              {unreadFromSeq != null && m.seq === unreadFromSeq && (
-                <div ref={(el) => { dividerRef.current = el; }}>
-                  <NewMessageDivider />
-                </div>
-              )}
+              {divider}
               {reviewMode && regenBarBatchByMsgId.get(m.id) && (
                 <RegenBatchBar
                   batch={regenBarBatchByMsgId.get(m.id)!}
@@ -400,7 +491,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
                 />
               )}
               {m.is_topic ? (
-              <div className="flex flex-col items-center">
+              <div className={`flex flex-col items-center ${enteringIds.has(m.id) ? "bubble-enter" : ""}`}>
                 <TopicCard body={m.body} source={m.topic_source} />
                 <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{formatClock(m.created_at)}</span>
                 {m.id === cancelTargetId && (
@@ -408,18 +499,33 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
                 )}
               </div>
             ) : m.speaker === "user" ? (
-              <div className="flex flex-col items-end">
-                <div className="max-w-[82%] rounded-3xl rounded-br-md px-4 py-2.5 text-base whitespace-pre-wrap text-white" style={{ background: "var(--accent)" }}>
-                  {m.body}
+              <div className={`flex flex-col items-end ${enteringIds.has(m.id) ? "bubble-enter-self" : ""}`}>
+                {/* 自分のテキストの再生でも1文字ずつ表示するため、本文は
+                    文字送り表示にする。 */}
+                <div className="max-w-[82%] rounded-3xl rounded-br-md px-4 py-2.5 text-base whitespace-pre-wrap text-white" style={{ background: "var(--accent-bg)" }}>
+                  <RevealBodyText playKey={`chat:${characterId}:${m.id}`} body={m.body} />
                 </div>
                 <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{formatClock(m.created_at)}</span>
+                {/* 自分の声: 全体ONの時だけ item が付き、
+                    自分で打ったテキストも生成・再生できる。 */}
+                <VoiceBubbleButton targetKind="chat" targetId={characterId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} align="right" voiceOff={voice.data?.resolved_mode === "off"} chat={voiceChatInfo} />
                 {m.id === cancelTargetId && (
                   <CancelSendButton onCancel={() => cancelSend.mutate()} pending={cancelSend.isPending} />
                 )}
               </div>
             ) : (
-              <div className="flex items-start gap-2">
-                <Avatar imageUrl={chatCharacter?.image_url ?? null} name={chatCharacter?.display_name ?? ""} themeColor={chatCharacter?.theme_color ?? ""} size={32} />
+              <div className={`flex items-start gap-2 ${enteringIds.has(m.id) ? "bubble-enter" : ""}`}>
+                <Avatar
+                  imageUrl={chatCharacter?.image_url ?? null}
+                  name={chatCharacter?.display_name ?? ""}
+                  themeColor={chatCharacter?.theme_color ?? ""}
+                  size={32}
+                  onTapSettings={
+                    chatCharacter
+                      ? () => setSettingsChar({ id: chatCharacter.id, display_name: chatCharacter.display_name })
+                      : undefined
+                  }
+                />
                 <div className="flex max-w-[82%] flex-col">
                   {reviewMode ? (
                     <button
@@ -435,14 +541,15 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
                         outlineOffset: 2,
                       }}
                     >
-                      {m.body}
+                      <RevealBodyText playKey={`chat:${characterId}:${m.id}`} body={m.body} />
                     </button>
                   ) : (
                     <div className={`rounded-3xl rounded-bl-md px-4 py-2.5 whitespace-pre-wrap ${loudBubbleClass(m.is_loud, m.body)}`} style={{ background: "var(--surface)", color: "var(--text)" }}>
-                      {m.body}
+                      <RevealBodyText playKey={`chat:${characterId}:${m.id}`} body={m.body} />
                     </div>
                   )}
                   <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{formatClock(m.created_at)}</span>
+                  <VoiceBubbleButton targetKind="chat" targetId={characterId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} voiceOff={voice.data?.resolved_mode === "off"} chat={voiceChatInfo} />
                   {reviewedMessageIds.has(m.id) && (
                     <MessageReviewHistoryButton onOpen={() => setReviewMessageId(m.id)} />
                   )}
@@ -452,12 +559,24 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
               {autoReviewBatchEndIds.has(m.id) && (
                 <AutoReviewResultButton onOpen={() => setAutoReviewRequestId(m.request_id)} />
               )}
+              {m.request_id != null && seg.messages[mi + 1]?.request_id !== m.request_id && (
+                <VoiceBatchBar
+                  targetKind="chat"
+                  targetId={characterId}
+                  state={voice.data}
+                  requestId={m.request_id}
+                  bodies={voiceBodies}
+                  chat={voiceChatInfo}
+                />
+              )}
             </Fragment>
-              ))}
+              );
+              })}
               </div>
             </Fragment>
           ))}
         </div>
+        {showTyping && <TypingIndicator voiceGenerating={voiceGenerating} />}
       </div>
 
       <div className="shrink-0 px-3" style={{ background: "var(--bg)", paddingBottom: CHAT_BOTTOM_PADDING }}>
@@ -483,7 +602,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
         <div className="flex items-end gap-2 pb-2">
           <button
             type="button"
-            disabled={waiting || !!data?.topic_pending || topic.isPending}
+            disabled={waiting || voiceWithheld || !!data?.topic_pending || topic.isPending}
             onClick={() => topic.mutate()}
             aria-label={T.autoTopic.buttonAria}
             className="shrink-0 rounded-full px-3 py-2.5 text-sm font-bold disabled:opacity-50"
@@ -507,16 +626,16 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
               }
             }}
             rows={2}
-            placeholder={waiting ? T.chat.waitingPlaceholder : T.chat.inputPlaceholder}
+            placeholder={waiting ? T.chat.waitingPlaceholder : voiceWithheld ? T.chat.voiceWaitingPlaceholder : T.chat.inputPlaceholder}
             className="min-w-0 flex-1 rounded-3xl px-4 py-2.5 text-base"
             style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
           />
           <button
             type="button"
-            disabled={post.isPending || waiting}
+            disabled={post.isPending || waiting || voiceWithheld}
             onClick={submitDraft}
             className="shrink-0 rounded-full px-5 py-2.5 font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent)" }}
+            style={{ background: "var(--accent-bg)" }}
           >
             {T.chat.send}
           </button>
@@ -580,8 +699,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
               onSelect: () => setShowChatAutoTopic(true),
             },
             {
-              // 別ウィンドウは出さず、押した瞬間に ON/OFF を切り替える
-              // （2026-12-17、利用者要望）。
+              // 別ウィンドウは出さず、押した瞬間に ON/OFF を切り替える。
               label: T.webSearch.button,
               icon: popoverIcons.webSearch,
               trailing: data.web_search_enabled ? T.common.on : T.common.off,
@@ -595,8 +713,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
               onSelect: () => setShowFlavors(true),
             },
             {
-              // レビューモードも設定の中へ（2026-12-17、利用者要望。
-              // グループ側と同じ単体項目で、その場で切り替わる）。
+              // レビューモードも設定の中へ（グループ側と同じ単体項目で、その場で切り替わる）。
               label: T.review.mode,
               icon: popoverIcons.reviewMode,
               trailing: reviewMode ? T.common.on : T.common.off,
@@ -609,6 +726,14 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
               disabled: historyToggle.isPending,
               onSelect: () => historyToggle.mutate(!data.use_history),
             },
+            ...(voice.data?.enabled
+              ? [{
+                  label: T.voice.settingsButton,
+                  icon: popoverIcons.voice,
+                  trailing: voice.data.resolved_mode === "auto" ? T.voice.modeAuto : voice.data.resolved_mode === "off" ? T.voice.modeOff : T.voice.modeManual,
+                  onSelect: () => setShowVoiceSettings(true),
+                }]
+              : []),
             {
               label: data.is_favorite ? T.favorite.remove : T.favorite.add,
               icon: popoverIcons.favorite,
@@ -632,6 +757,18 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
         />
       )}
 
+      {showVoiceSettings && (
+        <ChatVoiceSettingsSheet
+          targetKind="chat"
+          targetId={characterId}
+          state={voice.data}
+          characters={
+            data ? [{ id: characterId, name: data.character.display_name }] : []
+          }
+          onClose={() => setShowVoiceSettings(false)}
+        />
+      )}
+
       {showChatAutoTopic && data && (
         <AutoTopicSheet
           targetKind="chat"
@@ -642,6 +779,10 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
           currentRequest={data.auto_topic_request}
           onClose={() => setShowChatAutoTopic(false)}
         />
+      )}
+
+      {settingsChar && (
+        <CharacterSettingsEditSheet character={settingsChar} onClose={() => setSettingsChar(null)} />
       )}
 
       {confirmClear && (

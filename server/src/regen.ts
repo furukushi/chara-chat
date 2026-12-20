@@ -5,12 +5,12 @@ import { findCharacter, getMeta, setMeta, TEN_MIN_MS, stripLoudMarker, stripDial
 import type { Db, RequestRow, CharacterRow } from "./core";
 import { sha256Hex } from "./images-fetch";
 import { splitGroupOutput } from "./output-split";
-import { CLAUDE_MODEL_LABELS, COPILOT_MODEL_LABELS, CODEX_MODEL_LABELS, normalizeReplyAi, readReplyAiSettings, replyAiLabel } from "./reply-ai";
-import { groupMemberRows, guestCandidatePoolRows } from "./state-builders";
+import { CLAUDE_MODEL_LABELS, COPILOT_MODEL_LABELS, CODEX_MODEL_LABELS, GEMINI_MODEL_LABELS, normalizeReplyAi, readReplyAiSettings, replyAiLabel } from "./reply-ai";
+import { groupMemberRows } from "./state-builders";
 import { rateLimitResumeAt } from "./rate-limit";
 
 
-// ------------------------------------------------------- 再生成（設計書 v0.2）
+// ------------------------------------------------------- 再生成
 //
 // レビューモード中に、生成1回分（バッチ）を単位として再生成を複数回・モデル別に
 // 試し、結果を比較して選び直せるようにする。文脈は元の生成時点のものを厳密に
@@ -19,12 +19,12 @@ import { rateLimitResumeAt } from "./rate-limit";
 //
 // 文脈の凍結は2経路ある:
 // - snapshot: getWorkItems がプロンプト組み立て時に捕捉する文脈スナップショット
-//   （context_snapshots）。プロンプト全文と設定ブロックをそのまま保持する。
+// （context_snapshots）。プロンプト全文と設定ブロックをそのまま保持する。
 // - log: スナップショット導入前の既存バッチ。全体ログ（app_logs）に元プロンプト
-//   全文が残っている場合に限り、プロンプトから設定ブロックを切り出して凍結
-//   文脈とする。参加キャラ全員の設定ブロックを一意に特定でき、切り出した
-//   ブロックをそのまま戻すと元プロンプトと完全に一致すること（往復検証）を
-//   ボタンを出す条件とする。剪定済みバッチは対象外。
+// 全文が残っている場合に限り、プロンプトから設定ブロックを切り出して凍結
+// 文脈とする。参加キャラ全員の設定ブロックを一意に特定でき、切り出した
+// ブロックをそのまま戻すと元プロンプトと完全に一致すること（往復検証）を
+// ボタンを出す条件とする。剪定済みバッチは対象外。
 //
 // 再生成の実行は専用の仕事種別（regenerations の pending 行）とし、仲介が
 // getRegenerationWorkItems → beginRegeneration → completeRegeneration /
@@ -35,11 +35,9 @@ import { rateLimitResumeAt } from "./rate-limit";
 type RegenRow = typeof schema.regenerations.$inferSelect;
 
 /** 再生成の解析後発言1件（regenerations.parsed_json の要素）。
- * guest_character_id（2026-12-03）: ゲスト発言の名前が照合集合（送った
- * ゲスト候補 ∪ 同カテゴリの母集団）と一致した時に付く登録キャラのID
- * （アイコン表示用）。参加者の発言（character_id）とは別に保持し、
- * 選び直しの適用でも引き継ぐ。この仕組みより前の parsed_json には
- * 無いため、読み側は null として扱う。 */
+ * guest_character_id: 旧ゲスト発言に付いていた登録キャラのID
+ * （アイコン表示用）。過去の parsed_json の読み取りと選び直しの適用で
+ * 引き継ぐためだけに残す。無い場合は null として扱う。 */
 type RegenParsedLine = {
   kind: string;
   character_id: number | null;
@@ -81,7 +79,7 @@ type ContextSnapshotData = {
   ai: { engine: string; model: string };
   origin: string;
   base_time: string;
-  // Web検索（2026-12-13）: その回の生成でWeb検索がオンだったか。
+  // Web検索: その回の生成でWeb検索がオンだったか。
   // 再生成でも同じON/OFFを引き継ぐ。この仕組みより前のスナップショット
   // には無いため、読み側はオフとして扱う。
   web_search?: boolean;
@@ -92,16 +90,14 @@ type ContextSnapshotData = {
     self_join_save: boolean;
     self_name: string;
     roleplay_character_id: number | null;
-    // その回の生成で実際に送ったゲスト候補（2026-12-03）: 書き戻し時の
-    // 名前照合（候補と一致したゲスト発言へのアイコン表示）と、再生成の
-    // 解析でも同じ集合を使うために凍結する。この仕組みより前の
-    // スナップショットには無いため、読み側は空として扱う。
+    // 旧ゲスト候補。旧スナップショット
+    // の読み取り互換のためだけに残し、新規生成では書かない。
     guest_candidates?: { character_id: number; display_name: string }[];
-    // 友好度（2026-12-07）: その回の生成に使った全体レベルとメンバーごとの
+    // 友好度: その回の生成に使った全体レベルとメンバーごとの
     // 実効レベル。この仕組みより前のスナップショットには無いため任意項目。
     friendliness_level?: number;
     friendliness_effective?: { display_name: string; effective: number }[];
-    // トーン（2026-12-07）: 友好度と同じく、その回の生成に使った全体レベルと
+    // トーン: 友好度と同じく、その回の生成に使った全体レベルと
     // メンバーごとの実効レベル。この仕組みより前のスナップショットには無い
     // ため任意項目。
     tone_level?: number;
@@ -130,6 +126,157 @@ function parseSnapshotData(text: string): ContextSnapshotData | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * 旧プロンプト（ゲスト機能削除前に組み立てられたもの）から、アプリが
+ * 生成したゲスト関連の指示部分だけを取り除く。
+ * 対象はシステムプロンプトの「掛け合いのルール」以降のアプリ生成
+ * セクションに限る: ゲスト候補一覧・設定要約の節、ゲストのルール節、
+ * ゲスト・モブ共通節のうちゲスト条（モブ条は残し、見出しと共通注記を
+ * モブ名義へ直す）。旧版の共通ルール行（「モブやゲストの登場…」）は
+ * 完全一致する場合だけ現行文（「モブの登場…」）へ変換する。
+ * キャラクター設定（利用者の文章）とフレーバー／
+ * 背景情報（利用者の文章）は対象にしない。ユーザープロンプト（履歴・
+ * 対象発言）も対象にしない。
+ * 安全に再構築できない場合（未知の節が残る、除去後もアプリ生成部分に
+ * 「ゲスト」が残る、掛け合いのルールの節が特定できない）は null を
+ * 返し、呼び出し側はそのバッチの再生成を無効化する（履歴は保持）。
+ */
+export function stripLegacyGuestInstructions(systemPrompt: string): string | null {
+  const hasGuestMarker =
+    systemPrompt.includes("ゲスト") || systemPrompt.includes("参加者と同カテゴリのキャラクター");
+  if (!hasGuestMarker) return systemPrompt;
+  const lines = systemPrompt.split("\n");
+  const rulesIdx = lines.indexOf("--- 掛け合いのルール ---");
+  if (rulesIdx < 0) {
+    // 1対1プロンプトにはゲスト機能は無く、設定本文（利用者の文章）に
+    // 「ゲスト」と書かれているだけの場合はそのまま使う。
+    if (lines.includes("--- 返答のルール ---")) return systemPrompt;
+    return null;
+  }
+  const head = lines.slice(0, rulesIdx);
+  // 掛け合いのルール以降を節に分ける。フレーバー／背景情報の本文は
+  // 利用者の文章なので、扱いの節の見出しまでを不透明な塊として保つ。
+  type Section = { heading: string; lines: string[]; opaque: boolean };
+  const sections: Section[] = [];
+  let current: Section = { heading: lines[rulesIdx]!, lines: [], opaque: false };
+  sections.push(current);
+  for (let i = rulesIdx + 1; i < lines.length; i++) {
+    const line = lines[i]!;
+    const isHeading = /^--- .+ ---$/.test(line);
+    if (current.opaque) {
+      const endHeading =
+        current.heading === "--- フレーバー ---" ? "--- フレーバーの扱い ---" : "--- 背景情報の扱い ---";
+      if (line !== endHeading) {
+        current.lines.push(line);
+        continue;
+      }
+      current = { heading: line, lines: [], opaque: false };
+      sections.push(current);
+      continue;
+    }
+    if (isHeading) {
+      current = {
+        heading: line,
+        lines: [],
+        opaque: line === "--- フレーバー ---" || line === "--- 背景情報 ---",
+      };
+      sections.push(current);
+    } else {
+      current.lines.push(line);
+    }
+  }
+  const knownHeadings = new Set([
+    "--- 掛け合いのルール ---",
+    "--- フレーバー ---",
+    "--- フレーバーの扱い ---",
+    "--- 背景情報 ---",
+    "--- 背景情報の扱い ---",
+    "--- 友好度（この会話の雰囲気）の指示 ---",
+    "--- トーン（この会話のシリアス⇔コメディ）の指示 ---",
+    "--- モブのルール ---",
+    "--- ナレーションのルール ---",
+    "--- Web検索のルール ---",
+  ]);
+  const isGuestCandidateHeading = (h: string) =>
+    /^--- (ゲスト候補|参加者と同カテゴリのキャラクター)/.test(h);
+  const isGuestOnlyRulesHeading = (h: string) => /^--- ゲスト(?!・モブ).*のルール ---$/.test(h);
+  // 節内の条（「- 」で始まる行とその続き行）からゲスト条を取り除き、
+  // ゲスト・モブ共通の注記をモブ名義へ直す。
+  // 旧版の共通ルール（ゲスト設定のON/OFFによらず常時含まれる条）は、
+  // 旧版の該当行と完全一致する場合だけ現行文へ変換する。この行が残ると除去後の安全確認に引っ掛かり、
+  // ゲスト機能を使っていない旧グループ会話まで再生成できなくなる。
+  // 対象は掛け合いのルール以降のアプリ生成セクション内だけなので、
+  // キャラクター設定・フレーバー等の利用者の文章中の「ゲスト」や、
+  // 文面が少しでも違う行は変換しない。
+  const LEGACY_COMMON_RULE =
+    "- この場で起きる出来事、場所の様子、小道具、モブやゲストの登場は、話を進めるために自由に作ってよい。";
+  const CURRENT_COMMON_RULE =
+    "- この場で起きる出来事、場所の様子、小道具、モブの登場は、話を進めるために自由に作ってよい。";
+  const processBullets = (sectionLines: string[]): string[] => {
+    const out: string[] = [];
+    let skipping = false;
+    for (const line of sectionLines) {
+      if (line.startsWith("- ")) {
+        skipping = /^- ゲスト[:：]/.test(line) || /^- ゲスト共通[:：]/.test(line);
+        if (skipping) continue;
+        if (line === LEGACY_COMMON_RULE) {
+          out.push(CURRENT_COMMON_RULE);
+          continue;
+        }
+        if (/^- ゲスト・モブ共通[:：]/.test(line)) {
+          let fixed = line
+            .replace(/^- ゲスト・モブ共通([:：])/, "- モブ共通$1")
+            .replaceAll("ゲスト・モブ", "モブ")
+            .replaceAll("ゲストやモブ", "モブ")
+            .replaceAll("ゲストとモブ", "モブ");
+          if (!fixed.includes("名前のあるキャラクターを登場させてはいけません")) {
+            fixed += "参加キャラクター以外の、名前のあるキャラクターを登場させてはいけません。";
+          }
+          out.push(fixed);
+          continue;
+        }
+        out.push(line);
+      } else if (!skipping) {
+        out.push(line);
+      }
+    }
+    return out;
+  };
+  const outLines: string[] = [...head];
+  for (const section of sections) {
+    if (isGuestCandidateHeading(section.heading) || isGuestOnlyRulesHeading(section.heading)) {
+      // 節ごと取り除く。直前の空行が残れば1つ落として詰める。
+      if (outLines[outLines.length - 1] === "") outLines.pop();
+      continue;
+    }
+    if (section.heading === "--- ゲスト・モブのルール ---") {
+      outLines.push("--- モブのルール ---", ...processBullets(section.lines));
+      continue;
+    }
+    if (!knownHeadings.has(section.heading)) {
+      // ゲスト時代の未知の節（候補一覧の別名見出し等）の可能性を
+      // 排除できないため、安全に再構築できないものとして扱う。
+      return null;
+    }
+    outLines.push(
+      section.heading,
+      ...(section.opaque ? section.lines : processBullets(section.lines)),
+    );
+  }
+  // 除去後もアプリ生成部分（設定本文とフレーバー等の利用者の文章を
+  // 除く）に「ゲスト」や候補節の名残があれば、安全側に倒して無効化する。
+  const tailForCheck = sections
+    .filter((s) => !s.opaque && !isGuestCandidateHeading(s.heading) && !isGuestOnlyRulesHeading(s.heading))
+    .map((s) => [s.heading, ...processBullets(s.lines)].join("\n"))
+    .join("\n")
+    .replaceAll("ゲスト・モブのルール", "モブのルール");
+  if (tailForCheck.includes("ゲスト") || tailForCheck.includes("参加者と同カテゴリのキャラクター")) {
+    return null;
+  }
+  while (outLines.length && outLines[outLines.length - 1] === "") outLines.pop();
+  return outLines.join("\n");
 }
 
 export function parseParsedLines(text: string): RegenParsedLine[] {
@@ -187,52 +334,31 @@ export async function saveContextSnapshot(db: Db, req: RequestRow, data: Context
 }
 
 /**
- * その回の生成で実際に送ったゲスト候補を、文脈スナップショットから返す
- * （2026-12-03）。completeRequest の書き戻しで、ゲスト発言の名前照合の
- * 対象集合として使う。候補は生成リクエストごとにランダム抽選されるため、
- * 再計算では再現できず、凍結したスナップショットだけが正になる。
- * スナップショットが無い・候補が記録されていない場合は空を返す
- * （その場合ゲストは全て従来通り頭文字アバターになる）。
+ * その回の生成で実際に使ったプロンプト全文と生成エンジンを、文脈
+ * スナップショットから返す（生成後の推敲用）。推敲パスは
+ * 生成時と同じ材料（キャラ設定・ルール・履歴）と、同じ生成エンジンで
+ * 行うため、凍結したスナップショットが正になる。スナップショットが
+ * 無い場合は null（推敲側は汎用の材料で形式・文章だけをチェックする）。
  */
-export async function guestCandidatesForRequest(
+export async function snapshotPromptsForRequest(
   db: Db,
   requestId: number,
-): Promise<{ characterId: number; displayName: string }[]> {
+): Promise<{ systemPrompt: string; userPrompt: string; engine: string; model: string } | null> {
   const rows = await db
     .select()
     .from(schema.contextSnapshots)
     .where(eq(schema.contextSnapshots.requestId, requestId));
   const snap = rows[0] ? parseSnapshotData(rows[0].snapshotJson) : null;
-  return (snap?.group?.guest_candidates ?? []).map((c) => ({
-    characterId: c.character_id,
-    displayName: c.display_name,
-  }));
-}
-
-/**
- * ゲスト発言のアイコン表示に使う名前照合の集合（2026-12-03 拡張）。
- * 従来は「その回に実際に送った候補（ランダム抽選で最大6人）」だけが対象
- * だったため、母集団（参加者と同カテゴリの非参加キャラ）に入りながら
- * 抽選で送られなかった登録キャラが推測で登場した場合に、その発言へ
- * アイコンが付かなかった（実例あり）。照合対象を
- * 母集団全体へ広げ、実際に送った候補は集合へ残す（カテゴリ変更などで
- * 現在の母集団から外れていても、送った事実がある候補は対象のまま）。
- * 母集団の外のキャラ（同カテゴリでない登録キャラ・未登録の推測ゲスト）
- * やモブは従来通り対象外で、頭文字アバターになる。
- */
-export async function guestIconMatchCandidates(
-  db: Db,
-  sentCandidates: { characterId: number; displayName: string }[],
-  memberIds: Set<number>,
-): Promise<{ characterId: number; displayName: string }[]> {
-  const byId = new Map<number, { characterId: number; displayName: string }>();
-  for (const c of await guestCandidatePoolRows(db, memberIds)) {
-    byId.set(c.id, { characterId: c.id, displayName: c.displayName });
-  }
-  for (const c of sentCandidates) {
-    if (!byId.has(c.characterId)) byId.set(c.characterId, c);
-  }
-  return [...byId.values()];
+  if (!snap) return null;
+  // 推敲も過去生成材料の再利用経路のため、旧ゲスト指示は送らない。
+  // 安全に取り除けない場合は元の生成指示なし（汎用材料）で推敲する。
+  const stripped = stripLegacyGuestInstructions(snap.system_prompt);
+  return {
+    systemPrompt: stripped ?? "",
+    userPrompt: snap.user_prompt,
+    engine: snap.ai?.engine ?? "",
+    model: snap.ai?.model ?? "",
+  };
 }
 
 /** 全体ログの生成記録の本文から、システム／ユーザープロンプトと生レスポンスを取り出す。 */
@@ -328,15 +454,28 @@ export async function resolveFrozenContext(db: Db, req: RequestRow): Promise<Fro
   if (snapRow) {
     const data = parseSnapshotData(snapRow.snapshotJson);
     if (data) {
-      return {
-        system_prompt: data.system_prompt,
-        user_prompt: data.user_prompt,
-        context_source: "snapshot",
-        context_snapshot_id: snapRow.id,
-        context_hash: snapRow.snapshotHash,
-        blocks: data.blocks,
-        snapshot: data,
-      };
+      // 旧スナップショットのゲスト候補・ゲスト登場ルールは再生成へ
+      // 送らない。安全に取り除けない場合は全体ログ側の復元も試し、
+      // どちらも駄目なら再生成を無効化する（履歴は保持）。
+      const stripped = stripLegacyGuestInstructions(data.system_prompt);
+      if (stripped !== null) {
+        const snapshot: ContextSnapshotData = {
+          ...data,
+          system_prompt: stripped,
+          group: data.group
+            ? { ...data.group, allow_guests: false, guest_candidates: undefined }
+            : data.group,
+        };
+        return {
+          system_prompt: stripped,
+          user_prompt: data.user_prompt,
+          context_source: "snapshot",
+          context_snapshot_id: snapRow.id,
+          context_hash: snapRow.snapshotHash,
+          blocks: data.blocks,
+          snapshot,
+        };
+      }
     }
   }
   const log = await findGenerationLog(db, req.id);
@@ -375,8 +514,12 @@ export async function resolveFrozenContext(db: Db, req: RequestRow): Promise<Fro
       blocks.push({ character_id: c.id, display_name: b.display_name, settings_text: b.settings, relation_text: "" });
     }
   }
+  // 全体ログ復元でも旧ゲスト指示は送らない。安全に取り除けない
+  // 旧バッチは再生成を無効化する（履歴は保持）。
+  const strippedLogPrompt = stripLegacyGuestInstructions(prompts.system);
+  if (strippedLogPrompt === null) return null;
   return {
-    system_prompt: prompts.system,
+    system_prompt: strippedLogPrompt,
     user_prompt: prompts.user,
     context_source: "log",
     context_snapshot_id: null,
@@ -458,6 +601,11 @@ function parseAiLabelFromLogTitle(title: string): { engine: string; model: strin
   if (xm) {
     const model = Object.entries(CODEX_MODEL_LABELS).find(([, v]) => v === xm[1])?.[0] ?? xm[1]!;
     return { engine: "codex", model };
+  }
+  const gm = /^Gemini \/ (.+)$/.exec(label);
+  if (gm) {
+    const model = Object.entries(GEMINI_MODEL_LABELS).find(([, v]) => v === gm[1])?.[0] ?? gm[1]!;
+    return { engine: "gemini", model };
   }
   return null;
 }
@@ -636,7 +784,8 @@ export async function recordOriginalRegeneration(
 /**
  * 会話画面へ返すバッチごとの再生成情報（request_id 単位）。
  * can_regenerate は、文脈スナップショットがあるか、全体ログから凍結文脈を
- * 復元できるバッチだけ true。has_history は再生成履歴（連番0含む）の有無、
+ * 復元できるバッチだけ true（旧ゲスト指示を安全に取り除けない旧バッチは
+ * 履歴を保持したまま false）。has_history は再生成履歴（連番0含む）の有無、
  * has_regen は実際の再生成（連番1以上）の記録の有無（「再生成履歴」ボタンは
  * これがある時だけ出す。連番0は生成完了時に常時作られるため、has_history
  * だけでは再生成したかどうかを判定できない）、running はそのバッチで
@@ -653,10 +802,13 @@ export async function regenBatchInfo(
   if (!ids.length) return out;
   for (const id of ids) out.set(id, { can_regenerate: false, has_history: false, has_regen: false, running: false });
   const snapRows = await db
-    .select({ requestId: schema.contextSnapshots.requestId })
+    .select({
+      requestId: schema.contextSnapshots.requestId,
+      snapshotJson: schema.contextSnapshots.snapshotJson,
+    })
     .from(schema.contextSnapshots)
     .where(inArray(schema.contextSnapshots.requestId, ids));
-  const snapSet = new Set(snapRows.map((r) => r.requestId));
+  const snapByRequestId = new Map(snapRows.map((r) => [r.requestId, r.snapshotJson]));
   const regenRows = await db
     .select({ requestId: schema.regenerations.requestId, status: schema.regenerations.status, seqNo: schema.regenerations.seqNo })
     .from(schema.regenerations)
@@ -672,9 +824,15 @@ export async function regenBatchInfo(
   for (const req of reqRows) {
     const e = out.get(req.id);
     if (!e) continue;
-    if (snapSet.has(req.id)) {
-      e.can_regenerate = true;
-      continue;
+    const snapJson = snapByRequestId.get(req.id);
+    if (snapJson !== undefined) {
+      const data = parseSnapshotData(snapJson);
+      // 旧ゲスト指示を安全に取り除けないスナップショットは、全体ログ
+      // 側の復元可否で判定し直す（どちらも駄目なら再生成不可）。
+      if (data && stripLegacyGuestInstructions(data.system_prompt) !== null) {
+        e.can_regenerate = true;
+        continue;
+      }
     }
     // スナップショットが無い既存バッチは、全体ログからの復元可否で判定する。
     e.can_regenerate = (await resolveFrozenContext(db, req)) !== null;
@@ -721,11 +879,11 @@ export async function sweepRegenTimeouts(db: Db) {
 }
 
 /**
- * ログイン切れ保留（auth_wait、2026-12-02）中の再生成の段を、保留からの
+ * ログイン切れ保留（auth_wait）中の再生成の段を、保留からの
  * 経過時間によらず全て pending へ戻す。runSignalAll から呼び、戻した
  * 件数を返す（返信・レビュー側の releaseAuthHeldRequestsAndReviews と
  * 同じ考え方。時間条件を置かない理由は failures.ts の auth_wait 節の
- * 2026-12-04 修正コメント参照）。
+ * 修正コメント参照）。
  */
 export async function releaseAuthHeldRegenerations(db: Db): Promise<number> {
   const held = await db
@@ -745,7 +903,7 @@ export async function releaseAuthHeldRegenerations(db: Db): Promise<number> {
 }
 
 /**
- * 使用量上限の制限待ち（rate_wait、2026-12-08）中の再生成の段のうち、
+ * 使用量上限の制限待ち（rate_wait）中の再生成の段のうち、
  * 再開予定時刻（error に残した失敗の詳細のリセット時刻。解釈できなければ
  * 保留から60分後）を過ぎたものを pending へ戻す。runSignalAll から呼び、
  * 戻した件数を返す（考え方は failures.ts の
@@ -773,7 +931,7 @@ export async function releaseRateHeldRegenerations(db: Db): Promise<number> {
 
 /**
  * 再生成の出力を解析する（completeRequest と同じ規則。通常生成の保存経路には
- * 乗せず、解析結果だけを返す）。グループの分割条件（ゲスト／モブ／ナレーション
+ * 乗せず、解析結果だけを返す）。グループの分割条件（モブ／ナレーション
  * 許可・自参加の選択肢切り分け）は、文脈スナップショットに残した生成時点の
  * 条件を正とし、無い場合（ログ復元）は現在のグループ設定と元のリクエストの
  * 発生源から求める。
@@ -785,11 +943,10 @@ export async function parseRegenOutput(
 ): Promise<{ lines: RegenParsedLine[]; choices: string[] } | null> {
   if (regen.targetKind === "chat") {
     // 通常生成（completeRequest）と解析規則を揃える: 段落分割・大声
-    // マーカー除去に加え、「」包みの出力側正規化（2026-12-08）も同じ
+    // マーカー除去に加え、「」包みの出力側正規化も同じ
     // 手順で適用する。包み判定の順序も通常生成に揃え、段落分割の前に
     // 返答全体を対象に包み判定・除去を行ってから段落ごとに判定する
-    // （複数段落にまたがる返答全体の包みを外すため。2026-12-08、監査
-    // 指摘への対応）。
+    // （複数段落にまたがる返答全体の包みを外すため）。
     const wholeUnwrapped = stripDialogueQuoteWrap(output);
     const bubbles = wholeUnwrapped
       .split(/\r?\n(?:[ \t　]*\r?\n)+/)
@@ -819,51 +976,31 @@ export async function parseRegenOutput(
   if (!g) return null;
   const memberRows = await groupMemberRows(db, g.id);
   const present = memberRows.filter((m) => m.character);
-  let extraSpeakers = g.allowGuests === 1 || g.allowMobs === 1;
+  let extraSpeakers = g.allowMobs === 1;
   let allowNarration = g.allowNarration === 1;
   let selfJoinSave = false;
   let selfName = g.selfName.trim() || "あなた";
-  // ゲスト候補の照合集合（2026-12-03、母集団へ拡張）: 元の生成で実際に
-  // 送った候補（スナップショットに凍結された集合）と、候補の母集団
-  // （参加者と同カテゴリの非参加キャラ全員）の和集合を使う。スナップ
-  // ショットが候補を記録していない世代のバッチでも、母集団は参加者
-  // 集合（スナップショットの participant_ids、無ければ現在の参加者）と
-  // 現在のカテゴリから求まるため、抽選で送られなかった同カテゴリの
-  // 登録キャラにもアイコンが付く。
-  // ログ復元（スナップショット無し）でも現在の参加者から母集団を求める。
-  let guestCandidates: { characterId: number; displayName: string }[] = [];
+  // ゲスト機能は削除済みのため、分割条件はモブ許可だけを見る
+  // （旧スナップショットの allow_guests は無視する）。
   const snapRows = regen.contextSnapshotId
     ? await db.select().from(schema.contextSnapshots).where(eq(schema.contextSnapshots.id, regen.contextSnapshotId))
     : [];
   const snap = snapRows[0] ? parseSnapshotData(snapRows[0].snapshotJson) : null;
   if (snap?.group) {
-    extraSpeakers = snap.group.allow_guests || snap.group.allow_mobs;
+    extraSpeakers = snap.group.allow_mobs;
     allowNarration = snap.group.allow_narration;
     selfJoinSave = snap.group.self_join_save;
     selfName = snap.group.self_name || selfName;
-    const sentCandidates = (snap.group.guest_candidates ?? []).map((c) => ({
-      characterId: c.character_id,
-      displayName: c.display_name,
-    }));
-    if (snap.group.allow_guests) {
-      const memberIds = new Set(snap.participant_ids.length ? snap.participant_ids : present.map((m) => m.characterId));
-      guestCandidates = await guestIconMatchCandidates(db, sentCandidates, memberIds);
-    }
   } else {
     const reqRows = await db.select().from(schema.replyRequests).where(eq(schema.replyRequests.id, regen.requestId));
     const req = reqRows[0];
     selfJoinSave = !!req && req.origin === "manual" && g.selfJoin === 1 && g.roleplayCharacterId == null;
-    // スナップショットが無い場合は、現在の参加者から母集団だけを求める
-    // （送った候補の記録は無いため、和集合は母集団のみになる）。
-    if (g.allowGuests === 1) {
-      guestCandidates = await guestIconMatchCandidates(db, [], new Set(present.map((m) => m.characterId)));
-    }
   }
   const { lines, choices } = splitGroupOutput(
     output,
     present.map((m) => ({ characterId: m.characterId, displayName: m.character!.displayName })),
     extraSpeakers || allowNarration || selfJoinSave
-      ? { extraSpeakers, allowNarration, selfJoin: selfJoinSave, selfName, guestCandidates }
+      ? { extraSpeakers, allowNarration, selfJoin: selfJoinSave, selfName }
       : undefined,
   );
   if (!lines.length) return null;
@@ -871,7 +1008,7 @@ export async function parseRegenOutput(
     lines: lines.map((l) => ({
       kind: l.kind,
       character_id: l.characterId,
-      guest_character_id: l.guestCharacterId,
+      guest_character_id: null,
       speaker_name: l.speakerName,
       body: l.body,
       is_loud: l.loud,

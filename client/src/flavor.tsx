@@ -96,7 +96,7 @@ export function FlavorListEditor({
         onClick={() => addFlavor(paste)}
         disabled={disabled}
         className="mt-2 w-full rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-        style={{ background: "var(--accent)" }}
+        style={{ background: "var(--accent-bg)" }}
       >
         {T.flavors.addButton}
       </button>

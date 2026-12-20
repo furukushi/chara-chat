@@ -3,10 +3,33 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
 import { deviceKey, extractProfileImageUrl, errMsg, useCategoryPushStatus, FIELDS, formatElapsed, elapsedSecondsSince } from "./shared";
-import { SheetHeader } from "./sheets";
+import { SheetHeader, useBackdropClose } from "./sheets";
 
+
+/** 一時的なテキスト欄へ本文を入れて選択し、コピーコマンドで写す。
+ * クリップボードAPIが使えない埋め込み表示向けの代替手段。 */
+function copyTextBySelection(text: string): boolean {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.readOnly = true;
+  ta.style.position = "fixed";
+  ta.style.top = "0";
+  ta.style.left = "0";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  try {
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    ta.remove();
+  }
+}
 
 export function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onCreateNew: () => void }) {
+  const backdropClose = useBackdropClose(onClose);
   const queryClient = useQueryClient();
   const [json, setJson] = useState("");
   const [error, setError] = useState("");
@@ -14,22 +37,44 @@ export function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onC
   const [fileBusy, setFileBusy] = useState(false);
   const [promptCopied, setPromptCopied] = useState(false);
   const [promptError, setPromptError] = useState("");
+  // コピーに失敗した時だけ本文を表示し、長押し等で手でコピーできる
+  // ようにする（全文出力シートと同じフォールバック）。
+  const [promptFallback, setPromptFallback] = useState<string | null>(null);
   // 生成用プロンプト（指示書＋形式説明）のコピー: 正本はサーバ側
-  // （settings-guide.ts）にあるため、押した時に取得してコピーする。
-  const copyGenerationPrompt = useMutation({
-    mutationFn: async () => {
-      const r = await api.getProfileGenerationPrompt({});
-      await navigator.clipboard.writeText(r.prompt);
-    },
-    onSuccess: () => {
-      setPromptError("");
-      setPromptCopied(true);
-    },
-    onError: () => {
-      setPromptCopied(false);
-      setPromptError(T.importSheet.generationPromptFailed);
-    },
+  // （settings-guide.ts）にある。シートを開いた
+  // 時点で先に取得しておき、押した直後に手元の本文をコピーする。
+  const generationPrompt = useQuery({
+    queryKey: ["profile-generation-prompt"],
+    queryFn: () => api.getProfileGenerationPrompt({}),
+    staleTime: 60000,
+    refetchOnWindowFocus: false,
   });
+  const copyGenerationPrompt = async () => {
+    const text = generationPrompt.data?.prompt;
+    if (!text) {
+      // 取得に失敗していた場合は取り直す。コピーは取得後に改めて
+      // 押してもらう（取得待ちを挟むと上記の理由で失敗するため）。
+      setPromptCopied(false);
+      setPromptError(T.importSheet.generationPromptLoadFailed);
+      void generationPrompt.refetch();
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // 埋め込み表示でクリップボードAPIが使えない環境向けに、
+      // 選択＋コピーコマンドでも試す。
+      if (!copyTextBySelection(text)) {
+        setPromptCopied(false);
+        setPromptFallback(text);
+        setPromptError(T.importSheet.generationPromptFailed);
+        return;
+      }
+    }
+    setPromptError("");
+    setPromptFallback(null);
+    setPromptCopied(true);
+  };
   const fileInputRef = useRef<HTMLInputElement>(null);
   const importChar = useMutation({
     mutationFn: async (text: string) => await api.importCharacter({ json: text, image_url: extractProfileImageUrl(text) }),
@@ -119,22 +164,20 @@ export function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onC
     refetchOnWindowFocus: false,
   });
   const avatarLinkEnabled = globalSettings.data?.avatar_link_enabled ?? false;
-  // アバター管理ツールが無い環境では連携は使えない（2026-12-17
-  // 利用者要望）。カテゴリ反映の導線は出さず、注記は
-  // 「アバター管理ツールが必要です」だけにする。
+  // アバター管理ツールが無い環境では連携は使えない。連携していない
+  // 時はカテゴリ反映の導線を出さず、注記も出さない（「取り込む」の下に「アバター管理ツールが必要です」
+  // だけ出ても何を指すか分からないため。全体設定の表示は従来通り）。
   const avatarToolAvailable = globalSettings.data?.avatar_tool_available ?? true;
   const avatarLinkUsable = avatarLinkEnabled && avatarToolAvailable;
   return (
     // 閉じる操作は右上の×と、シート外（オーバーレイ）のクリックのみ。
-    // 下部の「閉じる」ボタンは置かない（2026-12-12 利用者要望）。
+    // 下部の「閉じる」ボタンは置かない。
     <div
       className="sheet-overlay"
       role="dialog"
       aria-modal="true"
       aria-label={T.importSheet.title}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      {...backdropClose}
     >
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.importSheet.title} closeAria={T.common.close} onClose={onClose} />
@@ -151,8 +194,8 @@ export function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onC
         </button>
         <button
           type="button"
-          disabled={copyGenerationPrompt.isPending}
-          onClick={() => copyGenerationPrompt.mutate()}
+          disabled={generationPrompt.isPending}
+          onClick={() => void copyGenerationPrompt()}
           className="mt-3 w-full rounded-full px-4 py-2.5 font-bold disabled:opacity-50"
           style={{ background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }}
         >
@@ -163,6 +206,17 @@ export function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onC
         </p>
         {promptCopied && <p className="mt-1 text-sm" style={{ color: "var(--gold)" }} role="status">{T.importSheet.generationPromptCopied}</p>}
         {promptError && <p className="mt-1 text-sm" style={{ color: "var(--danger)" }}>{promptError}</p>}
+        {promptFallback !== null && (
+          <textarea
+            readOnly
+            value={promptFallback}
+            aria-label={T.importSheet.generationPromptTextAria}
+            rows={8}
+            className="mt-2 w-full rounded-2xl p-3 text-xs"
+            style={{ background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }}
+            onFocus={(e) => e.target.select()}
+          />
+        )}
         <label className="mt-5 block border-t pt-4 text-sm font-bold" style={{ color: "var(--text)", borderColor: "var(--border)" }} htmlFor="import-json">
           {T.importSheet.jsonLabel}
         </label>
@@ -199,23 +253,21 @@ export function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onC
         >
           {fileBusy ? T.importSheet.fileImporting : T.importSheet.fileButton}
         </button>
+        {/* JSONが空の間は押しても効果が無いため、グレーアウトして
+            押せなくする。入力されると色が戻って押せるようになる。 */}
         <button
           type="button"
-          disabled={importChar.isPending || fileBusy}
-          onClick={() => {
-            if (!json.trim()) { setError(T.importSheet.jsonRequired); return; }
-            importChar.mutate(json);
-          }}
-          className="mt-4 w-full rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-          style={{ background: "var(--accent)" }}
+          disabled={!json.trim() || importChar.isPending || fileBusy}
+          onClick={() => importChar.mutate(json)}
+          className={`mt-4 w-full rounded-full px-4 py-2.5 font-bold ${json.trim() ? "disabled:opacity-50" : ""}`}
+          style={
+            json.trim()
+              ? { background: "var(--accent-bg)", color: "#fff" }
+              : { background: "var(--surface-alt)", color: "var(--dim)" }
+          }
         >
           {T.importSheet.importButton}
         </button>
-        {!avatarLinkUsable && (
-          <p className="mt-5 border-t pt-4 text-xs leading-relaxed" style={{ color: "var(--dim)", borderColor: "var(--border)" }}>
-            {avatarToolAvailable ? T.importSheet.avatarLinkOffNote : T.home.avatarToolRequired}
-          </p>
-        )}
         {avatarLinkUsable && (
         <>
         <div className="mt-5 border-t pt-4" style={{ borderColor: "var(--border)" }}>

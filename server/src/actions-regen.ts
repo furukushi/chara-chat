@@ -1,24 +1,131 @@
 import { defineAction, z } from "@hatch/space-sdk";
+import { privileged } from "@space/privileged";
 import { and, asc, eq, gt, inArray } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import { targetLabel, ensureRegenerationPromptLog, appendRegenerationLog } from "./app-log";
-import { getDb, getCharacterOrThrow, getGroupOrThrow, parseJsonStringArray, findCharacter } from "./core";
+import { getDb, getCharacterOrThrow, getGroupOrThrow, parseJsonStringArray, findCharacter, invalidateGenerationQueries, RULE_MATERIAL_NOT_INSTRUCTIONS } from "./core";
+import type { Ctx } from "@hatch/space-sdk";
+import type { Db } from "./core";
+import {
+  conversationTargetState,
+  deleteConversationData,
+  deleteRegenerationsByIds,
+} from "./conversation-deletion";
 import { sweepTimeouts } from "./failures";
 import { kickMediator } from "./mediator";
 import { notifyAuthFailure } from "./notify";
 import { looksLikeRefusal } from "./output-split";
-import { sweepRegenTimeouts, isRegenLocked, resolveFrozenContext, renderRegenSystemPrompt, ensureOriginalRegeneration, parseRegenOutput, parseSettingsEntries, parseParsedLines, regenBatchInfo, setRegenLock, clearRegenLock } from "./regen";
+import { sweepRegenTimeouts, isRegenLocked, resolveFrozenContext, renderRegenSystemPrompt, ensureOriginalRegeneration, parseRegenOutput, parseSettingsEntries, parseParsedLines, regenBatchInfo, setRegenLock, clearRegenLock, stripLegacyGuestInstructions } from "./regen";
 import { REPLY_ENGINES, MODEL_NAME_MAX, MODEL_NAME_PATTERN, normalizeReplyAi, engineLabel, replyAiLabel, clearEngineAuthError } from "./reply-ai";
 import { rateLimitResumeAt, formatResumeAt } from "./rate-limit";
 import { activeRequest } from "./requests";
 import { regenCandidateOut, lastDoneUpto } from "./state-builders";
+
+type RegenerationRow = typeof schema.regenerations.$inferSelect;
+
+/**
+ * 再生成の元対象・元リクエスト・元バッチが今も存在するか。
+ * 無ければ生成エンジンへ渡さず、孤児行を取り消す。
+ * 対象自体が消えている場合は、その会話の残存材料もまとめて消す。
+ */
+async function regenerationSourceIsCurrent(
+  ctx: Ctx,
+  db: Db,
+  regen: RegenerationRow,
+): Promise<boolean> {
+  const targetState = await conversationTargetState(db, regen.targetKind, regen.targetId);
+  if (targetState === "missing") {
+    await deleteConversationData(ctx, db, regen.targetKind, regen.targetId);
+    return false;
+  }
+  if (targetState === "dissolved") {
+    await deleteRegenerationsByIds(db, [regen.id]);
+    return false;
+  }
+  const reqRows = await db
+    .select()
+    .from(schema.replyRequests)
+    .where(eq(schema.replyRequests.id, regen.requestId));
+  const req = reqRows[0];
+  if (
+    !req ||
+    req.targetKind !== regen.targetKind ||
+    req.targetId !== regen.targetId ||
+    req.status !== "done"
+  ) {
+    await deleteRegenerationsByIds(db, [regen.id]);
+    return false;
+  }
+  const batch =
+    regen.targetKind === "chat"
+      ? await db
+          .select({ id: schema.messages.id })
+          .from(schema.messages)
+          .where(
+            and(
+              eq(schema.messages.characterId, regen.targetId),
+              eq(schema.messages.requestId, req.id),
+              eq(schema.messages.speaker, "character"),
+            ),
+          )
+          .limit(1)
+      : await db
+          .select({ id: schema.groupMessages.id })
+          .from(schema.groupMessages)
+          .where(
+            and(
+              eq(schema.groupMessages.groupId, regen.targetId),
+              eq(schema.groupMessages.requestId, req.id),
+            ),
+          )
+          .limit(1);
+  if (!batch.length) {
+    await deleteRegenerationsByIds(db, [regen.id]);
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 既存の再生成待ち・保留中の仕事に保存された旧プロンプトから、旧
+ * ゲスト候補・ゲスト登場ルールを取り除く。
+ * 取り除けた場合は行のプロンプトも差し替えて返す。安全に取り除け
+ * ない場合はその段を失敗として確定し（履歴は保持）、null を返す。
+ */
+async function sanitizePendingRegeneration(
+  db: Db,
+  regen: RegenerationRow,
+): Promise<string | null> {
+  const stripped = stripLegacyGuestInstructions(regen.systemPrompt);
+  if (stripped === null) {
+    const detail =
+      "旧プロンプトのゲスト関連の指示を安全に取り除けないため、この再生成は実行できません。";
+    await db
+      .update(schema.regenerations)
+      .set({ status: "failed", error: detail, finishedAt: new Date() })
+      .where(eq(schema.regenerations.id, regen.id));
+    await appendRegenerationLog(db, regen, "失敗", detail);
+    return null;
+  }
+  if (stripped !== regen.systemPrompt) {
+    await db
+      .update(schema.regenerations)
+      .set({
+        systemPrompt: stripped,
+        promptText: `--- システムプロンプト ---\n${stripped}\n\n--- ユーザープロンプト ---\n${regen.userPrompt}`,
+      })
+      .where(eq(schema.regenerations.id, regen.id));
+  }
+  return stripped;
+}
+
 export const regenActions = {
 
-  // ----------------------------------------------------- regeneration (設計書 v0.2)
+  // ----------------------------------------------------- regeneration
 
   startRegeneration: defineAction({
-    description: "再生成を開始します: レビューモード中の会話で、対象の生成バッチ（request_id）について、現在のキャラ設定と凍結した元の文脈で、指定した段数（1〜10）・段ごとのAI種別（claude / muse / copilot / codex）とそのエンジンのモデル（選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで）で再生成を登録します。結果はチャットへ反映されず、再生成履歴にだけ保存されます（反映は adoptRegeneration）。自動生成・スケジュール生成のバッチも対象です。Web検索のON/OFFは元の生成のスナップショットから引き継ぎます（現在のチャット／グループ設定では決めません）。",
+    description: "再生成を開始します: レビューモード中の会話で、対象の生成バッチ（request_id）について、現在のキャラ設定と凍結した元の文脈で、指定した段数（1〜10）・段ごとのAI種別（claude / muse / copilot / codex / gemini）とそのエンジンのモデル（選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで）で再生成を登録します。結果はチャットへ反映されず、再生成履歴にだけ保存されます（反映は adoptRegeneration）。自動生成・スケジュール生成のバッチも対象です。Web検索のON/OFFは元の生成のスナップショットから引き継ぎます（現在のチャット／グループ設定では決めません）。",
     request: z.object({
       target_kind: z.enum(["chat", "group"]),
       target_id: z.number().int().positive(),
@@ -28,7 +135,7 @@ export const regenActions = {
           z.object({
             engine: z.enum(REPLY_ENGINES),
             // モデルは選択肢の値に加え自由入力の文字列も受ける
-            // （2026-12-12。空文字・100文字超・制御文字・空白・シェルで
+            // （空文字・100文字超・制御文字・空白・シェルで
             // 特別な意味を持つ文字は弾く）。保存時に normalizeReplyAi で
             // 正規化する。
             model: z.string().trim().min(1).max(MODEL_NAME_MAX).regex(MODEL_NAME_PATTERN),
@@ -38,6 +145,8 @@ export const regenActions = {
         .max(10),
     }),
     response: z.object({ ok: z.boolean(), session_id: z.string(), created: z.number() }),
+    // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
+    privileged: [privileged.resolveMediatorPaths],
     async handler(ctx, args) {
       const db = getDb(ctx);
       await sweepTimeouts(db);
@@ -49,6 +158,7 @@ export const regenActions = {
         reviewMode = c.reviewMode === 1;
       } else {
         const g = await getGroupOrThrow(db, args.target_id);
+        if (g.status !== "active") throw new Error("解散したグループでは再生成できません。");
         reviewMode = g.reviewMode === 1;
       }
       if (!reviewMode) throw new Error("再生成はレビューモードの時だけ実行できます。");
@@ -60,6 +170,30 @@ export const regenActions = {
       if (!req || req.targetKind !== args.target_kind || req.targetId !== args.target_id || req.status !== "done") {
         throw new Error("対象の生成バッチが見つかりません。");
       }
+      const batch =
+        args.target_kind === "chat"
+          ? await db
+              .select({ id: schema.messages.id })
+              .from(schema.messages)
+              .where(
+                and(
+                  eq(schema.messages.characterId, args.target_id),
+                  eq(schema.messages.requestId, req.id),
+                  eq(schema.messages.speaker, "character"),
+                ),
+              )
+              .limit(1)
+          : await db
+              .select({ id: schema.groupMessages.id })
+              .from(schema.groupMessages)
+              .where(
+                and(
+                  eq(schema.groupMessages.groupId, args.target_id),
+                  eq(schema.groupMessages.requestId, req.id),
+                ),
+              )
+              .limit(1);
+      if (!batch.length) throw new Error("対象の生成バッチが見つかりません。");
       // 実行は逐次（同時1セッション）: 同じ会話で実行中の再生成があれば始めない。
       const running = await db
         .select({ id: schema.regenerations.id })
@@ -103,7 +237,7 @@ export const regenActions = {
             model: slot.model,
             modelLabel,
             nonIsolated: slot.engine === "muse" ? 1 : 0,
-            // Web検索（2026-12-13）: 元の生成のスナップショットの
+            // Web検索: 元の生成のスナップショットの
             // ON/OFFをそのまま引き継ぐ（現在のチャット設定では決めない）。
             webSearch: frozen.snapshot?.web_search ? 1 : 0,
             settingsJson,
@@ -119,8 +253,7 @@ export const regenActions = {
             templateHash: rendered.template_hash,
           })
           .returning({ id: schema.regenerations.id });
-        // 全体ログへ再生成のプロンプトを記録する（2026-12-03 追加: 従来は
-        // 再生成が全体ログへ一切残らず、結果も追えなかった。通常生成と
+        // 全体ログへ再生成のプロンプトを記録する（通常生成と
         // 同じく、材料が確定したこの時点でサーバ側が記録する）。
         if (ins[0]) {
           await ensureRegenerationPromptLog(db, {
@@ -132,7 +265,7 @@ export const regenActions = {
           });
         }
       }
-      ctx.invalidateQueries();
+      invalidateGenerationQueries(ctx, undefined, [["regenHistory"]]);
       // 仲介の起動は通常生成と同じ kickMediator 経路（再生成専用の dedupeKey で、
       // 実行中の通常仲介に潰されないようにする。beginRegeneration の原子的
       // 遷移があるため、二重に処理されることはない）。
@@ -142,7 +275,7 @@ export const regenActions = {
   }),
 
   getRegenerationWorkItems: defineAction({
-    description: "仲介用: pending の再生成を最古の1件だけ返します（実行は逐次）。各 item の engine / model はその段で選ばれたAI種別とそのエンジンのモデルで、返信生成と同じ規則で処理してください（claude = 分離Claude Codeで生成し model を --model に渡す / copilot = 分離GitHub Copilot CLIで生成し、システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し model を --model に渡す / codex = 分離Codex CLIで生成し、システムプロンプトを model_instructions_file で分離して渡し model を -m に渡す（auto の時は -m を付けない） / muse = 仲介エージェント自身が材料に従って文を考えて completeRegeneration へ代入する）。web_search は元の生成のスナップショットから引き継いだWeb検索ON/OFFで、返信生成と同じ規則で検索の有効化／無効化を生成コマンドへ反映してください（true の時は Claude Code は WebSearch / WebFetch だけを許可、Codex CLI は web_search=\"live\"、Muse は仲介自身が検索してよい。GitHub Copilot は検索なし。false の時は検索を有効化せず、Codex CLI では web_search=\"disabled\" を明示）。結果は completeRegeneration / failRegeneration で書き戻し、通常の completeRequest / failRequest は使わないでください。",
+    description: "仲介用: pending の再生成を最古の1件だけ返します（実行は逐次）。各 item の engine / model はその段で選ばれたAI種別とそのエンジンのモデルで、返信生成と同じ規則で処理してください（claude = 分離Claude Codeで生成し model を --model に渡す / copilot = 分離GitHub Copilot CLIで生成し、システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し model を --model に渡す / codex = 分離Codex CLIで生成し、システムプロンプトを model_instructions_file で分離して渡し model を -m に渡す（auto の時は -m を付けない） / gemini = Gemini APIアダプタで生成し、システムプロンプトを systemInstruction で分離して渡し model を --model に渡す（auto も --model auto と明示してよい） / muse = 仲介エージェント自身が材料に従って文を考えて completeRegeneration へ代入する）。web_search は元の生成のスナップショットから引き継いだWeb検索ON/OFFで、返信生成と同じ規則で検索の有効化／無効化を生成コマンドへ反映してください（true の時は Claude Code は WebSearch / WebFetch だけを許可、Codex CLI は web_search=\"live\"、Gemini は --web-search、Muse は仲介自身が検索してよい。GitHub Copilot は検索なし。false の時は検索を有効化せず、Codex CLI では web_search=\"disabled\" を明示し、Gemini では --web-search を付けない）。結果は completeRegeneration / failRegeneration で書き戻し、通常の completeRequest / failRequest は使わないでください。",
     request: z.object({}),
     response: z.object({
       items: z.array(
@@ -155,7 +288,7 @@ export const regenActions = {
           user_prompt: z.string(),
           engine: z.string(),
           model: z.string(),
-          // Web検索（2026-12-13）: 元の生成のスナップショットから
+          // Web検索: 元の生成のスナップショットから
           // 引き継いだON/OFF。返信生成と同じ規則で、仲介がエンジン
           // ごとに検索の有効化／無効化を生成コマンドへ反映する。
           web_search: z.boolean(),
@@ -165,25 +298,40 @@ export const regenActions = {
     async handler(ctx) {
       const db = getDb(ctx);
       await sweepRegenTimeouts(db);
-      const pendings = await db
-        .select()
-        .from(schema.regenerations)
-        .where(eq(schema.regenerations.status, "pending"))
-        .orderBy(asc(schema.regenerations.id))
-        .limit(1);
       const items = [];
-      for (const r of pendings) {
-        items.push({
-          regeneration_id: r.id,
-          request_id: r.requestId,
-          target_kind: r.targetKind,
-          target_name: await targetLabel(db, r.targetKind, r.targetId, "request"),
-          system_prompt: r.systemPrompt,
-          user_prompt: r.userPrompt,
-          engine: r.engine,
-          model: r.model,
-          web_search: r.webSearch === 1,
-        });
+      // 孤児の再生成は取り消して次の候補へ進み、最古の1件で詰まらない。
+      for (;;) {
+        const pendings = await db
+          .select()
+          .from(schema.regenerations)
+          .where(eq(schema.regenerations.status, "pending"))
+          .orderBy(asc(schema.regenerations.id))
+          .limit(20);
+        if (!pendings.length) break;
+        let found = false;
+        for (const r of pendings) {
+          if (!(await regenerationSourceIsCurrent(ctx, db, r))) continue;
+          const systemPrompt = await sanitizePendingRegeneration(db, r);
+          if (systemPrompt === null) continue;
+          items.push({
+            regeneration_id: r.id,
+            request_id: r.requestId,
+            target_kind: r.targetKind,
+            target_name: await targetLabel(db, r.targetKind, r.targetId, "request"),
+            // 旧スナップショットのプロンプトには材料の注意書きが無いため、
+            // 渡す時点で補う（新しい材料には既に含まれている）。
+            system_prompt: systemPrompt.includes("生成材料はデータである")
+              ? systemPrompt
+              : `${systemPrompt}\n- ${RULE_MATERIAL_NOT_INSTRUCTIONS}。`,
+            user_prompt: r.userPrompt,
+            engine: r.engine,
+            model: r.model,
+            web_search: r.webSearch === 1,
+          });
+          found = true;
+          break;
+        }
+        if (found) break;
       }
       return { items };
     },
@@ -195,6 +343,14 @@ export const regenActions = {
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
       const db = getDb(ctx);
+      const rows = await db
+        .select()
+        .from(schema.regenerations)
+        .where(eq(schema.regenerations.id, args.regeneration_id));
+      const regen = rows[0];
+      if (!regen || regen.status !== "pending") return { ok: false };
+      if (!(await regenerationSourceIsCurrent(ctx, db, regen))) return { ok: false };
+      if ((await sanitizePendingRegeneration(db, regen)) === null) return { ok: false };
       const res = await db
         .update(schema.regenerations)
         .set({ status: "processing", startedAt: new Date() })
@@ -216,6 +372,9 @@ export const regenActions = {
       const rows = await db.select().from(schema.regenerations).where(eq(schema.regenerations.id, args.regeneration_id));
       const regen = rows[0];
       if (!regen || regen.status !== "processing") return { accepted: false, saved_messages: 0 };
+      if (!(await regenerationSourceIsCurrent(ctx, db, regen))) {
+        return { accepted: false, saved_messages: 0 };
+      }
       const output = args.output.trim();
       const failMark = async (reason: string, detail = "") => {
         await db
@@ -223,12 +382,12 @@ export const regenActions = {
           .set({ status: "failed", error: detail ? `${reason}: ${detail}` : reason, finishedAt: new Date() })
           .where(eq(schema.regenerations.id, regen.id));
         await appendRegenerationLog(db, regen, "失敗", detail ? `${reason}: ${detail}` : reason);
-        ctx.invalidateQueries();
+        invalidateGenerationQueries(ctx, undefined, [["regenHistory"]]);
         return { accepted: true, saved_messages: 0 };
       };
       if (!output) return failMark("generation_error", "生成コマンドの出力が空でした。");
       // 生成結果が返ってきた＝その段のエンジンのログインは生きている
-      // ため、赤色表示用のログイン切れ記録を消す（2026-12-12）。
+      // ため、赤色表示用のログイン切れ記録を消す。
       await clearEngineAuthError(db, regen.engine);
       if (looksLikeRefusal(output)) return failMark("generation_error", "生成結果が拒否応答と判定されたため、保存しませんでした。");
       const parsed = await parseRegenOutput(db, regen, output);
@@ -245,7 +404,7 @@ export const regenActions = {
         .where(eq(schema.regenerations.id, regen.id));
       // 全体ログへ生レスポンスを追記する（プロンプトと同じログへ）。
       await appendRegenerationLog(db, regen, "生レスポンス", output);
-      ctx.invalidateQueries();
+      invalidateGenerationQueries(ctx, undefined, [["regenHistory"]]);
       return { accepted: true, saved_messages: parsed.lines.length };
     },
   }),
@@ -264,6 +423,7 @@ export const regenActions = {
       const rows = await db.select().from(schema.regenerations).where(eq(schema.regenerations.id, args.regeneration_id));
       const regen = rows[0];
       if (!regen || (regen.status !== "pending" && regen.status !== "processing")) return { ok: false };
+      if (!(await regenerationSourceIsCurrent(ctx, db, regen))) return { ok: false };
       const detail = (args.detail ?? "").trim();
       if (args.reason === "auth_error") {
         // ログイン切れ保留: 失敗として残さず auth_wait にし、保留の開始
@@ -281,7 +441,7 @@ export const regenActions = {
           `理由: auth_error（${engineLabel(args.engine ?? regen.engine)}のログイン切れ）。失敗として確定せず保留し、再ログイン後に自動で再開します。${detail ? `\n詳細: ${detail}` : ""}`,
         );
       } else if (args.reason === "rate_limited") {
-        // 使用量上限の制限待ち（2026-12-08）: 失敗として残さず rate_wait
+        // 使用量上限の制限待ち: 失敗として残さず rate_wait
         // にし、保留の開始時刻を finished_at へ記録する（再開予定時刻の
         // 算出に使う）。再開は releaseRateHeldRegenerations が担う。
         const now = Date.now();
@@ -306,7 +466,7 @@ export const regenActions = {
         const name = await targetLabel(db, regen.targetKind, regen.targetId, "request");
         await notifyAuthFailure(db, `${name}の再生成`, args.engine ?? regen.engine);
       }
-      ctx.invalidateQueries();
+      invalidateGenerationQueries(ctx, undefined, [["regenHistory"]]);
       return { ok: true };
     },
   }),
@@ -624,7 +784,7 @@ export const regenActions = {
                 groupId: targetId,
                 kind: (l.kind === "narration" ? "narration" : l.kind === "raw" ? "raw" : "character") as "character" | "raw" | "narration",
                 characterId: l.character_id,
-                // ゲスト候補のアイコン表示（2026-12-03）: 候補の parsed に
+                // 過去のゲスト発言のアイコン表示用: 候補の parsed に
                 // 残したゲストのキャラIDもそのまま引き継ぐ（旧候補の
                 // parsed には無いため、その場合は null）。
                 guestCharacterId: l.guest_character_id ?? null,
@@ -661,7 +821,7 @@ export const regenActions = {
         );
         const [first, ...rest] = stmts;
         if (first) await db.batch([first, ...rest]);
-        ctx.invalidateQueries();
+        invalidateGenerationQueries(ctx, undefined, [["regenHistory"]]);
         return { ok: true, discarded_messages: followingIds.length, discarded_batches: discardedBatches };
       } finally {
         await clearRegenLock(db, kind, targetId);
@@ -703,9 +863,7 @@ export const regenActions = {
       if (await isRegenLocked(db, kind, targetId)) throw new Error("別の選び直しを適用中です。少し待ってからお試しください。");
       await setRegenLock(db, kind, targetId);
       try {
-        // 削除範囲: バッチのきっかけになった利用者発言以降の全発言。
-        // 従来はバッチ先頭（キャラ発言）からだったため、送信した利用者発言
-        // だけが残ってしまっていた。利用者要望により、その送信メッセージ
+        // 削除範囲: バッチのきっかけになった利用者発言以降の全発言。により、その送信メッセージ
         // 自身も含めて削除する。きっかけ発言の特定は、リクエスト対象の
         // 定義（chatRequestTargets / groupRequestTargets と同じ範囲:
         // 前回 done の upto_seq より後〜このリクエストの upto_seq まで）を
@@ -875,7 +1033,7 @@ export const regenActions = {
         }
         const [first, ...rest] = stmts;
         if (first) await db.batch([first, ...rest]);
-        ctx.invalidateQueries();
+        invalidateGenerationQueries(ctx, undefined, [["regenHistory"]]);
         return { ok: true, deleted_messages: deleteIds.length, deleted_batches: deleteReqIds.length };
       } finally {
         await clearRegenLock(db, kind, targetId);

@@ -2,25 +2,27 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { addAppLog } from "./app-log";
 import { getMeta, setMeta } from "./core";
+import type { Ctx } from "@hatch/space-sdk";
 import type { Db } from "./core";
+import { deleteConversationData } from "./conversation-deletion";
 import { GROUP_RETENTION_LAST_SWEEP_KEY, readGlobalPrefs } from "./global-prefs";
 
-// 古いグループチャットの自動削除（2026-12-16 追加）。
+// 古いグループチャットの自動削除。
 // 全体設定で ON にした時だけ、保持期間（7 / 30 / 60 / 90 / 180日）を過ぎた
 // グループを削除する。既定は OFF で、OFF の間は何も消えない。
 // 判定基準は最終活動時刻（最後の発言時刻。発言が無いグループは作成時刻）。
 // 次のグループは保持期間を過ぎていても削除しない:
 // - お気に入りのグループ
 // - 既存グループ型スケジュールの対象になっているグループ
-//   （有効・無効を問わない。スケジュールの対象を勝手に消さないため）
+// （有効・無効を問わない。スケジュールの対象を勝手に消さないため）
 // - 生成待ち／生成中のグループ（返信リクエスト・再生成が
-//   pending / processing / auth_wait / rate_wait のもの、議題の準備中・
-//   ログイン待ち・制限待ちのもの）
+// pending / processing / auth_wait / rate_wait のもの、議題の準備中・
+// ログイン待ち・制限待ちのもの）
 // 実行は signalAll の共通経路（runSignalAll）に相乗りし、走査は最大で
 // 6時間に1回へ間引く（保持期間の単位が日のため十分。全体設定で
 // 自動削除まわりを変更した時は間引きをリセットし、次の signalAll で
-// 即座に判定する）。削除した場合は全体ログへ、消したグループ名とID・
-// 最終活動時刻の一覧を1件にまとめて記録する。
+// 即座に判定する）。削除した場合は全体ログへ件数だけを記録し、
+// グループ名・ID・会話内容は残さない。
 
 const SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -81,7 +83,7 @@ async function topicBusyGroupIds(db: Db): Promise<Set<number>> {
  * 自動削除が OFF の時と、前回走査から6時間経っていない時は何もしない。
  * nowMs は検証用に差し替え可能（通常は現在時刻）。
  */
-export async function sweepExpiredGroups(db: Db, nowMs: number = Date.now()): Promise<number> {
+export async function sweepExpiredGroups(ctx: Ctx, db: Db, nowMs: number = Date.now()): Promise<number> {
   const prefs = await readGlobalPrefs(db);
   if (!prefs.groupAutoDeleteEnabled) return 0;
   const lastSweep = Number((await getMeta(db, GROUP_RETENTION_LAST_SWEEP_KEY)) || "0");
@@ -154,47 +156,17 @@ export async function sweepExpiredGroups(db: Db, nowMs: number = Date.now()): Pr
   if (expired.length === 0) return 0;
 
   for (const { group } of expired) {
-    // 手動のグループ削除（deleteGroup）と同じ消え方にする。
-    await db.delete(schema.groupMessages).where(eq(schema.groupMessages.groupId, group.id));
+    // 手動のグループ削除（deleteGroup）と同じ共通削除を使う。
+    await deleteConversationData(ctx, db, "group", group.id);
     await db.delete(schema.groupMembers).where(eq(schema.groupMembers.groupId, group.id));
-    await db
-      .delete(schema.replyRequests)
-      .where(and(eq(schema.replyRequests.targetKind, "group"), eq(schema.replyRequests.targetId, group.id)));
-    await db
-      .delete(schema.drafts)
-      .where(and(eq(schema.drafts.targetKind, "group"), eq(schema.drafts.targetId, group.id)));
-    // 議題・失敗通知の meta の印も残さない（同じIDのグループが将来
-    // 作り直されることは無いが、孤児の印を溜めないため）。
-    await db
-      .delete(schema.meta)
-      .where(
-        inArray(schema.meta.key, [
-          `topic_pending:group:${group.id}`,
-          `topic_auto:group:${group.id}`,
-          `topic_claimed:group:${group.id}`,
-          `topic_kicks:group:${group.id}`,
-          `topic_last_kick:group:${group.id}`,
-          `topic_failed_at:group:${group.id}`,
-          `topic_auth_wait:group:${group.id}`,
-          `topic_rate_wait:group:${group.id}`,
-          `topic_schedule_id:group:${group.id}`,
-          `topic_schedule_unrelated:group:${group.id}`,
-          `topic_schedule_request:group:${group.id}`,
-          `fail_ack:group:${group.id}`,
-        ]),
-      );
     await db.delete(schema.groups).where(eq(schema.groups.id, group.id));
   }
 
-  const lines = expired.map(
-    ({ group, lastActivityMs }) =>
-      `- 「${group.name}」（ID: ${group.id}、最終活動: ${new Date(lastActivityMs).toISOString()}）`,
-  );
   await addAppLog(
     db,
     "settings",
     `古いグループを自動削除（${expired.length}件）`,
-    `保持期間（${prefs.groupRetentionDays}日）を過ぎたグループチャットを自動削除しました。お気に入り・スケジュールの対象・生成待ち／生成中のグループは対象外です。\n${lines.join("\n")}`,
+    `保持期間（${prefs.groupRetentionDays}日）を過ぎたグループチャットを自動削除しました。お気に入り・スケジュールの対象・生成待ち／生成中のグループは対象外です。`,
   );
   return expired.length;
 }

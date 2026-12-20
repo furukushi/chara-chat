@@ -8,7 +8,7 @@ import { failReviewRow } from "./failures";
 import { profileToParts, uniqueDisplayName } from "./profile";
 
 
-// ------------------------------------------------------- reviews (v1.5)
+// ------------------------------------------------------- reviews
 
 /**
  * 見直しの「変更なし」応答のマーカー行。変更が無い場合、見直しAIは設定JSONを
@@ -121,7 +121,7 @@ export const reviewHistoryEntryOut = z.object({
   // "rereview" = 再レビュー（parent_review_id が元のレビュー）、
   // "tidy" = 指示書に沿って整理。差分があった見直しは種別によらず
   // 承認待ち status=awaiting_approval で止まり、承認で done・却下で
-  // rejected になる（2026-12-16）。
+  // rejected になる。
   review_kind: z.string(),
   parent_review_id: z.number().nullable(),
   character_id: z.number(),
@@ -135,7 +135,7 @@ export const reviewHistoryEntryOut = z.object({
   prompt_text: z.string(),
   response_text: z.string(),
   feedback: z.string(),
-  // グッド／バッドの区別（2026-12-04）: 手動レビューの発言レビューだけが
+  // グッド／バッドの区別: 手動レビューの発言レビューだけが
   // "good" / "bad" を持ち、それ以外（設定全体・自動・再レビュー・旧記録）は ""。
   verdict: z.string(),
   intent: z.string(),
