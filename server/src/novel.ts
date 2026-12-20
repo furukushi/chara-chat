@@ -424,19 +424,24 @@ return parseJsonArraySafe<MemoItem>(memo.itemsJson)
 /**
  * 本文に併記された出典の記述を本文から切り離す（既存データの移行と、
  * リサーチ結果が本文へ出典を混ぜて返してきた場合の防御に使う）。
- * 対象は、出典を示す括弧書き（「（出典：…）」「（…調査）」や、情報源の
- * 名称だけからなる括弧書き）と、行頭の「出典：…」の行。
+ * 対象は、出典である根拠が明確なものだけに限る: 「出典：」等の明示
+ * ラベル、明確なURL、日付付きの調査表記（「（日付＋調査）」形式）と、
+ * 行頭の「出典：…」の行。
+ * 英数字だけの括弧書き（例:「合言葉（OPEN）を覚える。」）や、「調査」を
+ * 含むだけの括弧書き（例:「彼は隊長（調査担当）だ。」）は通常の文章
+ * として残す。情報源名だけの括弧書きも、ラベル・URL・日付が無ければ
+ * 出典とはみなさない（誤って本文を削るより、出典が本文に残る方を選ぶ）。
  * 切り離した記述は source として返し、本文からは取り除く。
  */
 export function splitSourceFromBody(body: string): { body: string; source: string} {
 const sources: string[] = [];
 let cleaned = body;
-// 行頭の「出典：…」の行を切り離す。
+// 行頭の「出典：…」等の行を切り離す。
 cleaned = cleaned
 .split("\n")
 .filter((line) => {
 const t = line.trim();
-if (/^出典\s*[:：]/.test(t)) {
+if (/^(出典|情報源|参照元|引用元|参考資料|ソース)\s*[:：]/.test(t)) {
 sources.push(t);
 return false;
 }
@@ -449,13 +454,17 @@ return true;
 const isSourceParenthetical = (inner: string): boolean => {
 const t = inner.trim();
 if (t.length > 200) return false;
-if (/^出典\s*[:：]/.test(t)) return true;
-if (/^\d{4}-\d{2}-\d{2}\s*調査$/.test(t)) return true;
-// 特定の情報源名に依存しない一般判定: 出典・調査・百科・Wiki等の語を
-// 含む括弧書きと、情報源名だけからなる英数字の括弧書き（例: サイト名）を
-// 出典とみなす。
-if (!t.includes("。") && /(出典|情報源|参照|参考資料|調査|百科|Wiki|wiki|公式サイト|公式ページ|ウェブサイト|ホームページ|https?:\/\/)/.test(t)) return true;
-if (/^[A-Za-z][A-Za-z0-9._-]{3,40}$/.test(t)) return true;
+// 明示ラベル（「（出典：…）」「（情報源：…）」「（調査日：…）」等）。
+if (/^(出典|情報源|参照元|引用元|参考資料|ソース|調査日|閲覧日|確認日)\s*[:：]/.test(t)) return true;
+// 明確なURL（括弧書きの先頭、または空白の後にURLがあるもの）。
+// 文章の途中にURLが埋め込まれただけの括弧書きは通常の文章として残す。
+if (!t.includes("。") && /(^|[\s　])https?:\/\/[^\s）]+/.test(t)) return true;
+// 日付付きの調査・確認・閲覧表記（「（日付＋調査）」
+// 「（年月日＋調査時点）」「（調査：日付）」形式）。
+// 「調査」を含むだけ（「（調査担当）」等）は対象にしない。
+const date = "(?:\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}|\\d{4}年\\d{1,2}月\\d{1,2}日)";
+if (new RegExp(`${date}\\s*(?:調査|確認|閲覧)(?:時点|日)?(?=$|[、，,・／/\\s　])`).test(t)) return true;
+if (new RegExp(`^(?:調査|確認|閲覧)\\s*[:：]\\s*${date}`).test(t)) return true;
 return false;
 };
 {
@@ -490,7 +499,6 @@ i = j;
 }
 cleaned = out;
 }
-// 末尾に単独で残った「（日付＋調査）」形式は上の正規表現で処理済み。
 // 取り除いた跡の体裁を整える（句読点前の空白・空行の連続を除く）。
 cleaned = cleaned
 .replace(/[ \t]+([。、])/g, "$1")

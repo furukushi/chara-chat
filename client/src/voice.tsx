@@ -2729,42 +2729,82 @@ function voiceOptionLabel(v: { display_name: string; available: boolean }): stri
  * 声の説明が特徴の正本。id は識別子として変更せず表示だけする
  * （表示名を変えても Muse は id で識別できる）。
  */
+type VoiceEditDraft = {
+  displayName: string;
+  fileName: string;
+  caption: string;
+  seed: string;
+  commaPauseMs: number;
+  periodPauseMs: number;
+};
+
+function voiceEditDraftFrom(voice: VoiceEntry): VoiceEditDraft {
+  return {
+    displayName: voice.display_name,
+    fileName: voice.file_name,
+    caption: voice.caption,
+    seed: voice.seed == null ? "" : String(voice.seed),
+    commaPauseMs: voice.comma_pause_ms,
+    periodPauseMs: voice.period_pause_ms,
+  };
+}
+
+function sameVoiceEditDraft(a: VoiceEditDraft, b: VoiceEditDraft): boolean {
+  return (
+    a.displayName === b.displayName &&
+    a.fileName === b.fileName &&
+    a.caption === b.caption &&
+    a.seed === b.seed &&
+    a.commaPauseMs === b.commaPauseMs &&
+    a.periodPauseMs === b.periodPauseMs
+  );
+}
+
 function VoiceEditForm({
   voice,
+  draft,
+  onDraftChange,
   error,
   onError,
-  onClose,
+  onSaveSuccess,
+  onCancel,
 }: {
   voice: VoiceEntry;
+  /**
+   * 入力途中の下書き。フォームではなく一覧（VoicesSection）が声ごとに
+   * 持つため、保存中に別の声の編集へ移って戻ってきても入力が消えない。
+   */
+  draft: VoiceEditDraft;
+  onDraftChange: (draft: VoiceEditDraft) => void;
   /** 親（VoiceGlobalSettings）が持つ失敗表示。一覧を閉じても残る。 */
   error: string;
   onError: (message: string) => void;
-  onClose: () => void;
+  /** 保存成功時。閉じるかどうか・下書きを消すかどうかは親が判定する。 */
+  onSaveSuccess: (submitted: VoiceEditDraft) => void;
+  onCancel: () => void;
 }) {
   const queryClient = useQueryClient();
-  const [name, setName] = useState(voice.display_name);
-  const [file, setFile] = useState(voice.file_name);
-  const [caption, setCaption] = useState(voice.caption);
-  const [seed, setSeed] = useState(voice.seed == null ? "" : String(voice.seed));
-  const [commaPauseMs, setCommaPauseMs] = useState(voice.comma_pause_ms);
-  const [periodPauseMs, setPeriodPauseMs] = useState(voice.period_pause_ms);
+  const { displayName, fileName, caption, seed, commaPauseMs, periodPauseMs } =
+    draft;
+  const update = (patch: Partial<VoiceEditDraft>) =>
+    onDraftChange({ ...draft, ...patch });
   const save = useMutation({
-    mutationFn: () =>
+    mutationFn: (submitted: VoiceEditDraft) =>
       api.updateVoice({
         id: voice.id,
-        display_name: name.trim(),
-        file_name: file.trim(),
-        caption: caption.trim(),
-        seed: seed.trim() === "" ? null : Number(seed),
-        comma_pause_ms: commaPauseMs,
-        period_pause_ms: periodPauseMs,
+        display_name: submitted.displayName.trim(),
+        file_name: submitted.fileName.trim(),
+        caption: submitted.caption.trim(),
+        seed: submitted.seed.trim() === "" ? null : Number(submitted.seed),
+        comma_pause_ms: submitted.commaPauseMs,
+        period_pause_ms: submitted.periodPauseMs,
       }),
-    onSuccess: () => {
+    onSuccess: (_data, submitted) => {
       onError("");
       void queryClient.invalidateQueries({ queryKey: ["voice-settings"] });
       void queryClient.invalidateQueries({ queryKey: ["character-voice"] });
       void queryClient.invalidateQueries({ queryKey: ["voice-state"] });
-      onClose();
+      onSaveSuccess(submitted);
     },
     onError: (e) =>
       onError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
@@ -2784,8 +2824,8 @@ function VoiceEditForm({
           {...FIELDS.updateVoice.display_name}
           className={inputClass}
           style={inputStyle}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
+          value={displayName}
+          onChange={(e) => update({ displayName: e.target.value })}
         />
       </label>
       <label className={labelClass} style={{ color: "var(--text)" }}>
@@ -2794,8 +2834,8 @@ function VoiceEditForm({
           {...FIELDS.updateVoice.file_name}
           className={inputClass}
           style={inputStyle}
-          value={file}
-          onChange={(e) => setFile(e.target.value)}
+          value={fileName}
+          onChange={(e) => update({ fileName: e.target.value })}
         />
       </label>
       <label className={labelClass} style={{ color: "var(--text)" }}>
@@ -2807,7 +2847,7 @@ function VoiceEditForm({
           rows={2}
           placeholder={T.voice.voiceCaptionPlaceholder}
           value={caption}
-          onChange={(e) => setCaption(e.target.value)}
+          onChange={(e) => update({ caption: e.target.value })}
         />
       </label>
       <label className={labelClass} style={{ color: "var(--text)" }}>
@@ -2818,7 +2858,7 @@ function VoiceEditForm({
           style={inputStyle}
           inputMode="numeric"
           value={seed}
-          onChange={(e) => setSeed(e.target.value)}
+          onChange={(e) => update({ seed: e.target.value })}
         />
       </label>
       {/* 読点・句点の間。声ごとに設定し、
@@ -2829,7 +2869,7 @@ function VoiceEditForm({
         ariaLabel={T.voice.commaPauseAria}
         field={FIELDS.updateVoice.comma_pause_ms}
         valueMs={commaPauseMs}
-        onChange={setCommaPauseMs}
+        onChange={(v) => update({ commaPauseMs: v })}
       />
       <PauseSliderRow
         label={T.voice.periodPause((periodPauseMs / 1000).toFixed(2))}
@@ -2837,7 +2877,7 @@ function VoiceEditForm({
         desc={T.voice.pauseDesc}
         field={FIELDS.updateVoice.period_pause_ms}
         valueMs={periodPauseMs}
-        onChange={setPeriodPauseMs}
+        onChange={(v) => update({ periodPauseMs: v })}
       />
       {error && (
         <p className="text-sm" style={{ color: "var(--danger)" }} role="alert">
@@ -2850,12 +2890,12 @@ function VoiceEditForm({
           className="rounded-full px-4 py-1.5 text-sm font-bold disabled:opacity-60"
           style={{ background: "var(--accent)", color: "var(--on-accent)" }}
           disabled={
-            !name.trim() ||
-            !file.trim() ||
+            !displayName.trim() ||
+            !fileName.trim() ||
             !seedValid ||
             save.isPending
           }
-          onClick={() => save.mutate()}
+          onClick={() => save.mutate(draft)}
         >
           {T.common.save}
         </button>
@@ -2863,7 +2903,7 @@ function VoiceEditForm({
           type="button"
           className="rounded-full px-4 py-1.5 text-sm font-bold"
           style={{ background: "var(--surface)", color: "var(--text)" }}
-          onClick={onClose}
+          onClick={onCancel}
         >
           {T.common.cancel}
         </button>
@@ -3673,10 +3713,10 @@ function SeImportEditor({
  * SEを再生する。音声生成ツールが無い環境でも、全体OFFの間でも
  * 追加・試聴できる。失敗は親（VoiceGlobalSettings）が持ち、
  * 一覧を閉じた後でも音声設定ページに表示する。
- * 名前編集の保存が返った時は、今も同じSEを編集中の場合のみ編集欄を
- * 閉じる（保存中に別のSEの編集を開いていたら、そちらの未保存変更を
- * 勝手に閉じない。声側と同じ干渉が
- * SE側にもあった）。
+ * 名前編集の入力はSEごとの下書きとして保持し、保存中に別のSEへ移って
+ * 戻ってきても消えない。保存が返った時に編集欄を閉じるのは、保存を
+ * 始めた編集（同じSE・同じ session）が今も開いていて、送信後に
+ * 続けて編集していない場合のみ（声側と同じ扱い）。
  */
 function SoundEffectsSection({
   effects,
@@ -3702,8 +3742,19 @@ function SoundEffectsSection({
   const [trimEnd, setTrimEnd] = useState(0);
   const [pitch, setPitch] = useState(0);
   const pickTokenRef = useRef(0);
-  const [editingId, setEditingId] = useState("");
-  const [editName, setEditName] = useState("");
+  // 編集中のSEと、その編集を開いた回（session）。声側と同じく、
+  // 保存中に別のSEへ移り、再び同じSEを開き直した場合に先の保存成功が
+  // 開き直した編集を閉じないよう、閉じる判定はIDと session で行う。
+  const [editing, setEditing] = useState<{ id: string; session: number } | null>(
+    null,
+  );
+  const editingId = editing?.id ?? "";
+  // SEごとの名前編集の下書き。編集を切り替えても保持し、保存成功で
+  // 送信内容と一致している場合だけ消す。
+  const [draftNames, setDraftNames] = useState<Record<string, string>>({});
+  const draftNamesRef = useRef(draftNames);
+  draftNamesRef.current = draftNames;
+  const sessionRef = useRef(0);
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ["voice-settings"] });
     void queryClient.invalidateQueries({ queryKey: ["character-voice"] });
@@ -3787,13 +3838,23 @@ function SoundEffectsSection({
       onError(e instanceof Error && e.message ? e.message : T.voice.seAddFailed),
   });
   const update = useMutation({
-    mutationFn: (args: { id: string; display_name: string }) =>
-      api.updateSoundEffect(args),
+    mutationFn: (args: { id: string; display_name: string; session: number }) =>
+      api.updateSoundEffect({ id: args.id, display_name: args.display_name }),
     onSuccess: (_data, args) => {
       onError("", args.id, true);
-      // 保存したSEを今も編集中の場合のみ閉じる。保存中に別のSEの
-      // 編集を開いていたら、その未保存変更を勝手に閉じない。
-      setEditingId((prev) => (prev === args.id ? "" : prev));
+      // 保存後に続けて編集した分がある場合は、下書きも編集欄も残す。
+      const current = draftNamesRef.current[args.id];
+      if (current !== undefined && current.trim() === args.display_name) {
+        setDraftNames((prev) => {
+          const next = { ...prev };
+          delete next[args.id];
+          return next;
+        });
+        // 閉じるのは保存を始めた編集が今も開いている場合のみ。
+        setEditing((prev) =>
+          prev?.id === args.id && prev.session === args.session ? null : prev,
+        );
+      }
       invalidate();
     },
     onError: (e, args) =>
@@ -3807,6 +3868,13 @@ function SoundEffectsSection({
     mutationFn: (id: string) => api.deleteSoundEffect({ id }),
     onSuccess: (_data, id) => {
       onError("", id);
+      setDraftNames((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      setEditing((prev) => (prev?.id === id ? null : prev));
       invalidate();
     },
     onError: (e, id) =>
@@ -3830,6 +3898,7 @@ function SoundEffectsSection({
         {sortedEffects.map((se) => {
           const key = `se:${se.id}`;
           const isPlaying = player.currentKey === key && player.playing;
+          const editName = draftNames[se.id] ?? se.display_name;
           return (
             <li
               key={se.id}
@@ -3863,8 +3932,17 @@ function SoundEffectsSection({
                     aria-label={T.voice.seEditAria(se.display_name)}
                     aria-expanded={editingId === se.id}
                     onClick={() => {
-                      setEditingId(editingId === se.id ? "" : se.id);
-                      setEditName(se.display_name);
+                      if (editingId === se.id) {
+                        setEditing(null);
+                        return;
+                      }
+                      setDraftNames((prev) =>
+                        prev[se.id] !== undefined
+                          ? prev
+                          : { ...prev, [se.id]: se.display_name },
+                      );
+                      sessionRef.current += 1;
+                      setEditing({ id: se.id, session: sessionRef.current });
                     }}
                   >
                     {T.voice.editVoice}
@@ -3891,7 +3969,12 @@ function SoundEffectsSection({
                     style={{ background: "var(--surface-alt)", color: "var(--text)" }}
                     aria-label={T.voice.seName}
                     value={editName}
-                    onChange={(e) => setEditName(e.target.value)}
+                    onChange={(e) =>
+                      setDraftNames((prev) => ({
+                        ...prev,
+                        [se.id]: e.target.value,
+                      }))
+                    }
                   />
                   <button
                     type="button"
@@ -3899,7 +3982,11 @@ function SoundEffectsSection({
                     style={{ background: "var(--accent)", color: "var(--on-accent)" }}
                     disabled={!editName.trim() || update.isPending}
                     onClick={() =>
-                      update.mutate({ id: se.id, display_name: editName.trim() })
+                      update.mutate({
+                        id: se.id,
+                        display_name: editName.trim(),
+                        session: editing?.session ?? 0,
+                      })
                     }
                   >
                     {T.common.save}
@@ -4013,7 +4100,31 @@ function VoicesSection({
 }) {
   const queryClient = useQueryClient();
   const player = useVoicePlayer();
-  const [editingVoiceId, setEditingVoiceId] = useState("");
+  // 編集中の声と、その編集を開いた回（session）。保存中に別の声へ移り、
+  // 再び同じ声を開き直した場合に、先の保存成功が開き直した編集を
+  // 勝手に閉じないよう、閉じる判定は声IDと session の両方で行う。
+  const [editing, setEditing] = useState<{ id: string; session: number } | null>(
+    null,
+  );
+  const editingVoiceId = editing?.id ?? "";
+  // 声ごとの入力途中の下書き。編集を切り替えても保持し、保存成功で
+  // 送信内容と一致している場合だけ消す（保存後に続けて編集した分は残す）。
+  // キャンセルした声の下書きだけは破棄する。
+  const [drafts, setDrafts] = useState<Record<string, VoiceEditDraft>>({});
+  const draftsRef = useRef(drafts);
+  draftsRef.current = drafts;
+  const sessionRef = useRef(0);
+  const toggleEditing = (v: VoiceEntry) => {
+    if (editingVoiceId === v.id) {
+      setEditing(null);
+      return;
+    }
+    setDrafts((prev) =>
+      prev[v.id] ? prev : { ...prev, [v.id]: voiceEditDraftFrom(v) },
+    );
+    sessionRef.current += 1;
+    setEditing({ id: v.id, session: sessionRef.current });
+  };
   const [showRegister, setShowRegister] = useState(false);
   const [regName, setRegName] = useState("");
   const [regFile, setRegFile] = useState("");
@@ -4041,6 +4152,13 @@ function VoicesSection({
     mutationFn: (id: string) => api.deleteVoice({ id }),
     onSuccess: (_data, id) => {
       onError("", id);
+      setDrafts((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      setEditing((prev) => (prev?.id === id ? null : prev));
       void queryClient.invalidateQueries({ queryKey: ["voice-settings"] });
     },
     onError: (e, id) =>
@@ -4079,9 +4197,7 @@ function VoicesSection({
                   style={{ color: "var(--text)" }}
                   aria-label={T.voice.editVoiceAria(v.display_name)}
                   aria-expanded={editingVoiceId === v.id}
-                  onClick={() =>
-                    setEditingVoiceId(editingVoiceId === v.id ? "" : v.id)
-                  }
+                  onClick={() => toggleEditing(v)}
                 >
                   {T.voice.editVoice}
                 </button>
@@ -4144,6 +4260,10 @@ function VoicesSection({
               <VoiceEditForm
                 key={v.id}
                 voice={v}
+                draft={drafts[v.id] ?? voiceEditDraftFrom(v)}
+                onDraftChange={(draft) =>
+                  setDrafts((prev) => ({ ...prev, [v.id]: draft }))
+                }
                 // 失敗は対象の声を編集中の場合のみフォーム内に出す。
                 // 別の声の保存失敗は一覧下部に出す（下の表示参照）。
                 error={
@@ -4152,12 +4272,41 @@ function VoicesSection({
                     : ""
                 }
                 onError={(message) => onError(message, v.id, true)}
-                // 保存成功で閉じるのは、今も同じ声を編集中の場合のみ。
-                // 保存中に別の声の編集を開いていたら、その未保存変更を
-                // 勝手に閉じない（キャンセル時も同じ判定で問題ない）。
-                onClose={() =>
-                  setEditingVoiceId((prev) => (prev === v.id ? "" : prev))
-                }
+                // 保存成功で閉じるのは、保存を始めた編集（同じ声・同じ
+                // session）が今も開いている場合のみ。保存中に別の声へ
+                // 移った場合も、同じ声を開き直した場合も閉じない。
+                // 下書きは送信内容と一致している場合だけ消し、保存後に
+                // 続けて編集した分は残す。
+                onSaveSuccess={(submitted) => {
+                  const session = editing?.session;
+                  // 保存後に続けて編集した分がある場合は、下書きも
+                  // 編集画面も残す（閉じるのは送信内容のままの場合だけ）。
+                  const current = draftsRef.current[v.id];
+                  if (!current || !sameVoiceEditDraft(current, submitted)) {
+                    return;
+                  }
+                  setDrafts((prev) => {
+                    const next = { ...prev };
+                    delete next[v.id];
+                    return next;
+                  });
+                  setEditing((prev) =>
+                    prev?.id === v.id && prev.session === session ? null : prev,
+                  );
+                }}
+                // キャンセルは今開いている編集の下書きを破棄して閉じる。
+                onCancel={() => {
+                  const session = editing?.session;
+                  setDrafts((prev) => {
+                    if (!(v.id in prev)) return prev;
+                    const next = { ...prev };
+                    delete next[v.id];
+                    return next;
+                  });
+                  setEditing((prev) =>
+                    prev?.id === v.id && prev.session === session ? null : prev,
+                  );
+                }}
               />
             )}
           </li>

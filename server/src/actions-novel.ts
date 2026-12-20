@@ -862,7 +862,7 @@ dismissLastReadNovel: defineAction({
 
 listNovelCompletionNotices: defineAction({
 description:
-"完成通知が未表示の小説（completion_notice=1）を完成した順に返します（2026-12-17）。メインページの一覧上部に「小説「名前」が完成しました！」の通知セルを出すための一覧で、セルを押して作品へ遷移した時、または小説タブを一度開いた時に dismissNovelCompletionNotices で消し、その後は再表示しません。取り込みで完成済みとして入った作品は含まれません。",
+"完成通知が未表示の小説（completion_notice=1）を完成した順に返します。メインページの一覧上部に「小説「名前」が完成しました！」の通知セルを出すための一覧で、セルを押して作品へ遷移した時、または小説タブを一度開いた時に dismissNovelCompletionNotices で消し、その後は再表示しません。取り込みで完成済みとして入った作品は含まれません。",
 request: z.object({}),
 response: z.object({
 notices: z.array(z.object({ novel_id: z.number(), title: z.string() })),
@@ -880,7 +880,7 @@ return { notices: rows.map((r) => ({ novel_id: r.id, title: r.title })) };
 
 dismissNovelCompletionNotices: defineAction({
 description:
-"指定した小説の完成通知を表示済みにして消します（2026-12-17）。通知セルを押して作品へ遷移した時と、小説タブを一度開いた時に画面側が呼びます。消した通知は再表示されません（再推敲で再完成した時は改めて表示されます）。",
+"指定した小説の完成通知を表示済みにして消します。通知セルを押して作品へ遷移した時と、小説タブを一度開いた時に画面側が呼びます。消した通知は再表示されません（再推敲で再完成した時は改めて表示されます）。",
 request: z.object({ novel_ids: z.array(novelIdArg).max(100) }),
 response: okResponse,
 async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
@@ -2798,40 +2798,19 @@ return { cover_url: await ctx.blobs.getUrl(key)};
 }),
 
 removeNovelCover: defineAction({
-description: "小説の表紙画像を外します（実体も削除します）。一覧では同じ大きさの空の枠に戻ります。",
+description: "小説の表紙画像と縮小版を外します（実体も削除し、表紙のDB項目を初期化します）。小説本体・章・本文・読み上げ音声は削除されません。一覧では同じ大きさの空の枠に戻ります。",
 request: z.object({ novel_id: novelIdArg}),
 response: okResponse,
 async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
 const db = getDb(ctx);
 const novel = await getNovelOrThrow(db, args.novel_id);
-if (novel.coverBlobKey) await ctx.blobs.delete(novel.coverBlobKey).catch(() => {});
-if (novel.coverThumbBlobKey) await ctx.blobs.delete(novel.coverThumbBlobKey).catch(() => {});
-// 小説の読み上げ音声も作品と一緒に消す。
-const novelVoiceAssets = await db.select().from(schema.voiceAssets).where(and(eq(schema.voiceAssets.targetType, "novel"), eq(schema.voiceAssets.targetId, novel.id)));
-for (const a of novelVoiceAssets) await ctx.blobs.delete(a.blobKey).catch(() => {});
-const plans = await db.select({ id: schema.novelPlans.id}).from(schema.novelPlans).where(eq(schema.novelPlans.novelId, novel.id));
-// DBの削除は batch で原子的に行う（blob実体はDB外なので先に消している）。
-// 未完了仕事の取り消し（cancelUnfinishedWork 相当）も同じ batch に含める。
-const deleteStmts: BatchItem<"sqlite">[] = [
-db.delete(schema.voiceAssets).where(and(eq(schema.voiceAssets.targetType, "novel"), eq(schema.voiceAssets.targetId, novel.id))),
-db.delete(schema.voiceJobs).where(and(eq(schema.voiceJobs.targetType, "novel"), eq(schema.voiceJobs.targetId, novel.id))),
-db.update(schema.novelWorkItems).set({ status: "cancelled", finishedAt: new Date()}).where(and(eq(schema.novelWorkItems.novelId, novel.id), inArray(schema.novelWorkItems.status, ["pending", "processing", "auth_wait", "rate_wait"]))),
-...plans.map((plan) => db.delete(schema.novelPlanCharacters).where(eq(schema.novelPlanCharacters.planId, plan.id))),
-db.delete(schema.novelPlans).where(eq(schema.novelPlans.novelId, novel.id)),
-db.delete(schema.novelPlanReviews).where(eq(schema.novelPlanReviews.novelId, novel.id)),
-db.delete(schema.novelWorkReviews).where(eq(schema.novelWorkReviews.novelId, novel.id)),
-db.delete(schema.novelMainCharacters).where(eq(schema.novelMainCharacters.novelId, novel.id)),
-db.delete(schema.novelChapters).where(eq(schema.novelChapters.novelId, novel.id)),
-db.delete(schema.novelScenes).where(eq(schema.novelScenes.novelId, novel.id)),
-db.delete(schema.novelMemos).where(eq(schema.novelMemos.novelId, novel.id)),
-db.delete(schema.novelPolishRecords).where(eq(schema.novelPolishRecords.novelId, novel.id)),
-db.delete(schema.novelDiscards).where(eq(schema.novelDiscards.novelId, novel.id)),
-db.delete(schema.novelSnapshots).where(eq(schema.novelSnapshots.novelId, novel.id)),
-db.delete(schema.novelWorkItems).where(eq(schema.novelWorkItems.novelId, novel.id)),
-db.delete(schema.novels).where(eq(schema.novels.id, novel.id)),
-];
-const [firstDelete, ...restDelete] = deleteStmts;
-if (firstDelete) await db.batch([firstDelete, ...restDelete]);
+const coverBlobKey = novel.coverBlobKey;
+const coverThumbBlobKey = novel.coverThumbBlobKey;
+// 表紙を外す操作で触るのは表紙画像・縮小版とそのDB項目だけ。
+// 小説本体・章・本文・読み上げ音声には触れない。
+await updateNovel(db, novel.id, { coverBlobKey: null, coverThumbBlobKey: null});
+if (coverBlobKey) await ctx.blobs.delete(coverBlobKey).catch(() => {});
+if (coverThumbBlobKey) await ctx.blobs.delete(coverThumbBlobKey).catch(() => {});
 ctx.invalidateQueries();
 return { ok: true};
 },
@@ -2890,7 +2869,7 @@ return { ok: true};
 
 reviveStuckNovelPlans: defineAction({
 description:
-"仲介の指示文の不具合（2026-12-05）で構想生成が開始されないまま pending_timeout で失敗確定した小説を一括で復活させます。対象は status=planning・要対応・失敗工程=plan・失敗理由=pending_timeout で、未完了の仕事が無い作品だけに限ります。失敗記録を消して構想生成の仕事を入れ直し、合図（signalAll と同一経路）で仲介を起動します。対象が無ければ何もしません。",
+"仲介の指示文の不具合で構想生成が開始されないまま pending_timeout で失敗確定した小説を一括で復活させます。対象は status=planning・要対応・失敗工程=plan・失敗理由=pending_timeout で、未完了の仕事が無い作品だけに限ります。失敗記録を消して構想生成の仕事を入れ直し、合図（signalAll と同一経路）で仲介を起動します。対象が無ければ何もしません。",
 request: z.object({}),
 response: z.object({ revived: z.number()}),
 // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
@@ -3951,7 +3930,7 @@ return { review_id: ins[0]!.id, linked_review_id: linkedReviewId};
 
 deleteNovel: defineAction({
 description:
-"小説を完全削除します。本文・構想・レビュー履歴・作品メモ・推敲履歴・生成条件スナップショット・破棄記録をすべて物理削除し、キュー上の仕事も取り消します。全体ログに残った生成記録は全体ログ側の保持規則に従い、削除では消えません。",
+"小説を完全削除します。本文・構想・レビュー履歴・作品メモ・推敲履歴・生成条件スナップショット・破棄記録・表紙画像・読み上げ音声をすべて物理削除し、キュー上の仕事も取り消します。全体ログに残った生成記録は全体ログ側の保持規則に従い、削除では消えません。",
 request: z.object({ novel_id: novelIdArg}),
 response: okResponse,
 async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
@@ -3962,25 +3941,29 @@ if (novel.coverThumbBlobKey) await ctx.blobs.delete(novel.coverThumbBlobKey).cat
 // 小説の読み上げ音声も作品と一緒に消す。
 const novelVoiceAssets = await db.select().from(schema.voiceAssets).where(and(eq(schema.voiceAssets.targetType, "novel"), eq(schema.voiceAssets.targetId, novel.id)));
 for (const a of novelVoiceAssets) await ctx.blobs.delete(a.blobKey).catch(() => {});
-await db.delete(schema.voiceAssets).where(and(eq(schema.voiceAssets.targetType, "novel"), eq(schema.voiceAssets.targetId, novel.id)));
-await db.delete(schema.voiceJobs).where(and(eq(schema.voiceJobs.targetType, "novel"), eq(schema.voiceJobs.targetId, novel.id)));
-await cancelUnfinishedWork(db, novel.id);
 const plans = await db.select({ id: schema.novelPlans.id}).from(schema.novelPlans).where(eq(schema.novelPlans.novelId, novel.id));
-for (const p of plans) {
-await db.delete(schema.novelPlanCharacters).where(eq(schema.novelPlanCharacters.planId, p.id));
-}
-await db.delete(schema.novelPlans).where(eq(schema.novelPlans.novelId, novel.id));
-await db.delete(schema.novelPlanReviews).where(eq(schema.novelPlanReviews.novelId, novel.id));
-await db.delete(schema.novelWorkReviews).where(eq(schema.novelWorkReviews.novelId, novel.id));
-await db.delete(schema.novelMainCharacters).where(eq(schema.novelMainCharacters.novelId, novel.id));
-await db.delete(schema.novelChapters).where(eq(schema.novelChapters.novelId, novel.id));
-await db.delete(schema.novelScenes).where(eq(schema.novelScenes.novelId, novel.id));
-await db.delete(schema.novelMemos).where(eq(schema.novelMemos.novelId, novel.id));
-await db.delete(schema.novelPolishRecords).where(eq(schema.novelPolishRecords.novelId, novel.id));
-await db.delete(schema.novelDiscards).where(eq(schema.novelDiscards.novelId, novel.id));
-await db.delete(schema.novelSnapshots).where(eq(schema.novelSnapshots.novelId, novel.id));
-await db.delete(schema.novelWorkItems).where(eq(schema.novelWorkItems.novelId, novel.id));
-await db.delete(schema.novels).where(eq(schema.novels.id, novel.id));
+// DBの削除は batch で原子的に行う（blob実体はDB外なので先に消している）。
+// 未完了仕事の取り消し（cancelUnfinishedWork 相当）も同じ batch に含める。
+const deleteStmts: BatchItem<"sqlite">[] = [
+db.delete(schema.voiceAssets).where(and(eq(schema.voiceAssets.targetType, "novel"), eq(schema.voiceAssets.targetId, novel.id))),
+db.delete(schema.voiceJobs).where(and(eq(schema.voiceJobs.targetType, "novel"), eq(schema.voiceJobs.targetId, novel.id))),
+db.update(schema.novelWorkItems).set({ status: "cancelled", finishedAt: new Date()}).where(and(eq(schema.novelWorkItems.novelId, novel.id), inArray(schema.novelWorkItems.status, ["pending", "processing", "auth_wait", "rate_wait"]))),
+...plans.map((plan) => db.delete(schema.novelPlanCharacters).where(eq(schema.novelPlanCharacters.planId, plan.id))),
+db.delete(schema.novelPlans).where(eq(schema.novelPlans.novelId, novel.id)),
+db.delete(schema.novelPlanReviews).where(eq(schema.novelPlanReviews.novelId, novel.id)),
+db.delete(schema.novelWorkReviews).where(eq(schema.novelWorkReviews.novelId, novel.id)),
+db.delete(schema.novelMainCharacters).where(eq(schema.novelMainCharacters.novelId, novel.id)),
+db.delete(schema.novelChapters).where(eq(schema.novelChapters.novelId, novel.id)),
+db.delete(schema.novelScenes).where(eq(schema.novelScenes.novelId, novel.id)),
+db.delete(schema.novelMemos).where(eq(schema.novelMemos.novelId, novel.id)),
+db.delete(schema.novelPolishRecords).where(eq(schema.novelPolishRecords.novelId, novel.id)),
+db.delete(schema.novelDiscards).where(eq(schema.novelDiscards.novelId, novel.id)),
+db.delete(schema.novelSnapshots).where(eq(schema.novelSnapshots.novelId, novel.id)),
+db.delete(schema.novelWorkItems).where(eq(schema.novelWorkItems.novelId, novel.id)),
+db.delete(schema.novels).where(eq(schema.novels.id, novel.id)),
+];
+const [firstDelete, ...restDelete] = deleteStmts;
+if (firstDelete) await db.batch([firstDelete, ...restDelete]);
 ctx.invalidateQueries();
 return { ok: true};
 },

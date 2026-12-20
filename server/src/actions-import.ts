@@ -280,7 +280,7 @@ export const importActions = {
 
 
   getProfileGenerationPrompt: defineAction({
-    description: "外部AIにキャラ設定JSONを作らせるための生成用プロンプトを返します（2026-12-16）。キャラ設定の指示書（settings-guide.ts の正本）＋avatar-profile JSONの形式説明＋生成用追記（不明な欄は空にすること等）で、キャラクター追加画面のコピーボタンが使います。利用者は末尾に対象キャラを書いて外部AIへ貼り、返ってきたJSONを importCharacter で取り込みます。",
+    description: "外部AIにキャラ設定JSONを作らせるための生成用プロンプトを返します。キャラ設定の指示書（settings-guide.ts の正本）＋avatar-profile JSONの形式説明＋生成用追記（不明な欄は空にすること等）で、キャラクター追加画面のコピーボタンが使います。利用者は末尾に対象キャラを書いて外部AIへ貼り、返ってきたJSONを importCharacter で取り込みます。",
     request: z.object({}),
     response: z.object({ prompt: z.string() }),
     async handler() {

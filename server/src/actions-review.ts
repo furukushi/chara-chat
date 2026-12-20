@@ -13,7 +13,7 @@ import { runSignalAll } from "./signal";
 export const reviewActions = {
 
   submitReview: defineAction({
-    description: "レビューを登録します: キャラの発言（1対1またはグループ）を指定し、グッド／バッドの評価とあわせて保存します。バッドは従来通り設定と異なっている点の指摘（必須）を保存し、見直し処理の開始は signalAll と同一の共通経路（runSignalAll）を通します（設計書 v1.5）。見直しで差分が出た場合は自動適用せず承認待ち（status=awaiting_approval）になり、利用者が承認して初めて設定へ適用されます（2026-12-16）。グッドは良かった理由（feedback、必須: プルダウンのプリセット文言か「自分で入力」の自由記入）を記録するだけで設定の見直しは行わず、レビューは status=good で即完了し、見直しの対象にはなりません（2026-12-04）。",
+    description: "レビューを登録します: キャラの発言（1対1またはグループ）を指定し、グッド／バッドの評価とあわせて保存します。バッドは従来通り設定と異なっている点の指摘（必須）を保存し、見直し処理の開始は signalAll と同一の共通経路（runSignalAll）を通します（設計書 v1.5）。見直しで差分が出た場合は自動適用せず承認待ち（status=awaiting_approval）になり、利用者が承認して初めて設定へ適用されます。グッドは良かった理由（feedback、必須: プルダウンのプリセット文言か「自分で入力」の自由記入）を記録するだけで設定の見直しは行わず、レビューは status=good で即完了し、見直しの対象にはなりません。",
     request: z.object({
       target_kind: z.enum(["chat", "group"]),
       target_id: z.number().int().positive(),
@@ -141,7 +141,7 @@ export const reviewActions = {
   }),
 
   getSettingsGuide: defineAction({
-    description: "キャラ設定の指示書（settings-guide.ts の SETTINGS_GUIDE 正本）の本文を返します（2026-12-16）。レビュー画面の「指示書に沿って整理」欄で、整理を実行する前に指示書の内容を確認するために使います。返る文面はレビュー・整理・生成用プロンプトで使われるものそのままです。",
+    description: "キャラ設定の指示書（settings-guide.ts の SETTINGS_GUIDE 正本）の本文を返します。レビュー画面の「指示書に沿って整理」欄で、整理を実行する前に指示書の内容を確認するために使います。返る文面はレビュー・整理・生成用プロンプトで使われるものそのままです。",
     request: z.object({}),
     response: z.object({ guide: z.string() }),
     async handler() {
@@ -150,7 +150,7 @@ export const reviewActions = {
   }),
 
   submitTidyReview: defineAction({
-    description: "「指示書に沿って整理」を登録します（2026-12-16）: キャラ設定の指示書（settings-guide.ts）に沿って全欄の整理（削除・移動・圧縮・重複排除・関係の一元化）を行う見直しを登録します。整理は削除や移動を伴うため結果は自動適用せず、差分と改訂の意図を承認待ち（status=awaiting_approval）としてレビュー履歴に残し、approveReview で承認して初めて適用します（却下は rejectReview）。承認待ち自体は全レビュー共通の扱いです。同じキャラで整理が実行中・承認待ちの間は登録できません。",
+    description: "「指示書に沿って整理」を登録します: キャラ設定の指示書（settings-guide.ts）に沿って全欄の整理（削除・移動・圧縮・重複排除・関係の一元化）を行う見直しを登録します。整理は削除や移動を伴うため結果は自動適用せず、差分と改訂の意図を承認待ち（status=awaiting_approval）としてレビュー履歴に残し、approveReview で承認して初めて適用します（却下は rejectReview）。承認待ち自体は全レビュー共通の扱いです。同じキャラで整理が実行中・承認待ちの間は登録できません。",
     request: z.object({
       character_id: z.number().int().positive(),
     }),
@@ -218,7 +218,7 @@ export const reviewActions = {
   // して初めて設定へ適用される。手動レビュー・設定全体レビュー・
   // 再レビュー・小説からのレビュー・指示書に沿って整理で共通。
   approveReview: defineAction({
-    description: "承認待ちのレビュー結果を承認して設定へ適用します（2026-12-16）。レビューによる設定変更は、手動レビュー・設定全体レビュー・再レビュー・小説からのレビュー・指示書に沿って整理のいずれでも、差分があれば承認待ちになり、この承認で初めて適用されます。レビューの後に設定が変わっていた場合は、古い結果で上書きしないよう適用を拒否します（その場合は却下してレビューをやり直してください）。適用後はレビュー履歴から取り消せます。同じキャラで承認待ちの間待たされていた次のレビューがあれば、承認後に見直しが始まります。",
+    description: "承認待ちのレビュー結果を承認して設定へ適用します。レビューによる設定変更は、手動レビュー・設定全体レビュー・再レビュー・小説からのレビュー・指示書に沿って整理のいずれでも、差分があれば承認待ちになり、この承認で初めて適用されます。レビューの後に設定が変わっていた場合は、古い結果で上書きしないよう適用を拒否します（その場合は却下してレビューをやり直してください）。適用後はレビュー履歴から取り消せます。同じキャラで承認待ちの間待たされていた次のレビューがあれば、承認後に見直しが始まります。",
     request: z.object({ review_id: z.number().int().positive() }),
     response: okResponse,
     // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
@@ -291,7 +291,7 @@ export const reviewActions = {
   }),
 
   rejectReview: defineAction({
-    description: "承認待ちのレビュー結果を却下します（2026-12-16）。設定は変更されず、差分と改訂の意図はレビュー履歴に却下として残ります。同じキャラで承認待ちの間待たされていた次のレビューがあれば、却下後に見直しが始まります。",
+    description: "承認待ちのレビュー結果を却下します。設定は変更されず、差分と改訂の意図はレビュー履歴に却下として残ります。同じキャラで承認待ちの間待たされていた次のレビューがあれば、却下後に見直しが始まります。",
     request: z.object({ review_id: z.number().int().positive() }),
     response: okResponse,
     // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
@@ -327,7 +327,7 @@ export const reviewActions = {
   }),
 
   listPendingReviewApprovals: defineAction({
-    description: "承認待ちのレビュー結果（status=awaiting_approval）を古い順に全キャラ分返します（2026-12-16）。メインページのタブ下に「〇〇のレビュー結果の確認待ちです」のセルを表示し、押すと差分・改訂の意図を確認して approveReview で承認（適用）／ rejectReview で却下するための一覧です。各エントリの形はレビュー履歴（getReviewHistory）と同じで、character_name と差分（revision.diff）を含みます。",
+    description: "承認待ちのレビュー結果（status=awaiting_approval）を古い順に全キャラ分返します。メインページのタブ下に「〇〇のレビュー結果の確認待ちです」のセルを表示し、押すと差分・改訂の意図を確認して approveReview で承認（適用）／ rejectReview で却下するための一覧です。各エントリの形はレビュー履歴（getReviewHistory）と同じで、character_name と差分（revision.diff）を含みます。",
     request: z.object({}),
     response: z.object({ reviews: z.array(reviewHistoryEntryOut) }),
     async handler(ctx) {
