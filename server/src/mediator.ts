@@ -248,7 +248,10 @@ const FALLBACK_PATHS: MediatorPaths = {
   codexBin: "codex",
   codexHome: "$HOME/workspace/your_files/chara-chat/codex-home",
   codexCredentialsPath: "~/.codex/auth.json",
-  geminiCmd: "python3 $HOME/workspace/ts-spaces/{{self_slug}}/tools/gemini-generate.py",
+  // Gemini アダプタ未導入時は空のままにする。同梱アダプタのパスを
+  // フォールバックで復活させると、明示指定が実在しない場合や
+  // 未導入の場合にも生成が走ってしまうため（2026-12-20）。
+  geminiCmd: "",
   geminiApiKeyPath: "~/.config/chara-chat/gemini-api-key",
   geminiHelperPath: "",
   avatarManagerSlug: DEFAULT_AVATAR_MANAGER_SLUG,
@@ -275,7 +278,7 @@ export function applyMediatorSlugs(
 }
 
 function buildMediatorMessage(p: MediatorPaths, selfSlug: string): string {
-  return applyMediatorSlugs(MEDIATOR_MESSAGE, selfSlug, p.avatarManagerSlug)
+  const message = applyMediatorSlugs(MEDIATOR_MESSAGE, selfSlug, p.avatarManagerSlug)
     .replaceAll("$HOME/.local/bin/claude", p.claudeBin)
     .replaceAll("$HOME/workspace/your_files/chara-chat/claude-config", p.configDir)
     .replaceAll("~/workspace/your_files/chara-chat/claude-config", p.configDir)
@@ -289,11 +292,20 @@ function buildMediatorMessage(p: MediatorPaths, selfSlug: string): string {
     .replaceAll("{{codex_bin}}", p.codexBin)
     .replaceAll("{{codex_home}}", p.codexHome)
     .replaceAll("{{codex_credentials_path}}", p.codexCredentialsPath)
-    .replaceAll("{{gemini_cmd}}", p.geminiCmd.replaceAll("{{self_slug}}", selfSlug))
+    .replaceAll(
+      "{{gemini_cmd}}",
+      p.geminiCmd ? p.geminiCmd.replaceAll("{{self_slug}}", selfSlug) : "(Geminiアダプタ未導入)",
+    )
     .replaceAll("{{gemini_api_key_path}}", p.geminiApiKeyPath)
     .replaceAll("{{gemini_helper_path}}", p.geminiHelperPath)
     .replaceAll("{{tts_cmd}}", p.ttsCmd)
     .replaceAll("{{voice_dir}}", p.voiceDir);
+  // アダプタ未導入時は、コマンド欄が空であることを手順文の末尾でも
+  // 明示し、生成を止めて明確なエラーで書き戻させる。他の Space や
+  // 旧配置・汎用フォルダの同名スクリプトを探して使わせない。
+  return p.geminiCmd
+    ? message
+    : `${message}\n\n注意: Geminiアダプタは未導入である（上記のGeminiコマンド欄は未導入表示になっている）。engine が "gemini" の item はコマンドを実行せず、また他のSpaceや旧配置・汎用フォルダの同名スクリプトを探して使ってもいけない。各手順の fail 系アクションへ reason: "generation_error"、detail: "Geminiアダプタ未導入"、engine: "gemini" で失敗を書き戻すこと。`;
 }
 
 async function resolveMediatorPaths(ctx: Ctx, db: Db): Promise<MediatorPaths> {
@@ -312,7 +324,9 @@ async function resolveMediatorPaths(ctx: Ctx, db: Db): Promise<MediatorPaths> {
       codexBin: r.codex_bin,
       codexHome: r.codex_home,
       codexCredentialsPath: r.codex_credentials_path,
-      geminiCmd: r.gemini_cmd || FALLBACK_PATHS.geminiCmd,
+      // 未導入（空）は空のまま。同梱コマンドをフォールバックで
+      // 復活させない（利用可能判定と同じ解決結果を使う）。
+      geminiCmd: r.gemini_cmd,
       geminiApiKeyPath: r.gemini_api_key_path,
       geminiHelperPath: r.gemini_helper_path,
       avatarManagerSlug: r.avatar_manager_slug,
@@ -323,10 +337,13 @@ async function resolveMediatorPaths(ctx: Ctx, db: Db): Promise<MediatorPaths> {
     // （環境変数指定または空＝連携先なし）である印。印の無い古い
     // キャッシュの slug は、既定値が空になる前の値の可能性があるため
     // 信用せず、既定値（空）で補う（下のキャッシュ読み取り参照）。
+    // geminiCmdResolved も同様で、印の無い古いキャッシュの
+    // geminiCmd（他Space走査やフォールバック復活で入った値の
+    // 可能性がある）は信用せず、未導入（空）として扱う。
     await setMeta(
       db,
       MEDIATOR_PATHS_META_KEY,
-      JSON.stringify({ ...paths, avatarManagerSlugResolved: true }),
+      JSON.stringify({ ...paths, avatarManagerSlugResolved: true, geminiCmdResolved: true }),
     );
     return paths;
   } catch {
@@ -335,6 +352,7 @@ async function resolveMediatorPaths(ctx: Ctx, db: Db): Promise<MediatorPaths> {
   try {
     const cached = JSON.parse(await getMeta(db, MEDIATOR_PATHS_META_KEY)) as Partial<MediatorPaths> & {
       avatarManagerSlugResolved?: unknown;
+      geminiCmdResolved?: unknown;
     };
     if (
       typeof cached.claudeBin === "string" &&
@@ -369,8 +387,12 @@ async function resolveMediatorPaths(ctx: Ctx, db: Db): Promise<MediatorPaths> {
           typeof cached.codexCredentialsPath === "string"
             ? cached.codexCredentialsPath
             : FALLBACK_PATHS.codexCredentialsPath,
+        // geminiCmd は、現在の解決結果である印（geminiCmdResolved）の
+        // あるキャッシュだけ信用する。印の無い古いキャッシュの値は
+        // 他Spaceのパス等を含む可能性があるため使わず、未導入（空）
+        // とする。空文字も解決結果としてそのまま使う。
         geminiCmd:
-          typeof cached.geminiCmd === "string" && cached.geminiCmd
+          cached.geminiCmdResolved === true && typeof cached.geminiCmd === "string"
             ? cached.geminiCmd
             : FALLBACK_PATHS.geminiCmd,
         geminiApiKeyPath:

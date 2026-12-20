@@ -706,8 +706,8 @@ function resolveVoicePaths(slug?: string) {
 
 // Gemini 生成アダプタの解決（2026-12-20）。使うのは、環境変数
 // CHARA_CHAT_GEMINI_ADAPTER_PATH で明示指定されたパスと、自アプリ
-// 同梱アダプタ（自 slug の tools/、従来の自アプリ作業フォルダ、
-// 汎用フォルダの順）だけ。他の Space のフォルダを走査して同名
+// 同梱アダプタ（自 slug の tools/）だけ。他の Space のフォルダを
+// 走査したり、旧配置・汎用フォルダを自動探索したりして同名
 // スクリプトを採用することはしない（別アプリや旧版のアダプタへ
 // 会話内容を渡したり、未導入なのに利用可能と判定したりしないため）。
 // 明示指定がある場合はそれが正で、実在しなければ未導入として扱う
@@ -724,15 +724,10 @@ function resolveGeminiPaths(slug?: string) {
     const adapter = expandHome(explicit);
     return { gemini_cmd: existsSync(adapter) ? `python3 ${adapter}` : "" };
   }
-  const legacyBase = join(home, "workspace", "your_files", "chara-chat");
-  const genericBase = join(home, ".local", "share", "chara-chat");
-  const candidates = [
-    ...(slug && /^[a-z0-9][a-z0-9-]*$/.test(slug)
+  const candidates =
+    slug && /^[a-z0-9][a-z0-9-]*$/.test(slug)
       ? [join(home, "workspace", "ts-spaces", slug, "tools", "gemini-generate.py")]
-      : []),
-    join(legacyBase, "tools", "gemini-generate.py"),
-    join(genericBase, "tools", "gemini-generate.py"),
-  ];
+      : [];
   const adapter = candidates.find((p) => existsSync(p));
   return { gemini_cmd: adapter ? `python3 ${adapter}` : "" };
 }

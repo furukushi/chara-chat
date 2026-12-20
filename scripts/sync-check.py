@@ -5,7 +5,7 @@
 検出語ファイルは1行1語（キャラ名・表示名・声ファイル名など、配布物に入れてはいけない語）。
 検出語はファイル本文だけでなくファイルパス（フォルダ名・ファイル名）にも照合する。
 --require-terms を付けると、検出語ファイルが無い／空の時に失敗する（公開前チェックでは必須）。
-検出語そのものは出力しない（ファイル名と件数だけ）。終了コード: 問題あり=1。
+検出語そのものは出力しない（パス中の一致部分は [REDACTED] に伏せる）。終了コード: 問題あり=1。
 """
 import json, os, re, sys
 
@@ -114,13 +114,20 @@ def main():
                 text = open(os.path.join(drizzle, f), encoding="utf-8", errors="ignore").read()
                 if re.search(r"WHERE\s+`?(novel_id|character_id|group_id)`?\s*=\s*\d+", text, re.I):
                     problems.append(f"特定データID固定のSQL: drizzle/{f}")
+    # 検出語がファイル名・フォルダ名に含まれる場合、パスをそのまま
+    # 出すとログへ検出語が漏れるため、一致部分を伏せてから出す。
+    # 本文検出の行も含め、出力する全行に同じ伏せ字を適用する。
+    def redact(s):
+        for t_ in sorted(terms, key=len, reverse=True):
+            s = s.replace(t_, "[REDACTED]")
+        return s
     print(f"対象 {total}ファイル / {total_bytes}バイト")
     for w in warnings:
-        print("警告:", w)
+        print("警告:", redact(w))
     if problems:
         print(f"問題 {len(problems)}件:")
         for p in problems:
-            print(" -", p)
+            print(" -", redact(p))
         return 1
     print("問題なし")
     return 0
