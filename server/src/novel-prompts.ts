@@ -68,11 +68,8 @@ const RESEARCH_SCOPE_RULE =
 // シーン生成へは渡さない。シーン生成へ渡るのは
 // シーン設計の narrator_belief（その時点で語り手が信じていること）だけ。
 const DISCLOSURE_RULE =
-"物語の仕組み（秘密・正体・ルールの意味など）ごとに、語り手がそれを知る時期と、それまで語り手が信じている誤った理解を決め、disclosures に列挙すること。敵役の目的と、危害を加えないという保証は早い段階で明かさないこと。状況（今どこで誰といて、何をしたいか）は常に分かるようにし、意味（なぜか、言葉の正しい意味、誰の仕業か）は遅らせること。";
+"物語に合わせて情報を明かす順序を設計する。秘密・誤解・伏線がある場合だけ disclosures に、誰が何をいつ知るか、それ以前の認識を記す。誤解がなければ false_belief は空文字、開示する要素がなければ disclosures は空配列にする。";
 
-// なぜこの話にしたか: 構想をまとめた理由を reasoning に
-// 書かせる。利用者が AI の思考を読むための表示専用で、シーン生成・要約・
-// 推敲のプロンプトには渡さない（planSummaryText にも含めない）。
 const REASONING_RULE =
 "reasoning には、なぜこの話にしたかを書くこと（物語の狙い、なぜこの展開・構成にしたか、読者にどう読ませたいかなど、構想を決めた考えが分かる内容にすること）。";
 
@@ -84,7 +81,8 @@ const SCENE_DESIGN_RULE =
 "シーン設計の narrator_belief（語り手が信じていること）・pending_errand（まだ済んでいない用事）・present_surroundings（今、目の前にあるもの）は、作中の内側から書くこと。設計意図・真相・回収方法・主題は含めないこと。narrator_belief は、その時点で語り手が知っている／信じている範囲だけを書くこと（視点キャラが無い作品では、その時点で明らかになっている範囲で書くこと）。pending_errand は作中の用事・義務を、present_surroundings はその場にある具体的な物・人・場所の様子を書くこと。turning_point（転換点）は出来事の事実だけを書き、意味・主題・回収の説明を含めないこと。";
 
 // JSON出力の仕様（生成プロンプトと、形式違反時の自動修正指示で共用する）。
-export const PLAN_JSON_SPEC = [
+function planJsonSpec(review: boolean) {
+return [
 "出力は次のキーのJSONオブジェクト1つだけにすること。前置き・説明・コードフェンスは付けない。",
 "{",
 ' "title": "作品のタイトル",',
@@ -94,12 +92,17 @@ export const PLAN_JSON_SPEC = [
 ' "scenes": [{"chapter": 章番号または null, "purpose": "シーンの目的", "characters": ["登場キャラ名"], "place_time": "場所と時間", "turning_point": "そこで起きる出来事（事実だけ）", "target_chars": 想定文字数, "narrator_belief": "その時点で語り手が信じていること", "pending_errand": "まだ済んでいない用事", "present_surroundings": "今、目の前にあるもの"}],',
 ' "characters": [{"kind": "main" または "added", "character_id": 登録キャラのIDまたは null, "name": "名前", "role": "役割", "reason": "追加理由（added の時は必須）", "profile": "未登録の新規人物の簡易プロフィール（性格・外見・話し方の要点）。登録キャラの時は空"}],',
 ' "viewpoint": {"name": "視点キャラ名", "person": "first" または "third"},',
+...(review ? [' "revision_intent": "指摘に対する変更の意図と、維持した点の理由",'] : []),
 ' "reasoning": "なぜこの話にしたか（物語の狙い、なぜこの展開・構成にしたか、読者にどう読ませたいか）",',
-' "disclosures": [{"topic": "物語の仕組み・秘密・正体など、開示の対象", "known_from": "語り手がそれを知る時期（章や場面の位置で示す）", "false_belief": "それまで語り手が信じている誤った理解"}],',
+' "disclosures": [{"topic": "物語の仕組み・秘密・正体など、開示の対象", "known_from": "語り手がそれを知る時期（章や場面の位置で示す）", "false_belief": "それまでの誤解（なければ空）"}],',
 ' "missing_info": ["執筆に必要で不足している情報"],',
 ' "memo_proposals": [{"op": "add" または "change" または "delete", "heading": "作品メモの見出し", "body": "本文（出典は書かない）", "source": "出典（ある場合だけ。無ければ空）"}]',
 "}",
 ].join("\n");
+}
+
+export const PLAN_JSON_SPEC = planJsonSpec(false);
+export const PLAN_REVIEW_JSON_SPEC = planJsonSpec(true);
 export const PLAN_CHAPTER_JSON_SPEC = [
 "出力は次のキーのJSONオブジェクト1つだけにすること。前置き・説明・コードフェンスは付けない。",
 '{"scenes": [{"chapter": 章番号, "purpose": "シーンの目的", "characters": ["登場キャラ名"], "place_time": "場所と時間", "turning_point": "そこで起きる出来事（事実だけ）", "target_chars": 想定文字数, "narrator_belief": "その時点で語り手が信じていること", "pending_errand": "まだ済んでいない用事", "present_surroundings": "今、目の前にあるもの"}]}',
@@ -117,7 +120,7 @@ export const POLISH_OVERALL_JSON_SPEC = [
 
 export const POLISH_STYLE_JSON_SPEC = [
 "出力は次のキーのJSONオブジェクト1つだけにすること。前置き・説明・コードフェンスは付けない。",
-'{"deviating": [ずれのあるシーン番号]}',
+'{"problems": [{"scene_no": シーン番号, "quote": "原文の短い引用", "issue": "具体的なずれと修正方針"}]}',
 ].join("\n");
 
 
@@ -131,11 +134,13 @@ if (!name) return person === "first"? "一人称（視点キャラ未指定）":
 return person === "first"? `一人称（視点キャラ: ${name}）`: `三人称（視点キャラ: ${name} に寄せた限定視点）`;
 }
 
-async function mainCharacterSettings(db: Db, novel: NovelRow): Promise<string> {
+async function mainCharacterSettings(db: Db, novel: NovelRow, plan?: PlanData | null): Promise<string> {
 const mains = await novelMainCharacters(db, novel.id);
 const parts: string[] = [];
-for (const m of mains) {
-const c = await findCharacter(db, m.characterId);
+const ids = new Set(mains.map((m) => m.characterId));
+for (const c of plan?.characters ?? []) if (c.character_id != null) ids.add(c.character_id);
+for (const id of ids) {
+const c = await findCharacter(db, id);
 if (!c) continue;
 parts.push(`### ${c.displayName}（ID: ${c.id}）\n${c.settingsText}${c.relationText? `\n（関係・呼び方）${c.relationText}`: ""}`);
 }
@@ -173,9 +178,9 @@ lines.push(
 // 推敲の全体チェック）へ渡す。reasoning（なぜこの話にしたか）は表示専用の
 // ため、ここには絶対に含めない。
 if (data.disclosures.length) {
-lines.push("開示の設計（語り手が知る時期と、それまでの誤った理解）:");
+lines.push("開示の設計（語り手が知る時期と、それまでの認識）:");
 for (const d of data.disclosures) {
-lines.push(`- ${d.topic}: 語り手が知る時期: ${d.known_from}／それまでの誤った理解: ${d.false_belief}`);
+lines.push(`- ${d.topic}: 語り手が知る時期: ${d.known_from}／それまでの認識: ${d.false_belief}`);
 }
 }
 return lines.join("\n");
@@ -227,9 +232,7 @@ DISCLOSURE_RULE,
 SCENE_DESIGN_RULE,
 REASONING_RULE,
 RESEARCH_SCOPE_RULE,
-// Q5 回想の再現（Claude レビューの修正文案で差し替え）: 構想の
-// シーン設計にも同旨を入れる。主題／背景の出し分けは生成側Q5条文と揃えた。
-"回想シーンは、主題に関わるものはその場の会話・行動の再現として、背景にすぎないものは要約として設計すること。",
+"回想が必要な場合は、場面の重みや文体に応じて再現と要約を使い分ける。",
 PLAN_JSON_SPEC,
 ].join("\n");
 const user = [
@@ -254,17 +257,20 @@ const payload = parseJsonObjectSafe(work.payloadJson);
 const chapterNo = typeof payload.chapter_no === "number"? payload.chapter_no: 1;
 const data = preview && "data" in preview? preview.data?? null: await (async () => { const plan = await getPlanById(db, novel.currentPlanId); return plan? await planDataFromRow(db, plan): null; })();
 const chapter = data?.chapters[chapterNo - 1];
+const settings = preview?.settings ?? await mainCharacterSettings(db, novel, data);
+const memo = preview?.memo ?? await memoText(db, novel);
 const system = [
 "あなたは小説の構想を作る作家です。長編の章立てに沿って、指定された章のシーン割りだけを作ってください。",
 TITLE_POLICY,
 SCENE_DESIGN_RULE,
-"シーン割りは、構想の開示の設計（語り手が各仕組みを知る時期と、それまでの誤った理解）に沿って作ること。語り手が知る時期より前のシーンでは、その仕組みの真実が前提になる設計にしないこと。",
-// Q5 回想の再現（Claude レビューの修正文案で差し替え）: 章ごとの
-// シーン設計にも同旨を入れる。主題／背景の出し分けは生成側Q5条文と揃えた。
-"回想シーンは、主題に関わるものはその場の会話・行動の再現として、背景にすぎないものは要約として設計すること。",
+"シーン割りは、構想の開示の設計（語り手が各仕組みを知る時期と、それまでの認識）に沿って作ること。語り手が知る時期より前のシーンでは、その仕組みの真実が前提になる設計にしないこと。",
+"回想が必要な場合は、場面の重みや文体に応じて再現と要約を使い分ける。",
 PLAN_CHAPTER_JSON_SPEC,
 ].join("\n");
 const user = [
+"## 作品の条件", novelBasics(novel),
+"## 登場人物の設定", settings,
+...(memo ? ["## 作品メモ", memo] : []),
 "## 構想全体",
 data? planSummaryText(data): "",
 "",
@@ -278,7 +284,7 @@ async function planReviewPrompt(db: Db, novel: NovelRow, work: NovelWorkRow, pre
 const payload = parseJsonObjectSafe(work.payloadJson);
 const feedback = typeof payload.feedback === "string"? payload.feedback: "";
 const data = preview && "data" in preview? preview.data?? null: await (async () => { const plan = await getPlanById(db, novel.currentPlanId); return plan? await planDataFromRow(db, plan): null; })();
-const settings = preview?.settings?? await mainCharacterSettings(db, novel);
+const settings = preview?.settings?? await mainCharacterSettings(db, novel, data);
 const index = preview?.index?? await allCharacterIndex(db);
 const memo = preview?.memo?? await memoText(db, novel);
 const system = [
@@ -292,14 +298,9 @@ DISCLOSURE_RULE,
 SCENE_DESIGN_RULE,
 REASONING_RULE,
 RESEARCH_SCOPE_RULE,
-// Q5 回想の再現（Claude レビューの修正文案で差し替え）: 構想の
-// 練り直しにも同旨を入れる。主題／背景の出し分けは生成側Q5条文と揃えた。
-"回想シーンは、主題に関わるものはその場の会話・行動の再現として、背景にすぎないものは要約として設計すること。",
-PLAN_JSON_SPEC,
-"",
-"JSONの後に、必ず次の形式で「修正の意図」を続けてください（何を意図して、どこをどう変えたか。変えなかった点がある場合はその理由も）。",
-"===修正の意図===",
-"（意図の文章）",
+"回想が必要な場合は、場面の重みや文体に応じて再現と要約を使い分ける。",
+"全章のシーン割りを章順に含め、各章に最低1シーンを割り当てる。章のない作品は chapter を null にする。シーン級は1場面だけとする。",
+PLAN_REVIEW_JSON_SPEC,
 ].join("\n");
 const user = [
 "## 作品の条件",
@@ -311,7 +312,7 @@ data? planSummaryText(data): "",
 "## ユーザーの指摘",
 feedback,
 "",
-"## メインキャラの設定",
+"## 登場人物の設定",
 settings || "（設定テキストなし）",
 "",
 "## 追加候補にできる登録キャラクター（IDと名前）",
@@ -414,7 +415,7 @@ const designs = batch.map((s) => parseJsonObjectSafe(s.designJson));
 const designStr = (d: Record<string, unknown>, key: string): string =>
 typeof d[key] === "string"? (d[key] as string): "";
 const settingsByName = preview?.settingsByName?? await snapshotSettingsByName(db, novel);
-const batchCharNames: string[] = [];
+const batchCharNames: string[] = data.viewpoint.name ? [data.viewpoint.name] : [];
 for (const d of designs) {
 for (const name of Array.isArray(d.characters)? (d.characters as string[]): []) {
 if (!batchCharNames.includes(name)) batchCharNames.push(name);
@@ -464,64 +465,9 @@ batch.length === 1
 : `あなたは小説を執筆する作家です。指定された範囲（${rangeLabel}）を、連続した一続きとして書いてください。シーンの区切りは保存上の区切りであり、区切りごとに締めを作らないこと。`,
 "キャラクターは、台詞の口調だけでなく、行動と心理を含めてそのキャラクターらしく描いてください。",
 styleInstruction(novel),
-// 優先順位の明示（Claude レビューの追加提案1）: 文体指示の直後、
-// 地の文ルール群の先頭に置く。規則群とキャラ設定の口調が衝突した場合の
-// 優先順位を生成側へ明示する。
-"規則とキャラ設定の口調が衝突したら、キャラの口調を優先すること。",
-// A1改 気がした対策（Claude レビューの修正文案で差し替え）:
-// 旧P1条文（「書かないこと。判断は『思った』か断定で」）を、迷いの中身を書く
-// 代替行動まで含む文面へ置き換えた。推敲側の書き直し（追加提案6）は不変。
-"地の文で『気がした』『気がする』を使わないこと。視点キャラの判断は『〜と思った』で書くか、知覚した内容をそのまま言い切ること。迷いを書くなら、迷いの中身（何と何で迷っているか）を書くこと。",
-// Q1 意味付けの禁止:
-// 条文（作者の立場からの意味の解説と場面末の総括の禁止）を、
-// 細部への意味付けまで含む文面へ置き換えた。語り手が物事に用事・損得・
-// 冗談として触れることと、明らかな異常への反応、主観的な意見やツッコミは
-// 対象外として明記してある。推敲側のQ1確認項目は不変。
-"場面にも細部にも、作者の立場で意味を付けないこと。語り手は物事に、そのときの用事・損得・冗談として触れ、次へ進むこと。誰が見てもおかしい出来事には、語り手らしく騒いでよい。締めで意義を要約しないこと。主観的な意見やツッコミは可。",
-// Q8 感情の逸らし方（Claude レビューの修正文案で条文本体を差し替え）:
-// 質的な読み比べ文書の改善案Q8。視点キャラが皮肉屋の場合に限る条文。
-// 旧条文にあった身体感覚での直接描写の抑制は、下の一般則へ分離した。
-// 出し分け: 視点キャラが設定されている作品でのみ地の文ルール群へ
-// 含める。視点キャラが設定されていない作品（三人称で視点キャラ無し等）では
-// 条文自体を送らない。判定は生成条件スナップショット（構想）の視点キャラ指定
-// （data.viewpoint.name の有無）に従う。
-...(data.viewpoint.name.trim()
-? ["視点キャラが皮肉屋の場合、この視点キャラは感情をまず冗談・毒づき・言い訳で逸らす。認めるときは短く、一度だけ書くこと。"]
-: []),
-// Q8 一般則: 身体反応での
-// 感情提示の抑制は皮肉屋に限らず全作品共通のルールとして地の文ルール群へ置く。
-// 上のQ8条文（出し分けあり）とは別に、常時含める。
-"喉・心臓・手のひら等の身体反応で感情を示すのは、山場の一、二箇所にとどめること。それ以外は、台詞・行動・注目したものの選び方で感情を示すこと。",
-"短い文だけを均一に並べないこと。説明・脱線・補足を含む長い文と、短い文を混ぜ、文の長さに波を作ること。",
-// 口癖の条文（Claude レビューの修正文案で差し替え）: 旧条文の
-// 「山場でのみ」は決め台詞の用法として逆効果のため、「印として時々」へ。
-// 口調・語尾・一人称は制限の対象外と明記した。
-// まとまり単位への言い換え: 「同じシーンで」を
-// 「今回書く範囲の中で」に替えた（条文の追加はしない）。
-"設定にある決め台詞（例：『行くぞ』のような短い決め台詞）は、キャラの印として時々使う程度にとどめること。今回書く範囲の中で二度使わず、直前のシーンで使ったら控えること。口調・語尾・一人称はこの制限の対象外で、常に設定どおりに保つこと。",
-// A3 比喩（Claude レビューの修正文案で差し替え）: 旧条文の前半
-// （要点に絞る）は計測の根拠が無いため削り、比喩の直後の言い直し禁止へ一本化。
-"比喩を使ったら、その直後に比喩の意味を言い直さないこと。比喩は置いたら次の出来事へ進むこと。",
-// A4 書き出し（Claude レビューの修正文案で差し替え）: 禁じる型の
-// 例示は逆効果になり得るため、代わりの入り方の列挙へ置き換えた。
-// まとまり単位への言い換え: 書き出しと終わりの型は
-// シーン境界ではなく今回書く範囲の冒頭と末尾について言う。
-"今回書く範囲の書き出しは、直前のシーンと違う入り方にすること。たとえば、台詞から入る、動作の途中から入る、語り手の考えごとから入る、時間を飛ばした結果から入る、など。",
-"今回書く範囲の終わりは、短い一文の独白で締める型だけに寄せないこと。台詞、動作、場面の光景で閉じる終わり方も使うこと。直前のシーンと同じ型の締めを続けないこと。",
-// Q5 回想の再現（Claude レビューの修正文案で差し替え）:
-// 質的な読み比べ文書の改善案Q5。地の文ルール群ではなく、場面の書き方の
-// ルールとして置く。旧条文は全回想の再現と聞き手の反論・ツッコミを一律に
-// 求めていたため、主題に関わる回想だけ再現とし、背景は要約でよいこと、
-// 聞き取りは聞き手の性格に応じて、と書き換えた。
-// Q5への追加: 情報の入れ方と推理の扱いを
-// 追記した。推理の逐一開示（観察→仮説→結論の文章化）が展開の読めやすさの
-// 一因だったため、結論と次の行動で書く形にする。対象は謎解きの推理のみで、
-// どちらの世界を選ぶかという自問は対象外と明記した。
-"今回書く範囲に関わる過去の出来事は、要約で済ませず、その場の会話や行動として再現すること。背景にすぎない過去は一、二文の要約でよい。誰かから話を聞き出す場面では一問一答にせず、聞き手が自分の性格に応じて疑問・反応・脱線を挟むこと。情報は、見たもの、試した結果、人の言い分として少しずつ入れること。人の言い分は欠けていても間違っていてもよい。推理は検討の過程を並べず、出した結論と次の行動で書くこと。なお、この推理の扱いは謎解きの推理が対象であり、どちらの世界を選ぶかという自問は対象外である。",
-// 場面転換の条文: 一般的な小説の作法に合わせ、
-// 場面転換では段落の区切りに空行を1行挟み、繋ぎの一文を置く。今回書く
-// 範囲の内部の転換だけでなく、前のシーンから続く冒頭の転換にも適用する。
-"場面が転換する箇所（場所・時間・視点の対象が変わる箇所）では、段落の区切りに空行を1行挟むこと（改行を2つ重ね、段落と段落の間に空の行を1行作る）。あわせて、転換の前後に、移動・時間の経過・意識の切り替わりなど、転換をつなぐ一文を置き、場面が唐突に切り替わらないようにすること。これは今回書く範囲の内部の転換にも、前のシーンから続く冒頭の転換にも適用する。",
+"台詞は人物固有の口調を優先する。認識の確かさに応じて、知覚した事実と推測や迷いを書き分ける。",
+"文の長短、比喩、内省、身体感覚、書き出しや結びは場面と文体に合わせて選ぶ。反復は人物の癖や演出に生かし、惰性で続く表現は見直す。",
+"回想や思考は物語の重みに応じて描写と要約を使い分ける。場面が変わるときは空行や描写を使い、時間や場所の移り変わりを読者がたどれるようにする。",
 `視点: ${viewpointText(data.viewpoint.name, data.viewpoint.person)}`,
 data.viewpoint.person === "first"
 ? "一人称のため、視点キャラ以外の内面は直接描かず、視点キャラが見聞きした範囲で描いてください。"
@@ -629,25 +575,14 @@ const density = (kigashita / totalChars) * 10000;
 const bodyWords = ["喉", "心臓", "手のひら", "背筋", "胃"];
 const bodyCount = bodyWords.reduce((sum, w) => sum + countOccurrences(text, w), 0);
 const bodyDensity = (bodyCount / totalChars) * 10000;
-// 語の禁止の生成後確実化（Claude レビューの追加提案6）:
-// 「気がした」「気がする」を含む文そのものを抽出し、推敲側で書き直し対象として
-// 扱えるようにする。あわせて言い換え表現への逃げを参考値として数える
-// （こちらは書き直し対象にはしない）。
 const altWords = ["ような感じがした", "ように思えた", "ように感じた"];
 const altCount = altWords.reduce((sum, w) => sum + countOccurrences(text, w), 0);
 const sentences = splitSentences(text);
-const kigashitaSentences = sentences.filter((s) => s.includes("気がした") || s.includes("気がする"));
 const lines: string[] = [
 `- 「気がした」「気がする」の出現: 合計${kigashita}回（1万字あたり${density.toFixed(1)}回）`,
 `- 言い換え表現（「ような感じがした」「ように思えた」「ように感じた」）の出現: 合計${altCount}回（参考値）`,
 `- 身体感覚語（喉・心臓・手のひら・背筋・胃）の出現: 合計${bodyCount}回（1万字あたり${bodyDensity.toFixed(1)}回）`,
 ];
-if (kigashitaSentences.length) {
-lines.push("- 「気がした」「気がする」を含む文:");
-for (const s of kigashitaSentences) lines.push(`  - 「${s}」`);
-} else {
-lines.push("- 「気がした」「気がする」を含む文: なし");
-}
 if (sentences.length) {
 const lengths = sentences.map((s) => s.length);
 const mean = lengths.reduce((a, b) => a + b, 0) / lengths.length;
@@ -675,6 +610,36 @@ lines.push("- 同一文の反復（8字以上・3回以上）: なし");
 return lines.join("\n");
 }
 
+function polishScenes(scenes: NovelSceneRow[], work: NovelWorkRow) {
+  const ids = parseJsonObjectSafe(work.payloadJson).scene_nos;
+  return Array.isArray(ids) ? scenes.filter((s) => ids.includes(s.sceneNo)) : scenes;
+}
+
+async function polishContext(db: Db, novel: NovelRow, data: PlanData | null, scenes: NovelSceneRow[], preview?: NovelPromptPreview) {
+  const settings = preview ? preview.settingsByName ?? new Map<string, string>() : await snapshotSettingsByName(db, novel);
+  const vp = data?.viewpoint ?? {name: novel.viewpointName, person: novel.viewpointPerson};
+  const names = new Set<string>([vp.name]);
+  for (const scene of scenes) {
+    const chars = parseJsonObjectSafe(scene.designJson).characters;
+    if (Array.isArray(chars)) for (const name of chars) if (typeof name === "string") names.add(name);
+  }
+  return [
+    `視点: ${viewpointText(vp.name, vp.person)}`,
+    `文体: ${styleInstruction(novel)}`,
+    ...(novel.styleSample.trim() ? ["## 文体の手本（内容を除き、リズムと語り口のみ参照）", novel.styleSample.slice(0,1200)] : []),
+    ...Array.from(names).filter(Boolean).map((name) =>
+      `### ${name}\n${settings.get(name) || data?.characters.find((c) => c.name === name)?.profile || ""}`),
+  ];
+}
+
+function manuscripts(all: NovelSceneRow[], scenes: NovelSceneRow[]) {
+  const prev = all.filter((s) => s.sceneNo < (scenes[0]?.sceneNo ?? 0)).pop();
+  return [
+    ...(prev ? ["## 直前の末尾（参照のみ）", prev.body.slice(-500)] : []),
+    ...scenes.map((s) => `## 検査対象 シーン${s.sceneNo}\n${s.body}`),
+  ];
+}
+
 async function polishOverallPrompt(db: Db, novel: NovelRow, work: NovelWorkRow, preview?: NovelPromptPreview): Promise<{ system: string; user: string}> {
 const payload = parseJsonObjectSafe(work.payloadJson);
 const chapterNo = typeof payload.chapter_no === "number"? payload.chapter_no: null;
@@ -689,32 +654,24 @@ const chapters = preview?.chapters?? await db
 .from(schema.novelChapters)
 .where(eq(schema.novelChapters.novelId, novel.id))
 .orderBy(asc(schema.novelChapters.chapterNo));
-const targetScenes =
-chapterNo!= null? scenes.filter((s) => s.chapterId === chapters.find((c) => c.chapterNo === chapterNo)?.id): scenes;
+const targetScenes = polishScenes(chapterNo != null
+  ? scenes.filter((s) => s.chapterId === chapters.find((c) => c.chapterNo === chapterNo)?.id) : scenes, work);
 const memo = preview?.memo?? await memoText(db, novel);
 const instruction = polishDataOf(novel).user_instruction;
 const system = [
 "あなたは小説の推敲担当です。構想と要約から作品全体を見て、整合性（設定・時系列・登場キャラの状態）と伏線の回収漏れの問題点を、シーン単位で洗い出してください。文体のばらつきはこの段の対象にしません。",
 ...(chapterNo!= null
-? [`今回は第${chapterNo}章だけが推敲の対象です。問題点はその章のシーンについてだけ挙げてください。他の章は文脈としてだけ参照してください。`]
+? [`今回は第${chapterNo}章のうち、検査対象と記した本文だけを点検する。`]
 : []),
 ...(instruction
 ? [
 "今回は利用者からの指示による再推敲です。「利用者からの指示」に書かれた点を重点的に確認し、それに関わる問題点を該当シーンの問題点として具体的に挙げてください。指示に関わる問題点は、整合性や伏線の問題でなくても挙げて構いません。",
 ]
 : []),
-"隣り合うシーン同士で、冒頭の書き出しの型と、末尾の締めの型が重なっていないかを確認すること。重なりがあれば、該当箇所の引用を挙げて指摘すること。",
-"機械計測の結果で示された偏り（『気がした』の多用、文長の均一さ、同一文の反復）があれば、該当箇所の引用を挙げて指摘すること。",
-// 語の禁止の生成後確実化（Claude レビューの追加提案6）:
-// 機械計測で抽出された該当文は、修正の段で確実に書き直させる。
-"『気がした』『気がする』を含む文が機械計測で挙げられている場合、修正の段でその文を、意味を保ったまま当該表現を使わない形（『〜と思った』か、知覚した内容の言い切り）に書き直すこと。",
-// Q1 意味の解説をやめる: 推敲の全体チェックへの確認項目の追加。
-"意味の解説文（『〜ということだ』『〜なのだ』『たぶんだが、〜だ』の形で比喩や場面の意味を地の文が解説している箇所）があれば、該当箇所の引用を挙げて指摘すること。",
-// 場面転換の検出: 生成側の場面転換の条文と対で、
-// 唐突な場面転換を全体チェックの確認項目に加える。修正の仕方は修正段の条文側。
-"場面転換が唐突な箇所（空行の区切りも、移動・時間経過・意識の切り替わりなどの繋ぎの文も無く、場所・時間・視点の対象が切り替わっている箇所）があれば、該当箇所の引用を挙げて指摘すること。シーンの冒頭で前のシーンから場面が転換している場合も対象にすること。",
+"検査対象の本文を通読し、シーンの接続、人物の認識、伏線を構想や他章の要約と照合する。後で明かす情報や意図的な省略は尊重する。",
+"指摘は検査対象のシーン番号に限定し、issue に短い原文引用と具体的な理由を含める。機械計測は参考であり、特定語や反復だけを理由に修正しない。",
 "問題が無ければ problems は空にしてください。推測で問題を作らないこと。",
-"情報不足のために書けていない箇所があれば、research_topics に調べ直すべき事柄を列挙してください。",
+"調査が必要な箇所は problems に対象シーンと不足内容を記し、research_topics に調べる事柄を列挙する。",
 RESEARCH_SCOPE_RULE,
 POLISH_OVERALL_JSON_SPEC,
 ].join("\n");
@@ -725,10 +682,10 @@ data? planSummaryText(data): "",
 "",
 "## 章要約・シーン要約",
 ...chapters.map((c) => `第${c.chapterNo}章「${c.title}」の要約: ${c.summary || "（なし）"}`),
-...targetScenes.map((s) => `シーン${s.sceneNo}の要約: ${s.summary || "（なし）"}`),
-// P3: 対象範囲（章指定時はその章、全章時は全シーン）の本文を機械計測し、
-// 結果の節を注入する。本文そのものは従来通り渡さない（要約ベースの確認）。
+...scenes.map((s) => `シーン${s.sceneNo}の要約: ${s.summary || "（なし）"}`),
 "",
+...await polishContext(db, novel, data, targetScenes, preview),
+...manuscripts(scenes, targetScenes),
 "## 機械計測の結果",
 measureTextStats(targetScenes.map((s) => s.body).join("\n")),
 ...(memo? ["", "## 作品メモ（執筆の前提）", memo]: []),
@@ -736,7 +693,7 @@ measureTextStats(targetScenes.map((s) => s.body).join("\n")),
 return { system, user};
 }
 
-async function polishStylePrompt(db: Db, novel: NovelRow, _work: NovelWorkRow, preview?: NovelPromptPreview): Promise<{ system: string; user: string}> {
+async function polishStylePrompt(db: Db, novel: NovelRow, work: NovelWorkRow, preview?: NovelPromptPreview): Promise<{ system: string; user: string}> {
 const allScenes = preview?.scenes?? await db
 .select()
 .from(schema.novelScenes)
@@ -755,24 +712,36 @@ const chapters = preview?.chapters?? await db
 const targetChapter = chapters.find((c) => c.chapterNo === target);
 if (targetChapter) scenes = allScenes.filter((s) => s.chapterId === targetChapter.id);
 }
+scenes = polishScenes(scenes, work);
+const plan = preview ? null : await getPlanById(db, novel.confirmedPlanId ?? novel.currentPlanId);
+const data = preview?.data ?? (plan ? await planDataFromRow(db, plan) : null);
 const system = [
-"あなたは小説の推敲担当です。各シーンの冒頭と末尾の抜粋を見て、指定された文体からずれているシーンを洗い出してください。",
-`揃える先の文体: ${styleInstruction(novel)}`,
-...(target > 0? [`今回は第${target}章だけが推敲の対象です。抜粋もその章のシーンだけです。`]: []),
-...(instruction
-? ["今回は利用者からの指示による再推敲です。指示の中で文体・語り口に関わる点があれば、その観点からもずれているシーンを挙げてください。"]
-: []),
-POLISH_STYLE_JSON_SPEC,
+  "検査対象の全文を読み、指定の文体・視点・人物の話し方からの逸脱を対象シーン番号ごとに指摘する。原文から根拠を短く正確に引用し、理由と修正方針を記す。",
+  "場面による緩急や意図的な反復、台詞の個性を尊重する。問題がなければ problems は空配列にする。",
+  ...(instruction ? ["利用者の指示に関わる語り口も点検する。"] : []),
+  POLISH_STYLE_JSON_SPEC,
 ].join("\n");
 const user = [
-...(instruction? [`## 利用者からの指示（再推敲）\n${instruction}`, ""]: []),
-...scenes.map((s) => {
-const head = s.body.slice(0, 300);
-const tail = s.body.length > 300? s.body.slice(-300): "";
-return `## シーン${s.sceneNo}\n冒頭: ${head}\n末尾: ${tail}`;
-}),
+  ...(instruction ? ["## 利用者からの指示", instruction] : []),
+  ...await polishContext(db, novel, data, scenes, preview),
+  ...manuscripts(allScenes, scenes),
 ].join("\n\n");
-return { system, user};
+return { system, user };
+}
+
+function sceneFacts(scene: NovelSceneRow) {
+  const d = parseJsonObjectSafe(scene.designJson);
+  return ["## この場面の前提", JSON.stringify({
+    place_time: d.place_time, narrator_belief: d.narrator_belief, pending_errand: d.pending_errand,
+    present_surroundings: d.present_surroundings, turning_point: d.turning_point,
+  })];
+}
+
+async function researchContext(db: Db, novel: NovelRow, preview?: NovelPromptPreview) {
+  if (!polishDataOf(novel).research_done) return [];
+  const text = preview ? preview.memo : memoItemsOf(await getLatestMemo(db, novel.id))
+    .filter((item) => item.origin === "research").map((item) => item.body).join("\n");
+  return text ? ["## 最新の調査結果（執筆用資料より優先）", text] : [];
 }
 
 async function polishFixPrompt(db: Db, novel: NovelRow, work: NovelWorkRow, preview?: NovelPromptPreview): Promise<{ system: string; user: string}> {
@@ -798,8 +767,7 @@ const system = [
 : []),
 // 場面転換の直し方: 全体チェックの場面転換の
 // 検出項目と対で、修正段では空行の挿入と繋ぎの一文の追加で直すよう指示する。
-"場面転換が唐突な箇所（空行の区切りも繋ぎの文も無く場面が切り替わっている箇所）があれば、段落の区切りに空行を1行挟み（改行2つ分）、転換の前後に繋ぎになる一文（移動・時間経過・意識の切り替わりなど）を加えて直すこと。シーンの冒頭で前のシーンから場面が転換している場合も、同様に空行と繋ぎの一文で直すこと。",
-styleInstruction(novel),
+"対象時点の人物の認識・話し方・視点を保つ。後続の情報は接続の確認に限る。場面転換は必要な場合だけ補い、意図的な省略や反復を生かす。",
 light
 ? "これは短い作品のため、全体を通して読み、整合性・伏線・文体の問題があれば直してください。問題が無ければ「===修正なし===」とだけ返してください。"
 : "問題が無ければ「===修正なし===」とだけ返してください。",
@@ -814,9 +782,10 @@ light
 "（修正後のシーンの要約。3〜5文）",
 ].join("\n");
 const user = [
-"## 構想",
-data? `あらすじ: ${data.synopsis}\n結末: ${data.ending}`: "",
+...await polishContext(db, novel, data, [scene], preview),
+...sceneFacts(scene),
 ...(novel.materialText? ["", "## 執筆用資料", novel.materialText]: []),
+...await researchContext(db, novel, preview),
 ...(instruction? ["", "## 利用者からの指示（再推敲）", instruction]: []),
 "",
 `## 修正するシーン${scene.sceneNo}の本文`,

@@ -2750,7 +2750,7 @@ status: "polishing",
 polishStage: "",
 polishData: JSON.stringify({
 problems: [],
-overall_chapters_done: [],
+research_topics: [],
 fix_queue: [],
 research_done: false,
 user_instruction: instruction,

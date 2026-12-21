@@ -46,7 +46,7 @@ export const STYLE_PRESETS = {
 objective: {
 label: "客観的・説明的",
 description: "感情表現を抑え、事実と状況を正確に伝える文章。出来事の経緯や設定の説明が明快で、誰の目線にも寄りすぎない",
-instruction: "感情表現を抑え、事実と状況を正確に伝える客観的・説明的な文体で書くこと。出来事の経緯や設定の説明を明快にし、誰の目線にも寄りすぎないこと。",
+instruction: "感情表現を抑え、事実と状況を正確に伝える客観的・説明的な文体で書くこと。出来事の経緯や設定の説明を明快にし、指定の視点から把握できる事実を中心に描くこと。",
 },
 emotional: {
 label: "感情的・叙情的",
@@ -54,7 +54,7 @@ description: "情景描写と感情の機微を豊かに描く文章。比喩や
 instruction: "情景描写と感情の機微を豊かに描く感情的・叙情的な文体で書くこと。比喩や感覚的な表現を用い、余韻のある読み味にすること。",
 },
 subjective: {
-label: "主観的・一人称的",
+label: "主観的・内面的",
 description: "視点キャラの内面と感覚に密着した文章。そのキャラがどう感じ、どう受け取ったかを中心に進む",
 // 文体指示: 内面・感覚への密着と受け取り方の中心化を求めると、
 // 身体感覚の多用・推測の濁し・意味の解説を誘発するため、注目と発話へ
@@ -62,7 +62,7 @@ description: "視点キャラの内面と感覚に密着した文章。そのキ
 // 基本指示: 「何に引っかかり」という語自体が伏線への注目サイン
 // （「引っかかった」の多発）の発生源になるため、その語を使わず、
 // 偏りの出し方（文句・見くびり・取り違え）を明示した文面にする。
-instruction: "視点キャラの一人称で書くこと。そのキャラの目に何が入り、何を言いたくなったかを、そのキャラの口調と偏りのまま書くこと。偏りは、何に文句をつけ、何を見くびり、何を取り違えるかに出すこと。感情は説明するより、何に注目し何を言うかで滲ませること。",
+instruction: "指定された人称のまま視点人物の感覚・思考に密着する。何に気づき、何を見落とし、どう受け取るかにその人物の価値観を映す。",
 },
 minimal: {
 label: "ミニマル・簡素",
@@ -259,7 +259,9 @@ return { topic: str(d.topic), known_from: str(d.known_from), false_belief: str(d
 missing_info: Array.isArray(o.missing_info)? o.missing_info.filter((x): x is string => typeof x === "string"): [],
 memo_proposals: proposals.filter((p) => p.heading),
 };
-if (!data.synopsis &&!data.scenes.length) throw new JsonFormatError("構想の内容（あらすじ・シーン割り）が空です");
+if (!data.synopsis.trim() || !data.scenes.length || data.scenes.some((scene) => !scene.turning_point.trim())) {
+throw new JsonFormatError("構想にはあらすじと、出来事を含むシーンが1件以上必要です");
+}
 return data;
 }
 
@@ -941,7 +943,25 @@ await updateNovel(db, novel.id, patch);
 return plan;
 }
 
-/** 長編: 章別シーン割りの結果を現在版へ追記する。 */
+// 長編の初回だけは、後続章の詳細を plan_chapter で補う。
+export function validateSceneCoverage(data: PlanData, tier: string, initial = false) {
+const count = data.chapters.length;
+if (tier === "scene" && data.scenes.length !== 1) throw new JsonFormatError("シーン級は1場面にしてください");
+if ((tier === "long" || tier === "medium") && !count) throw new JsonFormatError("中長編の章立てがありません");
+let last = 0;
+for (const scene of data.scenes) {
+  const n = scene.chapter;
+  if (!count && n == null) continue;
+  if (n == null || !Number.isInteger(n) || n < 1 || n > count || n < last || n > last + 1) {
+    throw new JsonFormatError("シーンの章番号は第1章から章立て順に、抜けなく指定してください");
+  }
+  last = n;
+}
+if (!data.scenes.length || (last < count && !(initial && tier === "long"))) {
+  throw new JsonFormatError("全章にシーン割りが必要です");
+}
+}
+
 export async function appendPlanScenes(db: Db, plan: NovelPlanRow, scenes: PlanScene[]) {
 const current = parseJsonArraySafe<unknown>(plan.scenesJson).map(coerceScene);
 const merged = [...current,...scenes];
@@ -1004,6 +1024,7 @@ return;
 const plan = await getPlanById(db, novel.currentPlanId);
 if (!plan) throw new Error("確定できる構想がありません");
 const data = await planDataFromRow(db, plan);
+validateSceneCoverage(data, novel.lengthTier);
 // 生成条件スナップショット: 登場する登録キャラ全員の設定とAI指定。
 const ai = await resolveNovelAi(db, novel);
 const settings: { character_id: number; name: string; settings_text: string; relation_text: string}[] = [];
@@ -1093,7 +1114,9 @@ await kickWriting(db, fresh);
 
 type PolishData = {
 problems: { scene_no: number; issue: string}[];
-overall_chapters_done: number[];
+research_topics: string[];
+overall_until: number;
+style_until: number;
 fix_queue: number[];
 research_done: boolean;
 // 再推敲（完成後の推敲のやり直し）の時に利用者が入力した指示。初回の
@@ -1114,9 +1137,9 @@ problems: Array.isArray(o.problems)
 (p) => p && typeof p.scene_no === "number" && typeof p.issue === "string",
 )
 : [],
-overall_chapters_done: Array.isArray(o.overall_chapters_done)
-? (o.overall_chapters_done as number[]).filter((x) => typeof x === "number")
-: [],
+overall_until: typeof o.overall_until === "number" ? o.overall_until : 0,
+style_until: typeof o.style_until === "number" ? o.style_until : 0,
+research_topics: Array.isArray(o.research_topics) ? o.research_topics.filter((v): v is string => typeof v === "string") : [],
 fix_queue: Array.isArray(o.fix_queue)? (o.fix_queue as number[]).filter((x) => typeof x === "number"): [],
 research_done: o.research_done === true,
 user_instruction: typeof o.user_instruction === "string"? o.user_instruction: "",
@@ -1219,14 +1242,25 @@ if (novel.status!== "polishing") {
 await updateNovel(db, novel.id, { status: "polishing", nextRunAt: null});
 novel = await getNovelOrThrow(db, novel.id);
 }
-await kickPolish(db, novel, scenes, chapters.length);
+await kickPolish(db, novel, scenes, chapters);
+}
+
+export function nextPolishBatch(remaining: NovelSceneRow[]): NovelSceneRow[] {
+  const batch: NovelSceneRow[] = [];
+  let chars = 0;
+  for (const scene of remaining) {
+    if (batch.length && (scene.chapterId !== batch[0]!.chapterId || chars + scene.body.length > 12000 || batch.length >= 3)) break;
+    batch.push(scene);
+    chars += scene.body.length;
+  }
+  return batch;
 }
 
 async function kickPolish(
 db: Db,
 novel: NovelRow,
 scenes: NovelSceneRow[],
-chapterCount: number,
+chapters: NovelChapterRow[],
 ): Promise<void> {
 const data = polishDataOf(novel);
 let stage = novel.polishStage;
@@ -1238,10 +1272,6 @@ if (novel.lengthTier === "scene") {
 fixQueue = scenes.map((s) => s.id);
 // 章を指定した再推敲では、その章のシーンだけを修正対象にする。
 if (data.target_chapter_no > 0) {
-const chapters = await db
-.select()
-.from(schema.novelChapters)
-.where(eq(schema.novelChapters.novelId, novel.id));
 const targetChapter = chapters.find((c) => c.chapterNo === data.target_chapter_no);
 if (targetChapter) fixQueue = scenes.filter((s) => s.chapterId === targetChapter.id).map((s) => s.id);
 }
@@ -1252,40 +1282,39 @@ polishData: JSON.stringify({...data, fix_queue: fixQueue}),
 });
 novel = await getNovelOrThrow(db, novel.id);
 }
-if (stage === "overall") {
-const target = data.target_chapter_no;
-if (novel.lengthTier === "long" && chapterCount > 1) {
-const chapters = await db
-.select()
-.from(schema.novelChapters)
-.where(eq(schema.novelChapters.novelId, novel.id))
-.orderBy(asc(schema.novelChapters.chapterNo));
-// 章指定がある時は、その章だけを全体チェックの対象にする。
-const candidates = target > 0? chapters.filter((c) => c.chapterNo === target): chapters;
-const nextChapter = candidates.find((c) =>!data.overall_chapters_done.includes(c.chapterNo));
-if (nextChapter) {
-await enqueueNovelWork(db, novel.id, "polish_overall", { chapter_no: nextChapter.chapterNo});
-return;
-}
-} else if (target > 0) {
-if (!data.overall_chapters_done.includes(target)) {
-await enqueueNovelWork(db, novel.id, "polish_overall", { chapter_no: target});
-return;
-}
-} else {
-if (!data.overall_chapters_done.includes(0)) {
-await enqueueNovelWork(db, novel.id, "polish_overall", { chapter_no: null});
-return;
-}
-}
-// 全体チェック完了 → 文体チェックへ。
-await updateNovel(db, novel.id, { polishStage: "style"});
-await enqueueNovelWork(db, novel.id, "polish_style", {});
-return;
-}
-if (stage === "style") {
-await enqueueNovelWork(db, novel.id, "polish_style", {});
-return;
+if (stage === "overall" || stage === "style") {
+  const target = data.target_chapter_no;
+  const selected = target ? chapters.find((c) => c.chapterNo === target) : null;
+  if (target && !selected) throw new Error("推敲対象の章がありません");
+  const scope = selected ? scenes.filter((s) => s.chapterId === selected.id) : scenes;
+  // 全文を一度に送らず、章内で最大3シーンずつ読む。進捗は既存の推敲データに保存。
+  for (const pass of ["overall", "style"] as const) {
+    if (stage === "style" && pass === "overall") continue;
+    const until = pass === "overall" ? data.overall_until : data.style_until;
+    const remaining = scope.filter((s) => s.sceneNo > until);
+    const first = remaining[0];
+    if (!first) {
+      // 後半で出た調査依頼もまとめ、文体チェックに移る前に一度だけ調べる。
+      if (pass === "overall" && !data.research_done && data.research_topics.length) {
+        await updateNovel(db, novel.id, { polishData: JSON.stringify({ ...data, research_done: true }) });
+        await enqueueNovelWork(db, novel.id, "research", { topics: data.research_topics, phase: "polish" });
+        return;
+      }
+      continue;
+    }
+    const batch = nextPolishBatch(remaining);
+    const chapter = chapters.find((c) => c.id === first.chapterId);
+    if (stage !== pass) await updateNovel(db, novel.id, { polishStage: pass });
+    await enqueueNovelWork(db, novel.id, pass === "overall" ? "polish_overall" : "polish_style", {
+      chapter_no: chapter?.chapterNo ?? null,
+      scene_nos: batch.map((s) => s.sceneNo),
+    });
+    return;
+  }
+  const fix_queue = scope.filter((s) => data.problems.some((p) => p.scene_no === s.sceneNo)).map((s) => s.id);
+  await updateNovel(db, novel.id, { polishStage: "fix", polishData: JSON.stringify({ ...data, fix_queue }) });
+  novel = await getNovelOrThrow(db, novel.id);
+  stage = "fix";
 }
 if (stage === "fix") {
 const fresh = polishDataOf(novel);
@@ -1576,7 +1605,9 @@ const payload = parseJsonObjectSafe(work.payloadJson);
 const phase = typeof payload.phase === "string"? payload.phase: "initial";
 if (items) {
 const latest = await getLatestMemo(db, novel.id);
-const kept = memoItemsOf(latest).filter((i) => i.origin!== "research");
+const kept = memoItemsOf(latest).filter((i) =>
+  i.origin !== "research" || (phase === "polish" && !items.some((item) => item.heading === i.heading)),
+);
 await createMemoVersion(
 db,
 novel.id,
@@ -1619,5 +1650,7 @@ const o = parseJsonObject(text);
 if (!Array.isArray(o.scenes) || !o.scenes.length) {
 throw new JsonFormatError("必須項目 scenes（シーン割りの配列）が欠けているか、空です");
 }
-return o.scenes.map(coerceScene);
+const scenes = o.scenes.map(coerceScene);
+if (scenes.some((scene) => !scene.turning_point.trim())) throw new JsonFormatError("各シーンの出来事が必要です");
+return scenes;
 }

@@ -9,6 +9,7 @@ import type { NovelChapterRow, NovelRow, NovelSceneRow, NovelWorkRow, PlanData }
 import {
   PLAN_CHAPTER_JSON_SPEC,
   PLAN_JSON_SPEC,
+  PLAN_REVIEW_JSON_SPEC,
   POLISH_OVERALL_JSON_SPEC,
   POLISH_STYLE_JSON_SPEC,
   RESEARCH_JSON_SPEC,
@@ -237,6 +238,7 @@ export const PROMPT_CATALOG: PromptCatalogEntry[] = [
       single("spec", "求められる形式", [
         { value: "review", label: "設定レビュー" },
         { value: "plan", label: "小説・構想" },
+        { value: "plan_review", label: "小説・構想の練り直し" },
         { value: "plan_chapter", label: "小説・章別シーン割り" },
         { value: "research", label: "小説・リサーチ" },
         { value: "polish_overall", label: "小説・推敲（全体）" },
@@ -269,7 +271,7 @@ export const PROMPT_CATALOG: PromptCatalogEntry[] = [
     category: "小説",
     title: "構想生成（章別シーン割り）",
     description: "長編で、章立てに沿って指定章のシーン割りだけを作るプロンプト。",
-    groups: [],
+    groups: [styleGroup, ...viewpointGroups, flag("memo", "作品メモあり")],
   },
   {
     id: "novel-plan-review",
@@ -326,8 +328,9 @@ export const PROMPT_CATALOG: PromptCatalogEntry[] = [
     id: "novel-polish-overall",
     category: "小説",
     title: "推敲（全体チェック）",
-    description: "構想と要約から整合性・伏線の問題点を洗い出すプロンプト。",
+    description: "構想・要約と対象シーンの全文から整合性・伏線の問題点を洗い出すプロンプト。",
     groups: [
+      styleGroup, ...viewpointGroups, flag("styleSample", "文体見本あり"),
       flag("chapter", "章指定あり"),
       flag("instruction", "利用者指示あり（再推敲）"),
       flag("memo", "作品メモあり"),
@@ -337,8 +340,9 @@ export const PROMPT_CATALOG: PromptCatalogEntry[] = [
     id: "novel-polish-style",
     category: "小説",
     title: "推敲（文体チェック）",
-    description: "各シーンの冒頭・末尾の抜粋から文体のずれを洗い出すプロンプト。",
+    description: "各シーンの全文から文体のずれを洗い出すプロンプト。",
     groups: [
+      ...viewpointGroups, flag("styleSample", "文体見本あり"),
       styleGroup,
       flag("chapter", "章指定あり"),
       flag("instruction", "利用者指示あり（再推敲）"),
@@ -350,6 +354,7 @@ export const PROMPT_CATALOG: PromptCatalogEntry[] = [
     title: "推敲（修正）",
     description: "問題点に沿って指定シーンを修正するプロンプト。",
     groups: [
+      ...viewpointGroups, flag("styleSample", "文体見本あり"), flag("research", "追加調査あり"),
       styleGroup,
       flag("light", "短い作品（全体を通して確認）"),
       flag("instruction", "利用者指示あり（再推敲）"),
@@ -549,9 +554,9 @@ function novelRow(options: Options, over: Partial<NovelRow> = {}): NovelRow {
     problems: on(options, "problems")
       ? [{ scene_no: 2, issue: "〈問題点〉" }]
       : [],
-    overall_chapters_done: [],
+    research_topics: [],
     fix_queue: [],
-    research_done: false,
+    research_done: on(options, "research"),
     user_instruction: on(options, "instruction") ? "〈利用者からの指示〉" : "",
     target_chapter_no: on(options, "chapter") ? 1 : 0,
   };
@@ -592,7 +597,7 @@ function sceneRow(over: Partial<NovelSceneRow>): NovelSceneRow {
     planId: -1,
     sceneNo: 0,
     chapterId: 1,
-    designJson: "{}",
+    designJson: JSON.stringify({ characters: ["〈登場キャラ名〉"], turning_point: "〈出来事〉" }),
     body: "〈シーン本文〉",
     summary: "〈シーン要約〉",
     status: "done",
@@ -623,6 +628,10 @@ async function novelPreview(
   options: Options,
 ): Promise<PromptPreviewSection[]> {
   const data = planData(options);
+  const settingsByName = new Map([
+    ["〈登場キャラ名〉", "〈登場キャラの設定本文〉"],
+    ["〈視点キャラ名〉", "〈視点キャラの設定本文〉"],
+  ]);
   const memo = on(options, "memo") ? MEMO : "";
   let built: { system: string; user: string };
   switch (entryId) {
@@ -635,8 +644,8 @@ async function novelPreview(
       );
       break;
     case "novel-plan-chapter":
-      built = await buildWorkPrompt(db, novelRow(options), workRow("plan_chapter", { chapter_no: 1 }), {
-        data,
+      built = await buildWorkPrompt(db, novelRow(options, {lengthTier: "long"}), workRow("plan_chapter", { chapter_no: 1 }), {
+        data, settings: SETTINGS, memo,
       });
       break;
     case "novel-plan-review":
@@ -693,7 +702,7 @@ async function novelPreview(
           data,
           scenes,
           chapters: [chapterRow()],
-          settingsByName: new Map([["〈登場キャラ名〉", "〈登場キャラの設定本文〉"]]),
+          settingsByName,
         },
       );
       break;
@@ -716,11 +725,12 @@ async function novelPreview(
         db,
         novelRow(options),
         workRow("polish_overall", on(options, "chapter") ? { chapter_no: 1 } : {}),
-        { data, scenes: [sceneRow({ id: 1, sceneNo: 1 })], chapters: [chapterRow()], memo },
+        { data, settingsByName, scenes: [sceneRow({ id: 1, sceneNo: 1 })], chapters: [chapterRow()], memo },
       );
       break;
     case "novel-polish-style":
       built = await buildWorkPrompt(db, novelRow(options), workRow("polish_style", {}), {
+        data, settingsByName,
         scenes: [sceneRow({ id: 1, sceneNo: 1 })],
         chapters: [chapterRow()],
       });
@@ -739,7 +749,7 @@ async function novelPreview(
         db,
         novelRow(options),
         workRow("polish_fix", { scene_id: 2, light: on(options, "light") }),
-        { data, scenes },
+        { data, scenes, settingsByName, memo: "〈追加調査の結果〉" },
       );
       break;
     }
@@ -921,7 +931,7 @@ export async function buildPromptPreview(
       const spec =
         specKind === "plan"
           ? PLAN_JSON_SPEC
-          : specKind === "plan_chapter"
+          : specKind === "plan_review" ? PLAN_REVIEW_JSON_SPEC : specKind === "plan_chapter"
             ? PLAN_CHAPTER_JSON_SPEC
             : specKind === "research"
               ? RESEARCH_JSON_SPEC

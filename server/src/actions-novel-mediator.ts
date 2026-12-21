@@ -25,6 +25,7 @@ novelWorkPromptText,
 parseJsonObject,
 parseJsonObjectSafe,
 parsePlanOutput,
+validateSceneCoverage,
 parseSceneListOutput,
 planDataFromRow,
 polishDataOf,
@@ -40,6 +41,7 @@ import type { MemoItem, NovelRow, NovelWorkRow } from "./novel";
 import {
 PLAN_CHAPTER_JSON_SPEC,
 PLAN_JSON_SPEC,
+PLAN_REVIEW_JSON_SPEC,
 POLISH_OVERALL_JSON_SPEC,
 POLISH_STYLE_JSON_SPEC,
 RESEARCH_JSON_SPEC,
@@ -92,13 +94,7 @@ function jsonSpecForKind(kind: string): string {
     case "plan_chapter":
       return PLAN_CHAPTER_JSON_SPEC;
     case "plan_review":
-      return [
-        PLAN_JSON_SPEC,
-        "",
-        "JSONの後に、必ず次の形式で「修正の意図」を続けること。",
-        "===修正の意図===",
-        "（意図の文章。材料に意図の文章があればそのまま保つこと）",
-      ].join("\n");
+      return PLAN_REVIEW_JSON_SPEC;
     case "research":
       return RESEARCH_JSON_SPEC;
     case "polish_overall":
@@ -137,6 +133,7 @@ function splitSections(text: string): Map<string, string> {
 
 async function applyPlanResult(db: Db, novel: NovelRow, work: NovelWorkRow, output: string) {
   const data = parsePlanOutput(output);
+  validateSceneCoverage(data, novel.lengthTier, true);
   const isLong = novel.lengthTier === "long";
   const covered = new Set(data.scenes.map((s) => s.chapter).filter((c): c is number => c != null));
   const plan = await savePlanVersion(db, novel, data, work, { allowTitleOverwrite: false });
@@ -176,9 +173,12 @@ async function applyPlanReviewResult(db: Db, novel: NovelRow, work: NovelWorkRow
   const feedback = typeof payload.feedback === "string" ? payload.feedback : "";
   const reviewId = typeof payload.review_id === "number" ? payload.review_id : null;
   const sections = splitSections(output);
-  const intent = sections.get("修正の意図") ?? "";
   const jsonPart = output.split("===修正の意図===")[0] ?? output;
   const data = parsePlanOutput(jsonPart);
+  validateSceneCoverage(data, novel.lengthTier);
+  const revision = parseJsonObject(jsonPart).revision_intent;
+  const intent = typeof revision === "string" ? revision : sections.get("修正の意図");
+  if (!intent?.trim()) throw new JsonFormatError("revision_intent に修正の意図が必要です");
   const oldPlan = await getPlanById(db, novel.currentPlanId);
   const oldData = oldPlan ? await planDataFromRow(db, oldPlan) : null;
   const diffs = oldData ? diffPlans(oldData, data) : [];
@@ -390,6 +390,28 @@ async function applySummaryResult(db: Db, novel: NovelRow, work: NovelWorkRow, o
   await afterSceneProgress(db, fresh);
 }
 
+function readPolishProblems(o: Record<string, unknown>, work: NovelWorkRow) {
+  const { scene_nos } = parseJsonObjectSafe(work.payloadJson);
+  if (!Array.isArray(o.problems)) throw new JsonFormatError("problems 配列が必要です");
+  return o.problems.map((item: unknown) => {
+    const p = item as Record<string, unknown> | null;
+    if (!p || typeof p.scene_no !== "number" || !Number.isInteger(p.scene_no) || p.scene_no < 1 ||
+        (Array.isArray(scene_nos) && !scene_nos.includes(p.scene_no)) ||
+        typeof p.issue !== "string" || !p.issue.trim()) {
+      throw new JsonFormatError("対象シーン番号と具体的な問題点が必要です");
+    }
+    const quote = typeof p.quote === "string" ? p.quote.trim() : "";
+    if (work.kind === "polish_style" && !quote) throw new JsonFormatError("quote に本文の引用が必要です");
+    return { scene_no: p.scene_no, issue: quote ? `「${quote}」 ${p.issue}` : p.issue };
+  });
+}
+
+// 旧版で投入済みの仕事には範囲がないため、更新後に全文検査を先頭から行う。
+function checkedUntil(payload: Record<string, unknown>) {
+  const nums = payload.scene_nos;
+  return Array.isArray(nums) ? Math.max(0, ...nums.filter((n): n is number => typeof n === "number")) : 0;
+}
+
 async function applyPolishOverallResult(db: Db, novel: NovelRow, work: NovelWorkRow, output: string) {
   const payload = parseJsonObjectSafe(work.payloadJson);
   const chapterNo = typeof payload.chapter_no === "number" ? payload.chapter_no : 0;
@@ -397,15 +419,7 @@ async function applyPolishOverallResult(db: Db, novel: NovelRow, work: NovelWork
   if (!Array.isArray(o.problems) || !Array.isArray(o.research_topics)) {
     throw new JsonFormatError("必須項目が欠けているか、型が違います: problems（配列）、research_topics（配列）");
   }
-  const problems = o.problems
-    .map((v) => {
-      const p = v && typeof v === "object" ? (v as Record<string, unknown>) : {};
-      return {
-        scene_no: typeof p.scene_no === "number" ? p.scene_no : 0,
-        issue: typeof p.issue === "string" ? p.issue : "",
-      };
-    })
-    .filter((p) => p.scene_no > 0 && p.issue);
+  const problems = readPolishProblems(o, work);
   const researchTopics = o.research_topics.filter(
     (x): x is string => typeof x === "string",
   );
@@ -430,65 +444,36 @@ async function applyPolishOverallResult(db: Db, novel: NovelRow, work: NovelWork
   for (const p of problems) {
     if (!merged.some((x) => x.scene_no === p.scene_no && x.issue === p.issue)) merged.push(p);
   }
-  const doneChapters = data.overall_chapters_done.includes(chapterNo)
-    ? data.overall_chapters_done
-    : [...data.overall_chapters_done, chapterNo];
   await updateNovel(db, novel.id, {
-    polishData: JSON.stringify({ ...data, problems: merged, overall_chapters_done: doneChapters }),
+    polishData: JSON.stringify({ ...data, problems: merged, overall_until: checkedUntil(payload),
+      research_topics: [...new Set([...data.research_topics, ...researchTopics])] }),
   });
   if (novel.failStage === "polish_overall") await clearNovelFail(db, novel.id);
   const fresh = await getNovelOrThrow(db, novel.id);
-  // 推敲で情報不足が検出されたら、再リサーチしてから続きを進める。
-  if (researchTopics.length && !polishDataOf(fresh).research_done) {
-    const d2 = polishDataOf(fresh);
-    await updateNovel(db, novel.id, { polishData: JSON.stringify({ ...d2, research_done: true }) });
-    await enqueueNovelWork(db, novel.id, "research", { topics: researchTopics, phase: "polish" });
-    return;
-  }
   await kickWriting(db, fresh);
 }
 
 async function applyPolishStyleResult(db: Db, novel: NovelRow, work: NovelWorkRow, output: string) {
   const o = parseJsonObject(output);
-  if (!Array.isArray(o.deviating) || o.deviating.some((x) => typeof x !== "number")) {
-    throw new JsonFormatError("必須項目 deviating（ずれのあるシーン番号の配列）が欠けているか、型が違います");
-  }
-  const deviating = o.deviating as number[];
-  const allScenes = await db
-    .select()
-    .from(schema.novelScenes)
-    .where(eq(schema.novelScenes.novelId, novel.id))
-    .orderBy(asc(schema.novelScenes.sceneNo));
+  const payload = parseJsonObjectSafe(work.payloadJson);
+  const chapterNo = typeof payload.chapter_no === "number" ? payload.chapter_no : null;
   const data = polishDataOf(novel);
   const problems = [...data.problems];
-  for (const no of deviating) {
-    const issue = "文体が最新の文体指定からずれている（推敲・文体チェック）";
-    if (!problems.some((p) => p.scene_no === no && p.issue === issue)) problems.push({ scene_no: no, issue });
+  const found = !payload.scene_nos && Array.isArray(o.deviating) ? [] : readPolishProblems(o, work);
+  for (const item of found) {
+    if (!problems.some((p) => p.scene_no === item.scene_no && p.issue === item.issue)) problems.push(item);
   }
-  // 章を指定した再推敲では、修正対象もその章のシーンだけに絞る
-  // （プロンプト側で対象シーンを絞っていても、ここでも保証する）。
-  let scenes = allScenes;
-  if (data.target_chapter_no > 0) {
-    const chapters = await db
-      .select()
-      .from(schema.novelChapters)
-      .where(eq(schema.novelChapters.novelId, novel.id));
-    const targetChapter = chapters.find((c) => c.chapterNo === data.target_chapter_no);
-    if (targetChapter) scenes = allScenes.filter((s) => s.chapterId === targetChapter.id);
-  }
-  const fixQueue = scenes.filter((s) => problems.some((p) => p.scene_no === s.sceneNo)).map((s) => s.id);
   await db.insert(schema.novelPolishRecords).values({
     novelId: novel.id,
     stage: "style",
-    chapterNo: data.target_chapter_no > 0 ? data.target_chapter_no : null,
-    intent: data.target_chapter_no > 0 ? `文体チェック（第${data.target_chapter_no}章のみ）` : "文体チェック",
-    detail: deviating.length ? `文体のずれ: シーン${deviating.join("、")}` : "文体のずれなし",
+    chapterNo,
+    intent: chapterNo ? `第${chapterNo}章の文体チェック` : "文体チェック",
+    detail: found.map((p) => `シーン${p.scene_no}: ${p.issue}`).join("\n") || "文体のずれなし",
     promptText: await novelWorkPromptText(db, work.id),
     rawResponse: output,
   });
   await updateNovel(db, novel.id, {
-    polishStage: "fix",
-    polishData: JSON.stringify({ ...data, problems, fix_queue: fixQueue }),
+    polishData: JSON.stringify({ ...data, problems, style_until: checkedUntil(payload) }),
   });
   if (novel.failStage === "polish_style") await clearNovelFail(db, novel.id);
   const fresh = await getNovelOrThrow(db, novel.id);
