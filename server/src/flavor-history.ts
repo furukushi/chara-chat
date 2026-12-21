@@ -51,13 +51,6 @@ export async function registerFlavorHistory(db: Db, texts: string[]): Promise<vo
   await setMeta(db, FLAVOR_HISTORY_META_KEY, JSON.stringify(next.slice(0, FLAVOR_HISTORY_MAX)));
 }
 
-/**
- * 生成プロンプトへ含めるフレーバーのセクション（見出し＋全件＋扱い3条）。
- * フレーバーが無い場合は空配列を返し、プロンプトは従来と同一になる。
- * 扱い3条は旧「背景情報の扱い」と同じ内容をフレーバーへ読み替えたもの:
- * 絶対のルール／過去の履歴より優先／キャラクター自身は内容を認識して
- * おらず台詞で直接口にしない。
- */
 export function flavorPromptSection(flavors: string[]): string[] {
   const list = flavors.map((f) => f.trim()).filter((f) => f.length > 0);
   if (!list.length) return [];
@@ -67,9 +60,7 @@ export function flavorPromptSection(flavors: string[]): string[] {
   });
   lines.push(
     "--- フレーバーの扱い ---",
-    "- フレーバーに書かれた内容は絶対のルールです。すべてのキャラクターは、フレーバーの内容に基づいて振る舞わなければなりません。キャラクター設定やこれまでの掛け合いと食い違う場合は、フレーバーを優先してください。",
-    "- これまでの掛け合いの中でフレーバーに沿っていない部分があっても、それに引きずられないでください。今後の掛け合いは、必ずフレーバーに従ってください。",
-    "- フレーバーの内容そのものは、キャラクター自身が認識している事柄ではありません。キャラクターがフレーバーの内容を直接口にしたり、説明したりしないでください。フレーバーは、キャラクターの振る舞いや状況の前提としてだけ静かに反映してください。",
+    "- フレーバーは描写の前提。指定された点では設定・履歴より優先し、人物の言動や状況に自然に反映する。人物自身はフレーバーを認識せず、その内容を直接説明しない。",
     "",
   );
   return lines;

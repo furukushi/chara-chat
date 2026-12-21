@@ -467,10 +467,7 @@ function groupPreview(options: Options): PromptPreviewSection[] {
   ];
   const gauge = (id: string) => {
     const level = Number(val(options, id, "3"));
-    return {
-      level,
-      entries: members.map((m) => ({ displayName: m.displayName, effective: level })),
-    };
+    return members.map((m) => ({ displayName: m.displayName, effective: level }));
   };
   const friendliness = gauge("friendliness");
   const tone = gauge("tone");
@@ -486,10 +483,8 @@ function groupPreview(options: Options): PromptPreviewSection[] {
     allowNarration: on(options, "narration"),
     webSearch: on(options, "web"),
     flavors: on(options, "flavor") ? ["〈フレーバー本文〉"] : [],
-    friendlinessLevel: friendliness.level,
-    friendlinessEntries: friendliness.entries,
-    toneLevel: tone.level,
-    toneEntries: tone.entries,
+    friendlinessEntries: friendliness,
+    toneEntries: tone,
     history: on(options, "history")
       ? [
           { line: "〈キャラA〉：〈過去の発言〉", userBody: null },
