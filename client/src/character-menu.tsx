@@ -95,6 +95,10 @@ export type PopoverMenuItem = {
   // 右端に出す現在の状態（ON/OFF・件数など。チャット／
   // グループ設定の吹き出し用）。説明文は付けない方針のまま、状態だけ添える。
   trailing?: string;
+  // 現在ON（有効・設定済み）の項目。アイコンを青（--accent）にして、
+  // 右端のON/OFF表示だけでは判別し辛い状態をアイコンでも示す。
+  // お気に入りはON時に黄色の塗り★（favoriteRemove）で示すため使わない。
+  active?: boolean;
   // この項目の上に区切り線を引く（danger 項目は従来通り自動で引く）。
   separatorBefore?: boolean;
 };
@@ -409,7 +413,13 @@ export function CellMenuPopover({
             className="popover-menu-item flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm disabled:opacity-50"
             style={{ color: item.danger ? "var(--danger)" : "var(--text)" }}
           >
-            <span className="flex shrink-0 items-center" aria-hidden="true">{item.icon}</span>
+            <span
+              className="flex shrink-0 items-center"
+              aria-hidden="true"
+              style={item.active ? { color: "var(--accent)" } : undefined}
+            >
+              {item.icon}
+            </span>
             <span className="min-w-0 flex-1 truncate">{item.label}</span>
             {item.trailing && (
               <span className="shrink-0 text-xs font-bold" style={{ color: "var(--dim)" }}>{item.trailing}</span>

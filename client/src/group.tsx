@@ -1862,6 +1862,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
             const reviewItem: PopoverMenuItem = {
               label: T.review.mode,
               icon: popoverIcons.reviewMode,
+              active: reviewMode,
               trailing: reviewMode ? T.common.on : T.common.off,
               onSelect: toggleReviewMode,
             };
@@ -1873,12 +1874,14 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               {
                 label: T.flavors.button,
                 icon: popoverIcons.flavor,
+                active: data.flavors.length > 0,
                 trailing: data.flavors.length > 0 ? String(data.flavors.length) : T.common.off,
                 onSelect: () => setShowFlavors(true),
               },
               {
                 label: T.groupMenu.autoTopic,
                 icon: popoverIcons.autoTopic,
+                active: data.auto_topic_enabled,
                 trailing: data.auto_topic_enabled ? T.common.on : T.common.off,
                 onSelect: () => setShowGroupAutoTopic(true),
               },
@@ -1887,6 +1890,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                 // 同じく、押した瞬間に ON/OFF を切り替える。
                 label: T.webSearch.button,
                 icon: popoverIcons.webSearch,
+                active: data.web_search_enabled,
                 trailing: data.web_search_enabled ? T.common.on : T.common.off,
                 disabled: webSearchToggle.isPending,
                 onSelect: () => webSearchToggle.mutate(!data.web_search_enabled),
@@ -1896,6 +1900,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                 ? [{
                     label: T.voice.settingsButton,
                     icon: popoverIcons.voice,
+                    active: voice.data.resolved_mode !== "off",
                     trailing: voice.data.resolved_mode === "auto" ? T.voice.modeAuto : voice.data.resolved_mode === "off" ? T.voice.modeOff : T.voice.modeManual,
                     onSelect: () => setShowVoiceSettings(true),
                   }]
@@ -1903,6 +1908,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               {
                 label: T.chat.history,
                 icon: popoverIcons.history,
+                active: data.use_history,
                 trailing: data.use_history ? T.common.on : T.common.off,
                 disabled: historyToggle.isPending,
                 onSelect: () => historyToggle.mutate(!data.use_history),
@@ -1916,9 +1922,27 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               },
               { label: T.groupMenu.rename, icon: popoverIcons.rename, onSelect: () => setShowRenameGroup(true) },
               { label: T.groupMenu.editMembers, icon: popoverIcons.members, onSelect: () => setShowEditMembers(true) },
-              { label: T.groupMenu.friendliness, icon: popoverIcons.friendliness, onSelect: () => setShowFriendliness(true) },
-              { label: T.groupMenu.tone, icon: popoverIcons.tone, onSelect: () => setShowTone(true) },
-              { label: T.groupMenu.options, icon: popoverIcons.options, onSelect: () => setShowOptions(true) },
+              {
+                label: T.groupMenu.friendliness,
+                icon: popoverIcons.friendliness,
+                active:
+                  data.friendliness_level !== 3 ||
+                  data.members.some((m) => m.friendliness_override !== null),
+                onSelect: () => setShowFriendliness(true),
+              },
+              {
+                label: T.groupMenu.tone,
+                icon: popoverIcons.tone,
+                active:
+                  data.tone_level !== 3 || data.members.some((m) => m.tone_override !== null),
+                onSelect: () => setShowTone(true),
+              },
+              {
+                label: T.groupMenu.options,
+                icon: popoverIcons.options,
+                active: data.allow_mobs || data.allow_narration,
+                onSelect: () => setShowOptions(true),
+              },
               { label: T.group.export, icon: popoverIcons.exportText, onSelect: () => setShowExport(true) },
               {
                 label: T.groupMenu.deleteGroup,

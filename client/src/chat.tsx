@@ -698,6 +698,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
             {
               label: T.chatMenu.autoTopic,
               icon: popoverIcons.autoTopic,
+              active: data.auto_topic_enabled,
               trailing: data.auto_topic_enabled ? T.common.on : T.common.off,
               onSelect: () => setShowChatAutoTopic(true),
             },
@@ -705,6 +706,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
               // 別ウィンドウは出さず、押した瞬間に ON/OFF を切り替える。
               label: T.webSearch.button,
               icon: popoverIcons.webSearch,
+              active: data.web_search_enabled,
               trailing: data.web_search_enabled ? T.common.on : T.common.off,
               disabled: webSearchToggle.isPending,
               onSelect: () => webSearchToggle.mutate(!data.web_search_enabled),
@@ -712,6 +714,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
             {
               label: T.flavors.button,
               icon: popoverIcons.flavor,
+              active: data.flavors.length > 0,
               trailing: data.flavors.length > 0 ? String(data.flavors.length) : T.common.off,
               onSelect: () => setShowFlavors(true),
             },
@@ -719,12 +722,14 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
               // レビューモードも設定の中へ（グループ側と同じ単体項目で、その場で切り替わる）。
               label: T.review.mode,
               icon: popoverIcons.reviewMode,
+              active: reviewMode,
               trailing: reviewMode ? T.common.on : T.common.off,
               onSelect: toggleReviewMode,
             },
             {
               label: T.chat.history,
               icon: popoverIcons.history,
+              active: data.use_history,
               trailing: data.use_history ? T.common.on : T.common.off,
               disabled: historyToggle.isPending,
               onSelect: () => historyToggle.mutate(!data.use_history),
@@ -733,6 +738,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
               ? [{
                   label: T.voice.settingsButton,
                   icon: popoverIcons.voice,
+                  active: voice.data.resolved_mode !== "off",
                   trailing: voice.data.resolved_mode === "auto" ? T.voice.modeAuto : voice.data.resolved_mode === "off" ? T.voice.modeOff : T.voice.modeManual,
                   onSelect: () => setShowVoiceSettings(true),
                 }]
