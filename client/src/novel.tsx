@@ -997,7 +997,7 @@ function NovelImportSheet({ onClose }: { onClose: () => void }) {
   };
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.novel.importTitle}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.novel.importTitle} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.novel.importDesc}
@@ -6445,7 +6445,7 @@ export function NovelReaderView({
   );
   const settingsSheet = settingsOpen ? (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.novel.readerSettingsTitle}>
-      <div className="flex max-h-full w-full max-w-md flex-col rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="flex max-h-full w-full max-w-2xl flex-col rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.novel.readerSettingsTitle} closeAria={T.common.close} onClose={() => setSettingsOpen(false)} />
         <ReaderSettingSelect
           id="novel-reader-display-mode"
@@ -6915,7 +6915,7 @@ export function NovelReaderView({
               ref={chapterListPanelRef}
               role="dialog"
               aria-label={T.novel.readerChapterListTitle}
-              className="popover-menu absolute inset-x-3 z-[36] mx-auto max-w-md rounded-2xl shadow-xl"
+              className="popover-menu absolute inset-x-3 z-[36] mx-auto max-w-2xl rounded-2xl shadow-xl"
               style={{
                 top: (chromeOverlayH > 0 ? chromeOverlayH : 64) + 8,
                 transformOrigin: "top center",
@@ -7201,7 +7201,7 @@ function MemoEditSheet({
   });
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.novel.memoEditTitle}>
-      <div className="flex max-h-full w-full max-w-md flex-col rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="flex max-h-full w-full max-w-2xl flex-col rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.novel.memoEditTitle} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.memoEditDesc}</p>
         <div className="mt-3 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
@@ -7345,7 +7345,7 @@ function NovelSettingsSheet({
   };
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.novel.settingsTitle}>
-      <div className="flex max-h-full w-full max-w-md flex-col overflow-hidden rounded-3xl" style={{ background: "var(--surface)" }}>
+      <div className="flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-3xl" style={{ background: "var(--surface)" }}>
         {structuralEditable && step === 1 ? (
           <TopActionBar
             title={T.novel.settingsTitle}
@@ -7597,7 +7597,7 @@ function NovelGenSettingsSheet({
   );
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.novel.genSettingsTitle}>
-      <div className="flex max-h-full w-full max-w-md flex-col rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="flex max-h-full w-full max-w-2xl flex-col rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.novel.genSettingsTitle} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
           {completed ? T.novel.completedSettingsNote : T.novel.genSettingsDesc}
@@ -7760,7 +7760,7 @@ function NovelCoverSheet({
 
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.novel.coverSheetTitle}>
-      <div className="flex max-h-full w-full max-w-md flex-col rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="flex max-h-full w-full max-w-2xl flex-col rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.novel.coverSheetTitle} closeAria={T.common.close} onClose={onClose} />
         <div className="mt-3 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto pr-1">
           <div className="flex justify-center">

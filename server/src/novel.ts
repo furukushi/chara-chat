@@ -24,6 +24,7 @@ export type NovelRow = typeof schema.novels.$inferSelect;
 export type NovelPlanRow = typeof schema.novelPlans.$inferSelect;
 export type NovelWorkRow = typeof schema.novelWorkItems.$inferSelect;
 export type NovelSceneRow = typeof schema.novelScenes.$inferSelect;
+export type NovelChapterRow = typeof schema.novelChapters.$inferSelect;
 
 export const NOVEL_THEMES = [
 "",

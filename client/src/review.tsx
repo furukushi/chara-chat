@@ -707,7 +707,7 @@ export function ReviewHistorySheet({ characterId, characterName, onClose }: { ch
   const reviews: ReviewHistoryData["reviews"] = history.data?.reviews ?? [];
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.reviewHistory.title(characterName)}>
-      <div ref={panelRef} className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div ref={panelRef} className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.reviewHistory.title(characterName)} closeAria={T.reviewHistory.closeAria} onClose={onClose} size="sm" />
         <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.reviewHistory.description}
@@ -744,7 +744,7 @@ export function ConversationReviewHistorySheet({ targetKind, targetId, messageId
   const panelRef = useTopScrollRef<HTMLDivElement>();
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.conversationReviews.messageTitle}>
-      <div ref={panelRef} className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div ref={panelRef} className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.conversationReviews.messageTitle} closeAria={T.conversationReviews.messageCloseAria} onClose={onClose} size="sm" />
         <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.conversationReviews.messageDescription}
@@ -823,7 +823,7 @@ function ReviewApprovalSheet({ entry, onClose }: { entry: PendingApprovalEntry; 
   const isTidy = entry.review_kind === "tidy";
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.reviewApproval.sheetAria(entry.character_name)}>
-      <div ref={panelRef} className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div ref={panelRef} className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.reviewApproval.sheetTitle(entry.character_name)} closeAria={T.reviewApproval.closeAria} onClose={onClose} size="sm" />
         <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.reviewApproval.note}

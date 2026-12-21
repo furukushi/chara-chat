@@ -18,7 +18,7 @@ import type { CharacterSettingsTarget, GroupState, CharacterItem } from "./share
 import { groupIntoSegments, SegmentBand, NewMessageDivider, ExportSheet, ConfirmSheet, SheetHeader, TopActionBar } from "./sheets";
 import { Avatar, CharacterCheckList, SelectedCharacterIcons, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice, LoadingIndicator } from "./widgets";
 import { ChatVoiceSettingsSheet, VoiceAllPlayBar, VoiceBatchBar, VoiceBubbleButton, useVoiceState } from "./voice";
-import { RevealBodyText, TypingIndicator, VoiceGeneratingBanner, useMessageReveal } from "./reveal";
+import { AutoplayConfirmDialog, RevealBodyText, TypingIndicator, VoiceGeneratingBanner, useMessageReveal } from "./reveal";
 
 
 // ------------------------------------------------------------------ group chat
@@ -76,7 +76,7 @@ function RoleplaySheet({
   const presentMembers = members.filter((m) => m.present && m.in_group);
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.roleplay.title}>
-      <div className="flex max-h-full w-full max-w-md flex-col overflow-hidden rounded-3xl" style={{ background: "var(--surface)" }}>
+      <div className="flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-3xl" style={{ background: "var(--surface)" }}>
         <TopActionBar
           title={T.roleplay.title}
           leftLabel={T.common.cancel}
@@ -447,7 +447,7 @@ function GroupOptionsSheet({
   });
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.groupOptions.title}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.groupOptions.title} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.groupOptions.intro}
@@ -541,7 +541,7 @@ function GroupFriendlinessSheet({
   };
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.friendliness.sheetTitle}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.friendliness.sheetTitle} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.friendliness.sheetDesc}
@@ -682,7 +682,7 @@ function GroupToneSheet({
   };
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.tone.sheetTitle}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.tone.sheetTitle} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.tone.sheetDesc}
@@ -874,7 +874,7 @@ function GroupMembersSheet({
   };
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.groupMembers.title}>
-      <div className="flex max-h-full w-full max-w-md flex-col overflow-hidden rounded-3xl" style={{ background: "var(--surface)" }}>
+      <div className="flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-3xl" style={{ background: "var(--surface)" }}>
         <TopActionBar
           title={T.groupMembers.title}
           stepLabel={T.common.stepCharacters}
@@ -1455,6 +1455,9 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
       {/* 音声生成待ちで掛け合いを保留している間は、返信待ち・生成中の
           バナーと同じ上部に音声生成中であることを出す。 */}
       {voiceGenerating && <VoiceGeneratingBanner onShow={reveal.showWithoutVoice} />}
+      {reveal.autoplayConfirm && (
+        <AutoplayConfirmDialog onAnswer={reveal.answerAutoplayConfirm} />
+      )}
 
       {data?.topic_pending && (
         <div className="mx-3 mt-2 rounded-xl px-3 py-2 text-sm" style={{ background: "var(--accent-soft)", color: "var(--text)" }} role="status">
@@ -1906,7 +1909,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               },
               {
                 label: data.is_favorite ? T.favorite.remove : T.favorite.add,
-                icon: popoverIcons.favorite,
+                icon: data.is_favorite ? popoverIcons.favoriteRemove : popoverIcons.favoriteAdd,
                 separatorBefore: true,
                 disabled: favoriteToggle.isPending,
                 onSelect: () => favoriteToggle.mutate(!data.is_favorite),

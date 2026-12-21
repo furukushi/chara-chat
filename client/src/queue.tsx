@@ -177,7 +177,7 @@ export function QueueView({ back }: { back: () => void }) {
       )}
       {confirmAll && (
         <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.queue.cancelConfirmTitle}>
-          <div className="w-full max-w-sm rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+          <div className="w-full max-w-lg rounded-3xl p-5" style={{ background: "var(--surface)" }}>
             <SheetHeader title={T.queue.cancelConfirmTitle} closeAria={T.common.close} onClose={() => setConfirmAll(false)} closeDisabled={cancelAll.isPending} />
             <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
               {T.queue.cancelConfirmBody(items.length)}

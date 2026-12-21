@@ -496,7 +496,7 @@
 // と同じ。base64 を仲介の文脈に通さない）。キャラ声設定は
 // characters.voice_profile_json（設定JSONに入れない）。全体設定は
 // meta の voice_*（全体ON/OFF既定OFF、モブ既定読む、ナレーション
-// 既定オフ、自動生成をオンにする既定OFF・タイミングは返信が生成された
+// 既定オフ、「デフォルトで音声を自動生成する」既定OFF・タイミングは返信が生成された
 // 時、感情付けオフ／弱／標準・既定
 // 弱、保持14日）。チャット毎 voice_mode は inherit/off/manual/auto
 // で、モブ・ナレーションは全体に従う／読む／読まないで上書き可
@@ -524,6 +524,7 @@ import { mediatorActions } from "./actions-mediator";
 import { regenActions } from "./actions-regen";
 import { novelActions } from "./actions-novel";
 import { novelMediatorActions } from "./actions-novel-mediator";
+import { promptActions } from "./actions-prompt";
 import { reviewActions } from "./actions-review";
 import { voiceActions } from "./actions-voice";
 
@@ -539,4 +540,5 @@ export const Actions = {
   ...novelActions,
   ...novelMediatorActions,
   ...voiceActions,
+  ...promptActions,
 } satisfies ActionsModule;

@@ -268,11 +268,15 @@ function CharacterSettingsEditForm({
   character,
   initial,
   onClose,
+  onSaved,
   onOpenReview,
 }: {
   character: CharacterSettingsTarget | null;
   initial: SettingsFormData;
+  /** キャンセル時の戻り先。 */
   onClose: () => void;
+  /** 保存成功時の遷移先。省略時は onClose と同じ（シートを閉じる）。 */
+  onSaved?: () => void;
   onOpenReview?: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -405,7 +409,7 @@ function CharacterSettingsEditForm({
         queryClient.invalidateQueries({ queryKey: ["character-settings", character.id] });
         queryClient.invalidateQueries({ queryKey: ["character-settings-form", character.id] });
       }
-      onClose();
+      (onSaved ?? onClose)();
     },
     onError: (e) => setError(errMsg(e, T.common.saveFailed)),
   });
@@ -882,7 +886,7 @@ export function CharacterSettingsEditSheet({ character, onClose }: { character: 
       aria-label={T.settingsEdit.sheetAria(character.display_name)}
       {...backdropClose}
     >
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.settingsEdit.title} closeAria={T.common.close} onClose={onClose} />
         {o && (
           <div className="mt-3 flex flex-col gap-4">
@@ -978,23 +982,15 @@ export function CharacterSettingsEditSheet({ character, onClose }: { character: 
   );
 }
 
-/** キャラクターを一から作成するシート（キャラ追加の導線から開く）。
- * 「設定を編集する」と同じ項目フォーマットのフォームを使い、名前だけ
- * 必須で作成できる。作成したキャラは取り込みで追加したキャラと同じ扱い。
- * 下余白は設定編集シートと同じく Muse のフッター分を避ける
- * （theme.css の sheet-overlay 参照）。
- * 欄を選択した時の色変えは全画面共通で無くしてある
- * （theme.css 参照）。 */
-export function CharacterCreateSheet({ onClose }: { onClose: () => void }) {
+/** キャラクターを一から作成するフォーム（キャラ追加ページの
+ * 「一から作成する」から開く）。「設定を編集する」と同じ項目
+ * フォーマットのフォームを使い、名前だけ必須で作成できる。
+ * 作成したキャラは取り込みで追加したキャラと同じ扱い。
+ * ページの見出し・戻る操作は呼び出し側（キャラ追加ページ）が持つ。
+ * キャンセルはキャラ追加ページへ、保存成功は一覧へ戻る。 */
+export function CharacterCreateForm({ onCancel, onSaved }: { onCancel: () => void; onSaved: () => void }) {
   return (
-    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.createCharacter.sheetAria}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-        <SheetHeader title={T.createCharacter.title} closeAria={T.common.close} onClose={onClose} />
-        <div className="mt-3">
-          <CharacterSettingsEditForm character={null} initial={EMPTY_SETTINGS_FORM} onClose={onClose} />
-        </div>
-      </div>
-    </div>
+    <CharacterSettingsEditForm character={null} initial={EMPTY_SETTINGS_FORM} onClose={onCancel} onSaved={onSaved} />
   );
 }
 
@@ -1053,7 +1049,7 @@ export function RenameSheet({
   };
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={texts.title}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={texts.title} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {texts.description}

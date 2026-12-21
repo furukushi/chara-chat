@@ -304,7 +304,7 @@ export function ScheduleEditSheet({
 
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={initial ? T.scheduleEdit.titleEdit : T.scheduleEdit.titleCreate}>
-      <div className="flex max-h-full w-full max-w-md flex-col overflow-hidden rounded-3xl" style={{ background: "var(--surface)" }}>
+      <div className="flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-3xl" style={{ background: "var(--surface)" }}>
         {step === 1 ? (
           <TopActionBar
             title={initial ? T.scheduleEdit.titleEdit : T.scheduleEdit.titleCreate}
@@ -668,7 +668,7 @@ export function ScheduleEditSheet({
 
         {showAutomationSettings && (
           <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.autoTopic.automationSettingsAria} style={{ zIndex: 60 }}>
-            <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+            <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
               <SheetHeader title={T.autoTopic.automationSettingsTitle} closeAria={T.common.close} onClose={() => setShowAutomationSettings(false)} />
               <AutoTopicFrequencyAndRequest
                 unrelatedIdx={draftUnrelatedIdx}

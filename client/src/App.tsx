@@ -4,11 +4,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim, setFailureNoticeText } from "@hatch/space-sdk/client";
 import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
+import { CharacterAddView } from "./character-add";
 import { ChatView } from "./chat";
+import { GroupCreateView } from "./create-group";
 import { GroupView } from "./group";
 import { HomeView } from "./home";
 import { LogsView } from "./logs";
 import { NovelCreateView, NovelReaderView, NovelTocView, NovelView } from "./novel";
+import { PromptsView } from "./prompts";
 import { QueueView } from "./queue";
 import { cacheThemeColor, cacheView, deviceKey, parseViewValue, readCachedThemeColor, readCachedView, VIEW_RESTORE_MAX_AGE_MS, type HomeTab, type View } from "./shared";
 import { NowPlayingBar, VoicePlayerProvider } from "./voice";
@@ -75,7 +78,10 @@ class ViewErrorBoundary extends Component<
  *  一覧を経ず直接復帰した場合もグループタブへ戻る。 */
 function homeTabForView(view: View): HomeTab | null {
   if (view.kind === "home") return view.tab ?? null;
-  if (view.kind === "group") return "group";
+  if (view.kind === "group" || view.kind === "group-create") return "group";
+  if (view.kind === "character-add") return "personal";
+  // プロンプト確認は全体設定（どのタブからでも開ける）から来るため、
+  // 直前のタブを維持する（null を返すと lastHomeTabRef が使われる）。
   return null;
 }
 
@@ -202,6 +208,12 @@ export function App() {
       {view.kind === "group" && (
           <GroupView key={view.groupId} groupId={view.groupId} unreadFromSeq={view.unreadFromSeq} back={goHome} />
       )}
+      {view.kind === "character-add" && (
+          <CharacterAddView back={goHome} />
+      )}
+      {view.kind === "group-create" && (
+          <GroupCreateView back={goHome} go={setView} />
+      )}
       {view.kind === "novel-create" && (
           <NovelCreateView go={setView} back={goHome} />
       )}
@@ -239,6 +251,9 @@ export function App() {
             }
             go={setView}
           />
+      )}
+      {view.kind === "prompts" && (
+          <PromptsView back={goHome} />
       )}
       {view.kind === "logs" && (
           <LogsView back={goHome} openQueue={() => setView({ kind: "queue" })} />

@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { categoryAncestorIds, categoryDescendantIds, pruneAncestorCategoryIds as pruneAncestorCategoryIdsShared } from "../../server/src/category-tree";
 import type { CategoryTreeNode } from "../../server/src/category-tree";
 import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
-import { errMsg, FIELDS } from "./shared";
+import { deviceKey, elapsedSecondsSince, errMsg, FIELDS, formatElapsed, useCategoryPushStatus } from "./shared";
 import type { Home, CharacterItem } from "./shared";
 import { SheetHeader } from "./sheets";
 import { Avatar } from "./widgets";
@@ -205,7 +205,7 @@ export function CategoryManageSheet({ categories, onClose }: { categories: Categ
   const childCountOf = (id: number) => categories.filter((c) => c.parent_id === id).length;
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.categoryManage.title}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.categoryManage.title} closeAria={T.categoryManage.closeAria} onClose={onClose} />
         <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.categoryManage.description}
@@ -368,7 +368,66 @@ export function CategoryManageSheet({ categories, onClose }: { categories: Categ
             </div>
           ))}
         </div>
+        <CategoryPushSection />
       </div>
+    </div>
+  );
+}
+
+/**
+ * カテゴリをアバター管理へ反映する導線。カテゴリ管理ウィンドウの
+ * 一番下に置く（以前はキャラクターを追加する画面にあった）。
+ * アバター管理との連携（全体設定、既定 OFF。既存データのある環境では
+ * サーバ側で ON が維持される）が未連携の時はグレーアウトして出し、
+ * 理由を添える。アバター管理ツールが無い環境でも同じく
+ * グレーアウト表示のまま、理由は「アバター管理ツールが必要です」にする。
+ */
+function CategoryPushSection() {
+  const { pushKick, pushStatus, now: pushNow } = useCategoryPushStatus();
+  const globalSettings = useQuery({
+    queryKey: ["global-settings"],
+    queryFn: () => api.getGlobalSettings({ device_key: deviceKey() }),
+    staleTime: 60000,
+    refetchOnWindowFocus: false,
+  });
+  const avatarLinkEnabled = globalSettings.data?.avatar_link_enabled ?? false;
+  const avatarToolAvailable = globalSettings.data?.avatar_tool_available ?? true;
+  const avatarLinkUsable = avatarLinkEnabled && avatarToolAvailable;
+  return (
+    <div className="mt-5 border-t pt-4" style={{ borderColor: "var(--border)" }}>
+      <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.categoryPush.desc}</p>
+      <button
+        type="button"
+        onClick={() => pushKick.mutate()}
+        disabled={!avatarLinkUsable || pushKick.isPending || pushStatus.data?.state === "running"}
+        className="mt-2 w-full rounded-full px-4 py-2.5 font-bold disabled:opacity-50"
+        style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+      >
+        {pushStatus.data?.state === "running" ? T.categoryPush.running : T.categoryPush.button}
+      </button>
+      {!avatarLinkUsable && (
+        <p className="mt-2 text-xs" style={{ color: "var(--dim)" }}>
+          {avatarToolAvailable ? T.categoryPush.linkOff : T.categoryPush.toolRequired}
+        </p>
+      )}
+      {pushStatus.data?.state === "running" && (
+        <p className="mt-2 text-xs" style={{ color: "var(--dim)" }} role="status">
+          {T.categoryPush.runningBanner(
+            pushStatus.data.started_at
+              ? formatElapsed(elapsedSecondsSince(pushStatus.data.started_at, pushNow))
+              : "",
+          )} {T.categoryPush.runningNote}
+        </p>
+      )}
+      {pushStatus.data?.state === "done" && (
+        <p className="mt-2 text-xs" style={{ color: "var(--dim)" }} role="status">{T.categoryPush.doneBanner(pushStatus.data.note)}</p>
+      )}
+      {pushStatus.data?.state === "failed" && (
+        <p className="mt-2 text-xs" style={{ color: "var(--danger)" }} role="alert">{T.categoryPush.failedBanner(pushStatus.data.note)}</p>
+      )}
+      {pushKick.isSuccess && pushStatus.data?.state !== "running" && pushStatus.data?.state !== "done" && pushStatus.data?.state !== "failed" && (
+        <p className="mt-2 text-xs" style={{ color: "var(--dim)" }}>{T.categoryPush.started}</p>
+      )}
     </div>
   );
 }
@@ -418,7 +477,7 @@ export function CategoryAssignSheet({
   const isDirty = [...selectedIds].sort((a, b) => a - b).join(",") !== [...initialIds].sort((a, b) => a - b).join(",");
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.categoryAssign.sheetAria(character.display_name)}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader
           title={T.categoryAssign.title(character.display_name)}
           closeAria={T.common.close}

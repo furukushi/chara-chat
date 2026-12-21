@@ -105,6 +105,8 @@ theme_color: z.string(),
 is_favorite: z.boolean(),
 unreplied_count: z.number(),
 unread_count: z.number(),
+// 一覧セルの状態タグ用: none / pending（返信待ち）/ processing（生成中）/
+// polishing（推敲中。生成済みの原文を預かっている間）/ failed（失敗）。
 request_status: z.string(),
 // 音声生成中かどうか: そのチャットに生成待ち・生成中の音声仕事が
 // 1件でもあれば true。一覧セルの「音声生成中」タグ表示用で、
@@ -125,7 +127,9 @@ category_section_id: z.number().nullable(),
 // 未読が無ければ null。
 first_unread_seq: z.number().nullable(),
 // 一覧の「最近使用した順」用: そのキャラとの1対1で最後に発言があった時刻
-// （利用者・キャラどちらでも可）。会話が無い場合は null。
+// （利用者・キャラどちらでも可）。自動再生ONの端末で音声自動生成中の
+// 返信は未着扱いで除く（unread_count も同様に保留分を数えない）。
+// 会話が無い場合は null。
 last_activity_at: z.string().nullable(),
 // 最後の発言のプレビュー（一覧用、LINE風）: その会話の最後の発言本文を
 // 空白・改行を1つの空白へ畳んで先頭200文字までにしたもの。発言が無い

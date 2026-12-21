@@ -54,7 +54,7 @@ export function MenuSheet({
       aria-label={ariaLabel}
       {...backdropClose}
     >
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={title} closeAria={T.common.close} onClose={onClose} leading={leading} titleTruncate={leading ? true : titleTruncate} />
         <div className="mt-4 flex flex-col gap-2">
           {items.map((item) => (
@@ -180,11 +180,20 @@ export const popoverIcons = {
       <circle cx="12" cy="12" r="3" />
     </PopoverIcon>
   ),
-  // お気に入りの★は小説ページと同じ黄色（--gold）で出す。
-  favorite: (
+  // 「お気に入りに登録」は白抜きの☆で黄色にせず、
+  // 「お気に入りを解除」は塗りの★を小説ページと同じ黄色（--gold）で出す。
+  favoriteAdd: (
+    <PopoverIcon>
+      <path d="m12 3 2.7 5.6 6.1.8-4.5 4.3 1.1 6.1-5.4-2.9-5.4 2.9 1.1-6.1L3.2 9.4l6.1-.8L12 3Z" />
+    </PopoverIcon>
+  ),
+  favoriteRemove: (
     <span className="flex shrink-0" style={{ color: "var(--gold)" }}>
       <PopoverIcon>
-        <path d="m12 3 2.7 5.6 6.1.8-4.5 4.3 1.1 6.1-5.4-2.9-5.4 2.9 1.1-6.1L3.2 9.4l6.1-.8L12 3Z" />
+        <path
+          d="m12 3 2.7 5.6 6.1.8-4.5 4.3 1.1 6.1-5.4-2.9-5.4 2.9 1.1-6.1L3.2 9.4l6.1-.8L12 3Z"
+          fill="currentColor"
+        />
       </PopoverIcon>
     </span>
   ),
@@ -691,7 +700,7 @@ export function CharacterReviewSheet({
 }) {
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.settingsEdit.reviewAria(character.display_name)}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.settingsEdit.reviewTitle} closeAria={T.settingsEdit.reviewBack} onClose={onBack} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.settingsEdit.reviewIntro}
@@ -720,7 +729,7 @@ type AutoReviewItem = ApiResponse<typeof api, "getChatState">["auto_reviews"][nu
 export function AutoReviewResultSheet({ reviews, onClose }: { reviews: AutoReviewItem[]; onClose: () => void }) {
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.autoReview.resultTitle}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.autoReview.resultTitle} closeAria={T.autoReview.closeAria} onClose={onClose} size="sm" />
         <div className="mt-4 flex flex-col gap-4">
           {reviews.map((r) => (

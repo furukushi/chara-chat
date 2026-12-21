@@ -1060,6 +1060,8 @@ export async function ensureBuiltinSoundEffect(
         blobKey: BUILTIN_SE_BLOB_KEY,
         mime: "audio/wav",
         byteSize: bytes.length,
+        // 音声の重複再生の既定は重複なし（既存DBの列デフォルトに頼らない）。
+        overlapPlayback: 0,
       })
       .onConflictDoNothing({ target: schema.soundEffects.id });
     return;
@@ -1122,7 +1124,10 @@ export async function soundEffectsOut(ctx: Ctx, db: Db) {
       display_name: r.displayName,
       mime: r.mime,
       byte_size: r.byteSize,
-      // 内蔵SEは削除も名前の編集もできない。
+      // 音声の重複再生（SEごとの設定）。true なら間隔ごとに重ねて
+      // 鳴らし、false なら次のSEが始まる時に前のSEを停止する。
+      overlap: r.overlapPlayback === 1,
+      // 内蔵SEは削除も名前の編集もできない（重複再生は変更できる）。
       builtin: r.id === BUILTIN_SE_ID,
       url: await ctx.blobs.getUrl(r.blobKey).catch(() => null),
     })),

@@ -9,11 +9,9 @@ import { charMatchesFilter, CategoryFilterSelect, CategoryManageSheet, CategoryA
 import type { CategoryItem, CategoryFilter } from "./categories";
 import { MenuSheet, CharacterCellMenuPopover, CellMenuPopover, popoverIcons } from "./character-menu";
 import type { PopoverAnchor } from "./character-menu";
-import { CreateGroupSheet } from "./create-group";
 import { ImageEditSheet } from "./image-edit";
-import { ImportSheet } from "./import-sheet";
 import { SchedulingSection, ScheduleEditSheet } from "./scheduling";
-import { CharacterCreateSheet, CharacterSettingsEditSheet, RenameCharacterSheet } from "./settings-form";
+import { CharacterSettingsEditSheet, RenameCharacterSheet } from "./settings-form";
 import { deviceKey, sortCharactersBy, categoryOccurrencesBy, saveFile, exportFolderName, imageExtFromMime, buildZipBlob, errMsg, useImportStatus, normalizeKanaForSearch, formatElapsed, elapsedSecondsSince, scrollToPageTop, FIELDS } from "./shared";
 import type { CharSort, CharSortDir, GroupItem, CharacterItem, SaveFileResult, View, ScheduleItem, GlobalSettings, Home, HomeTab } from "./shared";
 import { ConfirmSheet, SheetHeader, TopActionBar, useBackdropClose } from "./sheets";
@@ -118,22 +116,25 @@ function GroupListMenuPopover({
 
 /** 個人タブの「その他」メニュー。項目は今後ここへ追加していく。
  * テーマカラーはここから開く。
- * アバター管理からの一括取り込みもここにある。連携していない時（連携 OFF、
- * またはアバター管理ツールが無い環境）は項目自体を出さない
- * （全体設定の表示は従来通り）。 */
+ * アバター管理からの一括取り込みもここにあり、順序は一番下にする。
+ * 連携していない時（連携 OFF、またはアバター管理ツールが無い環境）は
+ * 項目をグレーアウトして出し、説明文で理由を示す（全体設定の表示は従来通り）。 */
 function OtherMenuSheet({ onClose, onExportCharacters, onCategoryManage, onThemeColor, avatarLinkEnabled, avatarToolAvailable, importRunning, onBulkImport }: { onClose: () => void; onExportCharacters: () => void; onCategoryManage: () => void; onThemeColor: () => void; avatarLinkEnabled: boolean; avatarToolAvailable: boolean; importRunning: boolean; onBulkImport: () => void }) {
+  const avatarLinkUsable = avatarToolAvailable && avatarLinkEnabled;
   const items: { label: string; description: string; onSelect: () => void; disabled?: boolean }[] = [
-    ...(avatarToolAvailable && avatarLinkEnabled
-      ? [{
-          label: importRunning ? T.importStatus.running : T.home.bulkImport,
-          description: T.home.bulkImportDesc,
-          onSelect: onBulkImport,
-          disabled: importRunning,
-        }]
-      : []),
     { label: T.home.themeColor, description: T.home.themeColorDesc, onSelect: onThemeColor },
     { label: T.home.exportCharacters, description: T.home.exportCharactersDesc, onSelect: onExportCharacters },
     { label: T.categoryManage.title, description: T.home.categoryManageDesc, onSelect: onCategoryManage },
+    {
+      label: avatarLinkUsable && importRunning ? T.importStatus.running : T.home.bulkImport,
+      description: !avatarToolAvailable
+        ? T.home.bulkImportToolRequired
+        : !avatarLinkEnabled
+          ? T.home.bulkImportLinkOff
+          : T.home.bulkImportDesc,
+      onSelect: onBulkImport,
+      disabled: !avatarLinkUsable || importRunning,
+    },
   ];
   return (
     <MenuSheet title={T.home.otherMenuTitle} ariaLabel={T.home.otherMenuAria} items={items} onClose={onClose} />
@@ -154,7 +155,7 @@ function GroupOtherSheet({ autoDelete, retentionDays, disabled, saveFailed, onCh
       aria-label={T.home.otherMenuAria}
       {...backdropClose}
     >
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.home.otherMenuTitle} closeAria={T.common.close} onClose={onClose} />
         <h3 className="mt-4 text-sm font-bold" style={{ color: "var(--text)" }}>{T.home.groupRetention}</h3>
         <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
@@ -228,7 +229,7 @@ function ThemeColorSheet({
   ];
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.home.themeColor}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.home.themeColor} closeAria={T.common.close} onClose={onClose} />
         <div className="mt-4 flex flex-col gap-2" role="radiogroup" aria-label={T.home.themeColor}>
           {options.map((o) => (
@@ -387,7 +388,7 @@ function CharacterExportSheet({ characters, categories, sort, sortDir, onClose }
   };
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.characterExport.title}>
-      <div className="flex max-h-full w-full max-w-md flex-col overflow-hidden rounded-3xl" style={{ background: "var(--surface)" }}>
+      <div className="flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-3xl" style={{ background: "var(--surface)" }}>
         {step === 1 ? (
           <TopActionBar
             title={T.characterExport.title}
@@ -585,12 +586,9 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   const homeLoaded = home.data != null;
   // 一覧表示直後に表紙30件分の画像デコードが走り、表示消失の
   // 引き金になり得るため。小説タブを開いた時に通常取得する。
-  const [showImport, setShowImport] = useState(false);
-  const [showCreate, setShowCreate] = useState(false);
   const [showOtherMenu, setShowOtherMenu] = useState(false);
   const [showGroupOtherMenu, setShowGroupOtherMenu] = useState(false);
   const [showCharExport, setShowCharExport] = useState(false);
-  const [showCreateGroup, setShowCreateGroup] = useState(false);
   const [confirmDeleteChar, setConfirmDeleteChar] = useState<CharacterItem | null>(null);
   const [menuGroup, setMenuGroup] = useState<{ group: GroupItem; anchor: PopoverAnchor } | null>(null);
   const [confirmDeleteGroup, setConfirmDeleteGroup] = useState<GroupItem | null>(null);
@@ -1038,9 +1036,11 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           : { background: "var(--surface)", color: "var(--dim)", border: "2px solid var(--border)" }
       }
     >
-      {/* ★は有効化されている時だけ黄色、通常は灰色（小説ページの
-          お気に入り★と同じ出し分け）。 */}
-      <span aria-hidden="true" style={{ color: active ? "var(--gold)" : "var(--dim)" }}>★</span> {T.home.favoritesOnly}
+      {/* 有効化されている時は黄色い★、OFFの時は灰色の☆。 */}
+      <span aria-hidden="true" style={{ color: active ? "var(--gold)" : "var(--dim)" }}>
+        {active ? "★" : "☆"}
+      </span>{" "}
+      {T.home.favoritesOnly}
     </button>
   );
   const addButton = (label: string, onClick: () => void, disabled: boolean = false) => (
@@ -1061,7 +1061,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       <div className="flex w-full items-center justify-end gap-2 sm:w-auto">
         {opts.showFavorites &&
           favoritesOnlyButton(groupFavoritesOnly, () => changeGroupFavoritesOnly(!groupFavoritesOnly), opts.disabled)}
-        {addButton(T.home.createGroup, () => setShowCreateGroup(true), opts.createDisabled)}
+        {addButton(T.home.createGroup, () => go({ kind: "group-create" }), opts.createDisabled)}
       </div>
     </div>
   );
@@ -1073,7 +1073,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
         <div className="flex w-full items-center justify-end gap-2 sm:w-auto">
           {showFilters &&
             favoritesOnlyButton(charFavoritesOnly, () => changeCharFavoritesOnly(!charFavoritesOnly), disabled)}
-          {addButton(T.home.addCharacter, () => setShowImport(true), disabled)}
+          {addButton(T.home.addCharacter, () => go({ kind: "character-add" }), disabled)}
         </div>
       </div>
       {showFilters && (
@@ -1306,19 +1306,13 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   };
 
   // シート類は逐次表示中（全件取得前）でも開けるよう、両方の描画で共用する。
-  // 全キャラを必要とするシート（出力・グループ作成）は、全件取得が済むまで
+  // 全キャラを必要とするシート（出力）は、全件取得が済むまで
   // 開くのを待つ（openCharExport）。それ以外は届いた分のキャラ・カテゴリで足りる。
+  // キャラクターを追加・グループを作るはページ遷移で、ページ側で取得する。
   const sheetCharacters = home.data?.characters ?? chunkLoad?.items ?? [];
   const sheetCategories = home.data?.categories ?? chunkLoad?.categories ?? [];
   const sheets = (
     <>
-      {showImport && (
-        <ImportSheet
-          onClose={() => setShowImport(false)}
-          onCreateNew={() => { setShowImport(false); setShowCreate(true); }}
-        />
-      )}
-      {showCreate && <CharacterCreateSheet onClose={() => setShowCreate(false)} />}
       {showOtherMenu && (
         <OtherMenuSheet
           onClose={() => setShowOtherMenu(false)}
@@ -1353,9 +1347,6 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       )}
       {showCharExport && (
         <CharacterExportSheet characters={sheetCharacters} categories={sheetCategories} sort={sort} sortDir={sortDir} onClose={() => setShowCharExport(false)} />
-      )}
-      {showCreateGroup && (
-        <CreateGroupSheet characters={sheetCharacters} categories={sheetCategories} onClose={() => setShowCreateGroup(false)} go={openView} />
       )}
       {scheduleSheet && schedulesQuery.data && (
         <ScheduleEditSheet
@@ -1629,21 +1620,31 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
               {T.home.noCharacters}
             </p>
             <div className="mt-4 flex flex-col gap-2">
-              {(settingsAvatarLink || !settingsAvatarToolAvailable) && (
+              <button
+                type="button"
+                onClick={() => go({ kind: "character-add" })}
+                className="rounded-full px-4 py-2.5 font-bold"
+                style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+              >
+                {T.home.addByJson}
+              </button>
+              {/* アバター管理からの一括取り込みは一番下に置く。 */}
               <>
               <button
                 type="button"
                 onClick={() => importKick.mutate()}
-                disabled={!settingsAvatarToolAvailable || importKick.isPending || importStatus.data?.state === "running"}
+                disabled={!settingsAvatarLink || !settingsAvatarToolAvailable || importKick.isPending || importStatus.data?.state === "running"}
                 className="rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
                 style={{ background: "var(--accent-bg)" }}
               >
-                {settingsAvatarToolAvailable && importStatus.data?.state === "running" ? T.importStatus.running : T.home.bulkImport}
+                {settingsAvatarLink && settingsAvatarToolAvailable && importStatus.data?.state === "running" ? T.importStatus.running : T.home.bulkImport}
               </button>
-              {!settingsAvatarToolAvailable && (
+              {!settingsAvatarToolAvailable ? (
                 <p className="text-xs" style={{ color: "var(--dim)" }}>{T.home.avatarToolRequired}</p>
-              )}
-              {settingsAvatarToolAvailable && importStatus.data?.state === "running" && (
+              ) : !settingsAvatarLink ? (
+                <p className="text-xs" style={{ color: "var(--dim)" }}>{T.home.bulkImportLinkOff}</p>
+              ) : null}
+              {settingsAvatarLink && settingsAvatarToolAvailable && importStatus.data?.state === "running" && (
                 <p className="text-xs" style={{ color: "var(--dim)" }}>{T.importStatus.runningNote}</p>
               )}
               {importStatus.data?.state === "done" && importStatus.data.note && (
@@ -1656,15 +1657,6 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
                 <p className="text-xs" style={{ color: "var(--dim)" }}>{T.home.importStarted}</p>
               )}
               </>
-              )}
-              <button
-                type="button"
-                onClick={() => setShowImport(true)}
-                className="rounded-full px-4 py-2.5 font-bold"
-                style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-              >
-                {T.home.addByJson}
-              </button>
             </div>
           </div>
         ) : filteredCharacters.length === 0 ? (
@@ -1778,7 +1770,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
                   <StatusBadge status={g.request_status} />
                   <VoiceGeneratingBadge active={g.voice_generating} />
                   {g.unreplied_count > 0 && g.request_status === "none" && (
-                    <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--accent-soft)", color: "var(--gold)" }}>
+                    <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold whitespace-nowrap" style={{ background: "var(--pending-soft)", color: "var(--pending)" }}>
                       {T.status.unreplied(g.unreplied_count)}
                     </span>
                   )}
@@ -1860,7 +1852,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           aria-label={globalSettingsPage === "voice" ? T.voice.heading : T.home.globalSettingsAria}
           {...globalSettingsBackdrop}
         >
-          <div ref={globalSettingsScrollRef} className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+          <div ref={globalSettingsScrollRef} className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
             <SheetHeader title={globalSettingsPage === "voice" ? T.voice.heading : T.home.globalSettingsHeading} closeAria={T.common.close} onClose={() => setShowGlobalSettings(false)} />
             {globalSettingsPage === "main" && (
             <>
@@ -1906,7 +1898,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
 
         {/* アバター管理との連携: 既定 OFF（既存データの
             ある環境では ON が維持される）。OFF では一括
-            取り込み・カテゴリ反映の導線を出さず、受け口も閉じる。
+            取り込み・カテゴリ反映の導線をグレーアウトし、受け口も閉じる。
             手動のJSON取り込みは OFF でも使える。
             アバター管理ツールが無い環境では選択できない形
             （グレーアウト）で出し、説明は「アバター管理ツールが
@@ -1942,6 +1934,21 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
             style={{ background: "var(--surface-alt)", color: "var(--text)" }}
           >
             {T.voice.settingsPageButton}
+          </button>
+        </div>
+
+        {/* 上級者向け: プロンプト確認ページへの入口。
+            「返信を考えるAI」の上に置き、押すと全体設定を閉じて
+            プロンプト確認ページへ移動する（ウィンドウではない）。 */}
+        <div className="mt-5 flex items-center justify-between gap-3">
+          <span className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.home.advanced}</span>
+          <button
+            type="button"
+            onClick={() => { setShowGlobalSettings(false); go({ kind: "prompts" }); }}
+            className="shrink-0 rounded-full px-4 py-1.5 text-sm font-bold"
+            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+          >
+            {T.home.promptsButton}
           </button>
         </div>
 

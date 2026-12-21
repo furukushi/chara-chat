@@ -21,7 +21,8 @@ export function useLoadingFadeOut<T extends HTMLElement>() {
   useLayoutEffect(() => {
     const el = ref.current;
     return () => {
-      if (!el || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      if (!el) return;
+      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return;
       if (rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) return;
@@ -44,8 +45,9 @@ export function useLoadingFadeOut<T extends HTMLElement>() {
         animation: "loading-fade-out 100ms var(--ease-out) forwards",
       });
       const host = el.closest("[data-theme-color]") ?? document.body;
-      // StrictMode の初回再実行では元の要素が残るので複製を表示しない。
       queueMicrotask(() => {
+        // StrictMode の初回再実行では要素がまだ接続されているため、
+        // その場合は複製を表示しない。host が未接続の場合も同様。
         if (el.isConnected || !host.isConnected) return;
         host.appendChild(clone);
         window.setTimeout(() => clone.remove(), 130);
@@ -218,13 +220,20 @@ export function Avatar({
   );
 }
 
+/**
+ * 一覧セルの状態タグ（個人行・グループ行で共用）。色はベースカラーに
+ * 寄せず状態ごとに固定する: 返信待ちは黄色、生成中・失敗は赤、
+ * 推敲中は紫。音声生成中（VoiceGeneratingBadge）は従来通り青のまま。
+ */
 export function StatusBadge({ status }: { status: string }) {
   if (status === "pending")
-    return <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--accent-soft)", color: "var(--gold)" }}>{T.status.pending}</span>;
+    return <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold whitespace-nowrap" style={{ background: "var(--pending-soft)", color: "var(--pending)" }}>{T.status.pending}</span>;
   if (status === "processing")
-    return <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>{T.status.processing}</span>;
+    return <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold whitespace-nowrap" style={{ background: "var(--danger-soft)", color: "var(--danger)" }}>{T.status.processing}</span>;
+  if (status === "polishing")
+    return <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold whitespace-nowrap" style={{ background: "var(--polish-soft)", color: "var(--polish)" }}>{T.status.polishing}</span>;
   if (status === "failed")
-    return <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--accent-soft)", color: "var(--danger)" }}>{T.status.failed}</span>;
+    return <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold whitespace-nowrap" style={{ background: "var(--danger-soft)", color: "var(--danger)" }}>{T.status.failed}</span>;
   return null;
 }
 
@@ -290,11 +299,12 @@ export function UnreadBadge({ count }: { count: number }) {
   );
 }
 
-/** 未返信バッジ（返信待ちでない時に、未返信の利用者発言が残っている印）。 */
+/** 未返信バッジ（返信待ちでない時に、未返信の利用者発言が残っている印。
+ * 返信待ちと同じ黄色基調）。 */
 export function UnrepliedBadge({ count, status }: { count: number; status: string }) {
   if (count <= 0 || status !== "none") return null;
   return (
-    <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--accent-soft)", color: "var(--gold)" }}>
+    <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold whitespace-nowrap" style={{ background: "var(--pending-soft)", color: "var(--pending)" }}>
       {T.status.unreplied(count)}
     </span>
   );

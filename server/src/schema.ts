@@ -41,7 +41,7 @@ const currentSegmentNoCol = () => integer("current_segment_no").notNull().defaul
 const webSearchEnabledCol = () => integer("web_search_enabled").notNull().default(0);
 // 音声読み上げ:
 // voice_mode はチャット／グループ毎の音声モード。inherit = 全体に従う
-// （既定。全体の「自動生成をオンにする」が ON なら自動（返信が生成された時に生成）、
+// （既定。全体の「デフォルトで音声を自動生成する」が ON なら自動（返信が生成された時に生成）、
 // OFF なら手動）/ off / manual / auto。characters / groups で共用する。
 const voiceModeCol = () =>
   text("voice_mode", { enum: ["inherit", "off", "manual", "auto"] })
@@ -1401,12 +1401,15 @@ export const voiceSpeedSamples = sqliteTable(
 // 追加は全体設定の音声で読み上げとは別枠で行い、実体ファイルは
 // blobs（sound-effect/<id>.<ext>）に置く（保持期限なし）。キャラ毎の
 // 指定（どのSEか・一回だけか台詞の文字数分か・SE同士の再生間隔）は
-// characters.voice_profile_json の mode / se に入る。
+// characters.voice_profile_json の mode / se に入る。音声の重複再生は
+// SEごとの設定で、overlap_playback=1 なら間隔ごとに重ねて鳴らし、
+// 0 なら次のSEが始まる時に前のSEを停止する（既定は重複なし）。
 export const soundEffects = sqliteTable("sound_effects", {
   id: text("id").primaryKey(),
   displayName: text("display_name").notNull(),
   blobKey: text("blob_key").notNull(),
   mime: text("mime").notNull().default("audio/mpeg"),
   byteSize: integer("byte_size").notNull().default(0),
+  overlapPlayback: integer("overlap_playback").notNull().default(0),
   createdAt: createdAtCol(),
 });

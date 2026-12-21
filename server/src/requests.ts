@@ -94,8 +94,11 @@ export async function resolveRequestState(
   return { active, latest };
 }
 
-/** 一覧表示に必要なだけのリクエスト状態（id と status のみ）。 */
-export type RequestStateLite = { id: number; status: string };
+/** 一覧表示に必要なだけのリクエスト状態（id と status と推敲中かどうか）。
+ * polishing は生成済みの原文を預かっている（polish_draft あり）状態で、
+ * 推敲待ち（pending）・推敲中（processing）・保留中（auth_wait /
+ * rate_wait）のいずれでも立つ。一覧では「推敲中」として見せる。 */
+export type RequestStateLite = { id: number; status: string; polishing: boolean };
 
 /**
  * 一覧（listHome）用: 全対象のリクエスト状態（有効なもの・最新のもの・
@@ -125,6 +128,8 @@ export async function requestStatesBulk(
         targetKind: schema.replyRequests.targetKind,
         targetId: schema.replyRequests.targetId,
         status: schema.replyRequests.status,
+        // 原文そのものは読まず、推敲中（原文を預かっている）かどうかだけ。
+        polishing: sql<number>`case when ${schema.replyRequests.polishDraft} is not null then 1 else 0 end`,
       })
       .from(schema.replyRequests)
       .where(
@@ -165,8 +170,10 @@ export async function requestStatesBulk(
   };
   // id 昇順で上書きするため、対象ごとに id 最大の有効リクエストが残る
   // （activeRequest の desc + limit 1 と同じ）。
-  for (const r of activeRows) entry(r.targetKind, r.targetId).active = { id: r.id, status: r.status };
-  for (const r of latestRows) entry(r.targetKind, r.targetId).latest = { id: r.id, status: r.status };
+  for (const r of activeRows)
+    entry(r.targetKind, r.targetId).active = { id: r.id, status: r.status, polishing: r.polishing === 1 };
+  for (const r of latestRows)
+    entry(r.targetKind, r.targetId).latest = { id: r.id, status: r.status, polishing: false };
   for (const r of ackRows) {
     const rest = r.key.slice("fail_ack:".length);
     const sep = rest.indexOf(":");
@@ -181,16 +188,21 @@ export async function requestStatesBulk(
 }
 
 /**
- * 一覧の request_status（requestInfo の status 部分と同一規則）:
- * 有効なリクエストがあれば processing / pending（ログイン待ち・制限待ちも
- * pending として見せる）、無ければ未表示の失敗がある時だけ failed。
+ * 一覧の request_status:
+ * 有効なリクエストが推敲中（生成済みの原文を預かっている）なら
+ * polishing を最優先で見せる。それ以外は processing / pending
+ * （ログイン待ち・制限待ちも pending として見せる）、有効なものが
+ * 無ければ未表示の失敗がある時だけ failed。
  */
 export function homeRequestStatus(
   active: RequestStateLite | null,
   latest: RequestStateLite | null,
   failAcked: number,
-): "none" | "pending" | "processing" | "failed" {
-  if (active) return active.status === "processing" ? "processing" : "pending";
+): "none" | "pending" | "processing" | "polishing" | "failed" {
+  if (active) {
+    if (active.polishing) return "polishing";
+    return active.status === "processing" ? "processing" : "pending";
+  }
   if (latest && latest.status === "failed" && latest.id > failAcked) return "failed";
   return "none";
 }

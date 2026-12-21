@@ -16,7 +16,7 @@ import type { CharacterSettingsTarget, ChatState } from "./shared";
 import { groupIntoSegments, SegmentBand, NewMessageDivider, ExportSheet, ConfirmSheet } from "./sheets";
 import { Avatar, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice, LoadingIndicator } from "./widgets";
 import { ChatVoiceSettingsSheet, VoiceAllPlayBar, VoiceBatchBar, VoiceBubbleButton, useVoiceState } from "./voice";
-import { RevealBodyText, TypingIndicator, VoiceGeneratingBanner, useMessageReveal } from "./reveal";
+import { AutoplayConfirmDialog, RevealBodyText, TypingIndicator, VoiceGeneratingBanner, useMessageReveal } from "./reveal";
 
 
 export function ChatView({ characterId, unreadFromSeq, back }: { characterId: number; unreadFromSeq: number | null; back: () => void }) {
@@ -415,6 +415,9 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
       {/* 音声生成待ちで返信を保留している間は、返信待ち・生成中の
           バナーと同じ上部に音声生成中であることを出す。 */}
       {voiceGenerating && <VoiceGeneratingBanner onShow={reveal.showWithoutVoice} />}
+      {reveal.autoplayConfirm && (
+        <AutoplayConfirmDialog onAnswer={reveal.answerAutoplayConfirm} />
+      )}
 
       {data?.topic_pending && (
         <div className="mx-3 mt-2 rounded-xl px-3 py-2 text-sm" style={{ background: "var(--accent-soft)", color: "var(--text)" }} role="status">
@@ -736,7 +739,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
               : []),
             {
               label: data.is_favorite ? T.favorite.remove : T.favorite.add,
-              icon: popoverIcons.favorite,
+              icon: data.is_favorite ? popoverIcons.favoriteRemove : popoverIcons.favoriteAdd,
               separatorBefore: true,
               disabled: favoriteToggle.isPending,
               onSelect: () => favoriteToggle.mutate(!data.is_favorite),

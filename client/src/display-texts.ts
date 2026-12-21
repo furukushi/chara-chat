@@ -19,6 +19,10 @@ const IMPORT_FAILED = "取り込みに失敗しました。";
 const GROUP_DELETE_DESC =
   "このグループを削除します。履歴に加え、生成・再生成記録、関連する全体ログ、レビュー履歴、関連する音声も消えます。元には戻せません。";
 const SCHEDULE_CREATE = "スケジュールを作成";
+// アバター管理連携の導線（一括取り込み・カテゴリ反映）を未連携時に
+// グレーアウト表示する時の理由文。連携OFFとツール無しで出し分ける。
+const AVATAR_LINK_OFF = "全体設定で「アバター管理との連携」をONにすると使えます";
+const AVATAR_TOOL_REQUIRED = "アバター管理ツールが必要です";
 // レビューまわりで名前空間をまたいで使う同一文言（通常レビュー・設定全体
 // レビュー・レビュー履歴・自動レビューの結果で共通）。
 const REVIEW_REGISTERED =
@@ -166,6 +170,7 @@ export const TEXTS = {
   status: {
     pending: "返信待ち",
     processing: "生成中",
+    polishing: "推敲中",
     voiceGenerating: "音声生成中",
     failed: "失敗",
     unreplied: (n: number) => `未返信 ${n}`,
@@ -445,6 +450,8 @@ export const TEXTS = {
   categoryPush: {
     button: "カテゴリをアバター管理へ反映",
     desc: "このアプリで登録したカテゴリ割り当てをアバター管理の同名プロファイルへ適用します。",
+    linkOff: AVATAR_LINK_OFF,
+    toolRequired: AVATAR_TOOL_REQUIRED,
     running: "反映中…",
     runningBanner: (elapsed: string) =>
       elapsed ? `カテゴリをアバター管理へ反映中です…（${elapsed}経過）` : "カテゴリをアバター管理へ反映中です…",
@@ -786,6 +793,8 @@ export const TEXTS = {
       "まだキャラクターがいません。アバター総合管理のプロファイルを取り込むか、書き出しJSONを貼って追加できます。",
     bulkImport: "アバター管理から一括取り込み",
     bulkImportDesc: "アバター総合管理の現在のプロファイルをまとめて取り込みます（画像つき）",
+    bulkImportLinkOff: AVATAR_LINK_OFF,
+    bulkImportToolRequired: AVATAR_TOOL_REQUIRED,
     importStarted:
       "取り込みを開始しました。反映まで少し時間がかかります。この画面は自動で更新されます。",
     importStartedShort: "取り込みを開始しました。反映まで少し時間がかかります。",
@@ -829,6 +838,8 @@ export const TEXTS = {
     notifyReply: "返信が届いたらMuseに通知する",
     notifyReplyDesc:
       "ONにするとキャラからの返信が届いた時に、Museからメッセージが送られます。なおログイン切れで生成に失敗した場合はOFFでも通知されます。",
+    advanced: "上級者向け",
+    promptsButton: "プロンプトを見る",
     replyEngine: "返信を考えるAI",
     replyEngineDesc:
       "すべてのチャットの返信生成・小説の生成に使うAIです。自動の議題作成には影響しません。",
@@ -857,8 +868,8 @@ export const TEXTS = {
     globalSettingsSaveFailed: "設定の保存に失敗しました。もう一度お試しください。",
     avatarLink: "アバター管理との連携",
     avatarLinkDesc:
-      "ONの時は、アバター管理からの一括取り込みとカテゴリの反映が使えます。OFFにするとそれらの導線が消え、連携先からの受け取りも止まります。書き出しJSONを貼る手動の取り込みはOFFでも使えます。",
-    avatarToolRequired: "アバター管理ツールが必要です",
+      "ONの時は、アバター管理からの一括取り込みとカテゴリの反映が使えます。OFFにするとそれらの導線はグレーアウトし、連携先からの受け取りも止まります。書き出しJSONを貼る手動の取り込みはOFFでも使えます。",
+    avatarToolRequired: AVATAR_TOOL_REQUIRED,
     groupAutoDelete: "古いグループチャットを自動削除",
     groupRetention: "チャット保持期間",
     groupRetentionPeriod: "保持期間",
@@ -1970,11 +1981,14 @@ export const TEXTS = {
   voice: {
     heading: "音声読み上げ",
     settingsPageButton: "音声設定",
+    groupVoice: "音声設定",
+    groupPlayback: "再生方法",
+    groupDetail: "細かい設定",
     backToGlobalSettings: "全体設定に戻る",
     enabled: "音声読み上げを使う",
     enabledDesc: "吹き出しごとに音声を生成して読み上げます。オフの間は何も表示しません。",
     toolRequired: "音声生成ツールが必要です",
-    autoDefault: "自動生成をオンにする",
+    autoDefault: "デフォルトで音声を自動生成する",
     autoDefaultDesc:
       "音声モードが有効なチャットで、返信が生成された時に音声を自動で生成します。",
     autoTiming: "自動生成のタイミング: 返信が生成された時",
@@ -1988,9 +2002,14 @@ export const TEXTS = {
     periodPause: (sec: string) => `句点の間: ${sec}秒`,
     periodPauseAria: "句点の間",
     pauseDesc: "次に生成する音声から反映されます。",
-    retention: (days: number) => `保持期間: ${days}日`,
     autoplay: "新しい返信を自動再生する",
     autoplayDesc: "この端末で、音声を自動生成するチャットの新しい返信を自動再生しながら表示します。声が無い発言は文字送りで表示します。",
+    autoplaySkipConfirm: "再生確認画面を出さない",
+    autoplaySkipConfirmDesc: "自動再生の前に「音声を再生しますか？」を確認しません。",
+    autoplayConfirmTitle: "音声を再生しますか？",
+    autoplayConfirmYes: "はい",
+    autoplayConfirmNo: "いいえ",
+    autoplayConfirmNeverAsk: "今後は確認画面を出さずに再生する",
     novelPlaybackUnit: "小説の再生表示",
     novelPlaybackUnitDesc: "番号と「次へ」の単位です。",
     novelPlaybackScene: "シーン分け",
@@ -2133,7 +2152,7 @@ export const TEXTS = {
     seFileLabel: "SEの音声ファイル（MP3・WAV・M4A・AAC・OGG）",
     seFileChoose: "ファイルを選ぶ",
     sePlayAria: (name: string) => `${name}を再生`,
-    seEditAria: (name: string) => `${name}の名前を編集`,
+    seEditAria: (name: string) => `${name}の設定を編集`,
     seDeleteAria: (name: string) => `${name}を削除`,
     seAddFailed: "SEを追加できませんでした",
     seEditHeading: "トリミングとピッチ",
@@ -2199,6 +2218,10 @@ export const TEXTS = {
     seThin: (n: number) =>
       n === 0 ? "間引く文字数: 0（全文）" : `間引く文字数: ${n}（${n + 1}文字ごとに鳴らす）`,
     seThinAria: "間引く文字数",
+    seOverlap: "音声の重複再生",
+    seOverlapOn: "重複あり",
+    seOverlapOff: "重複なし",
+    seOverlapAria: (name: string) => `${name}の音声の重複再生`,
     sePreviewSoundCount: (n: number) => `SE: ${n}回`,
     sePreviewTextLabel: "確認用の台詞",
     sePreviewDefault: "これは、テストのセリフです。",
@@ -2206,5 +2229,17 @@ export const TEXTS = {
     sePreviewPlay: "実際に再生して確認",
     sePreviewAria: "設定したSE再生を実際に再生して確認",
     queueSection: (n: number) => `音声生成 ${n}件`,
+  },
+
+  // ------------------------------------------------------------ プロンプト確認ページ
+  // 全体設定の「上級者向け」から開く。項目名・説明・条件の文言は
+  // サーバ側カタログ（prompt-catalog.ts）が返し、ここにはページの
+  // 固定文だけを置く。
+  prompts: {
+    title: "プロンプト確認",
+    note: "〈…〉は回ごとに変わる材料です。条件を付け替えると、その条件で実際に渡る形に切り替わります。",
+    loading: "読み込んでいます…",
+    loadFailed: "読み込みに失敗しました。",
+    retry: "再読み込み",
   },
 } as const;

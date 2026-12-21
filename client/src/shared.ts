@@ -57,7 +57,14 @@ export type View =
   // 全体ログ。入口はホーム下部の目立たないリンク。
   | { kind: "logs" }
   // 生成待ちキュー。入口は全体ログ画面のボタン。
-  | { kind: "queue" };
+  | { kind: "queue" }
+  // キャラクターを追加するページ（取り込み／一から作成）。
+  // 小説の新規作成画面と同じくウィンドウではなく一画面で表示する。
+  | { kind: "character-add" }
+  // グループを作るページ（2ステップ）。同じく一画面で表示する。
+  | { kind: "group-create" }
+  // プロンプト確認ページ。入口は全体設定の「上級者向け」。
+  | { kind: "prompts" };
 
 // デバイス別に保存する設定（小説本文の読み方・テーマカラー）用の
 // デバイス識別子。localStorage は埋め込み表示で
@@ -175,6 +182,12 @@ export function parseViewValue(value: unknown): View {
             atLast: v.atLast === true,
           }
         : { kind: "home" };
+    case "character-add":
+      return { kind: "character-add" };
+    case "group-create":
+      return { kind: "group-create" };
+    case "prompts":
+      return { kind: "prompts" };
     default:
       return { kind: "home" };
   }
@@ -320,7 +333,7 @@ export function useImportStatus() {
 }
 
 /**
- * カテゴリのアバター管理への反映の状態まわり（取り込みシートで使用）:
+ * カテゴリのアバター管理への反映の状態まわり（カテゴリ管理ウィンドウで使用）:
  * キックと状態のポーリング。useImportStatus と同じ形で、反映中は
  * 経過表示用の現在時刻も返す。
  */

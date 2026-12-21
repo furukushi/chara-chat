@@ -87,7 +87,7 @@ export function DeleteBatchSheet({ target, messageCount, batchCount, hasActive, 
   });
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.regen.deleteTitle}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.regen.deleteTitle} closeAria={T.common.close} onClose={onClose} size="sm" />
         <p className="mt-3 text-sm leading-relaxed" style={{ color: "var(--text)" }}>
           {T.regen.deleteBody(messageCount, batchCount)}
@@ -186,7 +186,7 @@ export function RegenSheet({ target, onClose }: { target: RegenTarget; onClose: 
   });
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.regen.sheetAria}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.regen.sheetTitle} closeAria={T.common.close} onClose={onClose} size="sm" />
         <p className="mt-3 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>{T.regen.sheetDesc}</p>
         <div className="mt-4">
@@ -306,7 +306,7 @@ export function RegenHistorySheet({ target, onClose }: { target: RegenTarget; on
   };
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.regen.historyAria}>
-      <div ref={panelRef} className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div ref={panelRef} className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.regen.historyTitle} closeAria={T.common.close} onClose={onClose} size="sm" />
         {confirmId != null && data ? (
           <div className="mt-4">
