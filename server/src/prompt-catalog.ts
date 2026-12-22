@@ -4,11 +4,13 @@ import { RULE_MATERIAL_NOT_INSTRUCTIONS } from "./core";
 import type { Db } from "./core";
 import { buildJsonFixPrompt } from "./json-fix";
 import { IMPORT_MESSAGE, MEDIATOR_MESSAGE } from "./mediator";
-import { STYLE_PRESETS, TIER_LABELS } from "./novel";
+import { NOVEL_THEMES, STYLE_PRESETS, TIER_LABELS } from "./novel";
 import type { NovelChapterRow, NovelRow, NovelSceneRow, NovelWorkRow, PlanData } from "./novel";
 import {
 PLAN_CHAPTER_JSON_SPEC,
 PLAN_JSON_SPEC,
+CRITIQUE_SPEC,
+STYLE_DESIGN_SPEC,
 PLAN_REVIEW_JSON_SPEC,
 POLISH_OVERALL_JSON_SPEC,
 POLISH_STYLE_JSON_SPEC,
@@ -89,6 +91,9 @@ const single = (
 const on = (options: Options, id: string) => options[id] === "on";
 const val = (options: Options, id: string, fallback: string) => options[id] ?? fallback;
 
+const themeGroup = single("theme", "テーマ", NOVEL_THEMES.map((theme) => ({
+  value: theme || "auto", label: theme || "未指定",
+})), "auto");
 const styleGroup = single(
   "style",
   "文体",
@@ -223,6 +228,8 @@ export const PROMPT_CATALOG: PromptCatalogEntry[] = [
       single("spec", "求められる形式", [
         { value: "review", label: "設定レビュー" },
         { value: "plan", label: "小説・構想" },
+        { value: "plan_critique", label: "小説・構想批評" },
+        { value: "style_design", label: "小説・文体設計" },
         { value: "plan_review", label: "小説・構想の練り直し" },
         { value: "plan_chapter", label: "小説・章別シーン割り" },
         { value: "research", label: "小説・リサーチ" },
@@ -238,6 +245,7 @@ export const PROMPT_CATALOG: PromptCatalogEntry[] = [
     title: "構想生成",
     description: "結末から逆算した物語の設計図（構想JSON）を作るプロンプト。",
     groups: [
+      themeGroup,
       single(
         "tier",
         "長さ",
@@ -256,14 +264,28 @@ export const PROMPT_CATALOG: PromptCatalogEntry[] = [
     category: "小説",
     title: "構想生成（章別シーン割り）",
     description: "長編で、章立てに沿って指定章のシーン割りだけを作るプロンプト。",
-    groups: [styleGroup, ...viewpointGroups, flag("memo", "作品メモあり")],
+    groups: [themeGroup, styleGroup, ...viewpointGroups, flag("memo", "作品メモあり")],
+  },
+  {
+    id: "novel-plan-critique",
+    category: "小説",
+    title: "構想の批評",
+    description: "初回構想を調査後に点検し、具体的な問題がある場合だけ修正を依頼する。",
+    groups: [themeGroup, styleGroup, ...viewpointGroups, flag("memo", "作品メモあり")],
+  },
+  {
+    id: "novel-style-design",
+    category: "小説",
+    title: "作品の文体設計",
+    description: "構想確定後に作品のジャンル・読後感・語り口・緩急・描写の方針を決める。",
+    groups: [themeGroup, styleGroup, ...viewpointGroups, flag("memo", "作品メモあり"), flag("styleSample", "文体見本あり")],
   },
   {
     id: "novel-plan-review",
     category: "小説",
     title: "構想の練り直し",
     description: "指摘を受けて構想全体を練り直すプロンプト。",
-    groups: [styleGroup, ...viewpointGroups, flag("memo", "作品メモあり")],
+    groups: [themeGroup, flag("automatic", "AI批評による修正"), styleGroup, ...viewpointGroups, flag("memo", "作品メモあり")],
   },
   {
     id: "novel-research",
@@ -285,6 +307,8 @@ export const PROMPT_CATALOG: PromptCatalogEntry[] = [
     title: "シーン生成",
     description: "指定範囲の本文と要約を書くプロンプト。設計意図（目的・結末・開示の真相）は渡さない。",
     groups: [
+      themeGroup,
+      flag("styleDesign", "作品の文体設計あり", true),
       single("batch", "生成範囲", [
         { value: "single", label: "1シーン" },
         { value: "multi", label: "複数シーン" },
@@ -315,6 +339,8 @@ export const PROMPT_CATALOG: PromptCatalogEntry[] = [
     title: "推敲（全体チェック）",
     description: "構想・要約と対象シーンの全文から整合性・伏線の問題点を洗い出すプロンプト。",
     groups: [
+      themeGroup,
+      flag("styleDesign", "作品の文体設計あり", true),
       styleGroup, ...viewpointGroups, flag("styleSample", "文体見本あり"),
       flag("chapter", "章指定あり"),
       flag("instruction", "利用者指示あり（再推敲）"),
@@ -327,6 +353,8 @@ export const PROMPT_CATALOG: PromptCatalogEntry[] = [
     title: "推敲（文体チェック）",
     description: "各シーンの全文から文体のずれを洗い出すプロンプト。",
     groups: [
+      themeGroup,
+      flag("styleDesign", "作品の文体設計あり", true),
       ...viewpointGroups, flag("styleSample", "文体見本あり"),
       styleGroup,
       flag("chapter", "章指定あり"),
@@ -339,6 +367,8 @@ export const PROMPT_CATALOG: PromptCatalogEntry[] = [
     title: "推敲（修正）",
     description: "問題点に沿って指定シーンを修正するプロンプト。",
     groups: [
+      themeGroup,
+      flag("styleDesign", "作品の文体設計あり", true),
       ...viewpointGroups, flag("styleSample", "文体見本あり"), flag("research", "追加調査あり"),
       styleGroup,
       flag("light", "短い作品（全体を通して確認）"),
@@ -509,6 +539,9 @@ function planData(options: Options): PlanData {
         narrator_belief: "〈語り手が信じていること〉",
         pending_errand: "〈まだ済んでいない用事〉",
         present_surroundings: "〈今、目の前にあるもの〉",
+        character_drive: "〈人物の動機・葛藤〉",
+        relationship_shift: "〈感情や関係の変化〉",
+        pace: "〈緩急〉",
       },
     ],
     characters: [
@@ -550,12 +583,13 @@ function novelRow(options: Options, over: Partial<NovelRow> = {}): NovelRow {
     title: "〈タイトル〉",
     lengthTier: val(options, "tier", "short"),
     targetChars: on(options, "targetChars") ? 10000 : null,
-    theme: "〈テーマ〉",
+    theme: val(options, "theme", "auto") === "auto" ? "" : val(options, "theme", ""),
     seed: "〈物語の種〉",
     stylePreset: val(options, "style", "objective"),
     viewpointName: on(options, "viewpointChar") ? "〈視点キャラ名〉" : "",
     viewpointPerson: val(options, "person", "third"),
     materialText: on(options, "material") ? "〈執筆用資料〉" : "",
+    styleDesign: on(options, "styleDesign") ? "〈作品の文体設計〉" : "",
     styleSample: on(options, "styleSample") ? "〈文体見本〉" : "",
     blurb: "〈紹介文〉",
     polishData: JSON.stringify(polishData),
@@ -633,11 +667,17 @@ async function novelPreview(
         data, settings: SETTINGS, memo,
       });
       break;
+    case "novel-plan-critique":
+    case "novel-style-design":
+      built = await buildWorkPrompt(db, novelRow(options),
+        workRow(entryId === "novel-plan-critique" ? "plan_critique" : "style_design", {}),
+        { data, settings: SETTINGS, memo });
+      break;
     case "novel-plan-review":
       built = await buildWorkPrompt(
         db,
         novelRow(options),
-        workRow("plan_review", { feedback: "〈ユーザーの指摘〉" }),
+        workRow("plan_review", { automatic: on(options, "automatic"), feedback: on(options, "automatic") ? "〈編集者の指摘〉" : "〈ユーザーの指摘〉" }),
         { data, settings: SETTINGS, index: INDEX, memo },
       );
       break;
@@ -666,6 +706,9 @@ async function novelPreview(
           narrator_belief: on(options, "inner") ? "〈語り手が信じていること〉" : "",
           pending_errand: on(options, "inner") ? "〈まだ済んでいない用事〉" : "",
           present_surroundings: on(options, "inner") ? "〈今、目の前にあるもの〉" : "",
+          character_drive: on(options, "inner") ? "〈人物の動機・葛藤〉" : "",
+          relationship_shift: on(options, "inner") ? "〈感情や関係の変化〉" : "",
+          pace: on(options, "inner") ? "〈緩急〉" : "",
           scene_no: sceneNo,
         });
       const scenes = [
@@ -902,6 +945,8 @@ export async function buildPromptPreview(
       const spec =
         specKind === "plan"
           ? PLAN_JSON_SPEC
+          : specKind === "plan_critique" ? CRITIQUE_SPEC
+          : specKind === "style_design" ? STYLE_DESIGN_SPEC
           : specKind === "plan_review" ? PLAN_REVIEW_JSON_SPEC : specKind === "plan_chapter"
             ? PLAN_CHAPTER_JSON_SPEC
             : specKind === "research"

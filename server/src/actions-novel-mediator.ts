@@ -40,6 +40,8 @@ afterSceneProgress,
 import type { MemoItem, NovelRow, NovelWorkRow } from "./novel";
 import {
 PLAN_CHAPTER_JSON_SPEC,
+CRITIQUE_SPEC,
+STYLE_DESIGN_SPEC,
 PLAN_JSON_SPEC,
 PLAN_REVIEW_JSON_SPEC,
 POLISH_OVERALL_JSON_SPEC,
@@ -84,11 +86,15 @@ const workItemShape = z.object({
 });
 
 /** JSON形式の出力を要求する仕事種別（形式違反時に修正指示を自動で1回実行する）。 */
-const JSON_WORK_KINDS = new Set(["plan", "plan_chapter", "plan_review", "research", "polish_overall", "polish_style"]);
+const JSON_WORK_KINDS = new Set(["plan_critique", "style_design", "plan", "plan_chapter", "plan_review", "research", "polish_overall", "polish_style"]);
 
 /** 仕事種別ごとの出力形式の仕様（生成プロンプトと共用。修正指示の材料）。 */
 function jsonSpecForKind(kind: string): string {
   switch (kind) {
+    case "plan_critique":
+      return CRITIQUE_SPEC;
+    case "style_design":
+      return STYLE_DESIGN_SPEC;
     case "plan":
       return PLAN_JSON_SPEC;
     case "plan_chapter":
@@ -146,7 +152,7 @@ async function applyPlanResult(db: Db, novel: NovelRow, work: NovelWorkRow, outp
     return;
   }
   const fresh = await getNovelOrThrow(db, novel.id);
-  await startResearchOrAdvance(db, fresh, { phase: "initial" });
+  await startResearchOrAdvance(db, fresh, { phase: "draft" });
 }
 
 async function applyPlanChapterResult(db: Db, novel: NovelRow, work: NovelWorkRow, output: string) {
@@ -165,7 +171,41 @@ async function applyPlanChapterResult(db: Db, novel: NovelRow, work: NovelWorkRo
     return;
   }
   const fresh = await getNovelOrThrow(db, novel.id);
-  await startResearchOrAdvance(db, fresh, { phase: "initial" });
+  await startResearchOrAdvance(db, fresh, { phase: "draft" });
+}
+
+async function applyCritique(db: Db, novel: NovelRow, output: string) {
+  const { issues } = parseJsonObject(output);
+  if (!Array.isArray(issues) || issues.some((issue) => typeof issue !== "string" || !issue.trim())) {
+    throw new JsonFormatError("issues は指摘文の配列です");
+  }
+  const plan = await getPlanById(db, novel.currentPlanId);
+  if (!plan) throw new Error("批評対象の構想がありません");
+  const feedback = issues.length ? `AIによる構想批評\n${issues.join("\n")}` : "AIによる構想批評（指摘なし）";
+  const [review] = await db.insert(schema.novelPlanReviews).values({
+    novelId: novel.id, fromVersion: plan.version, feedback,
+    toVersion: issues.length ? null : plan.version,
+    intent: issues.length ? "" : "原案を維持",
+  }).returning({ id: schema.novelPlanReviews.id });
+  await clearNovelFail(db, novel.id);
+  if (issues.length) {
+    await enqueueNovelWork(db, novel.id, "plan_review", { automatic: true, feedback, review_id: review!.id });
+  } else {
+    await advanceAfterResearch(db, novel);
+  }
+}
+
+async function applyStyleDesign(db: Db, novel: NovelRow, output: string) {
+  const design = parseJsonObject(output);
+  const fields = { genre: "ジャンル", aftertaste: "読後感", voice: "語り口", rhythm: "リズム", detail: "描写" };
+  const lines = Object.entries(fields).map(([key, label]) => {
+    const value = design[key];
+    if (typeof value !== "string" || !value.trim()) throw new JsonFormatError(`文体設計の ${key} が必要です`);
+    return `${label}：${value.trim()}`;
+  });
+  await updateNovel(db, novel.id, { styleDesign: lines.join("\n") });
+  await clearNovelFail(db, novel.id);
+  await kickWriting(db, await getNovelOrThrow(db, novel.id));
 }
 
 async function applyPlanReviewResult(db: Db, novel: NovelRow, work: NovelWorkRow, output: string) {
@@ -181,10 +221,18 @@ async function applyPlanReviewResult(db: Db, novel: NovelRow, work: NovelWorkRow
   if (!intent?.trim()) throw new JsonFormatError("revision_intent に修正の意図が必要です");
   const oldPlan = await getPlanById(db, novel.currentPlanId);
   const oldData = oldPlan ? await planDataFromRow(db, oldPlan) : null;
+  if (payload.automatic === true && oldData) {
+    if (data.viewpoint.name !== oldData.viewpoint.name || data.viewpoint.person !== oldData.viewpoint.person ||
+        data.chapters.length !== oldData.chapters.length ||
+        oldData.characters.some((c) => c.kind === "main" && !data.characters.some((n) =>
+          n.kind === "main" && n.character_id === c.character_id && n.name === c.name))) {
+      throw new JsonFormatError("自動修正では視点・章数・メインキャラを維持してください");
+    }
+  }
   const diffs = oldData ? diffPlans(oldData, data) : [];
   // タイトル: ユーザーが書き直したタイトルは上書きしない。ただしレビューで
   // 「タイトルを変えて」と明示的に指摘した場合は更新する。
-  const allowTitle = feedback.includes("タイトル");
+  const allowTitle = payload.automatic !== true && feedback.includes("タイトル");
   const plan = await savePlanVersion(db, novel, data, work, { allowTitleOverwrite: allowTitle });
   await db.update(schema.novelPlans).set({ rawResponse: output }).where(eq(schema.novelPlans.id, plan.id));
   if (reviewId != null) {
@@ -550,6 +598,10 @@ async function applyBlurbResult(db: Db, novel: NovelRow, _work: NovelWorkRow, ou
 
 async function applyWorkResult(db: Db, novel: NovelRow, work: NovelWorkRow, output: string) {
   switch (work.kind) {
+    case "plan_critique":
+      return applyCritique(db, novel, output);
+    case "style_design":
+      return applyStyleDesign(db, novel, output);
     case "plan":
       return applyPlanResult(db, novel, work, output);
     case "plan_chapter":

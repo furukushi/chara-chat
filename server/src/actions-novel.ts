@@ -308,6 +308,9 @@ target_chars: z.number(),
 narrator_belief: z.string(),
 pending_errand: z.string(),
 present_surroundings: z.string(),
+character_drive: z.string(),
+relationship_shift: z.string(),
+pace: z.string(),
 }),
 ),
 characters: z.array(
@@ -1297,6 +1300,7 @@ getNovelDetail: defineAction({
       polish_stage: z.string(),
       material_text: z.string(),
       style_sample: z.string(),
+      style_design: z.string(),
       blurb: z.string(),
       cover_url: z.string().nullable(),
       cover_thumb_url: z.string().nullable(),
@@ -1408,6 +1412,7 @@ getNovelDetail: defineAction({
         polishStage: schema.novels.polishStage,
         materialText: schema.novels.materialText,
         styleSample: schema.novels.styleSample,
+        styleDesign: schema.novels.styleDesign,
         blurb: schema.novels.blurb,
         coverBlobKey: schema.novels.coverBlobKey,
         coverThumbBlobKey: schema.novels.coverThumbBlobKey,
@@ -1608,6 +1613,7 @@ getNovelDetail: defineAction({
         polish_stage: novel.polishStage,
         material_text: novel.materialText,
         style_sample: novel.styleSample,
+        style_design: novel.styleDesign,
         blurb: novel.blurb,
         cover_url: coverUrl,
         cover_thumb_url: coverThumbUrl,
@@ -1751,6 +1757,7 @@ retry_wait: z.boolean(),
 polish_stage: z.string(),
 material_text: z.string(),
 style_sample: z.string(),
+style_design: z.string(),
 blurb: z.string(),
 cover_url: z.string().nullable(),
 cover_thumb_url: z.string().nullable(),
@@ -1831,6 +1838,9 @@ target_chars: z.number(),
 narrator_belief: z.string(),
 pending_errand: z.string(),
 present_surroundings: z.string(),
+character_drive: z.string(),
+relationship_shift: z.string(),
+pace: z.string(),
 body: z.string(),
 summary: z.string(),
 status: z.string(),
@@ -1985,6 +1995,7 @@ retry_wait: novel.needsAttention === 0 && novel.failStage!== "",
 polish_stage: novel.polishStage,
 material_text: novel.materialText,
 style_sample: novel.styleSample,
+style_design: novel.styleDesign,
 blurb: novel.blurb,
 // cover_url は原寸（端末への保存・JSON書き出し用）。画面表示は
 // cover_thumb_url（縮小版）があればそちらを使う。
@@ -2064,6 +2075,9 @@ target_chars: typeof design.target_chars === "number"? design.target_chars: 0,
 narrator_belief: typeof design.narrator_belief === "string"? design.narrator_belief: "",
 pending_errand: typeof design.pending_errand === "string"? design.pending_errand: "",
 present_surroundings: typeof design.present_surroundings === "string"? design.present_surroundings: "",
+character_drive: typeof design.character_drive === "string"? design.character_drive: "",
+relationship_shift: typeof design.relationship_shift === "string"? design.relationship_shift: "",
+pace: typeof design.pace === "string"? design.pace: "",
 body: s.body,
 summary: s.summary,
 status: s.status,
@@ -2379,6 +2393,8 @@ patch.nextRunAt = next? new Date(next): null;
 if (merged.interval_kind === "immediate") patch.status = "writing";
 }
 }
+if ((args.style_preset !== undefined && args.style_preset !== novel.stylePreset) ||
+    (args.style_sample !== undefined && args.style_sample !== novel.styleSample)) patch.styleDesign = "";
 if (args.style_preset!== undefined) patch.stylePreset = args.style_preset;
 if (args.style_sample!== undefined) {
 // 文体見本は完成した作品でも変更できる。変更は次のシーン生成・再推敲から反映される。
@@ -2649,6 +2665,8 @@ await clearNovelFail(db, novel.id);
 if (stage === "plan" || stage === "plan_chapter") {
 await updateNovel(db, novel.id, { status: "planning"});
 await enqueueNovelWork(db, novel.id, "plan", {});
+} else if (stage === "plan_critique" || stage === "style_design") {
+await enqueueNovelWork(db, novel.id, stage, {});
 } else if (stage === "plan_review") {
 const failed = await db
 .select()
@@ -3106,6 +3124,7 @@ autoConfirmDisabled: 1,
 polishStage: "",
 polishData: "{}",
 materialText: "",
+styleDesign: "",
 materialMemoVersion: 0,
 nextRunAt: null,
 pausedFrom: "",
@@ -3155,6 +3174,7 @@ currentPlanId: null,
 confirmedPlanId: null,
 // 執筆後の情報は引き継がない: 執筆用資料・紹介文・推敲の進み具合は空にする。
 materialText: "",
+styleDesign: "",
 materialMemoVersion: 0,
 blurb: "",
 polishStage: "",
@@ -3379,6 +3399,7 @@ weekly_time: novel.weeklyTime,
 blurb: novel.blurb,
 material_text: novel.materialText,
 style_sample: novel.styleSample,
+style_design: novel.styleDesign,
 finished_at: novel.finishedAt ? novel.finishedAt.toISOString() : null,
 },
 main_characters: mainOut,
@@ -3423,6 +3444,9 @@ target_chars: typeof design.target_chars === "number" ? design.target_chars : 0,
 narrator_belief: typeof design.narrator_belief === "string" ? design.narrator_belief : "",
 pending_errand: typeof design.pending_errand === "string" ? design.pending_errand : "",
 present_surroundings: typeof design.present_surroundings === "string" ? design.present_surroundings : "",
+character_drive: typeof design.character_drive === "string" ? design.character_drive : "",
+relationship_shift: typeof design.relationship_shift === "string" ? design.relationship_shift : "",
+pace: typeof design.pace === "string" ? design.pace : "",
 body: s.body,
 summary: s.summary,
 status: s.status,
@@ -3594,6 +3618,7 @@ weeklyTime: strVal(n.weekly_time),
 blurb: strVal(n.blurb),
 materialText: strVal(n.material_text),
 styleSample: strVal(n.style_sample),
+styleDesign: strVal(n.style_design),
 polishStage: "done",
 finishedAt: Number.isNaN(finishedAt.getTime()) ? new Date() : finishedAt,
 })
@@ -3664,6 +3689,9 @@ target_chars: typeof s.target_chars === "number" ? s.target_chars : 0,
 narrator_belief: strVal(s.narrator_belief),
 pending_errand: strVal(s.pending_errand),
 present_surroundings: strVal(s.present_surroundings),
+character_drive: strVal(s.character_drive),
+relationship_shift: strVal(s.relationship_shift),
+pace: strVal(s.pace),
 };
 });
 // 構想がJSONに無い・空の場合は、章・シーンの実体から最小限の構想を補う。
@@ -3686,6 +3714,9 @@ target_chars: typeof s.target_chars === "number" ? s.target_chars : 0,
 narrator_belief: strVal(s.narrator_belief),
 pending_errand: strVal(s.pending_errand),
 present_surroundings: strVal(s.present_surroundings),
+character_drive: strVal(s.character_drive),
+relationship_shift: strVal(s.relationship_shift),
+pace: strVal(s.pace),
 }));
 let effChars: ImportedChar[] = planChars;
 if (effChars.length === 0) {
@@ -3779,6 +3810,9 @@ target_chars: typeof s.target_chars === "number" ? s.target_chars : 0,
 narrator_belief: strVal(s.narrator_belief),
 pending_errand: strVal(s.pending_errand),
 present_surroundings: strVal(s.present_surroundings),
+character_drive: strVal(s.character_drive),
+relationship_shift: strVal(s.relationship_shift),
+pace: strVal(s.pace),
 };
 await db.insert(schema.novelScenes).values({
 novelId,

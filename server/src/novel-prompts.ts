@@ -78,9 +78,38 @@ const REASONING_RULE =
 // narrator_belief / pending_errand / present_surroundings を持たせ、
 // その書き方を構想側へ指示する。転換点も出来事の事実だけに限る。
 const SCENE_DESIGN_RULE =
+"character_drive はその場での望み・迷い・言葉にしない意図、relationship_shift はその場での感情や距離の動き。人物名を添え、場面に不要なら空文字にする。pace は描写に時間をかける箇所や省略の方針。これらはその時点の視点から描ける範囲に限り、未来の展開や隠された真相を伏せる。" +
 "シーン設計の narrator_belief（語り手が信じていること）・pending_errand（まだ済んでいない用事）・present_surroundings（今、目の前にあるもの）は、作中の内側から書くこと。設計意図・真相・回収方法・主題は含めないこと。narrator_belief は、その時点で語り手が知っている／信じている範囲だけを書くこと（視点キャラが無い作品では、その時点で明らかになっている範囲で書くこと）。pending_errand は作中の用事・義務を、present_surroundings はその場にある具体的な物・人・場所の様子を書くこと。turning_point（転換点）は出来事の事実だけを書き、意味・主題・回収の説明を含めないこと。";
 
 // JSON出力の仕様（生成プロンプトと、形式違反時の自動修正指示で共用する）。
+const GENRE_NOTES: Record<string, string> = {
+  "王道": "試練に対する選択と代償が、後の成長や達成感につながるようにする。",
+  "ファンタジー": "世界の仕組みは暮らしや行動の制約を通して実感させる。",
+  "SF": "仮定した技術や制度が人間の選択と日常に及ぼす影響を描く。",
+  "現代ドラマ": "立場や生活上の事情と本人の望みのずれを行動に映す。",
+  "学園": "同世代の距離感と学校ならではの時間や場所を生かす。",
+  "恋愛": "互いの受け取り方の違いや、距離が変わる小さなきっかけを丁寧に拾う。",
+  "ミステリー": "読者に示した手掛かりと、人物がそこから推測できる範囲を区別する。",
+  "ホラー": "日常の中の違和感と、見えるもの・分からないものの間に緊張を作る。",
+  "冒険": "未知の状況での決断と、その結果が次の選択肢をどう変えるかを描く。",
+  "コメディ": "人物にとっては切実な事情、認識のずれ、台詞の間を生かす。",
+  "歴史・時代物": "その時代や身分で可能な行動、知識、言葉遣いを基準にする。",
+  "日常・ほのぼの": "ささやかな発見や関係の機微を味わう時間を取る。",
+};
+
+function genreNotes(novel: NovelRow) {
+  const note = GENRE_NOTES[novel.theme];
+  return typeof note === "string" ? [`テーマの手掛かり（作品に合う範囲で）：${note}`] : [];
+}
+
+const STORY_RULES = [
+  "テーマ・物語の種・登場人物から、ジャンルと読後に残したい感覚を選び、reasoning に短く示す。複数のジャンルが重なる場合は作品に必要な特徴だけを使う。",
+    "全体を通して出来事の密度と時間の進み方を設計し、人物を知る場面や余韻にも必要な尺を取る。各場面の役割に合わせて target_chars と pace を決める。",
+].join("\n");
+
+export const CRITIQUE_SPEC = 'JSONのみ。{"issues":["具体的な矛盾や動機の欠落、その根拠と最小限の修正方針"]}。問題がなければ {"issues":[]}。';
+export const STYLE_DESIGN_SPEC = 'JSONのみ。{"genre":"ジャンルと作品の持ち味","aftertaste":"目指す読後感","voice":"語りの距離・語彙・注目の偏り","rhythm":"文の呼吸・会話の密度・緩急","detail":"描写の重点・感情の表し方"}。各項目は空でない短い文章。';
+
 function planJsonSpec(review: boolean) {
 return [
 "出力は次のキーのJSONオブジェクト1つだけにすること。前置き・説明・コードフェンスは付けない。",
@@ -89,7 +118,7 @@ return [
 ' "synopsis": "物語全体の流れと結末までのあらすじ",',
 ' "ending": "結末の具体的な内容（伏線を逆算できるよう具体的に）",',
 ' "chapters": [{"title": "章タイトル", "design": "その章で進むこと"}],',
-' "scenes": [{"chapter": 章番号または null, "purpose": "シーンの目的", "characters": ["登場キャラ名"], "place_time": "場所と時間", "turning_point": "そこで起きる出来事（事実だけ）", "target_chars": 想定文字数, "narrator_belief": "その時点で語り手が信じていること", "pending_errand": "まだ済んでいない用事", "present_surroundings": "今、目の前にあるもの"}],',
+' "scenes": [{"chapter": 章番号または null, "purpose": "シーンの目的", "characters": ["登場キャラ名"], "place_time": "場所と時間", "turning_point": "そこで起きる出来事（事実だけ）", "target_chars": 想定文字数, "narrator_belief": "その時点で語り手が信じていること", "pending_errand": "まだ済んでいない用事", "present_surroundings": "今、目の前にあるもの", "character_drive": "人物の動機・葛藤", "relationship_shift": "感情や関係の変化", "pace": "場面の緩急"}],',
 ' "characters": [{"kind": "main" または "added", "character_id": 登録キャラのIDまたは null, "name": "名前", "role": "役割", "reason": "追加理由（added の時は必須）", "profile": "未登録の新規人物の簡易プロフィール（性格・外見・話し方の要点）。登録キャラの時は空"}],',
 ' "viewpoint": {"name": "視点キャラ名", "person": "first" または "third"},',
 ...(review ? [' "revision_intent": "指摘に対する変更の意図と、維持した点の理由",'] : []),
@@ -105,7 +134,7 @@ export const PLAN_JSON_SPEC = planJsonSpec(false);
 export const PLAN_REVIEW_JSON_SPEC = planJsonSpec(true);
 export const PLAN_CHAPTER_JSON_SPEC = [
 "出力は次のキーのJSONオブジェクト1つだけにすること。前置き・説明・コードフェンスは付けない。",
-'{"scenes": [{"chapter": 章番号, "purpose": "シーンの目的", "characters": ["登場キャラ名"], "place_time": "場所と時間", "turning_point": "そこで起きる出来事（事実だけ）", "target_chars": 想定文字数, "narrator_belief": "その時点で語り手が信じていること", "pending_errand": "まだ済んでいない用事", "present_surroundings": "今、目の前にあるもの"}]}',
+'{"scenes": [{"chapter": 章番号, "purpose": "シーンの目的", "characters": ["登場キャラ名"], "place_time": "場所と時間", "turning_point": "そこで起きる出来事（事実だけ）", "target_chars": 想定文字数, "narrator_belief": "その時点で語り手が信じていること", "pending_errand": "まだ済んでいない用事", "present_surroundings": "今、目の前にあるもの", "character_drive": "人物の動機・葛藤", "relationship_shift": "感情や関係の変化", "pace": "場面の緩急"}]}',
 ].join("\n");
 
 export const RESEARCH_JSON_SPEC = [
@@ -137,7 +166,7 @@ return person === "first"? `一人称（視点キャラ: ${name}）`: `三人称
 async function mainCharacterSettings(db: Db, novel: NovelRow, plan?: PlanData | null): Promise<string> {
 const mains = await novelMainCharacters(db, novel.id);
 const parts: string[] = [];
-const ids = new Set(mains.map((m) => m.characterId));
+const ids = new Set<number>(mains.map((m) => m.characterId));
 for (const c of plan?.characters ?? []) if (c.character_id != null) ids.add(c.character_id);
 for (const id of ids) {
 const c = await findCharacter(db, id);
@@ -171,12 +200,11 @@ data.chapters.forEach((c, i) => lines.push(`- 第${i + 1}章「${c.title}」: ${
 lines.push("シーン割り:");
 data.scenes.forEach((s, i) =>
 lines.push(
-`- シーン${i + 1}${s.chapter!= null? `（第${s.chapter}章）`: ""}: 目的: ${s.purpose}／登場: ${s.characters.join("、")}／場所と時間: ${s.place_time}／転換点: ${s.turning_point}／目安 ${s.target_chars}字${s.narrator_belief? `／語り手が信じていること: ${s.narrator_belief}`: ""}${s.pending_errand? `／まだ済んでいない用事: ${s.pending_errand}`: ""}${s.present_surroundings? `／今、目の前にあるもの: ${s.present_surroundings}`: ""}`,
+`- シーン${i + 1}${s.chapter!= null? `（第${s.chapter}章）`: ""}: 目的: ${s.purpose}／登場: ${s.characters.join("、")}／場所と時間: ${s.place_time}／転換点: ${s.turning_point}／目安 ${s.target_chars}字${s.narrator_belief? `／語り手が信じていること: ${s.narrator_belief}`: ""}${s.pending_errand? `／まだ済んでいない用事: ${s.pending_errand}`: ""}${s.character_drive ? `／動機・葛藤: ${s.character_drive}` : ""}${s.relationship_shift ? `／関係の変化: ${s.relationship_shift}` : ""}${s.pace ? `／緩急: ${s.pace}` : ""}${s.present_surroundings? `／今、目の前にあるもの: ${s.present_surroundings}`: ""}`,
 ),
 );
 // 開示の設計は構想データの一部として後段（章別シーン割り・構想の練り直し・
-// 推敲の全体チェック）へ渡す。reasoning（なぜこの話にしたか）は表示専用の
-// ため、ここには絶対に含めない。
+// 推敲の全体チェック）へ渡す。構想の狙いは設計や批評を行う工程でのみ別途渡す。
 if (data.disclosures.length) {
 lines.push("開示の設計（語り手が知る時期と、それまでの認識）:");
 for (const d of data.disclosures) {
@@ -201,6 +229,7 @@ function novelBasics(novel: NovelRow): string {
 const lines = [
 `長さ: ${TIER_LABELS[novel.lengthTier]?? novel.lengthTier}${novel.targetChars? `（目標文字数: ${novel.targetChars}字）`: ""}`,
 `テーマ: ${novel.theme || "未指定（AIに任せる）"}`,
+...genreNotes(novel),
 `物語の種: ${novel.seed || "（未入力。メインキャラとテーマから物語を提案すること）"}`,
 `文体: ${styleInstruction(novel)}`,
 `視点の指定: ${viewpointText(novel.viewpointName, novel.viewpointPerson)}`,
@@ -229,6 +258,7 @@ isLong
 "舞台設定や時代など、本文の一貫性に必要な前提は、作品メモへの追記提案（memo_proposals）として項目単位で出してください。",
 "執筆に必要で不足している情報（実在の場所・制度・専門知識など、調べないと書けない事柄）があれば、missing_info に列挙してください。無ければ空にしてください。",
 DISCLOSURE_RULE,
+STORY_RULES,
 SCENE_DESIGN_RULE,
 REASONING_RULE,
 RESEARCH_SCOPE_RULE,
@@ -262,6 +292,7 @@ const memo = preview?.memo ?? await memoText(db, novel);
 const system = [
 "あなたは小説の構想を作る作家です。長編の章立てに沿って、指定された章のシーン割りだけを作ってください。",
 TITLE_POLICY,
+"構想のジャンルと読後感を踏まえ、前後の章との緩急に合わせて場面の密度と尺を決める。",
 SCENE_DESIGN_RULE,
 "シーン割りは、構想の開示の設計（語り手が各仕組みを知る時期と、それまでの認識）に沿って作ること。語り手が知る時期より前のシーンでは、その仕組みの真実が前提になる設計にしないこと。",
 "回想が必要な場合は、場面の重みや文体に応じて再現と要約を使い分ける。",
@@ -273,6 +304,7 @@ const user = [
 ...(memo ? ["## 作品メモ", memo] : []),
 "## 構想全体",
 data? planSummaryText(data): "",
+data?.reasoning ?? "",
 "",
 `## 今回シーン割りを出す章: 第${chapterNo}章「${chapter?.title?? ""}」`,
 chapter?.design?? "",
@@ -288,13 +320,16 @@ const settings = preview?.settings?? await mainCharacterSettings(db, novel, data
 const index = preview?.index?? await allCharacterIndex(db);
 const memo = preview?.memo?? await memoText(db, novel);
 const system = [
-"あなたは小説の構想を作る作家です。ユーザーからの指摘を受けて、構想全体を練り直してください。部分的な指摘であっても、整合性を保つため構想全体を見直してください。",
+payload.automatic === true
+? "編集者の指摘を構想・人物設定・作品条件と照合する。根拠のある問題とその波及箇所だけを最小限直し、意図的な曖昧さ、独創的な選択、人物・視点・章立ては保つ。誤った指摘は採用せず理由を記す。"
+: "あなたは小説の構想を作る作家です。ユーザーからの指摘を受けて、構想全体を練り直してください。部分的な指摘であっても、整合性を保つため構想全体を見直してください。",
 TITLE_POLICY,
 "キャラクターについては、台詞の口調だけでなく、行動と心理を含めてそのキャラクターらしく描ける設計にしてください。",
 "物語に必要であれば、登録キャラクターの追加、または未登録の新規人物の創作を追加してかまいません。追加した場合は、登場キャラ一覧に必ず明記し、役割と追加理由を添えてください。",
 "舞台設定や時代など、本文の一貫性に必要な前提の変更は、作品メモへの追記提案（memo_proposals）として項目単位で出してください。",
 "執筆に必要で不足している情報が新たにあれば、missing_info に列挙してください。",
 DISCLOSURE_RULE,
+STORY_RULES,
 SCENE_DESIGN_RULE,
 REASONING_RULE,
 RESEARCH_SCOPE_RULE,
@@ -308,8 +343,9 @@ novelBasics(novel),
 "",
 "## 現在の構想",
 data? planSummaryText(data): "",
+data?.reasoning ?? "",
 "",
-"## ユーザーの指摘",
+payload.automatic === true ? "## 編集者の指摘" : "## ユーザーの指摘",
 feedback,
 "",
 "## 登場人物の設定",
@@ -320,6 +356,36 @@ index,
 ...(memo? ["", "## 現在の作品メモ", memo]: []),
 ].join("\n");
 return { system, user};
+}
+
+async function editorialPrompt(db: Db, novel: NovelRow, design: boolean, preview?: NovelPromptPreview) {
+  const plan = preview ? null : await getPlanById(db, design ? novel.confirmedPlanId : novel.currentPlanId);
+  const data = preview?.data ?? (plan ? await planDataFromRow(db, plan) : null);
+  if (!data) throw new Error("対象の構想がありません");
+  const system = design ? [
+    "確定した小説の文体を設計する。利用者の指定と確定した人称・視点を守り、手本からはリズムや語りの癖だけを汲み取る。",
+    "ジャンルと読後感を踏まえ、語り手が何に気づき何を見落とすか、どの感覚を選ぶか、どこを丁寧に描きどこを飛ばすかを作品固有の方針にする。",
+    "山場と静かな場面での変化を許す。出力は全文に共通する表現上の方針に限定し、固有名詞、作中の事実・結末・仕掛け・例文は含めない。",
+    STYLE_DESIGN_SPEC,
+  ] : [
+    "構想を独立した編集者として批評する。章や場面を特定し、人物の動機と行動、感情・関係の変化、因果、伏線、調査結果との整合性を点検する。",
+    "ジャンルや狙った読後感に照らして、反復や説明不足、緩急が作品の魅力を損ねる場合は根拠を示す。好みと明確な問題を区別し、意図的な余白や独創的な選択は尊重する。",
+    CRITIQUE_SPEC,
+  ];
+  const settings = preview?.settings ?? (design
+    ? [...await snapshotSettingsByName(db, novel)].map(([name, text]) => `### ${name}\n${text}`).join("\n")
+    : await mainCharacterSettings(db, novel, data));
+  const memo = preview?.memo ?? await memoText(db, novel);
+  const user = [
+    novelBasics(novel), "## 構想", planSummaryText(data), "## 狙い", data.reasoning,
+    "## 人物設定", settings, ...(memo ? ["## 作品メモ", memo] : []),
+    ...(design && novel.styleSample.trim() ? ["## 文体見本", novel.styleSample.slice(0, 1200)] : []),
+  ];
+  return { system: system.join("\n"), user: user.join("\n\n") };
+}
+
+function styleGuide(novel: NovelRow) {
+  return novel.styleDesign ? ["## 作品の文体設計（現在の指定・見本を優先）", novel.styleDesign] : [];
 }
 
 async function researchPrompt(db: Db, novel: NovelRow, work: NovelWorkRow, preview?: NovelPromptPreview): Promise<{ system: string; user: string}> {
@@ -465,6 +531,7 @@ batch.length === 1
 : `あなたは小説を執筆する作家です。指定された範囲（${rangeLabel}）を、連続した一続きとして書いてください。シーンの区切りは保存上の区切りであり、区切りごとに締めを作らないこと。`,
 "キャラクターは、台詞の口調だけでなく、行動と心理を含めてそのキャラクターらしく描いてください。",
 styleInstruction(novel),
+"人物ごとの経験や望みによって、同じ出来事でも目に留まるものや受け取り方が変わる。言葉と本心の隔たりは、返事の間、言い直し、行動など、その人物に自然な形で表す。場面の設計は描写に生かし、心理の説明を逐一挟まず余白を残す。",
 "台詞は人物固有の口調を優先する。認識の確かさに応じて、知覚した事実と推測や迷いを書き分ける。",
 "文の長短、比喩、内省、身体感覚、書き出しや結びは場面と文体に合わせて選ぶ。反復は人物の癖や演出に生かし、惰性で続く表現は見直す。",
 "回想や思考は物語の重みに応じて描写と要約を使い分ける。場面が変わるときは空行や描写を使い、時間や場所の移り変わりを読者がたどれるようにする。",
@@ -493,6 +560,10 @@ const chars = Array.isArray(d.characters)? (d.characters as string[]): [];
 factLines.push(
 `シーン${s.sceneNo}: 場所と時間: ${designStr(d, "place_time")}／登場: ${chars.join("、")}／この場面で起きること: ${designStr(d, "turning_point")}／目安 ${typeof d.target_chars === "number"? d.target_chars: 2000}字`,
 );
+for (const [key, label] of [["character_drive", "動機・葛藤"], ["relationship_shift", "感情や距離の変化"], ["pace", "緩急"]] as const) {
+  const value = designStr(d, key);
+  if (value) factLines.push(`- ${label}: ${value}`);
+}
 const belief = designStr(d, "narrator_belief");
 const errand = designStr(d, "pending_errand");
 const surroundings = designStr(d, "present_surroundings");
@@ -504,6 +575,8 @@ const user = [
 ...(novel.materialText? ["## 執筆用資料", novel.materialText, ""]: []),
 // P2 文体アンカー: 文体見本はシーン生成にのみ渡す。
 // 要約・構想・推敲のプロンプトには入れない。1,200字を超える場合は先頭で切る。
+...genreNotes(novel),
+...styleGuide(novel),
 ...(novel.styleSample.trim()
 ? ["## 文体の手本（内容ではなく、文の長さの波と地の文の癖だけを真似ること）", novel.styleSample.slice(0, 1200), ""]
 : []),
@@ -626,6 +699,8 @@ async function polishContext(db: Db, novel: NovelRow, data: PlanData | null, sce
   return [
     `視点: ${viewpointText(vp.name, vp.person)}`,
     `文体: ${styleInstruction(novel)}`,
+    ...genreNotes(novel),
+    ...styleGuide(novel),
     ...(novel.styleSample.trim() ? ["## 文体の手本（内容を除き、リズムと語り口のみ参照）", novel.styleSample.slice(0,1200)] : []),
     ...Array.from(names).filter(Boolean).map((name) =>
       `### ${name}\n${settings.get(name) || data?.characters.find((c) => c.name === name)?.profile || ""}`),
@@ -733,7 +808,8 @@ function sceneFacts(scene: NovelSceneRow) {
   const d = parseJsonObjectSafe(scene.designJson);
   return ["## この場面の前提", JSON.stringify({
     place_time: d.place_time, narrator_belief: d.narrator_belief, pending_errand: d.pending_errand,
-    present_surroundings: d.present_surroundings, turning_point: d.turning_point,
+    present_surroundings: d.present_surroundings, character_drive: d.character_drive,
+    relationship_shift: d.relationship_shift, pace: d.pace, turning_point: d.turning_point,
   })];
 }
 
@@ -877,6 +953,10 @@ switch (work.kind) {
 case "plan":
 built = await planPrompt(db, novel, work, preview);
 break;
+case "style_design":
+case "plan_critique":
+built = await editorialPrompt(db, novel, work.kind === "style_design", preview);
+break;
 case "plan_chapter":
 built = await planChapterPrompt(db, novel, work, preview);
 break;
@@ -933,7 +1013,7 @@ work: NovelWorkRow,
 // 分離生成（Claude Code / GitHub Copilot CLI / Codex CLI）は検索できないため、research の engine は muse に固定し、
 // 検索結果を作品メモへ反映してから先の工程（執筆・構想などは従来通り
 // 作品のエンジン指定に従う）へ進める。
-const writingKinds = ["scene", "summary", "material", "polish_overall", "polish_style", "polish_fix", "blurb"];
+const writingKinds = ["style_design", "scene", "summary", "material", "polish_overall", "polish_style", "polish_fix", "blurb"];
 const useSnapshot = novel.confirmedPlanId!= null && writingKinds.includes(work.kind);
 const ai = (useSnapshot? await snapshotAi(db, novel): null)?? (await resolveNovelAi(db, novel));
 if (work.kind === "research") {

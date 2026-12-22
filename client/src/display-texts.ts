@@ -1053,6 +1053,8 @@ export const TEXTS = {
     workLabels: {
       plan: "構想生成",
       plan_chapter: "構想生成（章別シーン割り）",
+      plan_critique: "構想の批評",
+      style_design: "作品の文体設計",
       plan_review: "構想の再生成",
       research: "リサーチ",
       material: "執筆用資料の生成",
@@ -1208,6 +1210,10 @@ export const TEXTS = {
     sceneTargetChars: (n: number) => `目安 ${n}字`,
     sceneBelief: (s: string) => `語り手が信じていること: ${s}`,
     sceneErrand: (s: string) => `まだ済んでいない用事: ${s}`,
+    styleDesignHeading: "作品の文体設計",
+    sceneDrive: (v: string) => `動機・葛藤：${v}`,
+    sceneShift: (v: string) => `感情や関係の変化：${v}`,
+    scenePace: (v: string) => `緩急：${v}`,
     sceneSurroundings: (s: string) => `今、目の前にあるもの: ${s}`,
     // シーン生成の対象範囲。
     sceneRange: (nos: number[]) =>

@@ -82,6 +82,8 @@ long: "長編（30,000字～ シーン別構想）",
 export const WORK_KIND_LABELS: Record<string, string> = {
 plan: "構想生成",
 plan_chapter: "構想生成（章別シーン割り）",
+plan_critique: "構想の批評",
+style_design: "作品の文体設計",
 plan_review: "構想の再生成",
 research: "リサーチ",
 material: "執筆用資料の生成",
@@ -111,6 +113,9 @@ target_chars: number;
 narrator_belief: string;
 pending_errand: string;
 present_surroundings: string;
+character_drive: string;
+relationship_shift: string;
+pace: string;
 };
 export type PlanChapter = { title: string; design: string};
 export type PlanChar = {
@@ -188,6 +193,9 @@ target_chars: num(o.target_chars, 2000),
 narrator_belief: str(o.narrator_belief),
 pending_errand: str(o.pending_errand),
 present_surroundings: str(o.present_surroundings),
+character_drive: str(o.character_drive),
+relationship_shift: str(o.relationship_shift),
+pace: str(o.pace),
 };
 }
 
@@ -344,7 +352,7 @@ else if (a) diffs.push({ item: `章立て 第${i + 1}章`, change: "追加", bef
 else if (b) diffs.push({ item: `章立て 第${i + 1}章`, change: "削除", before: chapterText(b), after: ""});
 }
 const sceneText = (s: PlanScene) =>
-`${s.purpose}（登場: ${s.characters.join("、")}／場所と時間: ${s.place_time}／転換点: ${s.turning_point}／目安 ${s.target_chars}字${s.narrator_belief? `／語り手が信じていること: ${s.narrator_belief}`: ""}${s.pending_errand? `／まだ済んでいない用事: ${s.pending_errand}`: ""}${s.present_surroundings? `／今、目の前にあるもの: ${s.present_surroundings}`: ""}）`;
+`${s.purpose}（登場: ${s.characters.join("、")}／場所と時間: ${s.place_time}／転換点: ${s.turning_point}／目安 ${s.target_chars}字${s.narrator_belief? `／語り手が信じていること: ${s.narrator_belief}`: ""}${s.pending_errand? `／まだ済んでいない用事: ${s.pending_errand}`: ""}${s.character_drive ? `／動機・葛藤: ${s.character_drive}` : ""}${s.relationship_shift ? `／関係の変化: ${s.relationship_shift}` : ""}${s.pace ? `／緩急: ${s.pace}` : ""}${s.present_surroundings? `／今、目の前にあるもの: ${s.present_surroundings}`: ""}）`;
 const maxSc = Math.max(before.scenes.length, after.scenes.length);
 for (let i = 0; i < maxSc; i++) {
 const b = before.scenes[i];
@@ -980,7 +988,7 @@ await db
  * 検索が本当に失敗した場合は、finishResearch が作品メモを変更せず、
  * 記録を全体ログにだけ残して先へ進める
  * （非結果をメモ項目にしない）。 */
-export async function startResearchOrAdvance(db: Db, novel: NovelRow, opts: { phase: "initial" | "revert"}) {
+export async function startResearchOrAdvance(db: Db, novel: NovelRow, opts: { phase: "initial" | "draft" | "revert"}) {
 const plan = await getPlanById(db, novel.currentPlanId);
 const missing = plan? parseJsonArraySafe<string>(plan.missingInfoJson): [];
 if (missing.length) {
@@ -988,7 +996,8 @@ await updateNovel(db, novel.id, { status: "researching"});
 await enqueueNovelWork(db, novel.id, "research", { topics: missing, phase: opts.phase});
 return;
 }
-await advanceAfterResearch(db, novel);
+if (opts.phase === "draft") await enqueueNovelWork(db, novel.id, "plan_critique", {});
+else await advanceAfterResearch(db, novel);
 }
 
 /** リサーチ完了後の進み方: 初回かつスキップ設定なら自動確定、それ以外はレビュー中。 */
@@ -1099,6 +1108,7 @@ true,
 await clearNovelFail(db, novel.id);
 await updateNovel(db, novel.id, {
 confirmedPlanId: plan.id,
+styleDesign: "",
 frozenMemoVersion,
 everConfirmed: 1,
 status: "writing",
@@ -1106,8 +1116,7 @@ nextRunAt: null,
 polishStage: "",
 polishData: "{}",
 });
-const fresh = await getNovelOrThrow(db, novel.id);
-await kickWriting(db, fresh);
+await enqueueNovelWork(db, novel.id, "style_design", {});
 }
 
 // ------------------------------------------------------- 執筆・推敲の進行
@@ -1497,6 +1506,9 @@ case "plan":
 case "plan_chapter": {
 return retryOrStop("plan", stageLabel);
 }
+case "plan_critique":
+case "style_design":
+return retryOrStop(work.kind, stageLabel);
 case "plan_review": {
 return retryOrStop("plan_review", stageLabel);
 }
@@ -1613,7 +1625,7 @@ db,
 novel.id,
 [...kept,...items],
 "research",
-phase === "initial"? "構想の不足情報をWeb検索で調べた": "再リサーチで作品メモを更新した",
+(phase === "initial" || phase === "draft")? "構想の不足情報をWeb検索で調べた": "再リサーチで作品メモを更新した",
 [...items.map((i) => `調査: ${i.heading}`), ...(note? [`調べ切れなかった点: ${note}`]: [])].join("／"),
 promptText,
 rawResponse,
@@ -1632,6 +1644,11 @@ if (fresh.status === "paused" || fresh.status === "done") return;
 if (fresh.confirmedPlanId == null) {
 // 未確定の作品: 版の復帰・作品メモへの指摘ではレビュー中へ戻し、
 // それ以外（初回・再生成に伴うリサーチ）は確定判定へ進む。
+if (phase === "draft") {
+await updateNovel(db, fresh.id, { status: "planning" });
+await enqueueNovelWork(db, fresh.id, "plan_critique", {});
+return;
+}
 if (phase === "revert" || phase === "review_memo") {
 await updateNovel(db, fresh.id, { status: "reviewing" });
 return;

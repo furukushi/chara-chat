@@ -582,6 +582,13 @@
       "when": 1796772976233,
       "tag": "0083_add_phase_and_review_intent_to_character_create_drafts",
       "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "6",
+      "when": 1796772977233,
+      "tag": "0084_add_novel_style_design",
+      "breakpoints": true
     }
   ]
 }

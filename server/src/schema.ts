@@ -888,6 +888,7 @@ export const novels = sqliteTable("novels", {
   // 文体見本（P2 文体アンカー）: 利用者が用意した文章を
   // シーン生成プロンプトにだけ「文体の手本」として渡す（先頭1,200字まで）。
   // 要約・構想・推敲のプロンプトには入れない。空欄が既定。
+  styleDesign: text("style_design").notNull().default(""),
   styleSample: text("style_sample").notNull().default(""),
   // 完成時に生成する紹介文（本の帯・裏表紙のような売り文句を兼ねた
   // あらすじ）。完成の直後に紹介文生成の仕事（kind = "blurb"）で作り、
@@ -1171,6 +1172,8 @@ export const novelWorkItems = sqliteTable("novel_work_items", {
       "plan",
       "plan_chapter",
       "plan_review",
+      "plan_critique",
+      "style_design",
       "research",
       "material",
       "scene",

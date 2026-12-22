@@ -193,6 +193,8 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
   const novelKindLabels: Record<string, string> = {
     plan: "構想生成",
     plan_chapter: "構想生成（章別）",
+    plan_critique: "構想の批評",
+    style_design: "作品の文体設計",
     plan_review: "構想の再生成",
     research: "リサーチ",
     material: "執筆用資料",

@@ -1569,6 +1569,9 @@ function PlanDisplay({ plan, subSectionsOpen }: { plan: PlanOut; subSectionsOpen
               <span className="block text-xs" style={{ color: "var(--dim)" }}>{T.novel.sceneTargetChars(s.target_chars)}</span>
               {s.narrator_belief && <span className="block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.sceneBelief(s.narrator_belief)}</span>}
               {s.pending_errand && <span className="block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.sceneErrand(s.pending_errand)}</span>}
+              {s.character_drive && <span className="block text-xs leading-relaxed">{T.novel.sceneDrive(s.character_drive)}</span>}
+              {s.relationship_shift && <span className="block text-xs leading-relaxed">{T.novel.sceneShift(s.relationship_shift)}</span>}
+              {s.pace && <span className="block text-xs leading-relaxed">{T.novel.scenePace(s.pace)}</span>}
               {s.present_surroundings && <span className="block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.sceneSurroundings(s.present_surroundings)}</span>}
             </li>
           ))}
@@ -2856,6 +2859,11 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
           見本で何を参考にして本文がどう変化するかと、目安の文字数を
           説明として併記する。編集は「作品の設定」から行い、完成後は
           変更できない。 */}
+      {novel.style_design && (
+        <CollapsibleSection title={T.novel.styleDesignHeading} defaultOpen={infoDefaultOpen}>
+          <p className="text-sm leading-relaxed whitespace-pre-wrap" style={{ color: "var(--text)" }}>{novel.style_design}</p>
+        </CollapsibleSection>
+      )}
       <CollapsibleSection title={T.novel.styleSampleHeading} defaultOpen={infoDefaultOpen}>
         <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.styleSampleDesc}</p>
         {novel.style_sample ? (
