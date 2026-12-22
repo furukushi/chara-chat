@@ -1,3 +1,4 @@
+import { removeCatchphrase } from "./speech";
 import { defineAction, z } from "@hatch/space-sdk";
 import type { Ctx } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
@@ -1882,7 +1883,9 @@ export const mediatorActions = {
       const outName = typeof parsed["name"] === "string" ? parsed["name"].trim() : "";
       if (!outName || outName !== c.name.trim()) return failWith("name_mismatch", `生成結果のキャラクター名「${outName}」が対象「${c.name.trim()}」と一致しませんでした。`);
       if (c.sourceProfileId && parsed["id"] !== c.sourceProfileId) return failWith("id_mismatch", "生成結果のプロファイルIDが元のものと一致しませんでした。");
-      const beforeParsed: unknown = parseJsonRecord(c.sourceJson) ?? {};
+      removeCatchphrase(parsed);
+      const beforeParsed = parseJsonRecord(c.sourceJson) ?? {};
+      removeCatchphrase(beforeParsed);
       const diff: DiffEntry[] = [];
       collectDiff("", beforeParsed, parsed, diff);
       // 従来形式（設定JSON全文が返ったが差分が無い）も「変更なし」として記録する。

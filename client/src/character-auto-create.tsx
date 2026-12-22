@@ -232,7 +232,6 @@ function DraftProfileDetail({ form }: { form: NonNullable<DraftDetail["form"]> }
       <DetailRow label={E.labelSpeechStyle} value={form.speech_style} />
       <DetailRow label={E.labelFirstPerson} value={form.speech_first_person} />
       <DetailRow label={E.labelSecondPerson} value={form.speech_second_person} />
-      <DetailRow label={E.labelCatchphrase} value={form.speech_catchphrase} />
       <DetailRow label={E.labelSpeechMemo} value={form.speech_memo} />
       <DetailRow label={E.labelAvatarMemory} value={form.avatar_memory} />
       {form.elements.filter((el) => el.value.trim()).length > 0 && (

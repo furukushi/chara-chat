@@ -27,7 +27,6 @@ export const characterSettingsFormFields = {
   speech_style: z.string().max(5000),
   speech_first_person: z.string().max(100),
   speech_second_person: z.string().max(100),
-  speech_catchphrase: z.string().max(1000),
   speech_memo: z.string().max(2000),
   // テーマカラー: #rrggbb か空文字（未設定）。設定があれば
   // アバターの枠色等に使う（表示側は従来から theme_color を参照している）。
@@ -98,7 +97,7 @@ export function applySettingsFormToProfile(
   const st = objRec(speech["structured"]);
   st["first_person"] = orNull(args.speech_first_person);
   st["second_person"] = orNull(args.speech_second_person);
-  st["catchphrase"] = orNull(args.speech_catchphrase);
+  delete st["catchphrase"];
   st["memo"] = orNull(args.speech_memo);
   speech["structured"] = st;
   // 話し方チューニング（speech.tuning）はこのアプリでは使わないため
@@ -180,7 +179,6 @@ export const settingsFormResponseFields = {
   speech_style: z.string(),
   speech_first_person: z.string(),
   speech_second_person: z.string(),
-  speech_catchphrase: z.string(),
   speech_memo: z.string(),
   theme_color: z.string(),
   avatar_memory: z.string(),
@@ -222,7 +220,6 @@ export function profileToSettingsForm(
     speech_style: "",
     speech_first_person: "",
     speech_second_person: "",
-    speech_catchphrase: "",
     speech_memo: "",
     theme_color: fallback.themeColor,
     avatar_memory: "",
@@ -264,7 +261,6 @@ export function profileToSettingsForm(
     speech_style: strVal(speech["style"]),
     speech_first_person: strVal(st["first_person"]),
     speech_second_person: strVal(st["second_person"]),
-    speech_catchphrase: strVal(st["catchphrase"]),
     speech_memo: strVal(st["memo"]),
     // JSONに色が無くてもカラムに残っている色はフォームに出し、
     // 保存でJSON側へも書き戻す。

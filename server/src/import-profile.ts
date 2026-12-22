@@ -1,3 +1,4 @@
+import { removeCatchphrase } from "./speech";
 import type { Ctx } from "@hatch/space-sdk";
 import { asc, eq } from "drizzle-orm";
 import * as schema from "./schema";
@@ -291,6 +292,7 @@ export async function importOneProfile(
   const ver = profile["format_version"];
   if (ver !== undefined && ver !== "1.0") throw new Error(`未知の形式バージョンです: ${String(ver)}`);
   const parts = profileToParts(profile);
+  const json = removeCatchphrase(profile) ? JSON.stringify(profile, null, 2) : opts.json;
   let imageBlobKey: string | null = null;
   let imageSha256: string | null = null;
   let imageFailure: { reason: ImageFetchFailReason; detail: string } | null = null;
@@ -364,7 +366,7 @@ export async function importOneProfile(
       parts.sourceProfileId && existing.sourceProfileId !== parts.sourceProfileId
         ? { sourceProfileId: parts.sourceProfileId }
         : undefined;
-    let row = await applyProfileToCharacter(db, existing, profile, opts.json, { extraSet });
+    let row = await applyProfileToCharacter(db, existing, profile, json, { extraSet });
     if (imageBlobKey) {
       await replaceCharacterImage(ctx, db, row, imageBlobKey, imageSha256 ?? undefined);
       row = { ...row, imageBlobKey, imageSha256 };
@@ -382,7 +384,7 @@ export async function importOneProfile(
     };
   }
   const displayName = await uniqueDisplayName(db, parts.name);
-  const row = await insertCharacterFromParts(db, parts, opts.json, { displayName, imageBlobKey, imageSha256 });
+  const row = await insertCharacterFromParts(db, parts, json, { displayName, imageBlobKey, imageSha256 });
   // カテゴリ（共通JSON形式）: 更新時と同じく、categories があれば割り当てる。
   await applyProfileCategories(db, profile, row.id);
   await applyVoiceProfile(db, profile, row.id);

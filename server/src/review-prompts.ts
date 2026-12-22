@@ -1,3 +1,4 @@
+import { reviewProfileJson } from "./speech";
 import { REVIEW_LINE_FORMAT, REVIEW_LINE_NO_RECENCY } from "./auto-review";
 import { INTENT_MARKER, NO_CHANGE_MARKER } from "./reviews";
 import { SETTINGS_GUIDE } from "./settings-guide";
@@ -38,7 +39,7 @@ export function buildTidyReviewPrompt(input: {
     "--- 見直しの方針（厳守） ---",
     "- 目的は、キャラクターの再現精度を保ったまま、会話生成に不要な情報を取り除くことである。不要な情報は削って短くしつつ、再現に必要な情報はしっかり押さえて残す。",
     "- 新しい事実を足さない。整理は削除・移動・圧縮・一般化だけを行い、設定に無い内容を推測で補わない。判断に迷うものは残し、その旨を改訂の意図に書く。",
-    "- 出現頻度が文章で書かれている場合は、数値（frequency / level など、その項目に実在する数値）に直す。",
+    "- フレーバー特性の出現頻度が文章で書かれている場合は、数値（frequency / level など、その項目に実在する数値）に直す。",
     "- 利用者との関係・呼び方は background.user_relationship と call_user_as に一元化し、他の欄にある利用者固有の関係の記述は消す。ただし、キャラの性質そのものである関係傾向は、利用者を特定しない形に一般化して flavor.traits 等に残す。",
     "- 過去のレビューで適用済みの修正は維持する（取り消されたものは除く）。ただし、その修正自体が指示書に反して冗長である場合は、整理の一環として削ってよい。",
     REVIEW_LINE_NO_RECENCY,
@@ -59,7 +60,7 @@ export function buildTidyReviewPrompt(input: {
   ].join("\n");
   const tidyUserPrompt = [
     "--- 対象キャラクターの現在の設定JSON ---",
-    input.sourceJson,
+    reviewProfileJson(input.sourceJson),
     "",
     "--- このキャラクターの過去のレビュー（指摘と見直し結果の要約） ---",
     ...(input.pastLines.length ? input.pastLines : ["（過去のレビューはありません）"]),
@@ -86,7 +87,7 @@ export function buildRereviewPrompt(input: {
     "",
     "--- 見直しの方針（厳守） ---",
     "- レビューの目的は、キャラクターの再現精度を高めることである。否定文（「〜しない」「〜ではない」など）や追加情報を足して設定を膨らませる方向で直してはならない。不要な情報は削って短くしつつ、再現に必要な情報はしっかり押さえて残すことを目指す。",
-    "- 出現頻度は特性の frequency（全体に従う場合は null）または全体の flavor.level を数値で調整する。変更対象の特性から派生値 effective_frequency と frequency_is_custom を取り除く。",
+    "- フレーバー特性の出現頻度は frequency（全体に従う場合は null）または全体の flavor.level を数値で調整する。変更対象の特性から派生値 effective_frequency と frequency_is_custom を取り除く。",
     "- 前回の変更のうち、今回の要望に反する部分は元に戻す・直し直す。前回の変更自体は維持すべき前提ではない。ただし、今回の要望と無関係な前回の変更まで巻き戻さない。",
     "- 細かい指定が必要な場合は、記載してよい。その場合も再現に必要な範囲に絞り、冗長にならないようにする。",
     "- 前回の変更が下記の指示書に反している場合は、その整理も含めて直してよい。ただし、今回の要望と前回の変更のどちらにも関係しない欄の整理までは行わない。",
@@ -109,7 +110,7 @@ export function buildRereviewPrompt(input: {
   ].join("\n");
   const rereviewUserPrompt = [
     "--- 対象キャラクターの現在の設定JSON ---",
-    input.sourceJson,
+    reviewProfileJson(input.sourceJson),
     "",
     "--- 前回のレビューの対象 ---",
     ...input.parentTargetLines,
@@ -131,7 +132,7 @@ export function buildRereviewPrompt(input: {
     "--- 今回の再レビューの要望（前回の結果が意図通りでなかった点） ---",
     input.feedback,
     "",
-    `上記の要望に沿って、システムプロンプトの「見直しの方針」に従って設定を再度見直し、修正後の設定JSON全文を出力してください。頻度が問題の場合は文章ではなく数値で調整してください。変更する場合は、JSONの後には「${INTENT_MARKER}」の行を置き、何を狙ってどこをどう変えたかを続けて書いてください。設定を変更しない場合は、JSONを出力せず、1行目に「${NO_CHANGE_MARKER}」と書き、続けて「${INTENT_MARKER}」の行と変更しなかった理由だけを出力してください。`,
+    `上記の要望に沿って、システムプロンプトの「見直しの方針」に従って設定を再度見直し、修正後の設定JSON全文を出力してください。変更する場合は、JSONの後には「${INTENT_MARKER}」の行を置き、何を狙ってどこをどう変えたかを続けて書いてください。設定を変更しない場合は、JSONを出力せず、1行目に「${NO_CHANGE_MARKER}」と書き、続けて「${INTENT_MARKER}」の行と変更しなかった理由だけを出力してください。`,
   ].join("\n");
   return { systemPrompt: rereviewSystemPrompt, userPrompt: rereviewUserPrompt };
 }
@@ -148,7 +149,7 @@ export function buildManualReviewPrompt(input: {
     "",
     "--- 見直しの方針（厳守） ---",
     "- レビューの目的は、キャラクターの再現精度を高めることである。否定文（「〜しない」「〜ではない」など）や追加情報を足して設定を膨らませる方向で直してはならない。不要な情報は削って短くしつつ、再現に必要な情報はしっかり押さえて残すことを目指す。",
-    "- 出現頻度は特性の frequency（全体に従う場合は null）または全体の flavor.level を数値で調整する。変更対象の特性から派生値 effective_frequency と frequency_is_custom を取り除く。",
+    "- フレーバー特性の出現頻度は frequency（全体に従う場合は null）または全体の flavor.level を数値で調整する。変更対象の特性から派生値 effective_frequency と frequency_is_custom を取り除く。",
     "- 細かい指定が必要な場合は、記載してよい。その場合も再現に必要な範囲に絞り、冗長にならないようにする。",
     "- 指摘箇所だけでなく設定全体を見直し、全体を通して冗長な部分（重複、言い換えの繰り返し、再現に寄与しない説明、否定文の積み重ねなど）は削る。ただし、再現に必要な情報まで削らない。",
     "- 指摘に関係する欄を中心に直す。下記の指示書に反する冗長（重複・メタ情報・出典表記・利用者との関係の点在など）の整理は、全体見直しの一環として行ってよい。",
@@ -172,7 +173,7 @@ export function buildManualReviewPrompt(input: {
   ].join("\n");
   const userPrompt = [
     "--- 対象キャラクターの現在の設定JSON ---",
-    input.sourceJson,
+    reviewProfileJson(input.sourceJson),
     "",
     "--- このキャラクターの過去のレビュー（指摘と見直し結果の要約） ---",
     ...(input.pastLines.length ? input.pastLines : ["（過去のレビューはありません）"]),
@@ -183,7 +184,7 @@ export function buildManualReviewPrompt(input: {
     "--- 今回の指摘（設定と異なっている点） ---",
     input.feedback,
     "",
-    `上記の指摘を反映し、システムプロンプトの「見直しの方針」に従って設定全体の冗長な部分も削った、修正後の設定JSON全文を出力してください。頻度が問題の場合は文章ではなく数値で調整してください。変更する場合は、JSONの後には「${INTENT_MARKER}」の行を置き、何を狙ってどこをどう変えたかを続けて書いてください。設定を変更しない場合は、JSONを出力せず、1行目に「${NO_CHANGE_MARKER}」と書き、続けて「${INTENT_MARKER}」の行と変更しなかった理由だけを出力してください。`,
+    `上記の指摘を反映し、システムプロンプトの「見直しの方針」に従って設定全体の冗長な部分も削った、修正後の設定JSON全文を出力してください。変更する場合は、JSONの後には「${INTENT_MARKER}」の行を置き、何を狙ってどこをどう変えたかを続けて書いてください。設定を変更しない場合は、JSONを出力せず、1行目に「${NO_CHANGE_MARKER}」と書き、続けて「${INTENT_MARKER}」の行と変更しなかった理由だけを出力してください。`,
   ].join("\n");
   return { systemPrompt, userPrompt };
 }

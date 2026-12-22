@@ -64,7 +64,6 @@ const st = objVal(speech["structured"]);
 const structuredLines = [
 strVal(st["first_person"])? `一人称: ${strVal(st["first_person"])}`: null,
 strVal(st["second_person"])? `二人称: ${strVal(st["second_person"])}`: null,
-strVal(st["catchphrase"])? `口癖: ${strVal(st["catchphrase"])}`: null,
 strVal(st["memo"])? `話し方のメモ: ${strVal(st["memo"])}`: null,
 ].filter(Boolean);
 if (structuredLines.length) parts.push(`「話し方の要点」\n${structuredLines.join("\n")}`);

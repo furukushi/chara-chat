@@ -1,3 +1,4 @@
+import { removeCatchphrase } from "./speech";
 import { defineAction, z } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
 import { and, asc, eq, inArray } from "drizzle-orm";
@@ -551,6 +552,7 @@ export const chatActions = {
           const parsed = parseJsonRecord(raw);
           if (parsed) {
             // 保持JSONに古い categories があっても、現在の割り当てで上書きする。
+            removeCatchphrase(parsed);
             parsed["categories"] = paths;
             // 声設定: 設定JSONには入れず、
             // 書き出しJSONの voice_profile として同梱し、取り込みで戻す。

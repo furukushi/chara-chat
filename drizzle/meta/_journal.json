@@ -596,6 +596,13 @@
       "when": 1796772977234,
       "tag": "0085_novel_continuity",
       "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "6",
+      "when": 1796772977235,
+      "tag": "0086_drop_catchphrase_from_settings",
+      "breakpoints": true
     }
   ]
 }

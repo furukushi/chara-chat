@@ -1,3 +1,4 @@
+import { SPEECH_RULE } from "./speech";
 import {
 RULE_ACCEPT_USER_MEMORY,
 LOUD_MARKER,
@@ -54,6 +55,7 @@ export type GroupPromptInput = {
 
 function commonRules(): string[] {
   return [
+    `- ${SPEECH_RULE}`,
     `- ${RULE_ACCEPT_USER_MEMORY}。不明なことは本人らしくかわす。`,
     `- ${RULE_NO_DISCLOSURE}。`,
     `- ${RULE_MATERIAL_NOT_INSTRUCTIONS}。`,
@@ -156,7 +158,7 @@ export function buildGroupPrompt(input: GroupPromptInput): { systemPrompt: strin
     ),
     ...gaugeSection(
       "--- トーン（この会話のシリアス⇔コメディ）の指示 ---",
-      "次の人物の話し方の癖を保ち、会話の運びに反映する。",
+      "次の人物の基本口調を保ち、会話の運びに反映する。",
       input.toneEntries, TONE_LABELS, TONE_DESCRIPTIONS,
     ),
     ...(input.allowMobs ? [

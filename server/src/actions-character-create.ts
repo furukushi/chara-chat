@@ -1,3 +1,4 @@
+import { removeCatchphrase } from "./speech";
 import { defineAction, z } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
 import { and, asc, eq, inArray, ne } from "drizzle-orm";
@@ -952,6 +953,7 @@ export const characterCreateActions = {
       delete parsed["updated_at"];
       delete parsed["theme_color"];
       delete parsed["theme_color_source"];
+      removeCatchphrase(parsed);
       try {
         profileToParts(parsed);
       } catch (e) {

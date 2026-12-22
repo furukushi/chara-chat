@@ -32,7 +32,6 @@ export type SettingsFormFields = {
   speech_style: string;
   speech_first_person: string;
   speech_second_person: string;
-  speech_catchphrase: string;
   speech_memo: string;
   theme_color: string;
   avatar_memory: string;
@@ -67,7 +66,6 @@ const EMPTY_SETTINGS_FORM: SettingsFormData = {
   speech_style: "",
   speech_first_person: "",
   speech_second_person: "",
-  speech_catchphrase: "",
   speech_memo: "",
   theme_color: "",
   avatar_memory: "",
@@ -310,7 +308,6 @@ export type ManualCreateInput = {
   speechStyle: string;
   firstPerson: string;
   secondPerson: string;
-  catchphrase: string;
   speechMemo: string;
   themeColor: string;
   avatarMemory: string;
@@ -376,7 +373,6 @@ function CharacterSettingsEditForm({
   const [speechStyle, setSpeechStyle] = useState(initialInput?.speechStyle ?? initial.speech_style);
   const [firstPerson, setFirstPerson] = useState(initialInput?.firstPerson ?? initial.speech_first_person);
   const [secondPerson, setSecondPerson] = useState(initialInput?.secondPerson ?? initial.speech_second_person);
-  const [catchphrase, setCatchphrase] = useState(initialInput?.catchphrase ?? initial.speech_catchphrase);
   const [speechMemo, setSpeechMemo] = useState(initialInput?.speechMemo ?? initial.speech_memo);
   const [themeColor, setThemeColor] = useState(initialInput?.themeColor ?? initial.theme_color);
   const [avatarMemory, setAvatarMemory] = useState(initialInput?.avatarMemory ?? initial.avatar_memory);
@@ -428,7 +424,6 @@ function CharacterSettingsEditForm({
       speechStyle,
       firstPerson,
       secondPerson,
-      catchphrase,
       speechMemo,
       themeColor,
       avatarMemory,
@@ -454,7 +449,6 @@ function CharacterSettingsEditForm({
     speechStyle,
     firstPerson,
     secondPerson,
-    catchphrase,
     speechMemo,
     themeColor,
     avatarMemory,
@@ -480,7 +474,6 @@ function CharacterSettingsEditForm({
     speech_style: speechStyle,
     speech_first_person: firstPerson,
     speech_second_person: secondPerson,
-    speech_catchphrase: catchphrase,
     speech_memo: speechMemo,
     theme_color: themeColor.trim().toLowerCase(),
     avatar_memory: avatarMemory,
@@ -515,7 +508,6 @@ function CharacterSettingsEditForm({
       speech_style: initial.speech_style,
       speech_first_person: initial.speech_first_person,
       speech_second_person: initial.speech_second_person,
-      speech_catchphrase: initial.speech_catchphrase,
       speech_memo: initial.speech_memo,
       theme_color: initial.theme_color.trim().toLowerCase(),
       avatar_memory: initial.avatar_memory,
@@ -692,10 +684,9 @@ function CharacterSettingsEditForm({
 
       <EditSection title={T.settingsEdit.sectionSpeech}>
         <EditAreaField label={T.settingsEdit.labelSpeechStyle} fieldProps={F.speech_style} value={speechStyle} onChange={setSpeechStyle} rows={4} />
+        <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.settingsEdit.hintSpeechStyle}</p>
         <EditTextField label={T.settingsEdit.labelFirstPerson} fieldProps={F.speech_first_person} value={firstPerson} onChange={setFirstPerson} />
         <EditTextField label={T.settingsEdit.labelSecondPerson} fieldProps={F.speech_second_person} value={secondPerson} onChange={setSecondPerson} />
-        <EditAreaField label={T.settingsEdit.labelCatchphrase} fieldProps={F.speech_catchphrase} value={catchphrase} onChange={setCatchphrase} rows={2} />
-        <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.settingsEdit.hintCatchphrase}</p>
         <EditAreaField label={T.settingsEdit.labelSpeechMemo} fieldProps={F.speech_memo} value={speechMemo} onChange={setSpeechMemo} rows={3} />
         <EditAreaField label={T.settingsEdit.labelVideoNotes} fieldProps={F.video_notes} value={videoNotes} onChange={setVideoNotes} rows={4} />
       </EditSection>
