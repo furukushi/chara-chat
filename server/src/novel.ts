@@ -1,3 +1,4 @@
+import { sameTimeline } from "./novel-continuity";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import * as schema from "./schema";
 import { addAppLog } from "./app-log";
@@ -116,6 +117,8 @@ target_chars: number;
 narrator_belief: string;
 pending_errand: string;
 present_surroundings: string;
+timeline?: string;
+source_facts?: string;
 character_drive: string;
 relationship_shift: string;
 pace: string;
@@ -196,6 +199,8 @@ target_chars: num(o.target_chars, 2000),
 narrator_belief: str(o.narrator_belief),
 pending_errand: str(o.pending_errand),
 present_surroundings: str(o.present_surroundings),
+timeline: str(o.timeline).trim(),
+source_facts: str(o.source_facts),
 character_drive: str(o.character_drive),
 relationship_shift: str(o.relationship_shift),
 pace: str(o.pace),
@@ -355,7 +360,7 @@ else if (a) diffs.push({ item: `章立て 第${i + 1}章`, change: "追加", bef
 else if (b) diffs.push({ item: `章立て 第${i + 1}章`, change: "削除", before: chapterText(b), after: ""});
 }
 const sceneText = (s: PlanScene) =>
-`${s.purpose}（登場: ${s.characters.join("、")}／場所と時間: ${s.place_time}／転換点: ${s.turning_point}／目安 ${s.target_chars}字${s.narrator_belief? `／語り手が信じていること: ${s.narrator_belief}`: ""}${s.pending_errand? `／まだ済んでいない用事: ${s.pending_errand}`: ""}${s.character_drive ? `／動機・葛藤: ${s.character_drive}` : ""}${s.relationship_shift ? `／関係の変化: ${s.relationship_shift}` : ""}${s.pace ? `／緩急: ${s.pace}` : ""}${s.present_surroundings? `／今、目の前にあるもの: ${s.present_surroundings}`: ""}）`;
+`${s.purpose}（${s.timeline || "W1"}／採用資料: ${s.source_facts || "なし"}／登場: ${s.characters.join("、")}／場所と時間: ${s.place_time}／転換点: ${s.turning_point}／目安 ${s.target_chars}字${s.narrator_belief? `／語り手が信じていること: ${s.narrator_belief}`: ""}${s.pending_errand? `／まだ済んでいない用事: ${s.pending_errand}`: ""}${s.character_drive ? `／動機・葛藤: ${s.character_drive}` : ""}${s.relationship_shift ? `／関係の変化: ${s.relationship_shift}` : ""}${s.pace ? `／緩急: ${s.pace}` : ""}${s.present_surroundings? `／今、目の前にあるもの: ${s.present_surroundings}`: ""}）`;
 const maxSc = Math.max(before.scenes.length, after.scenes.length);
 for (let i = 0; i < maxSc; i++) {
 const b = before.scenes[i];
@@ -1208,7 +1213,7 @@ const first = scenes[firstIdx]!;
 const run: NovelSceneRow[] = [];
 for (let i = firstIdx; i < scenes.length; i++) {
 const s = scenes[i]!;
-if (s.status !== "pending" || s.chapterId !== first.chapterId) break;
+if (s.status !== "pending" || s.chapterId !== first.chapterId || !sameTimeline(first, s)) break;
 run.push(s);
 }
 const take = run.length === 4 ? 2 : Math.min(3, run.length);
@@ -1292,7 +1297,7 @@ export function nextPolishBatch(remaining: NovelSceneRow[]): NovelSceneRow[] {
   const batch: NovelSceneRow[] = [];
   let chars = 0;
   for (const scene of remaining) {
-    if (batch.length && (scene.chapterId !== batch[0]!.chapterId || chars + scene.body.length > 12000 || batch.length >= 3)) break;
+    if (batch.length && (scene.chapterId !== batch[0]!.chapterId || !sameTimeline(batch[0]!, scene) || chars + scene.body.length > 12000 || batch.length >= 3)) break;
     batch.push(scene);
     chars += scene.body.length;
   }

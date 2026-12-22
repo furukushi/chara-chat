@@ -1,5 +1,6 @@
+import { decodeNovelOutput } from "./novel-transport";
 import { recordRequest, recordResponse } from "./novel-generation";
-import { inspectionMemory, CONTINUITY_SYSTEM, validateContinuity } from "./novel-continuity";
+import { inspectionContext, CONTINUITY_SYSTEM, validateContinuity } from "./novel-continuity";
 import { defineAction, z } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
 import { and, asc, eq, gte, inArray } from "drizzle-orm";
@@ -434,7 +435,8 @@ async function applyContinuity(db: Db, novel: NovelRow, work: NovelWorkRow, outp
   const scenes = await novelScenes(db, novel.id);
   const targets = scenes.filter(s => Array.isArray(ids) && ids.includes(s.id) && s.status === "done");
   if (!targets.length || !Array.isArray(ids) || ids.length !== targets.length) throw new Error("検査対象が変わりました");
-  const results = validateContinuity(parseJsonObject(output), targets, inspectionMemory(scenes, targets[0]!.sceneNo));
+  const context = inspectionContext(scenes, targets, novel.viewpointName);
+  const results = validateContinuity(parseJsonObject(output), targets, context.prior, context.people);
   for (const [i, result] of results.entries()) {
     const scene = targets[i]!;
     if (scene.chapterId != null && (result.corrected_summary || !scene.summary)) {
@@ -788,7 +790,7 @@ export const novelMediatorActions = {
   completeNovelWork: defineAction({
     description:
       "小説の仲介用: 生成結果を書き戻します。processing の時だけ受理します。結果の解釈（構想JSONの検証・シーン保存・推敲の記録など）はサーバ側で行います。JSON形式の出力を要求する工程（構想・章別シーン割り・構想の練り直し・リサーチ・推敲の全体／文体チェック）で結果が形式違反（解釈できない・必須項目の欠落など）だった場合は、失敗として確定せず、その出力を材料に形式だけを直す修正指示（json_fix=true の item）を自動で1回だけ追加実行します。修正後も形式違反だった場合や、それ以外の生成失敗の場合は、停止せずに最大5回まで自動で再生成します（再生成のたびに、形式違反への修正指示も改めて1回入ります。間隔指定のシーン生成は従来通り次回予定での再試行です）。上限まで再生成しても失敗したら要対応として止まります。",
-    request: z.object({ work_id: z.number().int().positive(), output: z.string().max(400000) }),
+    request: z.object({ work_id: z.number().int().positive(), output: z.string().max(1600100) }),
     response: z.object({ ok: z.boolean() }),
     // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
     privileged: [privileged.resolveMediatorPaths],
@@ -803,8 +805,11 @@ export const novelMediatorActions = {
       // 赤色表示用のログイン切れ記録を消す（表紙と、仲介自身が担う
       // muse の仕事はエンジンを使わないため対象外。リサーチも検索が
       // 可能なエンジンで実行される場合は対象になる）。
-      await recordResponse(db, work, args.output);
-      if (work.kind !== "cover" && args.output.trim()) {
+      let output = "";
+      let transportError: unknown;
+      try { output = decodeNovelOutput(args.output); } catch (e) { transportError = e; }
+      await recordResponse(db, work, transportError ? String(transportError) : output);
+      if (work.kind !== "cover" && output.trim()) {
         const ai = await resolveWorkAi(db, novel, work);
         if (ai.engine !== "muse") await clearEngineAuthError(db, ai.engine);
       }
@@ -813,7 +818,8 @@ export const novelMediatorActions = {
         .set({ status: "done", finishedAt: new Date() })
         .where(eq(schema.novelWorkItems.id, work.id));
       try {
-        await applyWorkResult(db, novel, work, args.output);
+        if (transportError) throw transportError;
+        await applyWorkResult(db, novel, work, output);
       } catch (e) {
         const detail = e instanceof Error ? e.message : String(e);
         // JSON形式の自動修正: JSON形式の工程で形式違反だった
@@ -830,7 +836,7 @@ export const novelMediatorActions = {
             .update(schema.novelWorkItems)
             .set({
               status: "pending",
-              payloadJson: JSON.stringify({ ...payload, json_fix: { output: args.output, error: detail } }),
+              payloadJson: JSON.stringify({ ...payload, json_fix: { output, error: detail } }),
               failReason: "",
               failDetail: "",
               kickCount: 0,
@@ -843,7 +849,7 @@ export const novelMediatorActions = {
             db,
             work,
             "JSON形式違反（修正指示を自動実行）",
-            `理由: ${detail}\n--- 違反した出力 ---\n${args.output}`,
+            `理由: ${detail}\n--- 違反した出力 ---\n${output}`,
           );
           invalidateScopedQueries(ctx, [["home"], ["novels"], ["novel"], ["novel-header"], ["novel-detail"], ["novel-plan"], ["novelCompletionNotices"], ["last-read-novel"], ["queue"]]);
           await kickMediator(ctx, db, 0, { force: true, dedupeKey: `chara-mediator-jsonfix-novel-${work.id}` });
@@ -865,7 +871,7 @@ export const novelMediatorActions = {
         }
         return { ok: true };
       }
-      await appendNovelWorkLog(db, work, "生レスポンス", args.output);
+      await appendNovelWorkLog(db, work, "生レスポンス", output);
       invalidateScopedQueries(ctx, [["home"], ["novels"], ["novel"], ["novel-header"], ["novel-detail"], ["novel-plan"], ["novelCompletionNotices"], ["last-read-novel"], ["queue"]]);
       return { ok: true };
     },

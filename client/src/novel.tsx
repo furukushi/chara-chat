@@ -1567,6 +1567,8 @@ function PlanDisplay({ plan, subSectionsOpen }: { plan: PlanOut; subSectionsOpen
               <span className="block text-xs" style={{ color: "var(--dim)" }}>{T.novel.scenePlaceTime(s.place_time)}</span>
               <span className="block text-xs" style={{ color: "var(--dim)" }}>{T.novel.sceneTurning(s.turning_point)}</span>
               <span className="block text-xs" style={{ color: "var(--dim)" }}>{T.novel.sceneTargetChars(s.target_chars)}</span>
+              {s.timeline && <span className="block text-xs" style={{ color: "var(--dim)" }}>{T.novel.sceneTimeline(s.timeline)}</span>}
+              {s.source_facts && <span className="block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.sceneSourceFacts(s.source_facts)}</span>}
               {s.narrator_belief && <span className="block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.sceneBelief(s.narrator_belief)}</span>}
               {s.pending_errand && <span className="block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.sceneErrand(s.pending_errand)}</span>}
               {s.character_drive && <span className="block text-xs leading-relaxed">{T.novel.sceneDrive(s.character_drive)}</span>}
@@ -2223,6 +2225,8 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
     },
     onError: mutationOpts.onError,
   });
+  const [includeDevelopment, setIncludeDevelopment] = useState(false);
+  useEffect(() => setIncludeDevelopment(false), [novelId]);
   const exportJsonM = useMutation({
     // 表紙が設定されている作品では、サーバが返した cover_url から画像を
     // 取得して base64 化し、JSON の cover フィールドへ埋め込んでから
@@ -2231,7 +2235,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
     // 表紙なしで保存せず、エラーとして知らせる。埋め込むかどうかは
     // 「JSONに表紙画像を埋め込む」チェックで選べる。
     mutationFn: async (includeCover: boolean) => {
-      const res = await api.exportNovelJson({ novel_id: novelId });
+      const res = await api.exportNovelJson({ novel_id: novelId, include_development: includeDevelopment });
       let content = res.content;
       if (includeCover && res.cover_url) {
         const r = await fetch(res.cover_url);
@@ -3037,7 +3041,15 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
                     />
                     {T.novel.exportJsonIncludeCover}
                   </label>
-                  <p className="mt-1.5 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.exportJsonDesc}</p>
+                  <label className="mt-2 flex cursor-pointer items-center gap-2 text-sm font-bold" style={{ color: "var(--text)" }}>
+                    <input type="checkbox" checked={includeDevelopment}
+                      onChange={(e) => setIncludeDevelopment(e.target.checked)}
+                      className="h-5 w-5 shrink-0" style={{ accentColor: "var(--accent)" }} />
+                    {T.novel.exportJsonDevelopment}
+                  </label>
+                  <p className="mt-1.5 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+                    {includeDevelopment ? T.novel.exportJsonWarning : T.novel.exportJsonDesc}
+                  </p>
                 </>
               )}
             </div>

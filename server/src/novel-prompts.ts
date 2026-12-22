@@ -1,4 +1,4 @@
-import { inspectionMemory, CONTINUITY_SYSTEM, writingMemory } from "./novel-continuity";
+import { inspectionContext, sameTimeline, CONTINUITY_SYSTEM, writingMemory } from "./novel-continuity";
 import { asc, eq } from "drizzle-orm";
 import * as schema from "./schema";
 import { findCharacter } from "./core";
@@ -102,6 +102,7 @@ const REASONING_RULE =
 // narrator_belief / pending_errand / present_surroundings を持たせ、
 // その書き方を構想側へ指示する。転換点も出来事の事実だけに限る。
 const SCENE_DESIGN_RULE =
+"timeline は連続する世界・時間軸のID。通常は W1。別世界や独立した過去編に切り替われば W2 等を割り当て、元に戻れば同じIDを再使用する。各場面の characters は登場人物一覧の名前に統一する。source_facts は作品メモ・追加調査からこの場面で守る具体的な事実（時系列、行動、小道具、呼称など）を選び、その場で描ける範囲で簡潔に書く。別の時間軸から持ち越す記憶は narrator_belief に明記する。" +
 "character_drive はその場での望み・迷い・言葉にしない意図、relationship_shift はその場での感情や距離の動き。人物名を添え、場面に不要なら空文字にする。pace は描写に時間をかける箇所や省略の方針。これらはその時点の視点から描ける範囲に限り、未来の展開や隠された真相を伏せる。" +
 "シーン設計の narrator_belief（語り手が信じていること）・pending_errand（まだ済んでいない用事）・present_surroundings（今、目の前にあるもの）は、作中の内側から書くこと。設計意図・真相・回収方法・主題は含めないこと。narrator_belief は、その時点で語り手が知っている／信じている範囲だけを書くこと（視点キャラが無い作品では、その時点で明らかになっている範囲で書くこと）。pending_errand は作中の用事・義務を、present_surroundings はその場にある具体的な物・人・場所の様子を書くこと。turning_point（転換点）は出来事の事実だけを書き、意味・主題・回収の説明を含めないこと。";
 
@@ -142,7 +143,7 @@ return [
 ' "synopsis": "物語全体の流れと結末までのあらすじ",',
 ' "ending": "結末の具体的な内容（伏線を逆算できるよう具体的に）",',
 ' "chapters": [{"title": "章タイトル", "design": "その章で進むこと"}],',
-' "scenes": [{"chapter": 章番号または null, "purpose": "シーンの目的", "characters": ["登場キャラ名"], "place_time": "場所と時間", "turning_point": "そこで起きる出来事（事実だけ）", "target_chars": 想定文字数, "narrator_belief": "その時点で語り手が信じていること", "pending_errand": "まだ済んでいない用事", "present_surroundings": "今、目の前にあるもの", "character_drive": "人物の動機・葛藤", "relationship_shift": "感情や関係の変化", "pace": "場面の緩急"}],',
+' "scenes": [{"chapter": 章番号または null, "purpose": "シーンの目的", "characters": ["登場キャラ名"], "place_time": "場所と時間", "timeline": "W1", "source_facts": "この場面で採用する資料の事実。無ければ空文字", "turning_point": "そこで起きる出来事（事実だけ）", "target_chars": 想定文字数, "narrator_belief": "その時点で語り手が信じていること", "pending_errand": "まだ済んでいない用事", "present_surroundings": "今、目の前にあるもの", "character_drive": "人物の動機・葛藤", "relationship_shift": "感情や関係の変化", "pace": "場面の緩急"}],',
 ' "characters": [{"kind": "main" または "added", "character_id": 登録キャラのIDまたは null, "name": "名前", "role": "役割", "reason": "追加理由（added の時は必須）", "profile": "未登録の新規人物の簡易プロフィール（性格・外見・話し方の要点）。登録キャラの時は空"}],',
 ' "viewpoint": {"name": "視点キャラ名", "person": "first" または "third"},',
 ...(review ? [' "revision_intent": "指摘に対する変更の意図と、維持した点の理由",'] : []),
@@ -158,7 +159,7 @@ export const PLAN_JSON_SPEC = planJsonSpec(false);
 export const PLAN_REVIEW_JSON_SPEC = planJsonSpec(true);
 export const PLAN_CHAPTER_JSON_SPEC = [
 "出力は次のキーのJSONオブジェクト1つだけにすること。前置き・説明・コードフェンスは付けない。",
-'{"scenes": [{"chapter": 章番号, "purpose": "シーンの目的", "characters": ["登場キャラ名"], "place_time": "場所と時間", "turning_point": "そこで起きる出来事（事実だけ）", "target_chars": 想定文字数, "narrator_belief": "その時点で語り手が信じていること", "pending_errand": "まだ済んでいない用事", "present_surroundings": "今、目の前にあるもの", "character_drive": "人物の動機・葛藤", "relationship_shift": "感情や関係の変化", "pace": "場面の緩急"}]}',
+'{"scenes": [{"chapter": 章番号, "purpose": "シーンの目的", "characters": ["登場キャラ名"], "place_time": "場所と時間", "timeline": "W1", "source_facts": "この場面で採用する資料の事実。無ければ空文字", "turning_point": "そこで起きる出来事（事実だけ）", "target_chars": 想定文字数, "narrator_belief": "その時点で語り手が信じていること", "pending_errand": "まだ済んでいない用事", "present_surroundings": "今、目の前にあるもの", "character_drive": "人物の動機・葛藤", "relationship_shift": "感情や関係の変化", "pace": "場面の緩急"}]}',
 ].join("\n");
 
 export const RESEARCH_JSON_SPEC = [
@@ -224,7 +225,7 @@ data.chapters.forEach((c, i) => lines.push(`- 第${i + 1}章「${c.title}」: ${
 lines.push("シーン割り:");
 data.scenes.forEach((s, i) =>
 lines.push(
-`- シーン${i + 1}${s.chapter!= null? `（第${s.chapter}章）`: ""}: 目的: ${s.purpose}／登場: ${s.characters.join("、")}／場所と時間: ${s.place_time}／転換点: ${s.turning_point}／目安 ${s.target_chars}字${s.narrator_belief? `／語り手が信じていること: ${s.narrator_belief}`: ""}${s.pending_errand? `／まだ済んでいない用事: ${s.pending_errand}`: ""}${s.character_drive ? `／動機・葛藤: ${s.character_drive}` : ""}${s.relationship_shift ? `／関係の変化: ${s.relationship_shift}` : ""}${s.pace ? `／緩急: ${s.pace}` : ""}${s.present_surroundings? `／今、目の前にあるもの: ${s.present_surroundings}`: ""}`,
+`- シーン${i + 1}${s.chapter!= null? `（第${s.chapter}章）`: ""}: 時間軸: ${s.timeline || "W1"}／採用資料: ${s.source_facts || "なし"}／目的: ${s.purpose}／登場: ${s.characters.join("、")}／場所と時間: ${s.place_time}／転換点: ${s.turning_point}／目安 ${s.target_chars}字${s.narrator_belief? `／語り手が信じていること: ${s.narrator_belief}`: ""}${s.pending_errand? `／まだ済んでいない用事: ${s.pending_errand}`: ""}${s.character_drive ? `／動機・葛藤: ${s.character_drive}` : ""}${s.relationship_shift ? `／関係の変化: ${s.relationship_shift}` : ""}${s.pace ? `／緩急: ${s.pace}` : ""}${s.present_surroundings? `／今、目の前にあるもの: ${s.present_surroundings}`: ""}`,
 ),
 );
 // 開示の設計は構想データの一部として後段（章別シーン割り・構想の練り直し・
@@ -395,6 +396,7 @@ async function editorialPrompt(db: Db, novel: NovelRow, design: boolean, preview
     "山場と静かな場面での変化を許す。出力は全文に共通する表現上の方針に限定し、固有名詞、作中の事実・結末・仕掛け・例文は含めない。",
     STYLE_DESIGN_SPEC,
   ] : [
+    "追加調査で確認した原作上の重要な出来事と各場面の source_facts を照合し、意図的な改変を除き、欠落や食い違いがあれば対象シーンと採用する事実を指摘する。",
     "構想を独立した編集者として批評する。章や場面を特定し、人物の動機と行動、感情・関係の変化、因果、伏線、調査結果との整合性を点検する。",
     "ジャンルや狙った読後感に照らして、反復や説明不足、緩急が作品の魅力を損ねる場合は根拠を示す。好みと明確な問題を区別し、意図的な余白や独創的な選択は尊重する。",
     CRITIQUE_SPEC,
@@ -551,13 +553,14 @@ const chapters = preview?.chapters?? await db
 .where(eq(schema.novelChapters.novelId, novel.id))
 .orderBy(asc(schema.novelChapters.chapterNo));
 const summaryLines: string[] = [];
+const inStory = (s: NovelSceneRow) => s.sceneNo < first.sceneNo && s.status === "done" && sameTimeline(first, s);
 if (chapters.length) {
 for (const ch of chapters) {
 const chScenes = scenes.filter((s) => s.chapterId === ch.id);
-const doneScenes = chScenes.filter((s) => s.status === "done" && s.summary);
+const doneScenes = chScenes.filter((s) => inStory(s) && s.summary);
 const isCurrent = chScenes.some((s) => s.id === first.id);
 if (!doneScenes.length &&!ch.summary) continue;
-if (!isCurrent && ch.summary) {
+if (!isCurrent && ch.summary && chScenes.length && chScenes.every(inStory)) {
 summaryLines.push(`第${ch.chapterNo}章「${ch.title}」の要約: ${ch.summary}`);
 } else {
 for (const s of doneScenes) summaryLines.push(`- シーン${s.sceneNo}の要約: ${s.summary}`);
@@ -565,10 +568,10 @@ for (const s of doneScenes) summaryLines.push(`- シーン${s.sceneNo}の要約:
 }
 } else {
 for (const s of scenes) {
-if (s.status === "done" && s.summary) summaryLines.push(`- シーン${s.sceneNo}の要約: ${s.summary}`);
+if (inStory(s) && s.summary) summaryLines.push(`- シーン${s.sceneNo}の要約: ${s.summary}`);
 }
 }
-const prev = scenes.filter((s) => s.sceneNo < first.sceneNo && s.status === "done").pop();
+const prev = scenes.find(s => s.sceneNo === first.sceneNo - 1 && inStory(s));
 const rangeLabel =
 batch.length === 1? `シーン${first.sceneNo}`: `シーン${first.sceneNo}〜${batch[batch.length - 1]!.sceneNo}`;
 const system = [
@@ -577,6 +580,7 @@ batch.length === 1
 : `あなたは小説を執筆する作家です。指定された範囲（${rangeLabel}）を、連続した一続きとして書いてください。シーンの区切りは保存上の区切りであり、区切りごとに締めを作らないこと。`,
 "キャラクターは、台詞の口調だけでなく、行動と心理を含めてそのキャラクターらしく描いてください。",
 styleInstruction(novel),
+"今回の時間軸・日時と採用資料に合わせる。別の時間軸の記憶は設計で明示された範囲に限る。",
 "人物ごとの経験や望みによって、同じ出来事でも目に留まるものや受け取り方が変わる。言葉と本心の隔たりは、返事の間、言い直し、行動など、その人物に自然な形で表す。場面の設計は描写に生かし、心理の説明を逐一挟まず余白を残す。",
 "台詞は人物固有の口調を優先する。認識の確かさに応じて、知覚した事実と推測や迷いを書き分ける。",
 "文の長短、比喩、内省、身体感覚、書き出しや結びは場面と文体に合わせて選ぶ。反復は人物の癖や演出に生かし、惰性で続く表現は見直す。",
@@ -610,6 +614,9 @@ for (const [key, label] of [["character_drive", "動機・葛藤"], ["relationsh
   const value = designStr(d, key);
   if (value) factLines.push(`- ${label}: ${value}`);
 }
+factLines.push(`- 時間軸: ${designStr(d, "timeline") || "W1"}`);
+const source = designStr(d, "source_facts");
+if (source) factLines.push(`- この場面で採用した資料の事実: ${source}`);
 const belief = designStr(d, "narrator_belief");
 const errand = designStr(d, "pending_errand");
 const surroundings = designStr(d, "present_surroundings");
@@ -628,7 +635,7 @@ const user = [
 : []),
 "## これまでの流れ",
 summaryLines.join("\n") || "（まだ前のシーンはありません）",
-...writingMemory(scenes, first.sceneNo, batchCharNames),
+...writingMemory(scenes, first.sceneNo, batchCharNames, novel.viewpointName, batch),
 ...(prev? ["", "## 直前シーンの全文", prev.body]: []),
 "",
 `## 今回書く範囲（${rangeLabel}）`,
@@ -854,7 +861,7 @@ return { system, user };
 function sceneFacts(scene: NovelSceneRow) {
   const d = parseJsonObjectSafe(scene.designJson);
   return ["## この場面の前提", JSON.stringify({
-    place_time: d.place_time, narrator_belief: d.narrator_belief, pending_errand: d.pending_errand,
+    timeline: d.timeline, source_facts: d.source_facts, place_time: d.place_time, narrator_belief: d.narrator_belief, pending_errand: d.pending_errand,
     present_surroundings: d.present_surroundings, character_drive: d.character_drive,
     relationship_shift: d.relationship_shift, pace: d.pace, turning_point: d.turning_point,
   })];
@@ -1028,10 +1035,7 @@ const scenes = preview?.scenes ?? await novelScenes(db, novel.id);
 const ids = parseJsonObjectSafe(work.payloadJson).scene_ids;
 const targets = scenes.filter(s => Array.isArray(ids) && ids.includes(s.id));
 if (!targets.length) throw new Error("検査対象がありません");
-built = { system: CONTINUITY_SYSTEM, user: JSON.stringify({
-  prior: inspectionMemory(scenes, targets[0]!.sceneNo),
-  targets: targets.map(s => ({ scene_no: s.sceneNo, body: s.body, summary: s.summary })),
-}) };
+built = { system: CONTINUITY_SYSTEM, user: JSON.stringify(inspectionContext(scenes, targets, novel.viewpointName)) };
 break;
 }
 case "summary":

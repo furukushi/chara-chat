@@ -546,6 +546,8 @@ function planData(options: Options): PlanData {
         turning_point: "〈転換点〉",
         target_chars: 2000,
         narrator_belief: "〈語り手が信じていること〉",
+        timeline: "W1",
+        source_facts: "〈この場面で採用した資料の事実〉",
         pending_errand: "〈まだ済んでいない用事〉",
         present_surroundings: "〈今、目の前にあるもの〉",
         character_drive: "〈人物の動機・葛藤〉",
@@ -716,6 +718,8 @@ async function novelPreview(
           turning_point: "〈この場面で起きること〉",
           target_chars: 2000,
           narrator_belief: on(options, "inner") ? "〈語り手が信じていること〉" : "",
+          timeline: "W1",
+          source_facts: "〈この場面で採用した資料の事実〉",
           pending_errand: on(options, "inner") ? "〈まだ済んでいない用事〉" : "",
           present_surroundings: on(options, "inner") ? "〈今、目の前にあるもの〉" : "",
           character_drive: on(options, "inner") ? "〈人物の動機・葛藤〉" : "",
@@ -750,7 +754,7 @@ async function novelPreview(
     }
     case "novel-continuity":
       built = await buildWorkPrompt(db, novelRow(options), workRow("continuity", { scene_ids: [1] }),
-        { scenes: [sceneRow({ id: 1, sceneNo: 1 })] });
+        { scenes: [sceneRow({ id: 1, sceneNo: 1, designJson: JSON.stringify(data.scenes[0]) })] });
       break;
     case "novel-summary": {
       const scenes = [sceneRow({ id: 1, sceneNo: 1 })];
