@@ -197,6 +197,7 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
     style_design: "作品の文体設計",
     plan_review: "構想の再生成",
     research: "リサーチ",
+    pre_research: "事前リサーチ",
     material: "執筆用資料",
     scene: "シーン生成",
     summary: "要約生成",
@@ -212,6 +213,13 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
     // シーン生成はまとまり単位: 対象シーンの
     // 範囲が分かるよう detail へ範囲を添える。
     let detail = novelKindLabels[w.kind] ?? w.kind;
+    // 構想前の事前リサーチは表示上だけ分ける（仕事の kind は research）。
+    try {
+      const phase = (JSON.parse(w.payloadJson || "{}") as Record<string, unknown>).phase;
+      if (w.kind === "research" && phase === "pre_plan") detail = novelKindLabels.pre_research ?? "事前リサーチ";
+    } catch {
+      // payload が読めない場合は通常表示のまま。
+    }
     // JSON形式の自動修正中（payload に json_fix がある仕事）はその旨を
     // 添える。自動再生成の仕事はその回数を添える。
     // シーン生成の detail 上書きで消えないよう、接尾辞として最後に付ける。

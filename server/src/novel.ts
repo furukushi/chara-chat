@@ -86,6 +86,8 @@ plan_critique: "構想の批評",
 style_design: "作品の文体設計",
 plan_review: "構想の再生成",
 research: "リサーチ",
+// 表示専用: research のうち構想前の事前リサーチ（payload.phase="pre_plan"）。
+pre_research: "事前リサーチ",
 material: "執筆用資料の生成",
 scene: "シーン生成",
 summary: "要約生成",
@@ -979,12 +981,29 @@ await db
 .where(eq(schema.novelPlans.id, plan.id));
 }
 
+/**
+ * 構想生成の前段（事前リサーチ）: テーマ・物語の種・メインキャラ設定から、
+ * 物語の前提を左右する現実の事実を先にWeb検索で調べ、結果を作品メモへ
+ * 入れてから構想生成（plan）へ進む二段構えの前段。構想後の不足情報
+ * リサーチ（startResearchOrAdvance）と構想批評は後段として残す。
+ * 検索の実行エンジンは resolveWorkAi が決める: Web検索が可能なエンジン
+ * （Muse / Claude / Codex CLI / Gemini）はそのエンジン自身に検索を
+ * 有効化して実行し、検索できない GitHub Copilot の時だけ仲介（muse）へ
+ * 振り替える。検索が失敗しても止まらず、finishResearch がメモを変更
+ * せずに構想生成へ進める。投入できたら true（未完了の仕事があって
+ * 投入できなければ false で、状態も変えない）。
+ */
+export async function startPreResearch(db: Db, novelId: number): Promise<boolean> {
+const id = await enqueueNovelWork(db, novelId, "research", { topics: [], phase: "pre_plan" });
+if (id == null) return false;
+await updateNovel(db, novelId, { status: "researching" });
+return true;
+}
+
 /** 構想が揃った後の進み方: 不足情報があればリサーチへ、無ければレビュー中（または自動確定）へ。
- * リサーチは作品の生成エンジン（Claude / Muse）の指定によらず、常に
- * Muse側（仲介エージェント自身がWeb検索できる経路）で実行する。
- * 分離Claude Codeは検索できないため、エンジンが claude の作品でも
- * リサーチを省略せず、research の仕事を投入する（仕事の engine は
- * buildWorkPrompt が research の時だけ muse に固定する）。
+ * リサーチの実行エンジンは事前リサーチと同じ判定（resolveWorkAi）で、
+ * Web検索が可能なエンジンならそのエンジンに検索を有効化して実行し、
+ * GitHub Copilot の時だけ仲介（muse）が検索する。
  * 検索が本当に失敗した場合は、finishResearch が作品メモを変更せず、
  * 記録を全体ログにだけ残して先へ進める
  * （非結果をメモ項目にしない）。 */
@@ -1625,7 +1644,7 @@ db,
 novel.id,
 [...kept,...items],
 "research",
-(phase === "initial" || phase === "draft")? "構想の不足情報をWeb検索で調べた": "再リサーチで作品メモを更新した",
+phase === "pre_plan"? "構想前の事前リサーチでWeb検索した": (phase === "initial" || phase === "draft")? "構想の不足情報をWeb検索で調べた": "再リサーチで作品メモを更新した",
 [...items.map((i) => `調査: ${i.heading}`), ...(note? [`調べ切れなかった点: ${note}`]: [])].join("／"),
 promptText,
 rawResponse,
@@ -1641,6 +1660,13 @@ work,
 }
 const fresh = await getNovelOrThrow(db, novel.id);
 if (fresh.status === "paused" || fresh.status === "done") return;
+if (phase === "pre_plan") {
+// 事前リサーチの完了（成功・失敗とも）: 調べた前提を作品メモに入れた
+// 状態で構想生成へ進む。失敗時もメモを変更せず構想生成へ進める。
+await updateNovel(db, fresh.id, { status: "planning" });
+await enqueueNovelWork(db, fresh.id, "plan", {});
+return;
+}
 if (fresh.confirmedPlanId == null) {
 // 未確定の作品: 版の復帰・作品メモへの指摘ではレビュー中へ戻し、
 // それ以外（初回・再生成に伴うリサーチ）は確定判定へ進む。

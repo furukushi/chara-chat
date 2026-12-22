@@ -67,8 +67,13 @@ import { validImageMime } from "./images-fetch";
 // engine が "claude" の item は分離Claude Codeの出力を、"copilot" の item は
 // 分離GitHub Copilot CLIの出力を、"codex" の item は分離Codex CLIの
 // 出力を使い、"muse" の item は仲介エージェント
-// 自身が材料に従って生成する（リサーチと表紙はエンジンによらず muse 固定で、
-// リサーチはWeb検索、表紙は画像生成ツールで行う）。
+// 自身が材料に従って生成する。表紙だけはエンジンによらず muse 固定で
+// 画像生成ツールで行う。Web検索は二段構えで、事前リサーチ（構想前）・
+// 構想生成・章別シーン割り・構想の練り直し・構想後のリサーチの item に
+// web_search=true が付き、検索が可能なエンジン（Muse / Claude /
+// Codex CLI / Gemini）ではそのエンジン自身に検索を有効化する。
+// GitHub Copilot は検索できないため構想系は web_search=false、
+// リサーチは muse へ振り替えて渡す。
 
 const workItemShape = z.object({
   work_id: z.number(),
@@ -80,6 +85,9 @@ const workItemShape = z.object({
   user_prompt: z.string(),
   engine: z.string(),
   model: z.string(),
+  // Web検索の有効化: true の item は生成するAIが必要に応じてWeb検索
+  // できるよう、エンジンごとの検索有効化を仲介手順に従って行う。
+  web_search: z.boolean(),
   // JSON形式の自動修正: true の item は新規生成ではなく、
   // 前回出力の形式だけを直す修正指示（プロンプトに材料と仕様が入っている）。
   json_fix: z.boolean(),
@@ -633,7 +641,7 @@ async function applyWorkResult(db: Db, novel: NovelRow, work: NovelWorkRow, outp
 export const novelMediatorActions = {
   getNovelWorkItems: defineAction({
     description:
-      "小説の仲介用: 未処理の小説生成の仕事を最古の1件だけ返します（チャット返信・レビュー・再生成より低優先度で、それらの待ちがある間は空を返します）。item の engine が claude の場合は分離Claude Codeの出力を、copilot の場合は分離GitHub Copilot CLIの出力（システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し、model を --model に渡す）を、codex の場合は分離Codex CLIの出力（システムプロンプトを model_instructions_file で分離して渡し、model を -m に渡す。auto の時は -m を付けない）を、gemini の場合はGemini APIアダプタの出力（システムプロンプトを systemInstruction で分離して渡し、model を --model に渡す。auto も --model auto と明示してよい）を、muse の場合は仲介エージェント自身が材料に従って生成した結果を、completeNovelWork へ原文のまま渡してください。kind が research の item は、仲介エージェント自身がWeb検索で調べて、指定形式のJSONを結果として渡します（分離生成では検索できないため、research は常に engine=muse で渡されます）。kind が cover の item は、仲介エージェント自身が画像生成ツールで表紙イラスト（縦横比2:3、タイトル等の文字なし）を生成し、completeNovelCover へ画像ファイルを渡します（cover も常に engine=muse で渡されます）。json_fix=true の item は、前回の生成結果がJSON形式違反だったため自動で入った修正指示です。新規生成や再検索はせず、プロンプトの材料（違反した出力）の形式だけを直した結果を completeNovelWork へ渡してください（research の json_fix でもWeb検索は不要です）。",
+      "小説の仲介用: 未処理の小説生成の仕事を最古の1件だけ返します（チャット返信・レビュー・再生成より低優先度で、それらの待ちがある間は空を返します）。item の engine が claude の場合は分離Claude Codeの出力を、copilot の場合は分離GitHub Copilot CLIの出力（システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し、model を --model に渡す）を、codex の場合は分離Codex CLIの出力（システムプロンプトを model_instructions_file で分離して渡し、model を -m に渡す。auto の時は -m を付けない）を、gemini の場合はGemini APIアダプタの出力（システムプロンプトを systemInstruction で分離して渡し、model を --model に渡す。auto も --model auto と明示してよい）を、muse の場合は仲介エージェント自身が材料に従って生成した結果を、completeNovelWork へ原文のまま渡してください。web_search=true の item（事前リサーチ・構想生成・章別シーン割り・構想の練り直し・リサーチで、検索が可能なエンジンの場合）は、生成するAIが必要に応じてWeb検索できるよう、エンジンごとの検索有効化（Claude Code は WebSearch / WebFetch だけを許可、Codex CLI は web_search=\"live\"、Gemini は --web-search、Muse は仲介自身が検索してよい）を仲介手順に従って行ってください。web_search=false の item では検索を有効化せず、Codex CLI では web_search=\"disabled\" を明示し、Gemini では --web-search を付けないでください（GitHub Copilot は検索ツールが無いため常に検索なしで、リサーチの item はその場合 engine=muse へ振り替えて渡されます）。kind が research の item は、Web検索で調べた結果を指定形式のJSONで渡します（kind_label が「事前リサーチ」のものは構想前の事前リサーチ）。kind が cover の item は、仲介エージェント自身が画像生成ツールで表紙イラスト（縦横比2:3、タイトル等の文字なし）を生成し、completeNovelCover へ画像ファイルを渡します（cover も常に engine=muse で渡されます）。json_fix=true の item は、前回の生成結果がJSON形式違反だったため自動で入った修正指示です。新規生成や再検索はせず、プロンプトの材料（違反した出力）の形式だけを直した結果を completeNovelWork へ渡してください（research の json_fix でもWeb検索は不要です）。",
     request: z.object({}),
     response: z.object({ items: z.array(workItemShape) }),
     async handler(ctx) {
@@ -705,11 +713,16 @@ export const novelMediatorActions = {
               novel_id: novel.id,
               novel_title: novel.title,
               kind: work.kind,
-              kind_label: WORK_KIND_LABELS[work.kind] ?? work.kind,
+              kind_label:
+                work.kind === "research" && parseJsonObjectSafe(work.payloadJson).phase === "pre_plan"
+                  ? WORK_KIND_LABELS.pre_research ?? "事前リサーチ"
+                  : WORK_KIND_LABELS[work.kind] ?? work.kind,
               system_prompt: prompt.system,
               user_prompt: prompt.user,
               engine: prompt.engine,
               model: prompt.model,
+              // JSON形式の修正指示では再検索しない。
+              web_search: fixState == null && prompt.webSearch,
               json_fix: fixState != null,
             },
           ],
@@ -749,11 +762,12 @@ export const novelMediatorActions = {
       const novel = await getPlanNovel(db, work.novelId);
       if (!novel) return { ok: false };
       // 生成結果が返ってきた＝そのエンジンのログインは生きているため、
-      // 赤色表示用のログイン切れ記録を消す（リサーチ・表紙は
-      // 仲介固定でエンジンを使わないため対象外）。
-      if (work.kind !== "research" && work.kind !== "cover" && args.output.trim()) {
+      // 赤色表示用のログイン切れ記録を消す（表紙と、仲介自身が担う
+      // muse の仕事はエンジンを使わないため対象外。リサーチも検索が
+      // 可能なエンジンで実行される場合は対象になる）。
+      if (work.kind !== "cover" && args.output.trim()) {
         const ai = await resolveWorkAi(db, novel, work);
-        await clearEngineAuthError(db, ai.engine);
+        if (ai.engine !== "muse") await clearEngineAuthError(db, ai.engine);
       }
       await db
         .update(schema.novelWorkItems)

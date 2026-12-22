@@ -32,6 +32,7 @@ parseJsonObjectSafe,
 planDataFromRow,
 resolveNovelAi,
 splitSourceFromBody,
+startPreResearch,
 startResearchOrAdvance,
 unfinishedWork,
 updateNovel,
@@ -397,7 +398,8 @@ async function workOut(db: Db, novelId: number) {
   const payload = parseJsonObjectSafe(work.payloadJson);
   return {
     id: work.id,
-    kind: work.kind,
+    // 構想前の事前リサーチは表示上だけ分ける（仕事の kind は research）。
+    kind: work.kind === "research" && payload.phase === "pre_plan" ? "pre_research" : work.kind,
     status: work.status,
     created_at: work.createdAt.toISOString(),
     scene_nos: Array.isArray(payload.scene_nos)
@@ -1077,7 +1079,7 @@ createNovel: defineAction({
 // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
 privileged: [privileged.resolveMediatorPaths],
 description:
-"小説を新規作成し、構想生成を開始します。メインキャラは登録キャラクターから最大16人。engine / model で作品ごとのAI指定ができます（engine = claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。",
+"小説を新規作成し、構想前の事前リサーチ（テーマ・物語の種・メインキャラから物語の前提になる現実の事実をWeb検索し、作品メモへ入れる）から開始して、続けて構想生成、構想後の不足情報リサーチと構想批評へ進みます。Web検索は、検索が可能なエンジン（Muse / Claude / Codex CLI / Gemini）ではそのエンジンで有効化され、GitHub Copilot の時だけ仲介が検索します。メインキャラは登録キャラクターから最大16人。engine / model で作品ごとのAI指定ができます（engine = claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。",
 request: z.object({
 character_ids: z.array(z.number().int().positive()).min(1).max(16),
 length_tier: z.enum(["scene", "short", "medium", "long"]),
@@ -1140,9 +1142,11 @@ await db
 .insert(schema.novelMainCharacters)
 .values({ novelId, characterId: args.character_ids[i]!, sortOrder: i});
 }
-await enqueueNovelWork(db, novelId, "plan", {});
+// 二段構えの前段: 構想生成の前に事前リサーチを入れ、結果を作品メモに
+// 入れてから構想生成へ進む（finishResearch の pre_plan）。
+await startPreResearch(db, novelId);
 ctx.invalidateQueries();
-// 構想生成の開始は投入時点で仲介を起こす（予備の巡回待ちにしない）。
+// 事前リサーチの開始は投入時点で仲介を起こす（予備の巡回待ちにしない）。
 await runSignalAll(ctx, db);
 return { novel_id: novelId};
 },
@@ -2133,7 +2137,10 @@ reviewable_characters: await reviewableCharacters(db, novel),
 work: work
 ? {
 id: work.id,
-kind: work.kind,
+kind:
+work.kind === "research" && parseJsonObjectSafe(work.payloadJson).phase === "pre_plan"
+? "pre_research"
+: work.kind,
 status: work.status,
 created_at: work.createdAt.toISOString(),
 scene_nos: (() => {
@@ -2348,7 +2355,7 @@ return { ok: true};
 updateNovelSettings: defineAction({
 privileged: [privileged.resolveMediatorPaths],
 description:
-"小説の作品設定を変更します。生成間隔と文体と文体見本と作品ごとのAI指定（engine = claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）は変更できます（間隔は次回予定を変更時刻から数え直し、文体と文体見本は次のシーン生成から反映）。文体見本は完成した作品でも変更できます。長さ・テーマ・物語の種・メインキャラの変更はレビュー中のみで、構想を作り直します。確定前にキャラが削除されて要対応になった作品では、状態によらずメインキャラを外す／差し替えることができ、その場合も構想を作り直します。",
+"小説の作品設定を変更します。生成間隔と文体と文体見本と作品ごとのAI指定（engine = claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）は変更できます（間隔は次回予定を変更時刻から数え直し、文体と文体見本は次のシーン生成から反映）。文体見本は完成した作品でも変更できます。長さ・テーマ・物語の種・メインキャラの変更はレビュー中のみで、事前リサーチから構想を作り直します。確定前にキャラが削除されて要対応になった作品では、状態によらずメインキャラを外す／差し替えることができ、その場合も事前リサーチから構想を作り直します。",
 request: z.object({
 novel_id: novelIdArg,
 interval_kind: z.enum(["immediate", "minutes", "weekly"]).optional(),
@@ -2454,7 +2461,8 @@ patch.status = "planning";
 patch.currentPlanId = novel.currentPlanId;
 await updateNovel(db, novel.id, patch);
 await clearNovelFail(db, novel.id);
-await enqueueNovelWork(db, novel.id, "plan", {});
+// 条件変更での作り直しも、構想の前に事前リサーチから始める。
+await startPreResearch(db, novel.id);
 ctx.invalidateQueries();
 // 構想の作り直しも投入時点で仲介を起こす。
 await runSignalAll(ctx, db);

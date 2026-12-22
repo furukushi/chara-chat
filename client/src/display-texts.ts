@@ -1057,6 +1057,7 @@ export const TEXTS = {
       style_design: "作品の文体設計",
       plan_review: "構想の再生成",
       research: "リサーチ",
+      pre_research: "事前リサーチ",
       material: "執筆用資料の生成",
       scene: "シーン生成",
       summary: "要約生成",

@@ -243,7 +243,7 @@ export const PROMPT_CATALOG: PromptCatalogEntry[] = [
     id: "novel-plan",
     category: "小説",
     title: "構想生成",
-    description: "結末から逆算した物語の設計図（構想JSON）を作るプロンプト。",
+    description: "事前リサーチの結果（作品メモ）を受けて、結末から逆算した物語の設計図（構想JSON）を作るプロンプト。Web検索が可能なエンジンでは検索も有効化される（表示は有効な形）。",
     groups: [
       themeGroup,
       single(
@@ -291,8 +291,8 @@ export const PROMPT_CATALOG: PromptCatalogEntry[] = [
     id: "novel-research",
     category: "小説",
     title: "リサーチ",
-    description: "不足情報をWeb検索で調べ、作品メモの資料にまとめるプロンプト。常に仲介自身が実行する。",
-    groups: [flag("plan", "構想あり", true)],
+    description: "Web検索で調べ、作品メモの資料にまとめるプロンプト。構想前の事前リサーチと、構想後の不足情報リサーチの両方で使う。検索が可能なエンジンではそのエンジン自身が検索し、GitHub Copilot の時だけ仲介が検索する。",
+    groups: [flag("prePlan", "構想前の事前リサーチ"), flag("plan", "構想あり", true), flag("memo", "作品メモあり")],
   },
   {
     id: "novel-material",
@@ -685,8 +685,11 @@ async function novelPreview(
       built = await buildWorkPrompt(
         db,
         novelRow(options),
-        workRow("research", { topics: ["〈調べる事柄〉"] }),
-        { data: on(options, "plan") ? data : null },
+        workRow(
+          "research",
+          on(options, "prePlan") ? { topics: [], phase: "pre_plan" } : { topics: ["〈調べる事柄〉"] },
+        ),
+        { data: on(options, "plan") ? data : null, settings: SETTINGS, memo },
       );
       break;
     case "novel-material":
