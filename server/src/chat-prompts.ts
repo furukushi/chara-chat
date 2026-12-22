@@ -145,6 +145,7 @@ export function buildGroupPrompt(input: GroupPromptInput): { systemPrompt: strin
     "- 場面に必要な人物が話す。同じ人物の連続発言も毎行表示名を付ける。",
     `- 強調する短い叫び（目安10字以内）だけ「表示名：${LOUD_MARKER}セリフ」と書く。`,
     "- 経歴・能力・人間関係は設定に従い、関係が未設定なら初対面とする。今起きる出来事・風景・小道具と、設定や関係を変えない小さな個人の思い出は創作できる。",
+    "- 設定上、特定の参加者に知らせてはいけない事実は、その人物の前で口にしないこと。冗談や独り言の形でも明かさないこと。",
     ...commonRules(),
     "",
     ...flavorPromptSection(input.flavors),
