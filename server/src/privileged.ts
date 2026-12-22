@@ -35,6 +35,9 @@
 // 固定保存し、以降は即時再生する。吹き出し音声の仲介経路とは別で、
 // LLM の文脈に音声データを通すことはない。
 //
+// writeCharacterCreateImage: キャラクター自動作成の下書き画像を
+// 仲介の実行フォルダへ書き出し、仲介が画像として読めるパスを返す口。
+//
 // checkAvatarManagerAvailability: 連携先の
 // アバター管理ツール（アバター総合管理アプリ）がこの実行環境にあるかの
 // 判定口。連携先スペース（slug は環境変数 CHARA_CHAT_AVATAR_MANAGER_SLUG
@@ -74,7 +77,7 @@
 import { definePrivilegedContracts, definePrivilegedHandlers, z } from "@hatch/space-sdk";
 import { spawn } from "node:child_process";
 import { accessSync, constants, existsSync, readdirSync, statSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { lookup } from "node:dns/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, join, resolve, sep } from "node:path";
@@ -243,6 +246,24 @@ export const privileged = definePrivilegedContracts({
     }),
   },
 
+  // writeCharacterCreateImage: キャラクター自動作成の下書き画像
+  // （トリミング済みJPEGのbase64）を、仲介の実行フォルダ配下
+  // character-create-<draft_id>/image.jpg へファイルとして書き出し、
+  // そのパスを返す。生成は仲介（Muse）自身が行い、画像を見て
+  // 見た目の要素へ反映するため、仲介が画像として開ける形で渡す。
+  // 仕事フォルダの後始末は仲介手順（書き戻し直後に削除）が担う。
+  writeCharacterCreateImage: {
+    request: z.object({
+      slug: z.string().max(128).optional(),
+      draft_id: z.number().int().positive(),
+      image_base64: z.string().min(1).max(2_000_000),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      path: z.string().max(1024),
+    }),
+  },
+
   checkAvatarManagerAvailability: {
     request: z.object({}),
     response: z.object({
@@ -292,6 +313,18 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
 
   async resolveMediatorPaths(args) {
     return { ...resolvePaths(args.slug), ...resolveVoicePaths(args.slug), ...resolveGeminiPaths(args.slug) };
+  },
+
+  async writeCharacterCreateImage(args) {
+    try {
+      const dir = join(resolvePaths(args.slug).runtime_dir, `character-create-${args.draft_id}`);
+      await mkdir(dir, { recursive: true });
+      const path = join(dir, "image.jpg");
+      await writeFile(path, Buffer.from(args.image_base64, "base64"));
+      return { ok: true, path };
+    } catch {
+      return { ok: false, path: "" };
+    }
   },
 
   async checkVoiceAvailability(args) {

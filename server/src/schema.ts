@@ -499,7 +499,7 @@ export const reviews = sqliteTable("reviews", {
   // （承認待ち）で止め、利用者が差分と改訂の意図を確認して承認した時に
   // 初めて適用する（approveReview。却下は rejected）。
   // 差分が無ければ通常レビューと同じく no_change で終わる。
-  reviewKind: text("review_kind", { enum: ["manual", "auto", "rereview", "tidy"] }).notNull().default("manual"),
+  reviewKind: text("review_kind", { enum: ["manual", "auto", "rereview", "tidy", "auto_create"] }).notNull().default("manual"),
   // 再レビューの親レビュー（review_kind = "rereview" の時だけ意味を持つ）:
   // 元になったレビューのID。見直しの材料（レスポンス・意図・変更内容）は
   // 親レビューとその改訂行から組み立て時に引く。
@@ -1412,4 +1412,73 @@ export const soundEffects = sqliteTable("sound_effects", {
   byteSize: integer("byte_size").notNull().default(0),
   overlapPlayback: integer("overlap_playback").notNull().default(0),
   createdAt: createdAtCol(),
+});
+
+// キャラクター自動作成の下書き: 「自動で作成する」で名前・説明・任意の
+// 画像を入れて「後はMuseに任せる」を押すと1件登録され、生成キューに
+// 入る。生成は常に仲介（Muse）自身が行い（画像を見て見た目の要素へ
+// 反映するため。全体設定「返信を考えるAI」には従わない）、生成後に
+// 全体設定「返信を考えるAI」が既存の設定見直し（設定全体レビューと
+// 同じ材料・出力形式）で下書き設定を見直してから確認待ちにする。
+// 状態は pending / processing / auth_wait / rate_wait /
+// awaiting_approval（完成・確認待ち）/ failed で、phase が生成
+// （create）と生成後の見直し（review）のどちらかを表す。見直しが
+// ログイン切れ・使用量上限で止まった場合は保留して自動再開し、
+// それ以外の失敗では生成直後の設定のまま確認待ちにして理由を残す。
+// 承認までは characters
+// 行を作らず、一覧・カテゴリ・グループ候補・スケジュール抽選のいずれ
+// にも出さない。承認時に characters 行を作り（カテゴリは未分類）、
+// 画像を blobs へ移し、作成・再レビューの履歴を reviews
+// （review_kind = "auto_create"）へ残して下書きは削除する。破棄・
+// キャンセルでも下書きごと削除する。失敗時は入力（名前・説明・画像）
+// を残し、再実行・入力を直して再投入・破棄ができる。
+// image_base64 はトリミング済み画像（JPEG）の base64。承認前は
+// blobs へ入れずここに持ち、生成時は privileged が実行フォルダへ
+// ファイルとして書き出して仲介が画像として読む。
+// history_json は作成・再レビューの往復の記録
+// （[{feedback, intent, status, created_at}]。feedback は初回が説明、
+// 再レビューが修正指示）。確認画面で辿れ、承認時にキャラ側の
+// レビュー履歴へ移す。
+export const characterCreateDrafts = sqliteTable("character_create_drafts", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  name: text("name").notNull(),
+  description: text("description").notNull().default(""),
+  imageBase64: text("image_base64").notNull().default(""),
+  imageMime: text("image_mime").notNull().default(""),
+  status: text("status", {
+    enum: ["pending", "processing", "auth_wait", "rate_wait", "awaiting_approval", "failed", "approved"],
+  })
+    .notNull()
+    .default("pending"),
+  // 工程: create = 設定の生成（仲介自身）、review = 生成後の設定見直し
+  // （全体設定のAI）。生成が終わると review へ進み、見直しが終わって
+  // 初めて awaiting_approval になる。再レビュー・入力の直しでは
+  // create へ戻る。
+  phase: text("phase", { enum: ["create", "review"] }).notNull().default("create"),
+  // 今回の生成への修正指示（再レビュー時）。初回生成では空。見直しの
+  // 材料にも使うため、見直しが終わるまで保持してから消す。
+  feedback: text("feedback").notNull().default(""),
+  // 生成された設定JSON（avatar-profile）全文。確認待ちの間ここに保持し、
+  // 確認画面での手編集もここへ書き戻す。未生成・失敗時は前回の結果が
+  // あれば残る（再レビュー失敗時に入力と前回結果を失わないため）。
+  profileJson: text("profile_json").notNull().default(""),
+  // 作成の意図（生成出力の「===作成の意図===」以降）。
+  intent: text("intent").notNull().default(""),
+  // 見直しの意図（見直し出力の「===改訂の意図===」以降。変更なしの
+  // 場合は変更しなかった理由）。見直し前・見直し失敗時は空。
+  reviewIntent: text("review_intent").notNull().default(""),
+  historyJson: text("history_json").notNull().default("[]"),
+  // 生記録: 送ったプロンプト全文と返ってきたレスポンス全文
+  // （レビューの prompt_text / response_text と同じ考え方）。
+  promptText: text("prompt_text").notNull().default(""),
+  responseText: text("response_text").notNull().default(""),
+  // JSON形式の自動修正（reviews.json_fix_json と同じ）。
+  jsonFixJson: text("json_fix_json").notNull().default(""),
+  failReason: failReasonCol(),
+  failDetail: failDetailCol(),
+  kickCount: kickCountCol(),
+  lastKickAt: lastKickAtCol(),
+  createdAt: createdAtCol(),
+  startedAt: startedAtCol(),
+  finishedAt: finishedAtCol(),
 });

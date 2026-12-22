@@ -7,23 +7,23 @@ import { IMPORT_MESSAGE, MEDIATOR_MESSAGE } from "./mediator";
 import { STYLE_PRESETS, TIER_LABELS } from "./novel";
 import type { NovelChapterRow, NovelRow, NovelSceneRow, NovelWorkRow, PlanData } from "./novel";
 import {
-  PLAN_CHAPTER_JSON_SPEC,
-  PLAN_JSON_SPEC,
-  PLAN_REVIEW_JSON_SPEC,
-  POLISH_OVERALL_JSON_SPEC,
-  POLISH_STYLE_JSON_SPEC,
-  RESEARCH_JSON_SPEC,
-  buildWorkPrompt,
+PLAN_CHAPTER_JSON_SPEC,
+PLAN_JSON_SPEC,
+PLAN_REVIEW_JSON_SPEC,
+POLISH_OVERALL_JSON_SPEC,
+POLISH_STYLE_JSON_SPEC,
+RESEARCH_JSON_SPEC,
+buildWorkPrompt,
 } from "./novel-prompts";
 import { buildPolishPrompts } from "./polish";
 import {
-  buildAutoReviewPrompt,
-  buildManualReviewPrompt,
-  buildRereviewPrompt,
-  buildTidyReviewPrompt,
-  reviewJsonSpec,
+buildAutoCreateReviewPrompt,
+buildManualReviewPrompt,
+buildRereviewPrompt,
+buildTidyReviewPrompt,
+reviewJsonSpec,
 } from "./review-prompts";
-import { PROFILE_GENERATION_PROMPT, TIDY_REVIEW_FEEDBACK } from "./settings-guide";
+import { buildCharacterCreatePrompt, TIDY_REVIEW_FEEDBACK } from "./settings-guide";
 import { TOPIC_MESSAGE } from "./topics";
 import { prepareSpeech } from "./voice";
 import type { VoiceEmotionLevel } from "./voice";
@@ -39,8 +39,8 @@ import type { VoiceEmotionLevel } from "./voice";
  *
  * 対象は「AIにプロンプトを与えて生成を行う場所」の網羅:
  * 個人チャット・グループチャット・生成後の推敲・再生成・議題生成・
- * 設定レビュー（手動／自動／整理／再レビュー）・JSON形式の自動修正・
- * 小説の全工程・キャラ設定生成用プロンプト・音声読み上げ指示・
+ * 設定レビュー（手動／整理／再レビュー）・JSON形式の自動修正・
+ * 小説の全工程・キャラクター自動作成・音声読み上げ指示・
  * 仲介手順・アバター管理からの一括取り込み・カテゴリのアバター
  * 管理への反映。
  */
@@ -189,21 +189,6 @@ export const PROMPT_CATALOG: PromptCatalogEntry[] = [
         { value: "settings", label: "設定全体への指摘" },
         { value: "novel", label: "小説作品からの指摘" },
       ]),
-      flag("past", "過去のレビューあり"),
-    ],
-  },
-  {
-    id: "review-auto",
-    category: "設定レビュー",
-    title: "自動レビュー",
-    description: "送信されたメッセージから設定へ取り込むべき内容を見直すプロンプト。",
-    groups: [
-      single("mode", "種別", [
-        { value: "normal", label: "通常" },
-        { value: "roleplay", label: "なりきり" },
-      ]),
-      flag("history", "直近の会話履歴あり（通常のみ）", true),
-      flag("manual", "手動変更・取り消しの履歴あり"),
       flag("past", "過去のレビューあり"),
     ],
   },
@@ -385,11 +370,11 @@ export const PROMPT_CATALOG: PromptCatalogEntry[] = [
     groups: [flag("plan", "構想あり", true), flag("request", "利用者の要望あり")],
   },
   {
-    id: "profile-generation",
+    id: "character-auto-create",
     category: "その他",
-    title: "キャラ設定生成用プロンプト",
-    description: "外部AIへ貼ってキャラ設定JSONを作らせるための文面。キャラ追加ページのコピーボタンと同じもの。",
-    groups: [],
+    title: "キャラクター自動作成",
+    description: "「自動で作成する」で名前・説明・任意の画像から設定を作らせるプロンプト。生成は常に Muse（仲介自身）が行い、生成後に全体設定のAIが設定を見直す。",
+    groups: [flag("review", "生成後の設定見直し"), flag("image", "画像あり"), flag("rereview", "再レビュー（修正指示あり）")],
   },
   {
     id: "voice",
@@ -870,20 +855,6 @@ export async function buildPromptPreview(
       });
       return sysUser(built.systemPrompt, built.userPrompt);
     }
-    case "review-auto": {
-      const isRoleplay = val(options, "mode", "normal") === "roleplay";
-      const built = buildAutoReviewPrompt({
-        isRoleplay,
-        sourceJson: SOURCE_JSON,
-        batchText: isRoleplay ? "〈なりきり文〉" : "〈今回送られた利用者のメッセージ〉",
-        historyLine: on(options, "history") ? "〈キャラ名〉: 〈直近の発言〉" : null,
-        manualLines: on(options, "manual")
-          ? ["- 手動の変更（〈日付〉）: 〈変更内容〉"]
-          : [],
-        pastLines: on(options, "past") ? PAST_LINES : [],
-      });
-      return sysUser(built.systemPrompt, built.userPrompt);
-    }
     case "review-tidy": {
       const built = buildTidyReviewPrompt({
         sourceJson: SOURCE_JSON,
@@ -950,8 +921,26 @@ export async function buildPromptPreview(
       });
       return sysUser(built.system, built.user);
     }
-    case "profile-generation":
-      return [{ label: "プロンプト全文", text: PROFILE_GENERATION_PROMPT }];
+    case "character-auto-create": {
+      if (on(options, "review")) {
+        const built = buildAutoCreateReviewPrompt({
+          name: "〈キャラ名〉",
+          description: "〈説明〉",
+          feedback: on(options, "rereview") ? "〈修正指示〉" : "",
+          intent: "〈作成の意図〉",
+          sourceJson: "〈生成直後の下書き設定JSON〉",
+        });
+        return sysUser(built.systemPrompt, built.userPrompt);
+      }
+      const built = buildCharacterCreatePrompt({
+        name: "〈キャラ名〉",
+        description: "〈説明〉",
+        imagePath: on(options, "image") ? "〈画像ファイルのパス〉" : "",
+        currentProfileJson: on(options, "rereview") ? "〈現在の下書き設定JSON〉" : "",
+        feedback: on(options, "rereview") ? "〈修正指示〉" : "",
+      });
+      return sysUser(built.systemPrompt, built.userPrompt);
+    }
     case "voice":
       return voicePreview(options);
     case "mediator":

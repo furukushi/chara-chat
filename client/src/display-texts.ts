@@ -37,6 +37,8 @@ const REVIEW_NO_CHANGE_NOTE = "見直しの結果、設定の変更はありま�
 const REVIEW_FAILED_NOTE_SUFFIX = "（設定は変更されていません）";
 const REVIEW_INTENT_HEADING = "改訂の意図";
 const REVIEW_DIFF_HEADING = (n: number) => `設定の差分（${n}件）`;
+// 承認待ちの表示で、差分（完了後の設定）の下に置く折りたたみ群の見出し。
+const REVIEW_DETAIL_HEADING = "詳細";
 // グループ名の表示（スケジュール一覧と「自動」シートで共通）。
 const GROUP_TARGET_NAME = (name: string) => `グループ「${name}」`;
 // 「自動」の設定まわりの見出し（メニュー・シート・グループメニューで共通）。
@@ -245,6 +247,14 @@ export const TEXTS = {
     notImageFile: "画像ファイルを選んでください。",
     loadImageFailed: "画像を読み込めませんでした。別のファイルをお試しください。",
     processFailed: "画像の処理に失敗しました。",
+    decideCrop: "この範囲で決定",
+    removeImage: "画像を取り外す",
+    selectedAlt: "選択中の画像",
+    // 作成フォームの画像選択欄: ボタン1つから吹き出しで選び方を選ぶ。
+    specifyImage: "画像を指定する",
+    specifyImageMenuAria: "画像の指定方法",
+    chooseFromFile: "ファイルから選ぶ",
+    chooseFromUrl: "URLから取得する",
   },
 
   // ------------------------------------------------------------ キャラ設定メニュー
@@ -354,6 +364,7 @@ export const TEXTS = {
       "頻繁に出す",
       "頻繁に出す（強め）",
     ] as readonly string[],
+    traitDisabled: "無効",
     traitFrequencyLabel: "頻度",
     traitFrequencyFollow: "全体に従う",
     traitFrequencyCustom: "全体に従わない",
@@ -593,9 +604,15 @@ export const TEXTS = {
     revertedNote: (date: string) => `${date} に取り消され、変更前の設定に戻っています。`,
     rereviewBadge: "再レビュー",
     tidyBadge: "指示書整理",
+    autoCreateBadge: "自動作成",
+    autoCreateFeedbackHeading: "説明・修正指示",
     tidyFeedbackHeading: "整理の内容",
     awaitingNote:
       "見直しが終わりました。差分と改訂の意図を確認して、承認すると設定に適用されます。",
+    // 承認待ちでは差分を一番上に出し、対象・指摘・改訂の意図・生成記録は
+    // この見出しの下に折りたたみ（初期状態は閉）で置く。
+    detailSectionHeading: REVIEW_DETAIL_HEADING,
+    promptResponseHeading: "生成記録",
     approveButton: "承認して適用",
     rejectButton: "却下",
     approveConfirm: "このレビュー結果を設定に適用しますか？",
@@ -637,6 +654,12 @@ export const TEXTS = {
   // ------------------------------------------------------------ レビュー結果の確認待ち（メインページ）
   reviewApproval: {
     cellText: (name: string) => `${name}のレビュー結果の確認待ちです`,
+    // 再レビュー中（見直しが終わるまで）のセル。自動作成の作成中セルと
+    // 同じく青地で、承認待ちの赤セルと区別する。ログイン待ち・制限待ちは
+    // 理由を添える（自動作成セルと同じ文面の形）。
+    rereviewingCell: (name: string) => `「${name}」を再レビュー中です`,
+    rereviewingCellAuthWait: (name: string) => `「${name}」を再レビュー中です（ログイン待ち）`,
+    rereviewingCellRateWait: (name: string) => `「${name}」を再レビュー中です（制限待ち）`,
     cellButton: "確認",
     cellAria: (name: string) => `${name}のレビュー結果を確認する`,
     sheetTitle: (name: string) => `${name}のレビュー結果`,
@@ -1130,7 +1153,6 @@ export const TEXTS = {
     creating: "作成中…",
     errNoCharacter: "メインの登場人物を1人以上選んでください",
     errTooManyCharacters: "メインの登場人物は最大16人です",
-    errIntervalRequired: "構想レビューをスキップする場合は、生成間隔を指定してください",
     errWeekly: "曜日を1つ以上と時刻を指定してください",
     createFailed: "作成に失敗しました",
     // 作品画面
@@ -1491,6 +1513,7 @@ export const TEXTS = {
       topic: "議題作成",
       novel: "小説生成",
       voice: "音声生成",
+      character_create: "キャラ自動作成",
     } as Record<string, string>,
     statusLabels: {
       pending: "待機中",
@@ -1521,9 +1544,14 @@ export const TEXTS = {
     cancelConfirmBack: "戻る",
   },
 
-  // ------------------------------------------------------------ キャラ取り込みシート
+  // ------------------------------------------------------------ キャラクターを追加ページ
   importSheet: {
     title: "キャラクターを追加",
+    autoButton: "自動で作成する",
+    autoButtonNote: "名前と説明を入れるだけで、Museが設定を作り、全体設定のAIが見直します。",
+    manualButton: "手動で作成する",
+    manualButtonNote: "設定の項目を自分で入力して作成します。",
+    importHeading: "取り込んで作成",
     description:
       "書き出しJSONを貼るか、端末の .json ファイルを選ぶとキャラクターを追加できます。複数人分が入ったファイルもそのまま取り込めます。",
     jsonLabel: "書き出しJSON",
@@ -1541,28 +1569,115 @@ export const TEXTS = {
       `ファイルから取り込みました（追加 ${added}件・更新 ${updated}件）。`,
     multiPartial: (added: number, updated: number, failedNames: string[]) =>
       `追加 ${added}件・更新 ${updated}件を取り込みましたが、${failedNames.length}件は取り込めませんでした（${failedNames.join("、")}）。`,
-    createNewButton: "一から作成する",
-    // 生成用プロンプトのコピー: 指示書＋形式説明を外部AIへ
-    // 貼って設定JSONを作らせるためのもの。
-    generationPromptButton: "AI生成用プロンプトをコピー",
-    generationPromptNote:
-      "外部AIに貼ると、設定の指示書に沿った設定JSONを作らせられます。末尾に対象キャラを書いてください。",
-    generationPromptCopied: "コピーしました。",
-    generationPromptFailed:
-      "コピーできませんでした。下のテキストを長押し（または全選択）してコピーしてください。",
-    generationPromptLoadFailed:
-      "プロンプトを取得できませんでした。もう一度お試しください。",
-    generationPromptTextAria: "AI生成用プロンプトの本文",
+    // 入力途中の控えの復帰
+    restoredNotice: "前回の入力を復帰しました。",
+    discardInput: "入力を消す",
+    discardInputConfirmTitle: "入力を消す",
+    discardInputSectionNames: {
+      auto: "自動作成",
+      manual: "手動作成",
+      importJson: "取り込みJSON",
+    },
+    discardInputConfirm: (sectionName: string) =>
+      `${sectionName}の入力途中の内容を消しますか？`,
+    discardInputDo: "消す",
   },
 
-  // ------------------------------------------------------------ キャラ新規作成シート
+  // ------------------------------------------------------------ キャラ手動作成
   createCharacter: {
-    title: "キャラクターを作成",
-    sheetAria: "キャラクターを一から作成する",
+    title: "手動で作成する",
+    sheetAria: "キャラクターを手動で作成する",
     intro:
       "名前だけ必須で、他の項目は空でも作成できます。作成したキャラクターは、取り込んだキャラクターと同じようにチャット・カテゴリ・レビューの対象になり、キャラ情報の出力でJSONも書き出せます。",
     submit: "作成する",
     submitting: "作成中…",
+    imageHeading: "画像（任意）",
+    imageNote: "選ぶと、作成と同時にキャラクターの画像になります。",
+  },
+
+  // ------------------------------------------------------------ キャラ自動作成
+  characterAutoCreate: {
+    title: "自動で作成する",
+    intro:
+      "名前と説明を入れると、Museがキャラクター設定を作り、全体設定のAIが設定を見直します。終わったら確認待ちになるので、内容を見て承認してください。",
+    nameLabel: "名前",
+    namePlaceholder: "キャラクター名",
+    nameRequired: "名前を入力してください。",
+    descriptionLabel: "説明",
+    descriptionPlaceholder:
+      "どんなキャラクターか書いてください。作品名・出典・性格・口調・関係性など、知っている範囲で構いません。",
+    descriptionRequired: "説明を入力してください。",
+    imageHeading: "画像（任意）",
+    imageNote: "入れると、見た目のヒントとして作成に使われ、承認後はキャラクターの画像になります。",
+    submit: "後はMuseに任せる",
+    submitting: "登録中…",
+    submitFailed: "登録に失敗しました",
+    // 一覧上部の状態セル
+    creatingCell: (name: string) => `「${name}」を作成中です`,
+    creatingCellAuthWait: (name: string) => `「${name}」を作成中です（ログイン待ち）`,
+    creatingCellRateWait: (name: string) => `「${name}」を作成中です（制限待ち）`,
+    reviewingCell: (name: string) => `「${name}」の設定を見直し中です`,
+    reviewingCellAuthWait: (name: string) => `「${name}」の設定を見直し中です（ログイン待ち）`,
+    reviewingCellRateWait: (name: string) => `「${name}」の設定を見直し中です（制限待ち）`,
+    readyCell: (name: string) => `「${name}」が完成しました。確認待ちです`,
+    failedCell: (name: string) => `「${name}」の作成に失敗しました`,
+    cellButton: "確認",
+    cellAria: (name: string) => `「${name}」の自動作成を確認する`,
+    // 詳細・確認画面
+    sheetTitle: (name: string) => `「${name}」の自動作成`,
+    sheetAria: (name: string) => `「${name}」の自動作成の確認`,
+    closeAria: "自動作成の確認を閉じる",
+    statusCreating: "作成中です。生成後に設定を見直してから、確認待ちになります。",
+    statusReviewing: "生成が終わり、全体設定のAIが設定を見直しています。終わると確認待ちになります。",
+    statusAuthWait: "ログイン待ちです。再ログイン後に自動で再開します。",
+    statusRateWait: (when: string) => `制限待ちです。${when}に自動で再開します。`,
+    statusReady: "完成しました。内容を確認して承認すると、キャラ一覧へ登録されます。",
+    statusFailed: "作成に失敗しました。入力は残っているので、再実行するか、入力を直して再投入できます。",
+    inputHeading: "入力した内容",
+    descriptionHeading: "説明",
+    intentHeading: "作成の意図",
+    reviewIntentHeading: "見直しの意図",
+    reviewFailedNote: (reason: string) =>
+      `設定の見直しに失敗したため、生成直後の設定で確認待ちにしています（理由: ${reason}）。気になる所があれば再レビューで作り直せます。`,
+    detailHeading: "キャラクター設定",
+    detailSectionHeading: "詳細",
+    historyHeading: "作成・再レビューの履歴",
+    historyDone: "生成完了",
+    historyFailed: "生成失敗",
+    approveButton: "承認して登録",
+    approveButtonTopAria: "承認して登録（上部）",
+    approveButtonBottomAria: "承認して登録（下部）",
+    approving: "登録中…",
+    approveFailed: "承認に失敗しました",
+    discardButton: "破棄",
+    discardConfirm: "この下書きを破棄しますか？入力と生成結果は削除され、キャラクターは登録されません。",
+    discardDo: "破棄する",
+    discardCancel: "やめる",
+    discardFailed: "破棄に失敗しました",
+    cancelButton: "作成をキャンセル",
+    cancelConfirm: "作成をキャンセルしますか？入力と画像は削除されます。",
+    cancelDo: "キャンセルする",
+    editButton: "手で直す",
+    editTitle: (name: string) => `「${name}」を手で直す`,
+    editSave: "下書きへ保存",
+    editSaving: "保存中…",
+    editSaved: "下書きへ保存しました。承認するとこの設定で登録されます。",
+    editFailed: "保存に失敗しました",
+    rereviewHeading: "再レビュー",
+    rereviewDesc: "違っている所があれば、修正指示を書いて作り直せます。",
+    rereviewLabel: "どう直してほしいか",
+    rereviewPlaceholder: "例: 一人称は「オレ」のはずが「ボク」になっている",
+    rereviewRequired: "修正指示を入力してください。",
+    rereviewSubmit: "再レビューを送る",
+    rereviewSending: "送信中…",
+    rereviewFailed: "再レビューの登録に失敗しました",
+    retryButton: "再実行する",
+    retryFailed: "再実行に失敗しました",
+    editInputButton: "入力を直して再投入",
+    editInputSubmit: "直して再投入する",
+    editInputFailed: "再投入に失敗しました",
+    failReasonLabel: (reason: string) => `理由: ${reason}`,
+    loadFailed: "読み込みに失敗しました。",
   },
 
   // ------------------------------------------------------------ キャラ情報の出力シート

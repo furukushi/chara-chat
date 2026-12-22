@@ -44,17 +44,30 @@
 // 再度制限待ちに入る。キュー画面と小説一覧では「制限待ち」と再開予定
 // 時刻を表示する。
 //
+// 起動方式（投入時点の起動＋予備の巡回）: 返信・レビュー・
+// 再生成・小説・音声・キャラ自動作成・議題の仕事は、キューへ入った
+// 時点で各アクションが仲介を起こす（runSignalAll 共通経路または
+// 専用キック）。定期実行 chara-chat-signal-sweep は5分間隔の予備の
+// 巡回で、時刻到来（スケジュール発火・小説の生成間隔・自動議題）・
+// 保留（auth_wait／rate_wait）の解除判定・pending／processing の
+// 見張り・起動漏れの拾い直しだけを担う。通知配送
+// chara-chat-notify-delivery も5分間隔（通知は最大でその分遅れる）。
+// 通常キックの重複排除キーは20秒バケットで、短時間の連続投入は
+// 1つの仲介へ集約し、バケットが変われば前の仲介が動いていても
+// 新しい仲介を起こせる（同じ仕事の二重処理は begin 系の原子的な
+// 主張で防ぐ）。旧来の通常キック30秒スロットルは、仲介が終わって
+// いる場合でも投入直後の起動を止めて巡回待ちにするため廃止した。
+//
 // 保留解除時の即起動: 再ログイン後の auth_wait 解除が
-// 通常キック（30秒スロットル＋重複排除）で拾われず、3分間隔の見張りの
-// 強制キックでようやく着手して約4分遅れた実測への対策。runSignalAll で
-// 返信・レビュー・再生成・小説の保留（auth_wait／rate_wait）を1件でも
-// 解除した合図では、末尾の仲介起動を見張りと同じ強制キック（専用キー
-// 「chara-mediator-hold-release」。固定キーにして起動中の仲介への
+// 通常キックで拾われず、見張りの強制キックでようやく着手して
+// 約4分遅れた実測への対策。runSignalAll で返信・レビュー・再生成・
+// 小説の保留（auth_wait／rate_wait）を1件でも解除した合図では、
+// 末尾の仲介起動を見張りと同じ強制キック（専用キー
+// 「chara-mediator-hold-release」の1分バケット。起動中の仲介への
 // 重複合図は重複排除で集約する）にし、解除直後に即着手させる。
 // rate_wait の解除でも同じ遅れが起きる形のため同じ扱いにした（解除は
 // 再開予定時刻を過ぎた時だけ起きる）。議題は従来通り専用キーで蹴り
-// 直しており対象外。解除が無い通常送信・定期合図の起動は従来通り
-// 通常キックのままで、着手速度と過剰起動防止は変えていない。
+// 直しており対象外。
 
 // 適用範囲は返信・レビュー・再生成・小説（作品
 // ごとのAI指定含む）で、「自動」議題・小説リサーチ・表紙は従来通り
@@ -223,9 +236,9 @@
 // 承認して初めて適用する（下の全レビュー承認待ち化で approveReview /
 // rejectReview に一般化）。承認時は整理時点の設定と現在の設定が
 // 一致するか確認し、変わっていたら適用を拒否する。
-// (3) 生成用プロンプトのコピー: キャラクター追加画面のボタンが
-// getProfileGenerationPrompt で指示書＋avatar-profile JSONの形式説明＋
-// 生成用追記（不明な欄は空にすること等）を取得してコピーする。
+// (3) キャラクター自動作成: 追加画面の「自動で作成する」から名前・説明・
+// 任意の画像を登録し、仲介（Muse）が指示書＋形式説明で設定JSONを生成、
+// 確認待ちを経て承認で登録する（actions-character-create.ts）。
 // 既存キャラの設定自体はこの変更では書き換えない（整理は利用者が
 // ボタンで実行する）。スキーマは reviews の review_kind / status の
 // 値集合追加のみで、列は CHECK 制約の無い text のため DDL 変更は無し
@@ -517,6 +530,7 @@
 import type { ActionsModule } from "@hatch/space-sdk";
 import { adminActions } from "./actions-admin";
 import { chatActions } from "./actions-chat";
+import { characterCreateActions } from "./actions-character-create";
 import { groupActions } from "./actions-group";
 import { homeActions } from "./actions-home";
 import { importActions } from "./actions-import";
@@ -531,6 +545,7 @@ import { voiceActions } from "./actions-voice";
 export const Actions = {
   ...homeActions,
   ...chatActions,
+  ...characterCreateActions,
   ...importActions,
   ...groupActions,
   ...reviewActions,

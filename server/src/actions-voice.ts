@@ -16,7 +16,7 @@ import type { CharacterRow, Db, GroupRow } from "./core";
 import { sha256Hex } from "./images-fetch";
 import { charImageUrl } from "./state-builders";
 import { sniffAudioKind } from "./audio-format";
-import { kickMediator } from "./mediator";
+import { dedupeBucketKey, kickMediator } from "./mediator";
 import {
 BUILTIN_SE_ID,
 BUILTIN_SE_NAME,
@@ -273,7 +273,7 @@ export const voiceActions = {
       await sweepVoiceJobs(db);
       invalidateScopedQueries(ctx, [["voice-settings"], ["character-voice"], ["voice-state"], ["queue"]]);
       if (args.enabled === true && (await hasPendingVoiceJobs(ctx, db))) {
-        await kickMediator(ctx, db, 0, { force: true, dedupeKey: "chara-mediator-voice" });
+        await kickMediator(ctx, db, 0, { force: true, dedupeKey: dedupeBucketKey("chara-mediator-voice") });
       }
       return { ok: true };
     },
@@ -1251,7 +1251,7 @@ export const voiceActions = {
         all: args.all === true,
       });
       if (result.created > 0) {
-        await kickMediator(ctx, db, 0, { force: true, dedupeKey: "chara-mediator-voice" });
+        await kickMediator(ctx, db, 0, { force: true, dedupeKey: dedupeBucketKey("chara-mediator-voice") });
         invalidateScopedQueries(ctx, [["voice-state", args.target_kind, args.target_id], ["queue"]]);
       }
       return result;
@@ -1708,7 +1708,7 @@ export const voiceActions = {
         force: args.force === true,
       });
       if (result.created > 0) {
-        await kickMediator(ctx, db, 0, { force: true, dedupeKey: "chara-mediator-voice" });
+        await kickMediator(ctx, db, 0, { force: true, dedupeKey: dedupeBucketKey("chara-mediator-voice") });
         invalidateScopedQueries(ctx, [["novel-voice", args.novel_id], ["queue"]]);
       }
       return result;

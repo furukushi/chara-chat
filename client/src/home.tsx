@@ -16,6 +16,7 @@ import { deviceKey, sortCharactersBy, categoryOccurrencesBy, saveFile, exportFol
 import type { CharSort, CharSortDir, GroupItem, CharacterItem, SaveFileResult, View, ScheduleItem, GlobalSettings, Home, HomeTab } from "./shared";
 import { ConfirmSheet, SheetHeader, TopActionBar, useBackdropClose } from "./sheets";
 import { ReviewApprovalCells } from "./review";
+import { CharacterCreateCells } from "./character-auto-create";
 import { CharacterCheckList, SelectedCharacterIcons, autoFrameActive, Avatar, UnreadBadge, AutoRemainingBadge, CategoryChips, StatusBadge, VoiceGeneratingBadge, UnrepliedBadge, PageNav, LoadingIndicator } from "./widgets";
 import { CharacterVoiceSheet, VoiceGlobalSettings } from "./voice";
 
@@ -1478,6 +1479,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
         {importBanners}
         <NovelCompletionNotices go={go} homeTab={homeTab} />
         <ReviewApprovalCells />
+        <CharacterCreateCells />
         {homeTab === "personal" && (
           <section aria-label={T.home.charactersSectionAria}>
             {personalControls(
@@ -1610,6 +1612,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       {importBanners}
       <NovelCompletionNotices go={go} homeTab={homeTab} />
       <ReviewApprovalCells />
+      <CharacterCreateCells />
       {homeTab === "personal" && (
       <section aria-label={T.home.charactersSectionAria}>
         {personalControls(false, categories, characters.length > 0)}

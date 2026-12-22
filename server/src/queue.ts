@@ -1,7 +1,6 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { targetLabel } from "./app-log";
-import { deletePendingAutoReviews } from "./auto-review";
 import { findCharacter, getMeta, getMetaMany } from "./core";
 import type { Db } from "./core";
 import { materializeFailedDraft } from "./requests";
@@ -16,8 +15,10 @@ import { VOICE_JOB_TERMINAL_SCRUB } from "./voice";
 // 一覧の組み立てとキャンセル処理。待ちの正は既存の各テーブル・meta で、
 // 新規テーブルは持たない。
 // - reply: reply_requests の pending / processing / auth_wait / rate_wait
-// - review: reviews の pending / processing / auth_wait / rate_wait（自動レビュー含む）
+// - review: reviews の pending / processing / auth_wait / rate_wait
 // - regen: regenerations の pending / processing / auth_wait / rate_wait（候補 seq>=1）
+// - character_create: character_create_drafts の pending / processing /
+//   auth_wait / rate_wait（キャラクター自動作成。キャンセルは下書きごと削除）
 // - topic: meta の topic_pending が立っている対象（保留は topic_auth_wait、
 // 制限待ちは topic_rate_wait）
 //
@@ -30,7 +31,7 @@ import { VOICE_JOB_TERMINAL_SCRUB } from "./voice";
 // 予定時刻（resume_at）も示す。再開は releaseRateHeld* が担う。
 
 export type QueueItemRow = {
-  kind: "reply" | "review" | "regen" | "topic" | "novel" | "voice";
+  kind: "reply" | "review" | "regen" | "topic" | "novel" | "voice" | "character_create";
   /** reply=リクエストID / review=レビューID / regen=再生成ID / topic=対象ID。 */
   id: number;
   /** reply・regen・topic は対象の種別（chat / group）。review は対象種別
@@ -280,6 +281,28 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
     });
   }
 
+  // キャラクター自動作成: pending / processing / auth_wait / rate_wait の下書き。
+  const createDrafts = await db
+    .select()
+    .from(schema.characterCreateDrafts)
+    .where(
+      inArray(schema.characterCreateDrafts.status, ["pending", "processing", "auth_wait", "rate_wait"]),
+    )
+    .orderBy(asc(schema.characterCreateDrafts.id));
+  for (const d of createDrafts) {
+    items.push({
+      kind: "character_create",
+      id: d.id,
+      target_kind: "character_create",
+      target_label: d.name,
+      detail: d.phase === "review" ? "設定見直し" : d.feedback ? "再レビュー" : "",
+      status: queueStatusOf(d.status),
+      origin: "manual",
+      created_at: d.createdAt.toISOString(),
+      resume_at: d.status === "rate_wait" ? resumeAtIso(d.failDetail, d.finishedAt, d.createdAt) : "",
+    });
+  }
+
   items.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0));
   return items;
 }
@@ -291,9 +314,7 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
  *   にし（処理中でも同様。その場合、生成結果は completeRequest が
  *   processing の時だけ受理するため破棄される）、対象だった利用者発言を
  *   ログから取り除いて戻し下書きへ保存する（自動生成は下書きを作らない。
- *   materializeFailedDraft が発生源で判定する）。紐付く未実行・保留中の
- *   自動レビューも取り除く（実行中の分は completeReview 側で、紐付く
- *   リクエストが取り消されていたら適用しないことで対処する）。
+ *   materializeFailedDraft が発生源で判定する）。
  * - review / regen: その仕事を取りやめるだけ（状態を cancelled にする）
  *   で、会話データには影響させない。処理中のものを取りやめた場合も、
  *   書き戻しは processing の時だけ受理されるため結果は反映されない。
@@ -303,8 +324,22 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
  */
 export async function cancelQueueItem(
   db: Db,
-  ref: { kind: "reply" | "review" | "regen" | "topic" | "novel" | "voice"; id: number; target_kind: string },
+  ref: { kind: "reply" | "review" | "regen" | "topic" | "novel" | "voice" | "character_create"; id: number; target_kind: string },
 ): Promise<boolean> {
+  if (ref.kind === "character_create") {
+    // 自動作成のキャンセルは下書きごと削除する（入力・画像も残さない。
+    // 失敗時だけ入力を残す扱いと分ける）。
+    const res = await db
+      .delete(schema.characterCreateDrafts)
+      .where(
+        and(
+          eq(schema.characterCreateDrafts.id, ref.id),
+          inArray(schema.characterCreateDrafts.status, ["pending", "processing", "auth_wait", "rate_wait"]),
+        ),
+      )
+      .returning({ id: schema.characterCreateDrafts.id });
+    return res.length > 0;
+  }
   if (ref.kind === "voice") {
     const res = await db
       .update(schema.voiceJobs)
@@ -346,7 +381,6 @@ export async function cancelQueueItem(
       )
       .returning({ id: schema.replyRequests.id });
     if (!res.length) return false;
-    await deletePendingAutoReviews(db, req.id);
     await materializeFailedDraft(db, req, "cancelled");
     return true;
   }

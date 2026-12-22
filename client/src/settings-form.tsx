@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { InputHTMLAttributes, ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
@@ -9,9 +9,44 @@ import { CollapsibleFrame } from "./widgets";
 import { FIELDS, errMsg } from "./shared";
 import type { CharacterSettingsTarget } from "./shared";
 import { SheetHeader, useBackdropClose } from "./sheets";
+import { ImageSelectField } from "./image-edit";
+import type { SelectedImage } from "./image-edit";
 
 
 type SettingsFormData = ApiResponse<typeof api, "getCharacterSettingsForm">;
+/** フォーム初期値（id・表示名・編集可否はフォーム本体では使わない）。 */
+export type SettingsFormInitial = Omit<SettingsFormData, "id" | "display_name" | "editable">;
+/** 保存で送る値（設定フォームの項目一式）。 */
+export type SettingsFormFields = {
+  name: string;
+  summary: string;
+  greeting: string;
+  background_text: string;
+  background_links: string[];
+  link_summary: string;
+  portrayal_focus: string;
+  video_urls: string[];
+  video_notes: string;
+  user_relationship: string;
+  call_user_as: string;
+  speech_style: string;
+  speech_first_person: string;
+  speech_second_person: string;
+  speech_catchphrase: string;
+  speech_memo: string;
+  theme_color: string;
+  avatar_memory: string;
+  elements: { key: string; value: string }[];
+  flavor_level: number;
+  traits: {
+    id: string;
+    label: string;
+    examples: string[];
+    enabled: boolean;
+    frequency: number | null;
+    scenes: string[];
+  }[];
+};
 
 /** 新規作成フォームの初期値（全項目空）。名前だけ入力すれば作成できる。 */
 const EMPTY_SETTINGS_FORM: SettingsFormData = {
@@ -233,7 +268,7 @@ function ThemeColorField({
   );
 }
 
-type TraitDraft = {
+export type TraitDraft = {
   id: string;
   label: string;
   examplesText: string;
@@ -254,6 +289,36 @@ type TraitDraft = {
 };
 type ElementDraft = { key: string; value: string };
 
+/** 手動作成フォームの入力途中の内容そのもの（送信形ではなく画面の
+ * 状態のまま。1行1件の欄は打った通りのテキスト、特性は場面チップの
+ * 控えや自由入力中の文字まで含む）。入力中にアプリを離れても
+ * 復帰できるよう、追加ページが控えとして保存・復元する。 */
+export type ManualCreateInput = {
+  image: SelectedImage | null;
+  imageUrl: string;
+  name: string;
+  summary: string;
+  greeting: string;
+  backgroundText: string;
+  linksText: string;
+  linkSummary: string;
+  portrayalFocus: string;
+  videoUrlsText: string;
+  videoNotes: string;
+  userRelationship: string;
+  callUserAs: string;
+  speechStyle: string;
+  firstPerson: string;
+  secondPerson: string;
+  catchphrase: string;
+  speechMemo: string;
+  themeColor: string;
+  avatarMemory: string;
+  elements: ElementDraft[];
+  flavorLevel: number;
+  traits: TraitDraft[];
+};
+
 /** 設定の編集フォーム本体。初期値は取得済みのフォームデータから作る。
  * character が null の場合は新規作成モードで、同じ項目フォーマットのまま
  * createCharacter へ送る（レビューボタンは出さない）。
@@ -270,39 +335,55 @@ function CharacterSettingsEditForm({
   onClose,
   onSaved,
   onOpenReview,
+  onSaveFields,
+  submitLabel,
+  initialInput,
+  onInputChange,
 }: {
   character: CharacterSettingsTarget | null;
-  initial: SettingsFormData;
+  initial: SettingsFormInitial;
   /** キャンセル時の戻り先。 */
   onClose: () => void;
   /** 保存成功時の遷移先。省略時は onClose と同じ（シートを閉じる）。 */
   onSaved?: () => void;
   onOpenReview?: () => void;
+  /** 自動作成の下書き手編集用: 保存先を呼び出し側へ委ねる。 */
+  onSaveFields?: (fields: SettingsFormFields) => Promise<void>;
+  submitLabel?: string;
+  /** 手動作成用: 復帰した入力途中の内容（あれば初期値より優先する）。 */
+  initialInput?: ManualCreateInput | null;
+  /** 手動作成用: 入力が変わるたび現在の内容を渡す（控えの保存用）。
+   * 既存キャラの編集・下書き手編集では渡さない。 */
+  onInputChange?: (input: ManualCreateInput) => void;
 }) {
   const queryClient = useQueryClient();
-  const isCreate = character === null;
-  const F = isCreate ? FIELDS.createCharacter : FIELDS.updateCharacterSettings;
-  const [name, setName] = useState(initial.name);
-  const [summary, setSummary] = useState(initial.summary);
-  const [greeting, setGreeting] = useState(initial.greeting);
-  const [backgroundText, setBackgroundText] = useState(initial.background_text);
-  const [linksText, setLinksText] = useState(initial.background_links.join("\n"));
-  const [linkSummary, setLinkSummary] = useState(initial.link_summary);
-  const [portrayalFocus, setPortrayalFocus] = useState(initial.portrayal_focus);
-  const [videoUrlsText, setVideoUrlsText] = useState(initial.video_urls.join("\n"));
-  const [videoNotes, setVideoNotes] = useState(initial.video_notes);
-  const [userRelationship, setUserRelationship] = useState(initial.user_relationship);
-  const [callUserAs, setCallUserAs] = useState(initial.call_user_as);
-  const [speechStyle, setSpeechStyle] = useState(initial.speech_style);
-  const [firstPerson, setFirstPerson] = useState(initial.speech_first_person);
-  const [secondPerson, setSecondPerson] = useState(initial.speech_second_person);
-  const [catchphrase, setCatchphrase] = useState(initial.speech_catchphrase);
-  const [speechMemo, setSpeechMemo] = useState(initial.speech_memo);
-  const [themeColor, setThemeColor] = useState(initial.theme_color);
-  const [avatarMemory, setAvatarMemory] = useState(initial.avatar_memory);
-  const [elements, setElements] = useState<ElementDraft[]>(initial.elements);
-  const [flavorLevel, setFlavorLevel] = useState(initial.flavor_level);
+  const isDraftEdit = !!onSaveFields;
+  const isCreate = character === null && !isDraftEdit;
+  const F = character === null ? FIELDS.createCharacter : FIELDS.updateCharacterSettings;
+  const [image, setImage] = useState<SelectedImage | null>(initialInput?.image ?? null);
+  const [imageUrl, setImageUrl] = useState(initialInput?.imageUrl ?? "");
+  const [name, setName] = useState(initialInput?.name ?? initial.name);
+  const [summary, setSummary] = useState(initialInput?.summary ?? initial.summary);
+  const [greeting, setGreeting] = useState(initialInput?.greeting ?? initial.greeting);
+  const [backgroundText, setBackgroundText] = useState(initialInput?.backgroundText ?? initial.background_text);
+  const [linksText, setLinksText] = useState(initialInput?.linksText ?? initial.background_links.join("\n"));
+  const [linkSummary, setLinkSummary] = useState(initialInput?.linkSummary ?? initial.link_summary);
+  const [portrayalFocus, setPortrayalFocus] = useState(initialInput?.portrayalFocus ?? initial.portrayal_focus);
+  const [videoUrlsText, setVideoUrlsText] = useState(initialInput?.videoUrlsText ?? initial.video_urls.join("\n"));
+  const [videoNotes, setVideoNotes] = useState(initialInput?.videoNotes ?? initial.video_notes);
+  const [userRelationship, setUserRelationship] = useState(initialInput?.userRelationship ?? initial.user_relationship);
+  const [callUserAs, setCallUserAs] = useState(initialInput?.callUserAs ?? initial.call_user_as);
+  const [speechStyle, setSpeechStyle] = useState(initialInput?.speechStyle ?? initial.speech_style);
+  const [firstPerson, setFirstPerson] = useState(initialInput?.firstPerson ?? initial.speech_first_person);
+  const [secondPerson, setSecondPerson] = useState(initialInput?.secondPerson ?? initial.speech_second_person);
+  const [catchphrase, setCatchphrase] = useState(initialInput?.catchphrase ?? initial.speech_catchphrase);
+  const [speechMemo, setSpeechMemo] = useState(initialInput?.speechMemo ?? initial.speech_memo);
+  const [themeColor, setThemeColor] = useState(initialInput?.themeColor ?? initial.theme_color);
+  const [avatarMemory, setAvatarMemory] = useState(initialInput?.avatarMemory ?? initial.avatar_memory);
+  const [elements, setElements] = useState<ElementDraft[]>(initialInput?.elements ?? initial.elements);
+  const [flavorLevel, setFlavorLevel] = useState(initialInput?.flavorLevel ?? initial.flavor_level);
   const [traits, setTraits] = useState<TraitDraft[]>(
+    initialInput?.traits ??
     initial.traits.map((t) => {
       const scenes = [...new Set(t.scenes.map((s) => s.trim()).filter(Boolean))];
       return {
@@ -325,6 +406,62 @@ function CharacterSettingsEditForm({
   // 「詳細設定」の折りたたみだけ開閉をここで持つ。テーマカラーの形式
   // エラー時に、閉じたままだと直す欄が見えないため自動で開く。
   const [openDetail, setOpenDetail] = useState(false);
+
+  // 手動作成の入力途中の控え用に、現在の内容を呼び出し側へ渡す。
+  // 開いた直後にも一度渡す（復帰した内容をそのまま控え直すだけで、
+  // 呼び出し側が前回保存分と同じなら保存は走らない）。
+  useEffect(() => {
+    onInputChange?.({
+      image,
+      imageUrl,
+      name,
+      summary,
+      greeting,
+      backgroundText,
+      linksText,
+      linkSummary,
+      portrayalFocus,
+      videoUrlsText,
+      videoNotes,
+      userRelationship,
+      callUserAs,
+      speechStyle,
+      firstPerson,
+      secondPerson,
+      catchphrase,
+      speechMemo,
+      themeColor,
+      avatarMemory,
+      elements,
+      flavorLevel,
+      traits,
+    });
+  }, [
+    onInputChange,
+    image,
+    imageUrl,
+    name,
+    summary,
+    greeting,
+    backgroundText,
+    linksText,
+    linkSummary,
+    portrayalFocus,
+    videoUrlsText,
+    videoNotes,
+    userRelationship,
+    callUserAs,
+    speechStyle,
+    firstPerson,
+    secondPerson,
+    catchphrase,
+    speechMemo,
+    themeColor,
+    avatarMemory,
+    elements,
+    flavorLevel,
+    traits,
+  ]);
 
   // 保存で送る値そのもの。変更検知（保存ボタンの下の注記を出すかどうか）
   // にも使うため、送信時ではなくここで組み立てる。
@@ -397,10 +534,20 @@ function CharacterSettingsEditForm({
   const isDirty = JSON.stringify(fields) !== initialFieldsJson;
 
   const save = useMutation({
-    mutationFn: async () =>
-      character === null
-        ? await api.createCharacter(fields)
-        : await api.updateCharacterSettings({ character_id: character.id, ...fields }),
+    mutationFn: async () => {
+      if (onSaveFields) {
+        await onSaveFields(fields);
+        return;
+      }
+      if (character === null) {
+        await api.createCharacter({
+          ...fields,
+          ...(image ? { image_base64: image.image_base64, image_mime: image.image_mime } : {}),
+        });
+        return;
+      }
+      await api.updateCharacterSettings({ character_id: character.id, ...fields });
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["home"] });
       if (character !== null) {
@@ -467,6 +614,13 @@ function CharacterSettingsEditForm({
         <p className="text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.createCharacter.intro}
         </p>
+      )}
+
+      {isCreate && (
+        <EditSection title={T.createCharacter.imageHeading}>
+          <p className="text-xs" style={{ color: "var(--dim)" }}>{T.createCharacter.imageNote}</p>
+          <ImageSelectField value={image} onChange={setImage} urlInput={imageUrl} onUrlInputChange={setImageUrl} />
+        </EditSection>
       )}
 
       <EditSection title={T.settingsEdit.sectionBasic}>
@@ -815,34 +969,42 @@ function CharacterSettingsEditForm({
         </button>
       )}
       <div className="flex gap-3">
-        <button type="button" onClick={onClose} className="flex-1 rounded-full px-4 py-2.5 font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
-          {T.common.cancel}
-        </button>
+        {/* 手動作成（isCreate）はページ上部に戻る操作があるため、
+            下のキャンセルは出さず作成ボタンだけにする。 */}
+        {!isCreate && (
+          <button type="button" onClick={onClose} className="flex-1 rounded-full px-4 py-2.5 font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
+            {T.common.cancel}
+          </button>
+        )}
         {/* 新規作成で名前が空の間は押しても効果が無いため、
             グレーアウトして押せなくする。名前を入れると色が戻る。 */}
         <button
           type="button"
           onClick={submit}
-          disabled={save.isPending || (isCreate && !name.trim())}
-          className={`flex-1 rounded-full px-4 py-2.5 font-bold ${isCreate && !name.trim() ? "" : "disabled:opacity-50"}`}
+          disabled={save.isPending || ((isCreate || isDraftEdit) && !name.trim())}
+          className={`flex-1 rounded-full px-4 py-2.5 font-bold ${(isCreate || isDraftEdit) && !name.trim() ? "" : "disabled:opacity-50"}`}
           style={
-            isCreate && !name.trim()
+            (isCreate || isDraftEdit) && !name.trim()
               ? { background: "var(--surface-alt)", color: "var(--dim)" }
               : { background: "var(--accent-bg)", color: "#fff" }
           }
         >
-          {isCreate
+          {isDraftEdit
             ? save.isPending
-              ? T.createCharacter.submitting
-              : T.createCharacter.submit
-            : save.isPending
-              ? T.common.saving
-              : T.common.save}
+              ? T.characterAutoCreate.editSaving
+              : (submitLabel ?? T.common.save)
+            : isCreate
+              ? save.isPending
+                ? T.createCharacter.submitting
+                : T.createCharacter.submit
+              : save.isPending
+                ? T.common.saving
+                : T.common.save}
         </button>
       </div>
       {/* 保存の注記は保存ボタンの下に、未保存の変更がある時だけ出す。
 新規作成には出さない。 */}
-      {!isCreate && isDirty && (
+      {!isCreate && !isDraftEdit && isDirty && (
         <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.settingsEdit.saveNote}
         </p>
@@ -982,15 +1144,58 @@ export function CharacterSettingsEditSheet({ character, onClose }: { character: 
   );
 }
 
-/** キャラクターを一から作成するフォーム（キャラ追加ページの
- * 「一から作成する」から開く）。「設定を編集する」と同じ項目
+/** キャラクターを手動で作成するフォーム（キャラ追加ページの
+ * 「手動で作成する」から開く）。「設定を編集する」と同じ項目
  * フォーマットのフォームを使い、名前だけ必須で作成できる。
  * 作成したキャラは取り込みで追加したキャラと同じ扱い。
- * ページの見出し・戻る操作は呼び出し側（キャラ追加ページ）が持つ。
- * キャンセルはキャラ追加ページへ、保存成功は一覧へ戻る。 */
-export function CharacterCreateForm({ onCancel, onSaved }: { onCancel: () => void; onSaved: () => void }) {
+ * ページの見出し・戻る操作は呼び出し側（キャラ追加ページ）が持つ
+ * （下のキャンセルは出さない）。保存成功は一覧へ戻る。 */
+export function CharacterCreateForm({
+  onSaved,
+  initialInput,
+  onInputChange,
+}: {
+  onSaved: () => void;
+  /** 復帰した入力途中の内容（追加ページの控え）。 */
+  initialInput?: ManualCreateInput | null;
+  /** 入力が変わるたび現在の内容を渡す（控えの保存用）。 */
+  onInputChange?: (input: ManualCreateInput) => void;
+}) {
   return (
-    <CharacterSettingsEditForm character={null} initial={EMPTY_SETTINGS_FORM} onClose={onCancel} onSaved={onSaved} />
+    <CharacterSettingsEditForm
+      character={null}
+      initial={EMPTY_SETTINGS_FORM}
+      onClose={onSaved}
+      onSaved={onSaved}
+      initialInput={initialInput}
+      onInputChange={onInputChange}
+    />
+  );
+}
+
+/** キャラクター自動作成の下書きを手で直すフォーム（確認画面から開く）。
+ * 「設定を編集する」と同じ項目フォーマットで、保存先は下書き
+ * （updateCharacterCreateDraftProfile）へ呼び出し側が渡す。 */
+export function CharacterDraftEditForm({
+  initial,
+  onCancel,
+  onSaved,
+  onSaveFields,
+}: {
+  initial: SettingsFormInitial;
+  onCancel: () => void;
+  onSaved: () => void;
+  onSaveFields: (fields: SettingsFormFields) => Promise<void>;
+}) {
+  return (
+    <CharacterSettingsEditForm
+      character={null}
+      initial={initial}
+      onClose={onCancel}
+      onSaved={onSaved}
+      onSaveFields={onSaveFields}
+      submitLabel={T.characterAutoCreate.editSave}
+    />
   );
 }
 

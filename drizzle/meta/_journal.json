@@ -568,6 +568,20 @@
       "when": 1796772974233,
       "tag": "0081_default_sound_effect_overlap_off",
       "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "6",
+      "when": 1796772975233,
+      "tag": "0082_add_character_create_drafts",
+      "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "6",
+      "when": 1796772976233,
+      "tag": "0083_add_phase_and_review_intent_to_character_create_drafts",
+      "breakpoints": true
     }
   ]
 }

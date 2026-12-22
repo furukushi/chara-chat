@@ -1,14 +1,9 @@
-import {
-  AUTO_REVIEW_POLICY_LINES,
-  AUTO_REVIEW_ROLEPLAY_POLICY_LINES,
-  REVIEW_LINE_FORMAT,
-  REVIEW_LINE_NO_RECENCY,
-} from "./auto-review";
+import { REVIEW_LINE_FORMAT, REVIEW_LINE_NO_RECENCY } from "./auto-review";
 import { INTENT_MARKER, NO_CHANGE_MARKER } from "./reviews";
 import { SETTINGS_GUIDE } from "./settings-guide";
 
 /**
- * 設定レビュー（手動・自動・指示書に沿って整理・再レビュー）の
+ * 設定レビュー（手動・指示書に沿って整理・再レビュー）の
  * プロンプト組み立て。実生成（actions-mediator の
  * getReviewWorkItems）とプロンプト確認ページ（prompt-catalog）の
  * 両方がここを通るため、表示と実生成の文面が乖離しない。
@@ -30,64 +25,6 @@ export function reviewJsonSpec(c: { name: string; sourceProfileId: string | null
     `1. 設定を変更する場合: 修正後の設定JSON全文（avatar-profile形式。format は "avatar-profile"、name は「${c.name.trim()}」${c.sourceProfileId ? `、id は「${c.sourceProfileId}」` : ""} とすること）。JSONの項目と値は材料のものをそのまま保つこと。その直後に改行を挟んで「${INTENT_MARKER}」という行を1行だけ置き、その後に改訂の意図を書くこと（材料に意図の文章があればそのまま保つこと）。`,
     `2. 設定を変更しない場合: 1行目に「${NO_CHANGE_MARKER}」とだけ書き、続けて「${INTENT_MARKER}」の行を1行だけ置き、その後に変更しなかった理由を書くこと（設定JSONは含めない）。`,
   ].join("\n");
-}
-
-export function buildAutoReviewPrompt(input: {
-  isRoleplay: boolean;
-  sourceJson: string;
-  batchText: string;
-  historyLine: string | null;
-  manualLines: string[];
-  pastLines: string[];
-}): { systemPrompt: string; userPrompt: string } {
-  const autoSystemPrompt = [
-    input.isRoleplay
-      ? "あなたは、キャラクター設定JSONの見直し担当です。これは「自動レビュー（なりきり）」です。利用者がこのキャラクターになりきって書いた文（なりきり文）は、そのキャラクターの正しい文章そのものです。なりきり文を文体の正本とし、性格や各種パラメータの修正材料として、設定を徹底的に見直します。この見直しは返信生成の前に行われ、見直し後の設定で返信が生成されます。"
-      : "あなたは、キャラクター設定JSONの見直し担当です。これは「自動レビュー」です。今回送られた利用者のメッセージから、設定へ取り込むべき新しい事実や、既存の設定への訂正を見直します。メッセージに設定や振る舞いへの指摘・訂正の意図が含まれている場合は、それを通常レビューの指摘として扱ってください。この見直しは返信生成の前に行われ、見直し後の設定で返信が生成されます。",
-    "",
-    "--- 自動レビューの方針（厳守） ---",
-    ...(input.isRoleplay ? AUTO_REVIEW_ROLEPLAY_POLICY_LINES : AUTO_REVIEW_POLICY_LINES),
-    "",
-    REVIEW_MATERIAL_NOTE,
-    "--- 出力のルール（厳守） ---",
-    "- 反映する場合は、修正後の設定JSON全文を返し、その直後に改行を挟んで「" + INTENT_MARKER + "」という行を1行だけ置き、その後に改訂の意図を書く。前置き・コードフェンス（```）・マークダウンは一切付けない。",
-    `- 反映すべきものが無い（変更なしの）場合は、設定JSONを一切出力しない。1行目に「${NO_CHANGE_MARKER}」とだけ書き、続けて「${INTENT_MARKER}」の行を1行だけ置き、その後に変更しなかった理由を書く。`,
-    "- 改訂の意図には、何を狙って、どこをどう変えたかを簡潔に書く。設定を変更しなかった場合は、変更しなかった理由を書く。意図の文章は設定JSONには含めない（JSONの後ろの区切り行以降にだけ書く）。",
-    REVIEW_LINE_FORMAT,
-    "- キー構造・値の形式は元のまま保持する。方針に基づく追加・更新と、それに直接重複する記述の整理以外では、関係ない項目の内容を変えない。",
-    "- background.portrayal_focus は「演じる姿・状況」の指定（このキャラクターを演じる前提の姿・状況）である。ただし background.portrayal_focus_status が \"failed\" の場合は、資料に当たる部分が無いと判定済みであり、その指定は無効として扱う。方針と無関係に portrayal_focus や portrayal_focus_status を書き換えないこと。",
-    "- background.video_notes は参考所見であり、指摘と無関係に書き換えない。",
-    "- speech.tuning（話し方チューニング）はこのアプリでは使わないため変更しないこと。丁寧さ・明るさ・長さの問題も話し方の記述で直すこと。theme_color は表示専用の色であり、方針と無関係に書き換えないこと。",
-  ].join("\n");
-  const autoUserPrompt = [
-    "--- 対象キャラクターの現在の設定JSON ---",
-    input.sourceJson,
-    "",
-    input.isRoleplay
-      ? "--- 今回送られた利用者のなりきり文（判断材料はこれだけ） ---"
-      : "--- 今回送られた利用者のメッセージ（設定へ反映する根拠はこれだけ） ---",
-    ...(input.batchText.trim()
-      ? input.batchText.split("\n")
-      : [input.isRoleplay ? "（なりきり文がありません）" : "（利用者のメッセージがありません）"]),
-    // なりきり時は会話履歴を一切含めない。なりきりで無い時だけ、
-    // 文脈参考として直近1件の節を挟む。
-    ...(input.isRoleplay
-      ? []
-      : [
-          "",
-          "--- 直近の会話履歴（文脈の参考: 直近1件のみ。ここから読み取れる内容は設定へ反映しない） ---",
-          input.historyLine ?? "（直近の会話履歴はありません）",
-        ]),
-    "",
-    "--- 直近の手動変更・取り消しの履歴（自動レビューで再反映しない） ---",
-    ...(input.manualLines.length ? input.manualLines : ["（手動変更・取り消しの履歴はありません）"]),
-    "",
-    "--- このキャラクターの過去のレビュー（指摘と見直し結果の要約） ---",
-    ...(input.pastLines.length ? input.pastLines : ["（過去のレビューはありません）"]),
-    "",
-    `上記の「自動レビューの方針」に従って、今回の${input.isRoleplay ? "なりきり文" : "利用者のメッセージ"}から設定へ反映すべきものがあれば修正後の設定JSON全文を出力してください。反映すべきものが無ければ、JSONを出力せず、1行目に「${NO_CHANGE_MARKER}」と書き、続けて「${INTENT_MARKER}」の行と変更しなかった理由だけを出力してください。変更する場合は、JSONの後には「${INTENT_MARKER}」の行を置き、何を狙ってどこをどう変えたかを続けて書いてください。`,
-  ].join("\n");
-  return { systemPrompt: autoSystemPrompt, userPrompt: autoUserPrompt };
 }
 
 export function buildTidyReviewPrompt(input: {
@@ -249,4 +186,46 @@ export function buildManualReviewPrompt(input: {
     `上記の指摘を反映し、システムプロンプトの「見直しの方針」に従って設定全体の冗長な部分も削った、修正後の設定JSON全文を出力してください。頻度が問題の場合は文章ではなく数値で調整してください。変更する場合は、JSONの後には「${INTENT_MARKER}」の行を置き、何を狙ってどこをどう変えたかを続けて書いてください。設定を変更しない場合は、JSONを出力せず、1行目に「${NO_CHANGE_MARKER}」と書き、続けて「${INTENT_MARKER}」の行と変更しなかった理由だけを出力してください。`,
   ].join("\n");
   return { systemPrompt, userPrompt };
+}
+
+/** 自動作成の生成後見直しの依頼文（履歴表示の材料にもなる）。 */
+export const AUTO_CREATE_REVIEW_FEEDBACK =
+  "自動作成で生成されたばかりの設定です。元の説明（と修正指示）に沿っているか、指示書に反する重複・メタ情報・利用者との関係の点在が無いか、欄の役割に合っているかを見直してください。説明と食い違う所は説明に合わせて直し、不足は確かな範囲で補ってください。";
+
+/**
+ * キャラクター自動作成の生成後見直し。既存の設定全体レビュー
+ * （buildManualReviewPrompt）と同じ方針・出力形式で、材料は生成直後の
+ * 下書き設定JSONと、元の入力（名前・説明・修正指示）と作成の意図。
+ * 実行するAIは全体設定「返信を考えるAI」（呼び出し側が engine / model
+ * を付ける）。結果は下書きへ反映してから確認待ちにするため、ここでは
+ * 承認待ちの改訂行は作らない（completeCharacterCreate が受理する）。
+ */
+export function buildAutoCreateReviewPrompt(input: {
+  name: string;
+  description: string;
+  feedback: string;
+  intent: string;
+  sourceJson: string;
+}): { systemPrompt: string; userPrompt: string } {
+  const contextLines = [
+    "（このレビューは、キャラクター自動作成で生成されたばかりの設定に対する見直しです。対象の発言はありません。生成の元になった入力は次の通りです）",
+    "",
+    `名前: ${input.name}`,
+    "",
+    "説明:",
+    input.description,
+  ];
+  if (input.feedback.trim()) {
+    contextLines.push("", "修正指示（再レビュー）:", input.feedback);
+  }
+  if (input.intent.trim()) {
+    contextLines.push("", "作成の意図:", input.intent);
+  }
+  return buildManualReviewPrompt({
+    sourceJson: input.sourceJson,
+    pastLines: [],
+    targetKind: "settings",
+    contextLines,
+    feedback: AUTO_CREATE_REVIEW_FEEDBACK,
+  });
 }

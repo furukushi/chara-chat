@@ -250,7 +250,8 @@ export type ScheduleRow = typeof schema.schedules.$inferSelect;
 
 // ------------------------------------------------------- スケジューリング
 //
-// 発火判定は runSignalAll の中で行う（1分間隔の定期実行が駆動する）。
+// 発火判定は runSignalAll の中で行う（保存時点の判定と、5分間隔の
+// 予備巡回が駆動する。仕事の投入自体は投入時点で仲介を起こす）。
 // 判定は Asia/Tokyo。JST は UTC+9 固定で夏時間がないため、UTC へ9時間を
 // 足した値の UTC 成分で JST の暦として計算する。
 //

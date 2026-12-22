@@ -37,7 +37,7 @@ import { engineLabel, readReplyAiSettings, recordEngineAuthError } from "./reply
 // かった。つまり欠けていたのは「報告→チャット表示」の最後の一区間である。
 // そのため では通知の受け渡しを仲介から完全に切り離した。配送は、
 // チャット配送先（ユーザーのメインチャット）を明示したエージェント型の
-// 定期実行 chara-chat-notify-delivery（1分間隔、所有者はこのスペース）
+// 定期実行 chara-chat-notify-delivery（5分間隔、所有者はこのスペース）
 // が担う: getPendingNotifications で未送信の通知を読み、あれば
 // ackNotifications で受け渡し済みにした上で、通知文を原文のまま最終報告
 // とする（その報告がスケジューラの配送でチャットへ表示される）。無ければ
@@ -46,8 +46,11 @@ import { engineLabel, readReplyAiSettings, recordEngineAuthError } from "./reply
 //
 // 別環境への移行時の前提: 次の2つの定期実行は
 // コードの外（スケジューラ側）にあり、移行先でも同じものを作成しないと
-// 生成の合図と通知配送が動かない。(1) 合図の掃除: 1分間隔でこのアプリの
-// signalAll アクションを呼ぶ。(2) 通知配送: 1分間隔で
+// 予備の巡回と通知配送が動かない。生成の開始自体は、仕事がキューへ
+// 入った時点でアプリが仲介を起こすため定期実行に依存しないが、
+// 時刻到来（スケジュール・小説の生成間隔・自動議題）・保留解除・
+// 起動漏れの見張りは巡回が担う。(1) 予備の巡回: 5分間隔でこのアプリの
+// signalAll アクションを呼ぶ。(2) 通知配送: 5分間隔で
 // getPendingNotifications を読み、あれば ackNotifications の上で通知文を
 // 原文のままチャットへ報告する（無ければ何も報告しない）。
 

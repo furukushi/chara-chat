@@ -1,12 +1,11 @@
 import { defineAction, z } from "@hatch/space-sdk";
 import type { Ctx } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
-import { and, asc, desc, eq, gt, inArray, lt, lte, or } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, lte, ne, or } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import { okResponse, beginTopicResponse } from "./action-shared";
 import { ensureGenerationPromptLog, findGenerationLog, requestTargetName, addAppLog, appendGenerationLog, addPolishLog } from "./app-log";
-import { AUTO_REVIEW_ROLEPLAY_FEEDBACK } from "./auto-review";
 import { getDb, getTargetOrThrow, getMeta, findCharacter, getMetaMany, stripLoudMarker, stripDialogueQuoteWrap, setMeta, invalidateGenerationQueries } from "./core";
 import type { Db, RequestRow } from "./core";
 import { briefDiff, parseRevisionDiff, collectDiff } from "./diff";
@@ -20,7 +19,7 @@ import { saveContextSnapshot, recordOriginalRegeneration, snapshotPromptsForRequ
 import { isPolishAfterGenerationEnabled } from "./global-prefs";
 import { buildPolishPrompts } from "./polish";
 import { buildChatPrompt, buildGroupPrompt } from "./chat-prompts";
-import { buildAutoReviewPrompt, buildManualReviewPrompt, buildRereviewPrompt, buildTidyReviewPrompt, reviewJsonSpec } from "./review-prompts";
+import { buildManualReviewPrompt, buildRereviewPrompt, buildTidyReviewPrompt, reviewJsonSpec } from "./review-prompts";
 import { readReplyAiSettings, REPLY_ENGINES, recordEngineAuthError, clearEngineAuthError, clearGlobalEngineAuthError, normalizeReplyAi } from "./reply-ai";
 import { activeRequest, closeOutAutoRequest } from "./requests";
 import { sweepReviewTimeouts, INTENT_MARKER, NO_CHANGE_MARKER, reviewKindLabelPrefix } from "./reviews";
@@ -33,11 +32,11 @@ import { effectiveFriendliness } from "./friendliness";
 import { effectiveTone } from "./tone";
 import { isTopicPending, kickTopic, topicPendingStartedAt, topicClaimedKey, todayJstLabel, topicAutoKey, extractProfileItems, topicScheduleIdKey, topicScheduleUnrelatedKey, topicScheduleRequestKey, clearTopicState, failTopicPending, holdTopicPending, holdTopicForRateLimit } from "./topics";
 import {
-  conversationTargetState,
-  deleteAllCharacterReviews,
-  deleteConversationData,
-  deleteReviewsByIds,
-  settleRequestForUnavailableTarget,
+conversationTargetState,
+deleteAllCharacterReviews,
+deleteConversationData,
+deleteReviewsByIds,
+settleRequestForUnavailableTarget,
 } from "./conversation-deletion";
 
 /** 小説作品レビュー（target_kind=novel）で対象シーンが選ばれている場合に、
@@ -482,7 +481,7 @@ async function reviewSourceIsCurrent(ctx: Ctx, db: Db, rev: ReviewRow): Promise<
 export const mediatorActions = {
 
   signalAll: defineAction({
-    description: "チャットでの合図・定期実行用: 未返信のある全ての会話・グループにリクエストを作成（既存pendingは統合）し、pending のレビューも走査対象に含めて、返信・レビュー共通の仲介を起動します。未送信の通知（返信到着・ログイン切れ）の配送は専用の配送cronが担うため、この合図では扱いません。応答の targets が返信対象、review_targets が見直し対象のレビューです。failed のまま新着発言が無い対象と、生成中・解散済みは除きます。",
+    description: "チャットでの合図・予備の巡回（定期実行）用: 仕事がキューへ入った時点では各アクションがこの共通経路で仲介を起こし、定期実行は時刻到来・保留解除・起動漏れの見張りのための予備です。 未返信のある全ての会話・グループにリクエストを作成（既存pendingは統合）し、pending のレビューも走査対象に含めて、返信・レビュー共通の仲介を起動します。未送信の通知（返信到着・ログイン切れ）の配送は専用の配送cronが担うため、この合図では扱いません。応答の targets が返信対象、review_targets が見直し対象のレビューです。failed のまま新着発言が無い対象と、生成中・解散済みは除きます。",
     request: z.object({}),
     response: z.object({ created: z.number(), targets: z.array(z.string()), review_targets: z.array(z.string()) }),
     // 仲介手順文のパス解決に privileged を使う。
@@ -520,6 +519,7 @@ export const mediatorActions = {
   }),
 
   setAutoTopic: defineAction({
+    privileged: [privileged.resolveMediatorPaths],
     description: "「自動」の自動投稿設定を保存します。オンにした会話では、キャラの返信を最後に入力待ちのまま30分動きが無いと、議題が1つ自動で投稿されます（利用者の発言が無いままの自動投稿は連続3回まで）。あわせて、関係ない話題の頻度（unrelated_frequency: none=出さない / sometimes=時々（従来の約2割と同等）/ often=多め / always=常に）と、リクエスト（auto_topic_request: 自動で生成する文章についてどういう物を生成してほしいかを書く自由文。空は指定なし）も会話ごとに保存し、議題生成に反映されます。参加者・会話履歴には影響しません。",
     request: z.object({
       target_kind: z.enum(["chat", "group"]),
@@ -541,6 +541,9 @@ export const mediatorActions = {
         })
         .where(eq(t.idCol, t.row.id));
       invalidateGenerationQueries(ctx, { kind: args.target_kind, id: args.target_id });
+      // オンにした時点で自動投稿の条件を満たしている場合は、予備の
+      // 巡回を待たずその場で判定する（runSignalAll 末尾の走査）。
+      if (args.enabled) await runSignalAll(ctx, db);
       return { ok: true };
     },
   }),
@@ -1415,7 +1418,7 @@ export const mediatorActions = {
   // ----------------------------------------------------- review mediation
 
   getReviewWorkItems: defineAction({
-    description: "仲介用: pending のレビューと、見直しに必要な材料（現在の設定JSON・過去レビューの要約・対象発言と前後の会話・今回の指摘）を組み立てて返します。処理は1件ずつ直列に行います。自動レビュー（review_kind=auto）は廃止済みで新規登録はされませんが、過去の記録が pending で残っている場合に限り従来通り同じ流れで返します（優先度は手動レビューの後ろ。材料はその回に送られた利用者のメッセージと固定方針で、会話履歴はなりきり時一切無し・それ以外は文脈参考として直近1件だけ。なりきり時の自動レビューは、なりきり文をそのキャラの正しい文章として文体・性格・パラメータを徹底的に見直す、なりきり専用の強い固定方針を使います。組み立てたプロンプト全文はそのレビューの生記録（prompt_text）としてサーバ側で保存します）。「指示書に沿って整理」（review_kind=tidy）は手動レビューと同じ優先度で返し、材料は現在の設定JSONと過去レビューの要約で、指示書に沿った全欄の整理を求めます（プロンプト全文は生記録として保存します）。差分があった見直しは種別によらず自動適用されず承認待ちになります。同じキャラに承認待ちのレビューがある間は、その決定まで次の見直しを返しません（承認後に最新設定で見直すため）。再レビュー（review_kind=rereview）は手動レビューと同じ優先度で返し、材料は親レビューのレスポンス・改訂の意図・変更内容・対象の発言だけに限り、その他のチャット履歴は含めません（プロンプト全文は自動レビューと同様に生記録として保存します）。キャラごとに直列化するため、同じキャラのレビューは1回の取得で最古の1件だけを返します（見直しのたびに最新の設定を読み直します）。各 item の engine / model は全体設定「返信を考えるAI」で、返信生成と共通です（claude = 分離Claude Codeで見直しし model を --model に渡す / copilot = 分離GitHub Copilot CLIで見直しし、システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し model を --model に渡す / codex = 分離Codex CLIで見直しし、システムプロンプトを model_instructions_file で分離して渡し model を -m に渡す / gemini = Gemini APIアダプタで見直しし、システムプロンプトを systemInstruction で分離して渡し model を --model に渡す / muse = 仲介エージェント自身が材料に従って見直し結果を考えて completeReview へ代入する。model は engine ごとのモデルで、claude の auto の時は --model を付けず Claude Code 側の既定のモデル選択に任せ、copilot の auto は --model auto と明示してよく、codex の auto の時は -m を付けず Codex 側の既定モデルに任せ、gemini の auto も --model auto と明示してよい）。見直しの方針にはキャラ設定の指示書（欄の役割と書かない情報。settings-guide.ts が正本）が含まれます。json_fix=true の item は、前回の見直し結果がJSON形式違反だったため自動で入った修正指示です。見直しのやり直しはせず、プロンプトの材料（違反した出力）の形式だけを直した結果を completeReview へ渡してください。",
+    description: "仲介用: pending のレビューと、見直しに必要な材料（現在の設定JSON・過去レビューの要約・対象発言と前後の会話・今回の指摘）を組み立てて返します。処理は1件ずつ直列に行います。自動レビュー（review_kind=auto）は廃止済みのため返しません。「指示書に沿って整理」（review_kind=tidy）は手動レビューと同じ優先度で返し、材料は現在の設定JSONと過去レビューの要約で、指示書に沿った全欄の整理を求めます（プロンプト全文は生記録として保存します）。差分があった見直しは種別によらず自動適用されず承認待ちになります。同じキャラに承認待ちのレビューがある間は、その決定まで次の見直しを返しません（承認後に最新設定で見直すため）。再レビュー（review_kind=rereview）は手動レビューと同じ優先度で返し、材料は親レビューのレスポンス・改訂の意図・変更内容・対象の発言だけに限り、その他のチャット履歴は含めません（親が過去の自動レビューの場合も同様で、プロンプト全文は生記録として保存します）。キャラごとに直列化するため、同じキャラのレビューは1回の取得で最古の1件だけを返します（見直しのたびに最新の設定を読み直します）。各 item の engine / model は全体設定「返信を考えるAI」で、返信生成と共通です（claude = 分離Claude Codeで見直しし model を --model に渡す / copilot = 分離GitHub Copilot CLIで見直しし、システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し model を --model に渡す / codex = 分離Codex CLIで見直しし、システムプロンプトを model_instructions_file で分離して渡し model を -m に渡す / gemini = Gemini APIアダプタで見直しし、システムプロンプトを systemInstruction で分離して渡し model を --model に渡す / muse = 仲介エージェント自身が材料に従って見直し結果を考えて completeReview へ代入する。model は engine ごとのモデルで、claude の auto の時は --model を付けず Claude Code 側の既定のモデル選択に任せ、copilot の auto は --model auto と明示してよく、codex の auto の時は -m を付けず Codex 側の既定モデルに任せ、gemini の auto も --model auto と明示してよい）。見直しの方針にはキャラ設定の指示書（欄の役割と書かない情報。settings-guide.ts が正本）が含まれます。json_fix=true の item は、前回の見直し結果がJSON形式違反だったため自動で入った修正指示です。見直しのやり直しはせず、プロンプトの材料（違反した出力）の形式だけを直した結果を completeReview へ渡してください。",
     request: z.object({}),
     response: z.object({
       items: z.array(
@@ -1443,15 +1446,14 @@ export const mediatorActions = {
       const pendingsRaw = await db
         .select()
         .from(schema.reviews)
-        .where(eq(schema.reviews.status, "pending"))
+        .where(and(eq(schema.reviews.status, "pending"), ne(schema.reviews.reviewKind, "auto")))
         .orderBy(asc(schema.reviews.id))
         .limit(20);
       const pendingsAll: typeof pendingsRaw = [];
       for (const rev of pendingsRaw) {
         if (await reviewSourceIsCurrent(ctx, db, rev)) pendingsAll.push(rev);
       }
-      // 優先度と直列化: 手動レビューを先に、自動レビューを後ろに並べる。
-      // あわせてキャラごとに直列化する: 同じキャラのレビューは1回の取得で
+      // 直列化: キャラごとに直列化する: 同じキャラのレビューは1回の取得で
       // 最古の1件だけを返し、見直しのたびに最新の設定を読み直せるように
       // する（processing 中・承認待ちのレビューがあるキャラは、その完了・決定まで待たせる）。
       // 承認待ち（awaiting_approval）のキャラも待たせる:
@@ -1464,11 +1466,7 @@ export const mediatorActions = {
         .from(schema.reviews)
         .where(inArray(schema.reviews.status, ["processing", "awaiting_approval"]));
       const busyChars = new Set(processingRows.map((r) => r.characterId));
-      const orderedPendings = [...pendingsAll].sort((a, b) => {
-        const ao = a.reviewKind === "auto" ? 1 : 0;
-        const bo = b.reviewKind === "auto" ? 1 : 0;
-        return ao - bo || a.id - b.id;
-      });
+      const orderedPendings = [...pendingsAll].sort((a, b) => a.id - b.id);
       const pendings: typeof pendingsAll = [];
       const seenChars = new Set<number>();
       for (const rev of orderedPendings) {
@@ -1510,8 +1508,8 @@ export const mediatorActions = {
           if (!existingLogs.some((l) => l.body === fixLogBody)) {
             await addAppLog(db, "review", `レビュー結果: ${c.displayName}（JSON形式の修正指示）`, fixLogBody, "review", rev.id);
           }
-          // 自動レビュー・再レビューの生記録（送った内容）にも修正指示を残す。
-          if ((rev.reviewKind === "auto" || rev.reviewKind === "rereview" || rev.reviewKind === "tidy") && !rev.promptText.includes("--- JSON形式の修正指示 ---")) {
+          // 再レビュー・整理の生記録（送った内容）にも修正指示を残す。
+          if ((rev.reviewKind === "rereview" || rev.reviewKind === "tidy") && !rev.promptText.includes("--- JSON形式の修正指示 ---")) {
             const promptText = `${rev.promptText}${rev.promptText ? "\n\n" : ""}--- JSON形式の修正指示 ---\n--- システムプロンプト ---\n${fixPrompt.system}\n\n--- ユーザープロンプト ---\n${fixPrompt.user}`;
             await db
               .update(schema.reviews)
@@ -1564,150 +1562,6 @@ export const mediatorActions = {
           }
           if (p.intent.trim()) lines.push(`  改訂の意図: ${p.intent.trim().slice(0, 200)}`);
           pastLines.push(lines.join("\n"));
-        }
-        // 自動レビュー: 材料は今回送られた利用者のメッセージ（batch_text）
-        // を中心にし、方針は自動レビュー専用の固定文面を使う（手動レビューの
-        // 方針である再現精度・冗長整理は混ぜない）。会話履歴は、なりきり時
-        // は一切含めず、なりきりで無い時だけ文脈参考として直近1件を含む
-        // （下の historyLine 算出を参照）。あわせて、
-        // 直近の手動変更・取り消しの履歴を材料として渡し、それらを再反映
-        // しないよう方針にも明記する。
-        if (rev.reviewKind === "auto") {
-          // なりきり時の自動レビューは、登録時の固定説明で判別する。材料は
-          // なりきり文、方針はなりきり専用のものに置き換える。
-          const isRoleplayAuto = rev.feedback === AUTO_REVIEW_ROLEPLAY_FEEDBACK;
-          const manualLines: string[] = [];
-          const revertedRevs = revRows
-            .filter((r) => r.revertedAt)
-            .sort((a, b) => b.id - a.id)
-            .slice(0, 5);
-          for (const rr of revertedRevs) {
-            const brief = briefDiff(parseRevisionDiff(rr));
-            manualLines.push(
-              `- 取り消された改訂（${rr.revertedAt!.toISOString().slice(0, 10)}）: ${brief || "差分あり"}（この内容は再反映しないこと）`,
-            );
-          }
-          const editLogs = await db
-            .select()
-            .from(schema.appLogs)
-            .where(
-              and(
-                eq(schema.appLogs.kind, "settings"),
-                eq(schema.appLogs.relatedType, "character"),
-                eq(schema.appLogs.relatedId, c.id),
-              ),
-            )
-            .orderBy(desc(schema.appLogs.id))
-            .limit(5);
-          for (const l of editLogs) {
-            manualLines.push(`- 手動の変更（${l.createdAt.toISOString().slice(0, 10)}）: ${l.body}`);
-          }
-          // 会話履歴の材料: なりきり時は過去の
-          // チャット履歴を一切送らない。なりきりで無い時は、文脈の参考
-          // として直近1件だけを含める。対象は、この回の材料（batch）の
-          // 先頭発言より前にある発言のうち最新の1件（直前のキャラ返信を
-          // 含む）。batch の範囲は登録時と同じ規則（紐付くリクエストより
-          // 前に完了したリクエストの upto_seq より後、紐付くリクエストの
-          // upto_seq まで）で求める。反映の根拠にはしない（方針にも明記）。
-          let historyLine: string | null = null;
-          if (!isRoleplayAuto && rev.requestId != null) {
-            const linkedRows = await db
-              .select()
-              .from(schema.replyRequests)
-              .where(eq(schema.replyRequests.id, rev.requestId));
-            const linkedReq = linkedRows[0];
-            if (linkedReq) {
-              const boundary = await lastDoneUpto(db, linkedReq.targetKind, linkedReq.targetId, {
-                beforeRequestId: linkedReq.id,
-              });
-              if (rev.targetKind === "chat") {
-                // batch の先頭は「その回の利用者発言」の最小 seq。前回の
-                // 返信は利用者発言より後ろの seq を持つため、範囲内の全発言
-                // から探すと返信が batch 側へ紛れる。発言者で絞ること。
-                const firstRows = await db
-                  .select({ seq: schema.messages.seq })
-                  .from(schema.messages)
-                  .where(
-                    and(
-                      eq(schema.messages.characterId, rev.targetId),
-                      eq(schema.messages.speaker, "user"),
-                      gt(schema.messages.seq, boundary),
-                      lte(schema.messages.seq, linkedReq.uptoSeq),
-                    ),
-                  )
-                  .orderBy(asc(schema.messages.seq))
-                  .limit(1);
-                const firstSeq = firstRows[0]?.seq;
-                if (firstSeq != null && firstSeq > 1) {
-                  const hrows = await db
-                    .select()
-                    .from(schema.messages)
-                    .where(and(eq(schema.messages.characterId, rev.targetId), lt(schema.messages.seq, firstSeq)))
-                    .orderBy(desc(schema.messages.seq))
-                    .limit(1);
-                  const h = hrows[0];
-                  if (h) historyLine = h.speaker === "user" ? `利用者: ${h.body}` : `${c.displayName}: ${h.body}`;
-                }
-              } else {
-                // batch の先頭は「その回の投稿」（話題提供、または利用者
-                // 本人が書いた発言）の最小 seq。1対1側と同じ理由で絞る。
-                const firstRows = await db
-                  .select({ seq: schema.groupMessages.seq })
-                  .from(schema.groupMessages)
-                  .where(
-                    and(
-                      eq(schema.groupMessages.groupId, rev.targetId),
-                      or(eq(schema.groupMessages.kind, "user"), eq(schema.groupMessages.userAuthored, 1)),
-                      gt(schema.groupMessages.seq, boundary),
-                      lte(schema.groupMessages.seq, linkedReq.uptoSeq),
-                    ),
-                  )
-                  .orderBy(asc(schema.groupMessages.seq))
-                  .limit(1);
-                const firstSeq = firstRows[0]?.seq;
-                if (firstSeq != null && firstSeq > 1) {
-                  const hrows = await db
-                    .select()
-                    .from(schema.groupMessages)
-                    .where(and(eq(schema.groupMessages.groupId, rev.targetId), lt(schema.groupMessages.seq, firstSeq)))
-                    .orderBy(desc(schema.groupMessages.seq))
-                    .limit(1);
-                  const h = hrows[0];
-                  if (h) historyLine = groupMessageLine(h);
-                }
-              }
-            }
-          }
-          const { systemPrompt: autoSystemPrompt, userPrompt: autoUserPrompt } = buildAutoReviewPrompt({
-            isRoleplay: isRoleplayAuto,
-            sourceJson: c.sourceJson,
-            batchText: rev.batchText,
-            historyLine,
-            manualLines,
-            pastLines,
-          });
-          // 自動レビューの生記録（送った内容）: 仲介へ渡すプロンプト全文を、
-          // 生成ログのプロンプト記録と同じ考え方で、組み立てたサーバ自身が
-          // このレビューの記録へ保存する。レビューは pending の間だけここを
-          // 通るため、最後に組み立てた内容（＝実際に送られた内容）が残る。
-          const promptText = `--- システムプロンプト ---\n${autoSystemPrompt}\n\n--- ユーザープロンプト ---\n${autoUserPrompt}`;
-          if (promptText !== rev.promptText) {
-            await db
-              .update(schema.reviews)
-              .set({ promptText })
-              .where(and(eq(schema.reviews.id, rev.id), eq(schema.reviews.status, "pending")));
-          }
-          items.push({
-            review_id: rev.id,
-            character_id: c.id,
-            character_name: c.displayName,
-            system_prompt: autoSystemPrompt,
-            user_prompt: autoUserPrompt,
-            engine: ai.engine,
-            model: ai.model,
-            json_fix: false,
-          });
-          continue;
         }
         // 指示書に沿って整理（review_kind = "tidy"）: 指示書に
         // 沿って全欄の整理（削除・移動・圧縮・重複排除・関係の一元化）を
@@ -1795,7 +1649,7 @@ export const mediatorActions = {
             parentDiff,
             feedback: rev.feedback,
           });
-          // 再レビューの生記録（送った内容）: 自動レビューと同じ考え方で、
+          // 再レビューの生記録（送った内容）:
           // 組み立てたプロンプト全文をこのレビューの記録へ保存する。
           const promptText = `--- システムプロンプト ---\n${rereviewSystemPrompt}\n\n--- ユーザープロンプト ---\n${rereviewUserPrompt}`;
           if (promptText !== rev.promptText) {
@@ -1890,7 +1744,8 @@ export const mediatorActions = {
         .from(schema.reviews)
         .where(eq(schema.reviews.id, args.review_id));
       const review = reviewRows[0];
-      if (!review || review.status !== "pending") return { ok: false };
+      // 自動レビューは廃止済みのため、残っていた行も開始しない。
+      if (!review || review.status !== "pending" || review.reviewKind === "auto") return { ok: false };
       if (!(await reviewSourceIsCurrent(ctx, db, review))) return { ok: false };
       const res = await db
         .update(schema.reviews)
@@ -1902,7 +1757,7 @@ export const mediatorActions = {
   }),
 
   completeReview: defineAction({
-    description: "仲介用: 見直し結果を書き戻します。変更がある場合は「修正後設定JSON全文＋「===改訂の意図===」以降の改訂の意図」、変更が無い場合は「===変更なし===」の行＋「===改訂の意図===」以降の変更しなかった理由（設定JSONは含めない）を受け付けます。processing のレビューにだけ受理され、JSONが返された場合は、JSONとして解釈でき・形式が avatar-profile で・名前とプロファイルIDが対象キャラと一致する場合のみ有効とします。意図はJSONから分離してレビューに保存し、履歴で差分・生データと並べて表示します。自動レビューでは、受け取った出力全文を検証より前にそのレビューの生記録（response_text）として原文のまま保存します。差分があれば経路によらず自動適用せず、承認待ち（status=awaiting_approval、outcome は awaiting_approval）として記録し、利用者の承認（approveReview）で初めて適用します。差分が無ければ「変更なし」と記録します。検証が形式違反（JSONとして解釈できない・avatar-profile形式でない・名前／IDの不一致など）だった場合は、失敗として確定せず、その出力を材料に形式だけを直す修正指示（json_fix=true の item）を自動で1回だけ追加実行し、outcome は json_fix_pending を返します。修正後も形式違反なら「失敗」として記録し設定は変更しません。",
+    description: "仲介用: 見直し結果を書き戻します。変更がある場合は「修正後設定JSON全文＋「===改訂の意図===」以降の改訂の意図」、変更が無い場合は「===変更なし===」の行＋「===改訂の意図===」以降の変更しなかった理由（設定JSONは含めない）を受け付けます。processing のレビューにだけ受理され、JSONが返された場合は、JSONとして解釈でき・形式が avatar-profile で・名前とプロファイルIDが対象キャラと一致する場合のみ有効とします。意図はJSONから分離してレビューに保存し、履歴で差分・生データと並べて表示します。再レビュー・指示書に沿って整理では、受け取った出力全文を検証より前にそのレビューの生記録（response_text）として原文のまま保存します。差分があれば経路によらず自動適用せず、承認待ち（status=awaiting_approval、outcome は awaiting_approval）として記録し、利用者の承認（approveReview）で初めて適用します。差分が無ければ「変更なし」と記録します。検証が形式違反（JSONとして解釈できない・avatar-profile形式でない・名前／IDの不一致など）だった場合は、失敗として確定せず、その出力を材料に形式だけを直す修正指示（json_fix=true の item）を自動で1回だけ追加実行し、outcome は json_fix_pending を返します。修正後も形式違反なら「失敗」として記録し設定は変更しません。",
     request: z.object({ review_id: z.number().int().positive(), output: z.string().max(200_000) }),
     response: z.object({ accepted: z.boolean(), outcome: z.string() }),
     // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
@@ -1917,24 +1772,12 @@ export const mediatorActions = {
       // 赤色表示用のログイン切れ記録を消す（形式違反でも
       // 生成自体は成功しているため、検証より前に消す）。
       if (args.output.trim()) await clearGlobalEngineAuthError(db);
-      // 自動レビュー・再レビューの生記録（レスポンス）: 返ってきたレスポンス
+      // 再レビュー・整理の生記録（レスポンス）: 返ってきたレスポンス
       // 全文を、意図の分離やJSON検証より前に原文のまま保存する。検証で失敗
       // する結果でも、返ってきた内容そのものは履歴で確認できるようにする。
       // 再レビューのレスポンスは、次の再レビューの材料にもなる。
-      if (rev.reviewKind === "auto" || rev.reviewKind === "rereview" || rev.reviewKind === "tidy") {
+      if (rev.reviewKind === "rereview" || rev.reviewKind === "tidy") {
         await db.update(schema.reviews).set({ responseText: args.output }).where(eq(schema.reviews.id, rev.id));
-      }
-      // 生成前の自動レビュー: 紐付く返信リクエストが取り消されていたら、
-      // 取り消された送信を材料にした見直し結果は設定へ適用しない
-      // （変更なしとして記録する。リクエスト行自体が消えている場合も同様）。
-      if (rev.reviewKind === "auto" && rev.requestId != null) {
-        const reqRows = await db.select().from(schema.replyRequests).where(eq(schema.replyRequests.id, rev.requestId));
-        const linked = reqRows[0];
-        if (!linked || linked.status === "cancelled") {
-          await markReviewNoChange(db, rev, "対象の送信が取り消されたため、見直しの結果は設定へ反映しませんでした。");
-          invalidateGenerationQueries(ctx, { kind: "chat", id: rev.characterId }, [["pendingReviewApprovals"], ["reviewHistory"], ["conversationReviews"]]);
-          return { accepted: true, outcome: "no_change" };
-        }
       }
       const failWith = async (reason: string, detail = "") => {
         // JSON形式の自動修正: 見直し結果の形式違反

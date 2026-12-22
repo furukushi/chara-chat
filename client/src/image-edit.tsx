@@ -385,3 +385,287 @@ export function ImageEditSheet({
     </div>
   );
 }
+
+/** 作成フォーム用の画像選択欄。欄には「画像を指定する」ボタン1つだけを
+ * 置き、押すと吹き出しで「ファイルから選ぶ」「URLから取得する」
+ * （選択済みの時は「画像を取り外す」も）を選ぶ。ファイルはそのまま
+ * 選択画面へ、URLはURL入力欄が出て取得する。選んだ画像は画像変更
+ * シートと同じトリミングで決定し、トリミング済み画像（JPEG base64）を
+ * 親へ渡す。自動作成・手動作成で共用。URL取得はキャラに紐付かない
+ * fetchCreateImageFromUrl を使う。 */
+export type SelectedImage = { image_base64: string; image_mime: string };
+
+export function ImageSelectField({
+  value,
+  onChange,
+  urlInput: urlInputProp,
+  onUrlInputChange,
+}: {
+  value: SelectedImage | null;
+  onChange: (v: SelectedImage | null) => void;
+  /** URL入力欄の文字（入力途中の控え用に呼び出し側が持つ場合）。
+   * 渡された時はその値で開き、URL欄も開いた状態から始める。 */
+  urlInput?: string;
+  onUrlInputChange?: (v: string) => void;
+}) {
+  const fileRef = useRef<HTMLInputElement>(null);
+  const urlInputRef = useRef<HTMLInputElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [urlOpen, setUrlOpen] = useState(() => !!urlInputProp);
+  const [img, setImg] = useState<HTMLImageElement | null>(null);
+  const [imgName, setImgName] = useState("");
+  const [error, setError] = useState("");
+  const [urlInputState, setUrlInputState] = useState("");
+  const urlInput = urlInputProp ?? urlInputState;
+  const setUrlInput = (v: string) => {
+    if (onUrlInputChange) onUrlInputChange(v);
+    else setUrlInputState(v);
+  };
+  const cropRef = useRef<ImageCropHandle | null>(null);
+
+  // 吹き出しは外側を押すか Escape で閉じる。
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.target instanceof Node && rootRef.current?.contains(e.target)) return;
+      setMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
+
+  // URL入力欄が出たら、そのまま打てるようフォーカスする。
+  useEffect(() => {
+    if (urlOpen) urlInputRef.current?.focus();
+  }, [urlOpen]);
+
+  const applyFetchedImage = (data: { image_base64: string; image_mime: string }, name: string) => {
+    const image = new Image();
+    image.onload = () => {
+      setImg(image);
+      setImgName(name);
+      setError("");
+      setUrlOpen(false);
+      // 取得できたらURLの文字は役目を終える（控えには画像自体が残る）。
+      setUrlInput("");
+    };
+    image.onerror = () => setError(T.imageEdit.loadImageFailed);
+    image.src = `data:${data.image_mime};base64,${data.image_base64}`;
+  };
+
+  const fetchFromUrl = useMutation({
+    mutationFn: async (url: string) => await api.fetchCreateImageFromUrl({ url }),
+    onSuccess: (data) => applyFetchedImage(data, T.imageEdit.fetchedFromUrlName),
+    onError: (e) => setError(errMsg(e, T.imageEdit.fetchFromUrlFailed)),
+  });
+
+  const doFetchFromUrl = () => {
+    const url = urlInput.trim();
+    if (!url) {
+      setError(T.imageEdit.urlEmpty);
+      return;
+    }
+    setError("");
+    fetchFromUrl.mutate(url);
+  };
+
+  const onFile = (file: File | undefined) => {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setError(T.imageEdit.notImageFile);
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      setImg(image);
+      setImgName(file.name);
+      setError("");
+      setUrlOpen(false);
+      setUrlInput("");
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(url);
+      setError(T.imageEdit.loadImageFailed);
+    };
+    image.src = url;
+  };
+
+  const decide = () => {
+    if (!img) return;
+    const base64 = cropRef.current?.cropToBase64();
+    if (!base64) {
+      setError(T.imageEdit.processFailed);
+      return;
+    }
+    onChange({ image_base64: base64, image_mime: "image/jpeg" });
+    setImg(null);
+    setImgName("");
+    setError("");
+  };
+
+  const menuItemClass = "popover-menu-item flex w-full items-center rounded-xl px-3 py-2.5 text-left text-sm font-bold";
+
+  return (
+    <div ref={rootRef}>
+      {value && !img && (
+        <img
+          src={`data:${value.image_mime};base64,${value.image_base64}`}
+          alt={T.imageEdit.selectedAlt}
+          draggable={false}
+          width={64}
+          height={64}
+          className="rounded-full object-cover"
+          style={{ width: 64, height: 64 }}
+        />
+      )}
+      <input
+        ref={fileRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        aria-label={T.imageEdit.fileInputAria}
+        onChange={(e) => {
+          onFile(e.target.files?.[0]);
+          e.target.value = "";
+        }}
+      />
+      <div className="relative mt-3">
+        <button
+          type="button"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen((open) => !open)}
+          className="w-full rounded-full px-4 py-2.5 font-bold"
+          style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+        >
+          {T.imageEdit.specifyImage}
+        </button>
+        {menuOpen && (
+          <div
+            role="menu"
+            aria-label={T.imageEdit.specifyImageMenuAria}
+            className="popover-menu absolute inset-x-0 top-full z-30 mt-2 rounded-2xl p-1.5 shadow-xl"
+            style={{
+              background: "var(--surface)",
+              border: "1px solid var(--border)",
+              color: "var(--text)",
+              transformOrigin: "top center",
+            }}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              className={menuItemClass}
+              onClick={() => {
+                setMenuOpen(false);
+                fileRef.current?.click();
+              }}
+            >
+              {T.imageEdit.chooseFromFile}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className={menuItemClass}
+              onClick={() => {
+                setMenuOpen(false);
+                setError("");
+                setUrlOpen(true);
+              }}
+            >
+              {T.imageEdit.chooseFromUrl}
+            </button>
+            {value && (
+              <>
+                <div aria-hidden="true" className="mx-2 my-1.5 border-t" style={{ borderColor: "var(--border)" }} />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={menuItemClass}
+                  style={{ color: "var(--danger)" }}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onChange(null);
+                  }}
+                >
+                  {T.imageEdit.removeImage}
+                </button>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+      {urlOpen && (
+        <div className="mt-3">
+          <label className="block text-sm font-bold" style={{ color: "var(--text)" }} htmlFor="create-image-url-input">
+            {T.imageEdit.urlLabel}
+          </label>
+          <input
+            ref={urlInputRef}
+            id="create-image-url-input"
+            type="url"
+            inputMode="url"
+            autoComplete="off"
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            placeholder={T.imageEdit.urlPlaceholder}
+            aria-label={T.imageEdit.urlInputAria}
+            {...FIELDS.fetchCreateImageFromUrl.url}
+            value={urlInput}
+            onChange={(e) => setUrlInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                if (!fetchFromUrl.isPending) doFetchFromUrl();
+              }
+            }}
+            className="mt-1 w-full rounded-xl px-3 py-2.5 text-sm"
+            style={{ background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }}
+          />
+          <button
+            type="button"
+            disabled={fetchFromUrl.isPending}
+            onClick={doFetchFromUrl}
+            className="mt-2 w-full rounded-full px-4 py-2.5 font-bold disabled:opacity-50"
+            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+          >
+            {fetchFromUrl.isPending ? T.imageEdit.fetchingFromUrl : T.imageEdit.fetchFromUrl}
+          </button>
+        </div>
+      )}
+      {imgName && <p className="mt-1 truncate text-xs" style={{ color: "var(--dim)" }}>{imgName}</p>}
+      {img && (
+        <>
+          <ImageCropEditor
+            ref={cropRef}
+            img={img}
+            frameW={CROP_VIEW}
+            frameH={CROP_VIEW}
+            outW={CROP_OUT}
+            outH={CROP_OUT}
+            quality={0.85}
+          />
+          <button
+            type="button"
+            onClick={decide}
+            className="mt-3 w-full rounded-full px-4 py-2.5 font-bold text-white"
+            style={{ background: "var(--accent-bg)" }}
+          >
+            {T.imageEdit.decideCrop}
+          </button>
+        </>
+      )}
+      {error && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
+    </div>
+  );
+}

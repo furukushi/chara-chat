@@ -11,7 +11,7 @@ import { SheetHeader } from "./sheets";
 // ------------------------------------------------------------------ 生成待ちキュー
 
 /** 生成待ちキューの画面。全体ログ画面のボタンから遷移する。
- * 返信生成・レビュー・再生成・議題作成の待ちを1つの一覧で見せる（listQueue）。
+ * 返信生成・レビュー・再生成・議題作成・キャラ自動作成の待ちを1つの一覧で見せる（listQueue）。
  * 項目の detail の意味は種別ごとに異なる（サーバ側 listQueue の組み立て参照）:
  * reply / topic = スケジュール名（スケジュール由来の時だけ）、
  * review = 対象キャラ名（設定全体レビューの時は "settings" の印）、
@@ -69,6 +69,10 @@ export function QueueView({ back }: { back: () => void }) {
     if (it.kind === "regen") {
       const seq = Number(it.detail);
       return Number.isFinite(seq) && seq > 0 ? T.queue.regenDetail(seq) : "";
+    }
+    if (it.kind === "character_create") {
+      // キャラ自動作成: detail は再レビュー時だけ「再レビュー」。
+      return it.detail;
     }
     if (it.kind === "voice") {
       // 音声: detail は話者名。

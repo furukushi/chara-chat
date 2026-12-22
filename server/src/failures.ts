@@ -2,7 +2,6 @@ import type { Ctx } from "@hatch/space-sdk";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { appendGenerationLog, addAppLog } from "./app-log";
-import { deletePendingAutoReviews } from "./auto-review";
 import { TEN_MIN_MS, PENDING_STALE_MS, PENDING_MAX_KICKS, findCharacter, invalidateGenerationQueries } from "./core";
 import type { Db, RequestRow, ReviewRow } from "./core";
 import { kickMediator } from "./mediator";
@@ -64,10 +63,10 @@ export async function sweepTimeouts(db: Db) {
  * pending 放置の見張り。
  * processing のタイムアウト（sweepTimeouts）と違い、こちらは「仲介に一度も
  * 拾われず pending のまま止まった」リクエスト／レビューが対象。
- * runSignalAll（2分間隔の定期実行と発言直後の共通経路）から呼ばれる。
+ * runSignalAll（仕事の投入時点の共通経路と、5分間隔の予備巡回）から呼ばれる。
  * - 作成から3分以上 pending で、前回の叩き直し（または作成）から3分以上
- *   経っていれば、kick_count を数えて仲介を強制キックし直す（通常キックの
- *   30秒スロットルを迂回し、dedupeKey も専用のものにして、既存の仲介
+ *   経っていれば、kick_count を数えて仲介を強制キックし直す（dedupeKey を専用の
+ *   ものにして、既存の仲介
  *   タスクの重複排除に潰されないようにする）。最大 PENDING_MAX_KICKS 回。
  * - 叩き直しを使い切っても始まらなければ failed(pending_timeout) に確定し、
  *   リクエストは戻し下書きを作る（レビューはそのまま失敗として記録）。
@@ -207,9 +206,6 @@ export async function failRequestRow(
     .where(where)
     .returning({ id: schema.replyRequests.id });
   if (!res.length) return false;
-  // 失敗したリクエストに紐付く未実行の自動レビューは取り除く（材料の発言は
-  // 下書きへ戻され、再送時は新しいリクエストで登録し直される）。
-  await deletePendingAutoReviews(db, req.id);
   await materializeFailedDraft(db, req, reason);
   if (opts.logText !== undefined) await appendGenerationLog(db, req, "失敗", opts.logText);
   if (opts.closeOut) await closeOutAutoRequest(db, req, false, reason);

@@ -4,7 +4,7 @@ import * as schema from "./schema";
 import { addAppLog } from "./app-log";
 import type { Db } from "./core";
 import { sweepTimeouts, sweepStalePending, releaseAuthHeldRequestsAndReviews, releaseRateHeldRequestsAndReviews } from "./failures";
-import { kickMediator } from "./mediator";
+import { dedupeBucketKey, kickMediator } from "./mediator";
 import { sweepRegenTimeouts, releaseAuthHeldRegenerations, releaseRateHeldRegenerations } from "./regen";
 import { activeRequest, clearDraft, latestRequest } from "./requests";
 import { sweepReviewTimeouts } from "./reviews";
@@ -15,6 +15,7 @@ import { sweepStaleTopics, scanAutoTopics, releaseAuthHeldTopics, releaseRateHel
 import { handleWorkFailure, kickWriting, unfinishedWork, releaseDueRateHeldNovelWork, appendNovelWorkLog } from "./novel";
 import { NOVEL_TIMEOUT_MS, PENDING_STALE_MS, PENDING_MAX_KICKS, getMeta, setMeta, invalidateGenerationQueries, invalidateScopedQueries } from "./core";
 import { hasPendingVoiceJobs, reclaimStaleVoiceJobs, sweepVoiceAssets, sweepVoiceJobs } from "./voice";
+import { hasPendingCharacterCreateDrafts, sweepCharacterCreateDrafts } from "./character-create";
 
 
 /**
@@ -251,6 +252,8 @@ export async function runSignalAll(
   const novelSweep = await sweepNovels(ctx, db);
   const novelPending = novelSweep.pending;
   releasedHeld += novelSweep.released;
+  // キャラクター自動作成の見張りと保留解除（返信と同列の生成仕事）。
+  releasedHeld += await sweepCharacterCreateDrafts(ctx, db);
   releasedHeld += await releaseAuthHeldRegenerations(db);
   releasedHeld += await releaseRateHeldRegenerations(db);
   // 議題の保留解除は topics.ts 側が専用キーで議題タスクを蹴り直して
@@ -341,7 +344,7 @@ export async function runSignalAll(
     if (!firstRequestId) firstRequestId = ins[0]!.id;
   }
   // レビューの見直しも同じ仲介で処理する（signalall の走査対象に
-  // 未処理レビューを含め、2分間隔の定期実行でも処理が進むようにする）。
+  // 未処理レビューを含め、予備の巡回（定期実行）でも処理が進むようにする）。
   // 応答の review_targets にも含め、走査対象であることが応答から分かるようにする。
   const pendingReviews = await db
     .select({ id: schema.reviews.id, characterId: schema.reviews.characterId })
@@ -380,9 +383,10 @@ export async function runSignalAll(
     await sweepVoiceAssets(ctx, db);
   }
   const pendingVoice = await hasPendingVoiceJobs(ctx, db);
+  const pendingCharacterCreate = await hasPendingCharacterCreateDrafts(db);
   // 通知（notify_outbox）の配送は 専用の配送cronが担い、仲介は
   // 通知に触れないため、未送信の通知だけが残っている場合は仲介を起動しない。
-  if (targets.length || reviewTargets.length || pendingRegens.length || novelPending || pendingVoice || releasedHeld > 0) {
+  if (targets.length || reviewTargets.length || pendingRegens.length || novelPending || pendingVoice || pendingCharacterCreate || releasedHeld > 0) {
     invalidateGenerationQueries(ctx);
     if (releasedHeld > 0) {
       // 保留（auth_wait／rate_wait）を解除した合図では、見張りと同じ
@@ -390,12 +394,13 @@ export async function runSignalAll(
       // 通常キック（30秒スロットル＋重複排除キー「chara-mediator」）で
       // 拾われず、3分間隔の見張りの強制キック2回目でようやく着手し
       // 約4分遅れた。直後の通常送信は11秒で着手しており、遅れるのは
-      // 解除直後だけだった）。専用キーは解除のたびに変えず固定にし、
+      // 解除直後だけだった）。専用キーは1分バケットにし、
       // 起動済みの仲介が動いている間の重複した解除合図は重複排除で
       // 1つに集約する（過剰な起動防止の意図は保つ。通常キーとは別枠
-      // なので、仕事取得を終えた通常起動の仲介に吸収されることはない）。
+      // なので、仕事取得を終えた通常起動の仲介に吸収されることはない。
+      // バケットが変われば滞留した解除用タスクに潰されず起こし直せる）。
       // 解除が無い通常送信・定期合図の起動は従来通り通常キックのまま。
-      await kickMediator(ctx, db, firstRequestId, { force: true, dedupeKey: "chara-mediator-hold-release" });
+      await kickMediator(ctx, db, firstRequestId, { force: true, dedupeKey: dedupeBucketKey("chara-mediator-hold-release", 60_000) });
     } else {
       await kickMediator(ctx, db, firstRequestId);
     }

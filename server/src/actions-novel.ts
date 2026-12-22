@@ -1071,6 +1071,8 @@ return { novels: ordered.map(({ _fav, _created, _viewed, ...rest }) => rest) };
 }),
 
 createNovel: defineAction({
+// 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
+privileged: [privileged.resolveMediatorPaths],
 description:
 "小説を新規作成し、構想生成を開始します。メインキャラは登録キャラクターから最大16人。engine / model で作品ごとのAI指定ができます（engine = claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。",
 request: z.object({
@@ -1137,6 +1139,8 @@ await db
 }
 await enqueueNovelWork(db, novelId, "plan", {});
 ctx.invalidateQueries();
+// 構想生成の開始は投入時点で仲介を起こす（予備の巡回待ちにしない）。
+await runSignalAll(ctx, db);
 return { novel_id: novelId};
 },
 }),
@@ -2328,6 +2332,7 @@ return { ok: true};
 }),
 
 updateNovelSettings: defineAction({
+privileged: [privileged.resolveMediatorPaths],
 description:
 "小説の作品設定を変更します。生成間隔と文体と文体見本と作品ごとのAI指定（engine = claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）は変更できます（間隔は次回予定を変更時刻から数え直し、文体と文体見本は次のシーン生成から反映）。文体見本は完成した作品でも変更できます。長さ・テーマ・物語の種・メインキャラの変更はレビュー中のみで、構想を作り直します。確定前にキャラが削除されて要対応になった作品では、状態によらずメインキャラを外す／差し替えることができ、その場合も構想を作り直します。",
 request: z.object({
@@ -2435,12 +2440,18 @@ await updateNovel(db, novel.id, patch);
 await clearNovelFail(db, novel.id);
 await enqueueNovelWork(db, novel.id, "plan", {});
 ctx.invalidateQueries();
+// 構想の作り直しも投入時点で仲介を起こす。
+await runSignalAll(ctx, db);
 return { ok: true};
 }
 await updateNovel(db, novel.id, patch);
 const fresh = await getNovelOrThrow(db, novel.id);
 if (fresh.status === "writing" && args.interval_kind === "immediate") {
 await kickWriting(db, fresh);
+ctx.invalidateQueries();
+// 都度生成へ切り替えた直後の続きも投入時点で仲介を起こす。
+await runSignalAll(ctx, db);
+return { ok: true};
 }
 ctx.invalidateQueries();
 return { ok: true};
@@ -2448,6 +2459,7 @@ return { ok: true};
 }),
 
 submitPlanReview: defineAction({
+privileged: [privileged.resolveMediatorPaths],
 description:
 "構想レビュー: 構想への指摘を送り、AIに構想全体を練り直させます。修正の意図と項目単位の変更差分はレビュー履歴に残ります。再生成の実行中は送信できません。",
 request: z.object({ novel_id: novelIdArg, feedback: z.string().trim().min(1).max(4000)}),
@@ -2465,11 +2477,13 @@ const ins = await db
 .returning({ id: schema.novelPlanReviews.id});
 await enqueueNovelWork(db, novel.id, "plan_review", { feedback: args.feedback, review_id: ins[0]!.id});
 ctx.invalidateQueries();
+await runSignalAll(ctx, db);
 return { ok: true};
 },
 }),
 
 revertPlanVersion: defineAction({
+privileged: [privileged.resolveMediatorPaths],
 description:
 "構想を前の版へ戻します。復帰の操作自体もレビュー履歴に残し、後の版も履歴からは消しません。戻した版の不足情報については再リサーチを行い、作品メモを追従させます。再生成・リサーチの実行中は戻せません。",
 request: z.object({ novel_id: novelIdArg, version: z.number().int().positive()}),
@@ -2501,11 +2515,14 @@ const fresh = await getNovelOrThrow(db, novel.id);
 // 戻した版の不足情報について再リサーチし、作品メモを追従させる。
 await startResearchOrAdvance(db, fresh, { phase: "revert"});
 ctx.invalidateQueries();
+// 再リサーチの仕事が入った場合は投入時点で仲介を起こす。
+await runSignalAll(ctx, db);
 return { ok: true};
 },
 }),
 
 confirmPlan: defineAction({
+privileged: [privileged.resolveMediatorPaths],
 description:
 "構想を確定します。確定時にキャラクター設定と生成エンジン・モデルをスナップショット保存し、章・シーンを実体化して、初回シーンの生成を直ちに開始します。確定前にメインキャラやAI追加キャラの登録キャラクターが削除されている場合は確定できません。",
 request: z.object({ novel_id: novelIdArg}),
@@ -2523,6 +2540,8 @@ throw new Error(
 }
 await confirmPlan(db, novel);
 ctx.invalidateQueries();
+// 初回シーン等の仕事が入った場合は投入時点で仲介を起こす。
+await runSignalAll(ctx, db);
 return { ok: true};
 },
 }),
@@ -2552,6 +2571,7 @@ return { ok: true};
 }),
 
 resumeNovel: defineAction({
+privileged: [privileged.resolveMediatorPaths],
 description:
 "一時停止した小説を再開します。次回予定は再開時刻から数え直します（都度生成・推敲は直ちに続きを始めます）。",
 request: z.object({ novel_id: novelIdArg}),
@@ -2579,13 +2599,18 @@ status: "waiting",
 pausedFrom: "",
 nextRunAt: next? new Date(next): null,
 });
+ctx.invalidateQueries();
+return { ok: true};
 }
 ctx.invalidateQueries();
+// 直ちに続きを始める再開は、仕事の投入時点で仲介を起こす。
+await runSignalAll(ctx, db);
 return { ok: true};
 },
 }),
 
 generateNextSceneNow: defineAction({
+privileged: [privileged.resolveMediatorPaths],
 description:
 "続き（次のまとまり。同じ章の中で最大3シーン）を今すぐ生成します。その作品の未完了の仕事がキューにある間と、一時停止中は実行できません。生成後は、次回予定をその完了時刻から間隔分を数え直します。",
 request: z.object({ novel_id: novelIdArg}),
@@ -2600,6 +2625,7 @@ if (await unfinishedWork(db, novel.id)) throw new Error("生成中です");
 await updateNovel(db, novel.id, { status: "writing", nextRunAt: null});
 await kickWriting(db, await getNovelOrThrow(db, novel.id));
 ctx.invalidateQueries();
+await runSignalAll(ctx, db);
 return { ok: true};
 },
 }),
@@ -2676,18 +2702,19 @@ const payload = last? (JSON.parse(last.payloadJson || "{}") as Record<string, un
 delete payload.json_fix;
 delete payload.auto_retry;
 await enqueueNovelWork(db, novel.id, "cover", payload);
-// 表紙の入れ直しも、投入しただけでは仲介が拾うのは定期 sweep 任せに
-// なるため、共通経路で即時に合図する（requestNovelCover と同じ対策。表紙放置事象への対策）。
-await runSignalAll(ctx, db);
 } else {
 throw new Error("再試行できる失敗がありません");
 }
 ctx.invalidateQueries();
+// 再試行の仕事は工程によらず投入時点で仲介を起こす
+// （投入だけでは仲介が拾うのが予備の巡回任せになるため）。
+await runSignalAll(ctx, db);
 return { ok: true};
 },
 }),
 
 generateBlurb: defineAction({
+privileged: [privileged.resolveMediatorPaths],
 description:
 "完成した作品の紹介文（本の帯・裏表紙のような、売り文句を兼ねた読む前の説明）を生成します。完成時に自動で生成されますが、それより前に完成した作品など、紹介文が未生成の完成作品のために手動で生成を依頼できます。紹介文がある作品・完成していない作品・生成中の作品では実行できません。",
 request: z.object({ novel_id: novelIdArg}),
@@ -2700,6 +2727,7 @@ if (novel.blurb) throw new Error("紹介文は既に生成されています");
 if (await unfinishedWork(db, novel.id)) throw new Error("生成中です");
 await enqueueNovelWork(db, novel.id, "blurb", {});
 ctx.invalidateQueries();
+await runSignalAll(ctx, db);
 return { ok: true};
 },
 }),
@@ -2857,7 +2885,7 @@ const db = getDb(ctx);
 const novel = await getNovelOrThrow(db, args.novel_id);
 if (await unfinishedWork(db, novel.id)) throw new Error("生成中です。終わってから依頼してください");
 await enqueueNovelWork(db, novel.id, "cover", { request_text: args.request_text});
-// 投入しただけでは仲介への合図が1分間隔の定期 sweep 任せになり、その
+// 投入しただけでは仲介への合図が予備の巡回任せになり、その
 // 通常キックは処理中の仲介タスクへの重複排除で吸収されると、見張りの
 // 強制キック（3分経過後）まで pending のまま残ることがある（ある作品の表紙生成では作成から開始まで約5分半かかった）。他の生成開始と同じく
 // 共通経路（runSignalAll）で即時に合図し、拾われる機会を増やす。
@@ -2905,6 +2933,7 @@ return { revived};
 }),
 
 requestReResearch: defineAction({
+privileged: [privileged.resolveMediatorPaths],
 description:
 "作品メモへの指摘として再リサーチを依頼します。AIがWeb検索で調べ直し、作品メモを新しい版に更新します。執筆中の場合は、次のシーンの生成を再リサーチの完了まで待たせます。一時停止中は依頼できません。",
 request: z.object({ novel_id: novelIdArg, text: z.string().trim().min(1).max(2000)}),
@@ -2930,11 +2959,13 @@ topics: [args.text],
 phase: confirmed? "reresearch": "review_memo",
 });
 ctx.invalidateQueries();
+await runSignalAll(ctx, db);
 return { ok: true};
 },
 }),
 
 editNovelMemo: defineAction({
+privileged: [privileged.resolveMediatorPaths],
 description:
 "作品メモを直接編集します。各項目は本文と出典欄（source）を別々に持ちます。出典欄は作品ページで確認できるだけで、執筆用資料の作成や生成プロンプトなど AI へのインプットには一切含めません。編集内容は作品メモの新しい版として記録され、執筆用資料は次の生成前に作り直されます。見出しが一致する項目は出どころ（リサーチ由来など）を引き継ぎ、新しい見出しは「直接編集」の項目になります。出典欄が送られなかった項目は、見出しが一致する既存項目の出典欄を引き継ぎます。",
 request: z.object({
@@ -2981,6 +3012,10 @@ await createMemoVersion(db, novel.id, items, "user", "ユーザーが作品メ�
 const fresh = await getNovelOrThrow(db, novel.id);
 if (fresh.confirmedPlanId!= null && (fresh.status === "writing" || fresh.status === "waiting")) {
 await kickWriting(db, fresh);
+ctx.invalidateQueries();
+// 執筆用資料の作り直し等の仕事が入った場合は投入時点で仲介を起こす。
+await runSignalAll(ctx, db);
+return { ok: true};
 }
 ctx.invalidateQueries();
 return { ok: true};

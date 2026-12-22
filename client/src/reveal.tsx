@@ -38,14 +38,14 @@ import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
 import { deviceKey } from "./shared";
 import {
-  SeTypewriterText,
-  useVoicePlayer,
-  useVoiceSettings,
-  voicePlayItems,
-  voiceSilentPlayItem,
-  type PlayChatInfo,
-  type VoiceItem,
-  type VoiceState,
+SeTypewriterText,
+useVoicePlayer,
+useVoiceSettings,
+voicePlayItems,
+voiceSilentPlayItem,
+type PlayChatInfo,
+type VoiceItem,
+type VoiceState,
 } from "./voice";
 
 // ------------------------------------------------------------ 高速文字送り

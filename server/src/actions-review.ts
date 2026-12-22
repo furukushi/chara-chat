@@ -327,29 +327,63 @@ export const reviewActions = {
   }),
 
   listPendingReviewApprovals: defineAction({
-    description: "承認待ちのレビュー結果（status=awaiting_approval）を古い順に全キャラ分返します。メインページのタブ下に「〇〇のレビュー結果の確認待ちです」のセルを表示し、押すと差分・改訂の意図を確認して approveReview で承認（適用）／ rejectReview で却下するための一覧です。各エントリの形はレビュー履歴（getReviewHistory）と同じで、character_name と差分（revision.diff）を含みます。",
+    description: "承認待ちのレビュー結果（status=awaiting_approval）を古い順に全キャラ分返します。メインページのタブ下に「〇〇のレビュー結果の確認待ちです」のセルを表示し、押すと差分・改訂の意図を確認して approveReview で承認（適用）／ rejectReview で却下するための一覧です。各エントリの形はレビュー履歴（getReviewHistory）と同じで、character_name と差分（revision.diff）を含みます。あわせて、再レビュー中（review_kind=rereview で status が pending / processing / auth_wait / rate_wait）のレビューを rereviewing として古い順に返し、メインページのタブ下に「「〇〇」を再レビュー中です」のセル（ログイン待ち・制限待ちは理由添え）を出すために使います。rereviewing の各エントリは id・character_id・character_name・status だけの軽い形です。",
     request: z.object({}),
-    response: z.object({ reviews: z.array(reviewHistoryEntryOut) }),
+    response: z.object({
+      reviews: z.array(reviewHistoryEntryOut),
+      rereviewing: z.array(
+        z.object({
+          id: z.number(),
+          character_id: z.number(),
+          character_name: z.string(),
+          status: z.string(),
+        }),
+      ),
+    }),
     async handler(ctx) {
       const db = getDb(ctx);
+      // 見直し開始から10分を超えた再レビューは失敗に確定させてから返す
+      // （終わっているのに「再レビュー中」セルが残らないように）。
+      await sweepReviewTimeouts(db);
       const rows = await db
         .select()
         .from(schema.reviews)
         .where(eq(schema.reviews.status, "awaiting_approval"))
         .orderBy(asc(schema.reviews.id));
-      if (!rows.length) return { reviews: [] };
-      const charIds = [...new Set(rows.map((r) => r.characterId))];
-      const chars = await db.select().from(schema.characters).where(inArray(schema.characters.id, charIds));
-      const nameById = new Map(chars.map((c) => [c.id, c.displayName]));
-      const revRows = await db
+      // 再レビュー中: 登録済みで見直しが終わっていない再レビュー
+      // （承認待ちの間待たされている pending も含む）。
+      const rereviewRows = await db
         .select()
-        .from(schema.settingRevisions)
-        .where(inArray(schema.settingRevisions.reviewId, rows.map((r) => r.id)));
+        .from(schema.reviews)
+        .where(
+          and(
+            eq(schema.reviews.reviewKind, "rereview"),
+            inArray(schema.reviews.status, ["pending", "processing", "auth_wait", "rate_wait"]),
+          ),
+        )
+        .orderBy(asc(schema.reviews.id));
+      const charIds = [...new Set([...rows, ...rereviewRows].map((r) => r.characterId))];
+      const chars = charIds.length
+        ? await db.select().from(schema.characters).where(inArray(schema.characters.id, charIds))
+        : [];
+      const nameById = new Map(chars.map((c) => [c.id, c.displayName]));
+      const revRows = rows.length
+        ? await db
+            .select()
+            .from(schema.settingRevisions)
+            .where(inArray(schema.settingRevisions.reviewId, rows.map((r) => r.id)))
+        : [];
       const revByReview = new Map(revRows.map((r) => [r.reviewId, r]));
       return {
         reviews: rows.map((r) =>
           reviewHistoryEntry(r, revByReview.get(r.id), nameById.get(r.characterId) ?? "（削除済みのキャラクター）"),
         ),
+        rereviewing: rereviewRows.map((r) => ({
+          id: r.id,
+          character_id: r.characterId,
+          character_name: nameById.get(r.characterId) ?? "（削除済みのキャラクター）",
+          status: r.status,
+        })),
       };
     },
   }),

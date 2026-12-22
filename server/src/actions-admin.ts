@@ -15,6 +15,7 @@ readGlobalPrefs,
 resetGroupRetentionSweep,
 } from "./global-prefs";
 import { collectQueueItems, cancelQueueItem } from "./queue";
+import { runSignalAll } from "./signal";
 import { diffEntryOut, parseRevisionDiff } from "./diff";
 import type { DiffEntry } from "./diff";
 import { registerFlavorHistory } from "./flavor-history";
@@ -27,6 +28,9 @@ type ThemeColor = (typeof THEME_COLORS)[number];
 const THEME_COLOR_META_KEY = "pref_theme_color";
 // 再読み込み後に元の画面へ戻るための控え（デバイス別 meta）。
 const LAST_VIEW_META_KEY = "last_view";
+// キャラクターを追加ページの入力途中の控え（meta）。端末を替えても
+// 続きを入力できるよう、デバイス別ではなく全体で1件だけ持つ。
+const CHARACTER_INPUT_DRAFT_META_KEY = "character_input_draft";
 // モデル名（選択肢の値と自由入力の両方）。検証の正は reply-ai.ts の
 // isValidModelName と同じ形（空文字・100文字超・制御文字・空白・
 // シェルで特別な意味を持つ文字を弾く）。
@@ -86,6 +90,7 @@ export const adminActions = {
   }),
 
   createSchedule: defineAction({
+    privileged: [privileged.resolveMediatorPaths],
     description: "自動生成のスケジュールを新規作成します。対象は既存グループ（なりきり設定が有効なグループは選べません）か、毎回新規チャット（カテゴリからランダム抽選。カテゴリ未指定の場合は全キャラから抽選）のどちらかです。新規チャット型では friendliness_level（全体の友好度 1〜5、既定 3）と tone_level（全体のトーン 1〜5、既定 3、友好度とは独立）を指定でき、作成されるグループへそのまま引き継がれます（メンバー別上書きはスケジュール側では決まらないため持ちません）。friendliness_random / tone_random=true のゲージは「ランダム」として保存され、発火してグループを作るたびに 1〜5 を振り直します（レベル側はランダム解除時に戻る固定値として保持されます）。新規チャット型では web_search（Web検索の許可、既定 false）も指定でき、作成されるグループへ引き継がれます（既存グループ型はグループ側の設定に従います）。「冒頭に議題を自動投稿」がオンの場合は、発火時に通常の冒頭生成の代わりに、「自動」ボタンと同じ議題の生成・投稿を行い、そこから掛け合いを始めます。",
     request: scheduleInputSchema,
     response: z.object({ id: z.number() }),
@@ -100,11 +105,14 @@ export const adminActions = {
       // フレーバー履歴へ登録する（すでに履歴にある同一内容は登録されない）。
       if (args.target_type === "new") await registerFlavorHistory(db, args.flavors);
       ctx.invalidateQueries();
+      // 保存時点で発火時刻を過ぎている分は、予備の巡回を待たずその場で判定する。
+      if (args.enabled) await runSignalAll(ctx, db);
       return { id: ins[0]!.id };
     },
   }),
 
   updateSchedule: defineAction({
+    privileged: [privileged.resolveMediatorPaths],
     description: "自動生成のスケジュールの設定を保存します（名前・有効/無効・頻度・曜日・時刻・対象・カテゴリ・人数・モブ/ナレーション/Web検索・冒頭に議題を自動投稿・フレーバー）。発火済みスロットの記録（last_fired_slot）と前回生成グループは保持されます。",
     request: scheduleInputSchema.extend({ id: z.number().int().positive() }),
     response: okResponse,
@@ -120,6 +128,7 @@ export const adminActions = {
       // 作成時と同様、新規チャット型で新しく指定されたフレーバーは履歴へ登録する。
       if (args.target_type === "new") await registerFlavorHistory(db, args.flavors);
       ctx.invalidateQueries();
+      if (args.enabled) await runSignalAll(ctx, db);
       return { ok: true };
     },
   }),
@@ -137,6 +146,7 @@ export const adminActions = {
   }),
 
   setScheduleEnabled: defineAction({
+    privileged: [privileged.resolveMediatorPaths],
     description: "自動生成のスケジュールの有効/無効を切り替えます。有効化する時は、対象グループのなりきり設定などを再検証します。",
     request: z.object({ id: z.number().int().positive(), enabled: z.boolean() }),
     response: okResponse,
@@ -153,6 +163,8 @@ export const adminActions = {
         .set({ enabled: args.enabled ? 1 : 0, updatedAt: new Date() })
         .where(eq(schema.schedules.id, s.id));
       ctx.invalidateQueries();
+      // 有効化時点で発火時刻を過ぎている分はその場で判定する。
+      if (args.enabled) await runSignalAll(ctx, db);
       return { ok: true };
     },
   }),
@@ -231,12 +243,12 @@ export const adminActions = {
   // ----------------------------------------------------- 生成待ちキュー
 
   listQueue: defineAction({
-    description: "現在生成待ち（pending）・処理中（processing）・ログイン待ち（auth_wait）・制限待ち（rate_wait）のものを全種別まとめて古い順に返します。対象は返信生成（reply_requests）、レビュー見直し（reviews、自動レビュー含む）、再生成（regenerations の候補 seq>=1）、議題作成（meta の topic_pending）、小説生成（novel_work_items）の5種別です。各項目には種別・項目ID（id。topic では対象ID）・対象種別（target_kind）・対象の表示名・状態（pending / processing / auth_wait / rate_wait）・由来（manual / auto / schedule）・投入時刻・再開予定時刻（resume_at。制限待ちの時だけ入り、それ以外は空）が入ります。auth_wait は生成AI（Claude / GitHub Copilot / Codex CLI / Gemini）のログイン切れで失敗とせず保留している状態で、再ログイン後に自動で再開します。rate_wait は生成AIの使用量上限（Copilot のAIクレジット枯渇・Codex の使用量上限を含む）で失敗とせず保留している状態で、resume_at の時刻に自動で再開します。待ちが無ければ items は空です。",
+    description: "現在生成待ち（pending）・処理中（processing）・ログイン待ち（auth_wait）・制限待ち（rate_wait）のものを全種別まとめて古い順に返します。対象は返信生成（reply_requests）、レビュー見直し（reviews、自動レビュー含む）、再生成（regenerations の候補 seq>=1）、議題作成（meta の topic_pending）、小説生成（novel_work_items）、キャラクター自動作成（character_create_drafts）の種別です。各項目には種別・項目ID（id。topic では対象ID）・対象種別（target_kind）・対象の表示名・状態（pending / processing / auth_wait / rate_wait）・由来（manual / auto / schedule）・投入時刻・再開予定時刻（resume_at。制限待ちの時だけ入り、それ以外は空）が入ります。auth_wait は生成AI（Claude / GitHub Copilot / Codex CLI / Gemini）のログイン切れで失敗とせず保留している状態で、再ログイン後に自動で再開します。rate_wait は生成AIの使用量上限（Copilot のAIクレジット枯渇・Codex の使用量上限を含む）で失敗とせず保留している状態で、resume_at の時刻に自動で再開します。待ちが無ければ items は空です。",
     request: z.object({}),
     response: z.object({
       items: z.array(
         z.object({
-          kind: z.enum(["reply", "review", "regen", "topic", "novel", "voice"]),
+          kind: z.enum(["reply", "review", "regen", "topic", "novel", "voice", "character_create"]),
           id: z.number(),
           target_kind: z.string(),
           target_label: z.string(),
@@ -255,9 +267,9 @@ export const adminActions = {
   }),
 
   cancelQueueItem: defineAction({
-    description: "生成待ちキューの1項目を取りやめます（キュー画面の項目ごとのキャンセルボタン用）。kind と id（topic の場合は target_kind と対象ID）で項目を指定します。返信生成を取りやめた場合は「送信を取り消す」と同じ扱いで、対象の利用者発言を取り除いて本文を戻し下書きへ保存します（処理中だった場合は生成結果は破棄され反映されません）。レビュー・再生成・議題作成の取りやめは、その仕事を取りやめるだけで会話データには影響しません。既に終わっていた項目では cancelled=false を返します。",
+    description: "生成待ちキューの1項目を取りやめます（キュー画面の項目ごとのキャンセルボタン用）。kind と id（topic の場合は target_kind と対象ID）で項目を指定します。返信生成を取りやめた場合は「送信を取り消す」と同じ扱いで、対象の利用者発言を取り除いて本文を戻し下書きへ保存します（処理中だった場合は生成結果は破棄され反映されません）。レビュー・再生成・議題作成の取りやめは、その仕事を取りやめるだけで会話データには影響しません。キャラクター自動作成の取りやめは下書きごと削除します。既に終わっていた項目では cancelled=false を返します。",
     request: z.object({
-      kind: z.enum(["reply", "review", "regen", "topic", "novel", "voice"]),
+      kind: z.enum(["reply", "review", "regen", "topic", "novel", "voice", "character_create"]),
       id: z.number().int().positive(),
       target_kind: z.string().max(10),
     }),
@@ -485,6 +497,52 @@ export const adminActions = {
       } catch {
         return { view_json: "", age_ms: null };
       }
+    },
+  }),
+
+  // ----------------------------------------------------- キャラ入力の控え
+
+  // キャラクターを追加ページ（自動で作成する／手動で作成する／
+  // 取り込んで作成）の入力途中の内容。入力中にアプリを離れて
+  // 再読み込みされても復帰できるよう、画面側が入力のたびに
+  // （少し遅らせて）保存し、ページを開いた時に読み戻す。
+  // 中身の組み立てと検証は画面側が行い、ここでは JSON 文字列の
+  // まま meta へ保持するだけ。空文字の保存で控えを消す
+  // （作成・取り込みの完了時と、復帰した入力を消す時）。
+  saveCharacterInputDraft: defineAction({
+    description: "キャラクターを追加ページの入力途中の内容（自動作成の名前・説明・画像、手動作成の全項目、取り込みJSON）を控えとして保存します。入力中にアプリを離れても、次に開いた時に続きから入力できるようにするためのもので、キャラクターの登録は行いません。空文字を保存すると控えを消します。",
+    request: z.object({
+      draft_json: z.string().max(8_000_000),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      if (args.draft_json) {
+        // 壊れた控えを残さないよう、JSONオブジェクトであることだけ確認する。
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(args.draft_json);
+        } catch {
+          throw new Error("入力の控えを保存できませんでした");
+        }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("入力の控えを保存できませんでした");
+        }
+      }
+      const db = getDb(ctx);
+      await setMeta(db, CHARACTER_INPUT_DRAFT_META_KEY, args.draft_json);
+      return { ok: true };
+    },
+  }),
+
+  getCharacterInputDraft: defineAction({
+    description: "saveCharacterInputDraft で保存したキャラクターを追加ページの入力途中の控えを返します。控えが無い場合は draft_json が空文字です。",
+    request: z.object({}),
+    response: z.object({
+      draft_json: z.string(),
+    }),
+    async handler(ctx) {
+      const db = getDb(ctx);
+      return { draft_json: await getMeta(db, CHARACTER_INPUT_DRAFT_META_KEY) };
     },
   }),
 

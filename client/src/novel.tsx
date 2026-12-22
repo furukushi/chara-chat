@@ -1079,8 +1079,9 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
   const [style, setStyle] = useState<StyleKey>("objective");
   const [viewpointId, setViewpointId] = useState<number | null>(null);
   const [person, setPerson] = useState<"first" | "third">("third");
+  // 生成間隔は既定で「都度生成」が選択済みのため、構想レビューを
+  // スキップしてもそのまま作成できる（押し直しを要求しない）。
   const [interval, setInterval] = useState<IntervalValue>({ kind: "immediate", minutes: 60, weekdays: [], time: "" });
-  const [intervalTouched, setIntervalTouched] = useState(false);
   const [skipReview, setSkipReview] = useState(false);
   const [engine, setEngine] = useState("");
   const [model, setModel] = useState("");
@@ -1153,7 +1154,6 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
     }
     if (!selected.length) { setStep(1); return setError(T.novel.errNoCharacter); }
     if (selected.length > 16) return setError(T.novel.errTooManyCharacters);
-    if (skipReview && tier !== "scene" && !intervalTouched) return setError(T.novel.errIntervalRequired);
     if (tier !== "scene" && interval.kind === "weekly" && (!interval.weekdays.length || !interval.time)) {
       return setError(T.novel.errWeekly);
     }
@@ -1366,8 +1366,8 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
 
         <section>
           {fieldLabel(T.novel.interval)}
-          <div className="mt-2" onChange={() => setIntervalTouched(true)}>
-            <IntervalEditor value={interval} onChange={(v) => { setInterval(v); setIntervalTouched(true); }} tier={tier} />
+          <div className="mt-2">
+            <IntervalEditor value={interval} onChange={setInterval} tier={tier} />
           </div>
         </section>
 

@@ -20,10 +20,10 @@ import { importOneProfile, profileImageUrl, profileImageThumbBase64, listImageFe
 import type { ImportImageStatus } from "./import-profile";
 import { readImportStatus, writeImportStatus } from "./import-status";
 import { allCategoryRows, categoryIdsByCharacter, categoryNamePath } from "./state-builders";
-import { PROFILE_GENERATION_PROMPT } from "./settings-guide";
 
 // キャラクターの追加・取り込みまわりのアクション。追加の経路は
-// 「一から作成」（actions-chat の createCharacter）、書き出しJSONの
+// 「自動で作成する」（actions-character-create）、「手動で作成する」
+// （actions-chat の createCharacter）、書き出しJSONの
 // 貼り付け・ファイル選択（importCharacter）、アバター総合管理との
 // 一括取り込み（連携ONの時のみ。全体設定「アバター管理との連携」でON/OFFできるようにした）。
 export const importActions = {
@@ -278,15 +278,6 @@ export const importActions = {
     },
   }),
 
-
-  getProfileGenerationPrompt: defineAction({
-    description: "外部AIにキャラ設定JSONを作らせるための生成用プロンプトを返します。キャラ設定の指示書（settings-guide.ts の正本）＋avatar-profile JSONの形式説明＋生成用追記（不明な欄は空にすること等）で、キャラクター追加画面のコピーボタンが使います。利用者は末尾に対象キャラを書いて外部AIへ貼り、返ってきたJSONを importCharacter で取り込みます。",
-    request: z.object({}),
-    response: z.object({ prompt: z.string() }),
-    async handler() {
-      return { prompt: PROFILE_GENERATION_PROMPT };
-    },
-  }),
 
   getImageFetchFailures: defineAction({
     description: "画像取得の失敗記録のうち、未解消の一覧を返します（キャラ・取り込み元プロファイルID・URL・理由コード・詳細・二段目の対応メモ）。画像の付け直しが成功したキャラの記録は自動で解消され、ここには残りません。",

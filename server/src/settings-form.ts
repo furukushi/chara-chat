@@ -1,10 +1,10 @@
 import { z } from "@hatch/space-sdk";
-import { objRec } from "./core";
+import { objRec, strVal } from "./core";
 
 
 // ------------------------------------------------------- キャラ設定フォーム（編集・新規作成で共用）
 //
-// 「設定を編集する」と「一から作成する」は同じ項目フォーマットのフォームを
+// 「設定を編集する」と「手動で作成する」は同じ項目フォーマットのフォームを
 // 使うため、入力項目のスキーマと、フォーム入力から avatar-profile JSON を
 // 組み立てる処理を共用する。新規作成は土台を空の avatar-profile として
 // 同じ組み立てを通し、取り込みで追加したキャラと全く同じ形のキャラ行を
@@ -161,4 +161,134 @@ export function applySettingsFormToProfile(
     });
   profile["flavor"] = flavor;
   return profile;
+}
+
+/** 設定フォームの応答項目（getCharacterSettingsForm と自動作成の下書き詳細で共用）。 */
+export const settingsFormResponseFields = {
+  name: z.string(),
+  summary: z.string(),
+  greeting: z.string(),
+  background_text: z.string(),
+  background_links: z.array(z.string()),
+  link_summary: z.string(),
+  portrayal_focus: z.string(),
+  video_urls: z.array(z.string()),
+  video_notes: z.string(),
+  user_relationship: z.string(),
+  call_user_as: z.string(),
+  speech_style: z.string(),
+  speech_first_person: z.string(),
+  speech_second_person: z.string(),
+  speech_catchphrase: z.string(),
+  speech_memo: z.string(),
+  theme_color: z.string(),
+  avatar_memory: z.string(),
+  elements: z.array(z.object({ key: z.string(), value: z.string() })),
+  flavor_level: z.number(),
+  traits: z.array(
+    z.object({
+      id: z.string(),
+      label: z.string(),
+      examples: z.array(z.string()),
+      enabled: z.boolean(),
+      frequency: z.number().nullable(),
+      scenes: z.array(z.string()),
+    }),
+  ),
+};
+
+/**
+ * avatar-profile JSON を設定フォームの初期値へ変換する
+ * （getCharacterSettingsForm と自動作成の確認画面の手編集で共用）。
+ * profile が null の場合は空の初期値（名前とテーマカラーだけ入る）。
+ */
+export function profileToSettingsForm(
+  profile: Record<string, unknown> | null,
+  fallback: { name: string; themeColor: string },
+) {
+  const base = {
+    name: fallback.name,
+    summary: "",
+    greeting: "",
+    background_text: "",
+    background_links: [] as string[],
+    link_summary: "",
+    portrayal_focus: "",
+    video_urls: [] as string[],
+    video_notes: "",
+    user_relationship: "",
+    call_user_as: "",
+    speech_style: "",
+    speech_first_person: "",
+    speech_second_person: "",
+    speech_catchphrase: "",
+    speech_memo: "",
+    theme_color: fallback.themeColor,
+    avatar_memory: "",
+    elements: [] as { key: string; value: string }[],
+    flavor_level: 3,
+    traits: [] as {
+      id: string;
+      label: string;
+      examples: string[];
+      enabled: boolean;
+      frequency: number | null;
+      scenes: string[];
+    }[],
+  };
+  if (!profile) return base;
+  const bg = objRec(profile["background"]);
+  const speech = objRec(profile["speech"]);
+  const st = objRec(speech["structured"]);
+  const imageBase = objRec(profile["image_base"]);
+  const elementsObj = objRec(imageBase["elements"]);
+  const flavor = objRec(profile["flavor"]);
+  const traitsRaw = Array.isArray(flavor["traits"]) ? flavor["traits"] : [];
+  const clampInt = (v: unknown, min: number, max: number, fallbackValue: number): number =>
+    typeof v === "number" && Number.isFinite(v)
+      ? Math.min(max, Math.max(min, Math.round(v)))
+      : fallbackValue;
+  const strArray = (v: unknown): string[] =>
+    (Array.isArray(v) ? v : []).filter((l): l is string => typeof l === "string");
+  return {
+    ...base,
+    name: strVal(profile["name"]) || fallback.name,
+    summary: strVal(profile["summary"]),
+    greeting: strVal(profile["greeting"]),
+    background_text: strVal(bg["text"]),
+    background_links: strArray(bg["links"]),
+    link_summary: strVal(bg["link_summary"]),
+    portrayal_focus: strVal(bg["portrayal_focus"]),
+    video_urls: strArray(bg["video_urls"]),
+    video_notes: strVal(bg["video_notes"]),
+    user_relationship: strVal(bg["user_relationship"]),
+    call_user_as: strVal(profile["call_user_as"]),
+    speech_style: strVal(speech["style"]),
+    speech_first_person: strVal(st["first_person"]),
+    speech_second_person: strVal(st["second_person"]),
+    speech_catchphrase: strVal(st["catchphrase"]),
+    speech_memo: strVal(st["memo"]),
+    // JSONに色が無くてもカラムに残っている色はフォームに出し、
+    // 保存でJSON側へも書き戻す。
+    theme_color: strVal(profile["theme_color"]) || fallback.themeColor,
+    avatar_memory: strVal(profile["avatar_memory"]),
+    elements: Object.entries(elementsObj)
+      .filter(([, v]) => typeof v === "string")
+      .map(([key, value]) => ({ key, value: value as string })),
+    flavor_level: clampInt(flavor["level"], 0, 5, 3),
+    traits: traitsRaw.map((t, i) => {
+      const to = objRec(t);
+      return {
+        id: strVal(to["id"]) || `trait-${i}`,
+        label: strVal(to["label"]),
+        examples: strArray(to["examples"]),
+        enabled: to["enabled"] !== false,
+        frequency:
+          typeof to["frequency"] === "number" && Number.isFinite(to["frequency"])
+            ? clampInt(to["frequency"], 0, 5, 3)
+            : null,
+        scenes: strArray(to["scenes"]).filter((x) => x.trim() !== ""),
+      };
+    }),
+  };
 }
