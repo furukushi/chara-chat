@@ -96,7 +96,7 @@ function tierLabel(tier: string, status: string, bodyChars: number): string {
  * */
 function novelWorkLabel(work: { kind: string; scene_nos: number[] }): string {
   const label = T.novel.workLabels[work.kind] ?? work.kind;
-  return work.kind === "scene" ? `${label}${T.novel.sceneRange(work.scene_nos)}` : label;
+  return work.kind === "scene" || work.kind === "continuity" ? `${label}${T.novel.sceneRange(work.scene_nos)}` : label;
 }
 
 function formatNextRun(iso: string): string {

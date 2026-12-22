@@ -1,3 +1,4 @@
+import { CONTINUITY_SYSTEM } from "./novel-continuity";
 import { CATEGORY_PUSH_MESSAGE } from "./category-push";
 import { buildChatPrompt, buildGroupPrompt } from "./chat-prompts";
 import { RULE_MATERIAL_NOT_INSTRUCTIONS } from "./core";
@@ -229,6 +230,7 @@ export const PROMPT_CATALOG: PromptCatalogEntry[] = [
         { value: "review", label: "設定レビュー" },
         { value: "plan", label: "小説・構想" },
         { value: "plan_critique", label: "小説・構想批評" },
+        { value: "continuity", label: "小説・状態記録と整合性検査" },
         { value: "style_design", label: "小説・文体設計" },
         { value: "plan_review", label: "小説・構想の練り直し" },
         { value: "plan_chapter", label: "小説・章別シーン割り" },
@@ -322,10 +324,17 @@ export const PROMPT_CATALOG: PromptCatalogEntry[] = [
     ],
   },
   {
+    id: "novel-continuity",
+    category: "小説",
+    title: "状態記録・整合性検査",
+    description: "執筆本文の引用を根拠に認識や状態の変化と矛盾を記録します。",
+    groups: [],
+  },
+  {
     id: "novel-summary",
     category: "小説",
     title: "要約生成",
-    description: "シーン本文または章のシーン要約から要約を作るプロンプト。",
+    description: "シーン本文または章の本文とシーン要約から要約を作るプロンプト。",
     groups: [
       single("target", "対象", [
         { value: "scene", label: "シーン要約" },
@@ -716,7 +725,8 @@ async function novelPreview(
         });
       const scenes = [
         ...(on(options, "prev")
-          ? [sceneRow({ id: 1, sceneNo: 1, body: "〈直前シーンの本文〉", summary: "〈直前シーンの要約〉" })]
+          ? [sceneRow({ id: 1, sceneNo: 1, body: "〈直前シーンの本文〉", summary: "〈直前シーンの要約〉",
+            continuityJson: JSON.stringify({ changes: [{ kind: "belief", holder: "〈登場キャラ名〉", key: "〈対象〉", value: "〈本人の認識〉" }] }) })]
           : []),
         sceneRow({ id: 2, sceneNo: 2, status: "pending", body: "", summary: "", designJson: design(2) }),
         ...(val(options, "batch", "single") === "multi"
@@ -738,6 +748,10 @@ async function novelPreview(
       );
       break;
     }
+    case "novel-continuity":
+      built = await buildWorkPrompt(db, novelRow(options), workRow("continuity", { scene_ids: [1] }),
+        { scenes: [sceneRow({ id: 1, sceneNo: 1 })] });
+      break;
     case "novel-summary": {
       const scenes = [sceneRow({ id: 1, sceneNo: 1 })];
       built = await buildWorkPrompt(
@@ -949,6 +963,7 @@ export async function buildPromptPreview(
         specKind === "plan"
           ? PLAN_JSON_SPEC
           : specKind === "plan_critique" ? CRITIQUE_SPEC
+          : specKind === "continuity" ? CONTINUITY_SYSTEM
           : specKind === "style_design" ? STYLE_DESIGN_SPEC
           : specKind === "plan_review" ? PLAN_REVIEW_JSON_SPEC : specKind === "plan_chapter"
             ? PLAN_CHAPTER_JSON_SPEC

@@ -195,6 +195,7 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
     plan_chapter: "構想生成（章別）",
     plan_critique: "構想の批評",
     style_design: "作品の文体設計",
+    continuity: "状態記録・整合性検査",
     plan_review: "構想の再生成",
     research: "リサーチ",
     pre_research: "事前リサーチ",
@@ -233,7 +234,7 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
     } catch {
       // payload が読めない場合は通常表示のまま。
     }
-    if (w.kind === "scene") {
+    if (w.kind === "scene" || w.kind === "continuity") {
       let nos: number[] = [];
       try {
         const payload = JSON.parse(w.payloadJson || "{}") as Record<string, unknown>;
@@ -246,7 +247,7 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
       if (nos.length) {
         const first = nos[0]!;
         const last = nos[nos.length - 1]!;
-        detail = first === last ? `シーン生成（シーン${first}）` : `シーン生成（シーン${first}〜${last}）`;
+        detail += first === last ? `（シーン${first}）` : `（シーン${first}〜${last}）`;
       }
     }
     items.push({

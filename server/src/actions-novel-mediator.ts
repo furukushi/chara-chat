@@ -1,6 +1,8 @@
+import { recordRequest, recordResponse } from "./novel-generation";
+import { inspectionMemory, CONTINUITY_SYSTEM, validateContinuity } from "./novel-continuity";
 import { defineAction, z } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, gte, inArray } from "drizzle-orm";
 import * as schema from "./schema";
 import { okResponse } from "./action-shared";
 import { getDb, invalidateScopedQueries } from "./core";
@@ -22,6 +24,7 @@ handleWorkFailure,
 kickWriting,
 newMemoItemId,
 novelWorkPromptText,
+novelScenes,
 parseJsonObject,
 parseJsonObjectSafe,
 parsePlanOutput,
@@ -94,11 +97,13 @@ const workItemShape = z.object({
 });
 
 /** JSON形式の出力を要求する仕事種別（形式違反時に修正指示を自動で1回実行する）。 */
-const JSON_WORK_KINDS = new Set(["plan_critique", "style_design", "plan", "plan_chapter", "plan_review", "research", "polish_overall", "polish_style"]);
+const JSON_WORK_KINDS = new Set(["continuity", "plan_critique", "style_design", "plan", "plan_chapter", "plan_review", "research", "polish_overall", "polish_style"]);
 
 /** 仕事種別ごとの出力形式の仕様（生成プロンプトと共用。修正指示の材料）。 */
 function jsonSpecForKind(kind: string): string {
   switch (kind) {
+    case "continuity":
+      return CONTINUITY_SYSTEM;
     case "plan_critique":
       return CRITIQUE_SPEC;
     case "style_design":
@@ -406,6 +411,7 @@ async function applySceneResult(db: Db, novel: NovelRow, work: NovelWorkRow, out
       .update(schema.novelScenes)
       .set({
         body: parsed[i]!.body,
+        continuityJson: "",
         summary: parsed[i]!.summary,
         status: "done",
         memoVersion: latestMemo?.version ?? 0,
@@ -420,9 +426,28 @@ async function applySceneResult(db: Db, novel: NovelRow, work: NovelWorkRow, out
   if (["scene", "summary", "material"].includes(novel.failStage)) await clearNovelFail(db, novel.id);
   const fresh = await getNovelOrThrow(db, novel.id);
   if (fresh.status === "paused" || fresh.status === "done") return;
-  // 章が完了した場合は afterSceneProgress → kickWriting の順で章要約の
-  // 生成へ接続する（従来の流れ）。次回予定はまとまりの完了時刻から数える。
-  await afterSceneProgress(db, fresh);
+  await kickWriting(db, fresh);
+}
+
+async function applyContinuity(db: Db, novel: NovelRow, work: NovelWorkRow, output: string) {
+  const ids = parseJsonObjectSafe(work.payloadJson).scene_ids;
+  const scenes = await novelScenes(db, novel.id);
+  const targets = scenes.filter(s => Array.isArray(ids) && ids.includes(s.id) && s.status === "done");
+  if (!targets.length || !Array.isArray(ids) || ids.length !== targets.length) throw new Error("検査対象が変わりました");
+  const results = validateContinuity(parseJsonObject(output), targets, inspectionMemory(scenes, targets[0]!.sceneNo));
+  for (const [i, result] of results.entries()) {
+    const scene = targets[i]!;
+    if (scene.chapterId != null && (result.corrected_summary || !scene.summary)) {
+      await db.update(schema.novelChapters).set({ summary: "" }).where(eq(schema.novelChapters.id, scene.chapterId));
+    }
+    await db.update(schema.novelScenes).set({
+      continuityJson: JSON.stringify(result), summary: result.corrected_summary || scene.summary,
+    }).where(eq(schema.novelScenes.id, scene.id));
+  }
+  if (novel.failStage === "continuity") await clearNovelFail(db, novel.id);
+  const fresh = await getNovelOrThrow(db, novel.id);
+  if (scenes.some(s => s.status === "done" && !s.continuityJson && !targets.includes(s))) await kickWriting(db, fresh);
+  else await afterSceneProgress(db, fresh);
 }
 async function applySummaryResult(db: Db, novel: NovelRow, work: NovelWorkRow, output: string) {
   const payload = parseJsonObjectSafe(work.payloadJson);
@@ -435,7 +460,7 @@ async function applySummaryResult(db: Db, novel: NovelRow, work: NovelWorkRow, o
       .where(eq(schema.novelChapters.id, payload.chapter_id));
     if (novel.failStage === "summary") await clearNovelFail(db, novel.id);
     const fresh = await getNovelOrThrow(db, novel.id);
-    if (fresh.status === "writing") await kickWriting(db, fresh);
+    if (fresh.status === "writing" || fresh.status === "polishing") await kickWriting(db, fresh);
     return;
   }
   const sceneId = typeof payload.scene_id === "number" ? payload.scene_id : 0;
@@ -586,9 +611,16 @@ async function applyPolishFixResult(db: Db, novel: NovelRow, work: NovelWorkRow,
       promptText,
       rawResponse: output,
     });
+    if (scene.chapterId != null) {
+      await db.update(schema.novelChapters).set({ summary: "" }).where(eq(schema.novelChapters.id, scene.chapterId));
+    }
+    if (body !== scene.body || summary !== scene.summary) {
+      await db.update(schema.novelScenes).set({ continuityJson: "" }).where(and(
+        eq(schema.novelScenes.novelId, novel.id), gte(schema.novelScenes.sceneNo, scene.sceneNo)));
+    }
     await db
       .update(schema.novelScenes)
-      .set({ body, summary: summary || scene.summary })
+      .set({ body, summary })
       .where(eq(schema.novelScenes.id, sceneId));
   }
   await updateNovel(db, novel.id, { polishData: JSON.stringify({ ...data, fix_queue: remaining }) });
@@ -605,7 +637,12 @@ async function applyBlurbResult(db: Db, novel: NovelRow, _work: NovelWorkRow, ou
 }
 
 async function applyWorkResult(db: Db, novel: NovelRow, work: NovelWorkRow, output: string) {
+  if (/[\uFFFD\uD800-\uDFFF]/u.test(output) || /\\ufffd/iu.test(output)) {
+    throw new Error("生成結果に文字化けがあります。再生成します");
+  }
   switch (work.kind) {
+    case "continuity":
+      return applyContinuity(db, novel, work, output);
     case "plan_critique":
       return applyCritique(db, novel, output);
     case "style_design":
@@ -695,6 +732,7 @@ export const novelMediatorActions = {
           : await buildWorkPrompt(db, novel, work);
         const ai = normalizeReplyAi(prompt.engine, prompt.model);
         await ensureNovelWorkLog(db, novel, work, ai, prompt.system, prompt.user);
+        await recordRequest(db, work, { engine: prompt.engine, model: prompt.model, system: prompt.system, user: prompt.user, web_search: !fixState && prompt.webSearch, json_fix: !!fixState });
         if (fixState) {
           const logBody = await novelWorkPromptText(db, work.id);
           if (!logBody.includes("--- JSON形式の修正指示（プロンプト） ---")) {
@@ -765,6 +803,7 @@ export const novelMediatorActions = {
       // 赤色表示用のログイン切れ記録を消す（表紙と、仲介自身が担う
       // muse の仕事はエンジンを使わないため対象外。リサーチも検索が
       // 可能なエンジンで実行される場合は対象になる）。
+      await recordResponse(db, work, args.output);
       if (work.kind !== "cover" && args.output.trim()) {
         const ai = await resolveWorkAi(db, novel, work);
         if (ai.engine !== "muse") await clearEngineAuthError(db, ai.engine);
@@ -859,6 +898,7 @@ export const novelMediatorActions = {
       // 縮小版は旧表紙のものなので一緒に消す（新しい表紙の縮小版は画面側が
       // 原寸を読み込んだ時に作り直して登録する）。
       if (novel.coverThumbBlobKey) await ctx.blobs.delete(novel.coverThumbBlobKey).catch(() => {});
+      await recordResponse(db, work, "表紙画像を生成して設定しました");
       await updateNovel(db, novel.id, { coverBlobKey: key, coverThumbBlobKey: null });
       await db
         .update(schema.novelWorkItems)
@@ -890,6 +930,7 @@ export const novelMediatorActions = {
       if (!work || work.status !== "processing") return { ok: true };
       const novel = await getPlanNovel(db, work.novelId);
       const detail = (args.detail ?? "").trim();
+      await recordResponse(db, work, JSON.stringify({ failure: args.reason, detail }));
       if (args.reason === "auth_error") {
         await db
           .update(schema.novelWorkItems)

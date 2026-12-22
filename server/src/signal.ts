@@ -1,3 +1,4 @@
+import { recordResponse } from "./novel-generation";
 import type { Ctx } from "@hatch/space-sdk";
 import { and, asc, eq, sql } from "drizzle-orm";
 import * as schema from "./schema";
@@ -149,6 +150,7 @@ async function sweepNovels(ctx: Ctx, db: Db): Promise<{ pending: boolean; releas
       .where(and(eq(schema.novelWorkItems.id, w.id), eq(schema.novelWorkItems.status, "processing")));
     // 失敗の理由も生成ログへ追記する（チャットの見張り失敗と同じ形。
     // これが無いとログはリクエストだけで終わり、結果が分からない）。
+    await recordResponse(db, w, "timeout");
     await appendNovelWorkLog(db, w, "失敗", "理由: timeout\n生成開始から15分を超えても完了しませんでした。");
     const nrows = await db.select().from(schema.novels).where(eq(schema.novels.id, w.novelId));
     if (nrows[0]) await handleWorkFailure(db, nrows[0], w, "timeout", "生成開始から15分を超えても完了しませんでした。");
@@ -180,6 +182,7 @@ async function sweepNovels(ctx: Ctx, db: Db): Promise<{ pending: boolean; releas
         .update(schema.novelWorkItems)
         .set({ status: "failed", failReason: "pending_timeout", failDetail: "生成が開始されないまま時間が過ぎたため、失敗として確定しました。", finishedAt: new Date() })
         .where(and(eq(schema.novelWorkItems.id, w.id), eq(schema.novelWorkItems.status, "pending")));
+      await recordResponse(db, w, "pending_timeout");
       await appendNovelWorkLog(db, w, "失敗", "理由: pending_timeout\n生成が開始されませんでした。");
       const nrows = await db.select().from(schema.novels).where(eq(schema.novels.id, w.novelId));
       if (nrows[0]) await handleWorkFailure(db, nrows[0], w, "pending_timeout", "生成が開始されませんでした。");

@@ -1,3 +1,4 @@
+import { exportGeneration } from "./novel-generation";
 import { defineAction, z } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
 import { and, asc, desc, eq, gt, inArray, isNotNull, or, sql } from "drizzle-orm";
@@ -2697,7 +2698,9 @@ delete payload.json_fix;
 delete payload.auto_retry;
 await enqueueNovelWork(db, novel.id, "plan_review", payload);
 }
-} else if (stage === "scene" || stage === "material" || stage === "summary") {
+} else if (stage === "continuity" || stage === "summary") {
+await kickWriting(db, await getNovelOrThrow(db, novel.id));
+} else if (stage === "scene" || stage === "material") {
 await db
 .update(schema.novelScenes)
 .set({ attempts: 0})
@@ -3031,7 +3034,7 @@ id: existing?.id?? newMemoItemId(),
 heading: i.heading,
 body: i.body,
 source: i.source!== undefined? i.source: (existing?.source?? ""),
-origin: existing? existing.origin: "user",
+origin: existing && existing.body === i.body && (i.source === undefined || i.source === existing.source) ? existing.origin : "user",
 };
 });
 await createMemoVersion(db, novel.id, items, "user", "ユーザーが作品メモを直接編集した", "直接編集");
@@ -3353,7 +3356,7 @@ return { filename: `${safeTitle}.${args.format}`, content: parts.join("\n")};
 
 exportNovelJson: defineAction({
 description:
-"完成した作品を、設定・構想・作品メモ（出典欄を含む。確定後メモは memo、確定時に凍結した確定前メモは memo_pre として区別して保持）・紹介文・本文全文（章・シーン構成と本文・要約）をすべて含むJSON（形式識別子 chara-chat-novel/1.0）で返します。ファイル出力用で、importNovelJson でそのまま取り込んで作品を再現できます。完成した作品だけが出力できます。表紙画像の実体はサーバからは読み出せない（blobs に読み取りAPIが無い）ため、表紙が設定されている作品では cover_url（表紙画像のURL）もあわせて返します。画面側はこのURLから画像を取得して base64 化し、JSON の cover フィールド（mime / data_base64）へ埋め込んでから保存します。表紙が無い作品では cover_url は null で、JSON に cover は含まれません。",
+"完成した作品を、生成履歴（generation、プロンプトや修正前の本文を含む）・設定・構想・作品メモ（出典欄を含む。確定後メモは memo、確定時に凍結した確定前メモは memo_pre として区別して保持）・紹介文・本文全文（章・シーン構成と本文・要約）をすべて含むJSON（形式識別子 chara-chat-novel/1.0）で返します。ファイル出力用で、importNovelJson でそのまま取り込んで作品を再現できます。完成した作品だけが出力できます。表紙画像の実体はサーバからは読み出せない（blobs に読み取りAPIが無い）ため、表紙が設定されている作品では cover_url（表紙画像のURL）もあわせて返します。画面側はこのURLから画像を取得して base64 化し、JSON の cover フィールド（mime / data_base64）へ埋め込んでから保存します。表紙が無い作品では cover_url は null で、JSON に cover は含まれません。",
 request: z.object({ novel_id: novelIdArg}),
 response: z.object({ filename: z.string(), content: z.string(), cover_url: z.string().nullable()}),
 async handler(ctx, args) {
@@ -3387,6 +3390,7 @@ const sceneRows = await db
 .orderBy(asc(schema.novelScenes.sceneNo));
 const payload = {
 format: NOVEL_JSON_FORMAT,
+generation: await exportGeneration(db, novel.id, sceneRows),
 exported_at: new Date().toISOString(),
 novel: {
 title: novel.title,
@@ -3474,7 +3478,7 @@ cover_url: novel.coverBlobKey? await ctx.blobs.getUrl(novel.coverBlobKey).catch(
 importNovelJson: defineAction({
 description:
 "exportNovelJson が出力した小説JSON（形式識別子 chara-chat-novel/1.0）を取り込み、完成済みの作品として再現します。作品設定・構想・作品メモ（出典欄を含む。確定前メモ memo_pre と確定後メモ memo の区別も保ち、確定前メモは凍結した状態で復元する。区別の無い旧形式では現在のメモを両方に設定する）・紹介文・本文全文（章・シーン構成と本文・要約）を復元し、本文・目次・紹介文・メモまで読める状態にします。JSON に表紙画像（cover: { mime, data_base64 }。data URL形式や base64 / image_mime キーでも可）が含まれていれば、検証を通った場合に表紙もそのまま復元します。表紙データが壊れている場合は表紙なしで取り込みます（作品自体の取り込みは失敗させません）。メインキャラと構想の登場キャラは登録キャラと対応付けます（書き出し時のIDが実在し名前も一致する場合にそのIDで、そうでなければ名前の完全一致で照合）。対応付けられなかった登録キャラは unmatched_characters に名前を返し、その作品限りの登場人物として（登録キャラとは紐付けずに）残します。",
-request: z.object({ json: z.string().min(1).max(30_000_000) }),
+request: z.object({ json: z.string().min(1).max(120_000_000) }),
 response: z.object({
 novel_id: z.number(),
 title: z.string(),
@@ -3860,6 +3864,10 @@ settingsJson: JSON.stringify(settings),
 engine: ai.engine,
 model: ai.model,
 });
+// 生成履歴は参照専用。取り込んだ仕事や指示を実行することはない。
+await db.insert(schema.novelGeneration).values({
+novelId, requestJson: JSON.stringify(objRec(root.generation)), startedAt: new Date(),
+});
 // ---- 表紙画像（JSON の cover フィールドに base64 で含まれていれば復元する。
 // 形式が対応外・データが壊れている場合は表紙なしで取り込む）。
 let coverRestored = false;
@@ -4036,6 +4044,7 @@ db.delete(schema.novelMemos).where(eq(schema.novelMemos.novelId, novel.id)),
 db.delete(schema.novelPolishRecords).where(eq(schema.novelPolishRecords.novelId, novel.id)),
 db.delete(schema.novelDiscards).where(eq(schema.novelDiscards.novelId, novel.id)),
 db.delete(schema.novelSnapshots).where(eq(schema.novelSnapshots.novelId, novel.id)),
+db.delete(schema.novelGeneration).where(eq(schema.novelGeneration.novelId, novel.id)),
 db.delete(schema.novelWorkItems).where(eq(schema.novelWorkItems.novelId, novel.id)),
 db.delete(schema.novels).where(eq(schema.novels.id, novel.id)),
 ];

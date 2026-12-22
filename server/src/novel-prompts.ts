@@ -1,3 +1,4 @@
+import { inspectionMemory, CONTINUITY_SYSTEM, writingMemory } from "./novel-continuity";
 import { asc, eq } from "drizzle-orm";
 import * as schema from "./schema";
 import { findCharacter } from "./core";
@@ -15,6 +16,7 @@ planDataFromRow,
 polishDataOf,
 resolveNovelAi,
 snapshotAi,
+novelScenes,
 } from "./novel";
 import type { NovelChapterRow, NovelRow, NovelSceneRow, NovelWorkRow, PlanData } from "./novel";
 
@@ -467,7 +469,7 @@ const memo = preview?.memo?? await memoText(db, novel);
 const system = [
 "あなたは小説執筆の資料係です。作品メモの内容を、執筆時に文脈として渡す「執筆用資料」へ要約してください。",
 "出力は要約本文だけにすること。前置き・説明・見出し記号は付けない。700文字以下に収めること。",
-"固有名詞・数値・時代や場所の前提など、本文の一貫性に直結する情報は落とさないこと。",
+"固有名詞・数値・時代や場所の前提、原作準拠の外見や配置を優先する。作品独自の設定と参考資料を区別し、採用する設定を明記する。",
 // 執筆用資料は設定事実だけ: 資料はシーン生成へ
 // そのまま渡るため、物語の展開・真相・将来の役割や回収に関する情報を
 // 含めると、設計意図を渡さない受け渡しが資料経由で崩れる。既存作品の
@@ -626,6 +628,7 @@ const user = [
 : []),
 "## これまでの流れ",
 summaryLines.join("\n") || "（まだ前のシーンはありません）",
+...writingMemory(scenes, first.sceneNo, batchCharNames),
 ...(prev? ["", "## 直前シーンの全文", prev.body]: []),
 "",
 `## 今回書く範囲（${rangeLabel}）`,
@@ -651,8 +654,8 @@ const chScenes = scenes.filter((s) => s.chapterId === payload.chapter_id);
 return {
 system,
 user: [
-`第${ch?.chapterNo?? ""}章「${ch?.title?? ""}」の章要約を、シーン要約から作ってください（5〜8文）。`,
-...chScenes.map((s) => `シーン${s.sceneNo}の要約: ${s.summary}`),
+`第${ch?.chapterNo?? ""}章「${ch?.title?? ""}」の章要約を本文に照らして作ってください（5〜8文）。時刻・発言と内心・人物ごとの見聞を区別し、食い違いは本文を優先する。`,
+...chScenes.map((s) => `シーン${s.sceneNo}の要約: ${s.summary}\n本文: ${s.body}`),
 ].join("\n"),
 };
 }
@@ -1020,6 +1023,17 @@ break;
 case "scene":
 built = await scenePrompt(db, novel, work, preview);
 break;
+case "continuity": {
+const scenes = preview?.scenes ?? await novelScenes(db, novel.id);
+const ids = parseJsonObjectSafe(work.payloadJson).scene_ids;
+const targets = scenes.filter(s => Array.isArray(ids) && ids.includes(s.id));
+if (!targets.length) throw new Error("検査対象がありません");
+built = { system: CONTINUITY_SYSTEM, user: JSON.stringify({
+  prior: inspectionMemory(scenes, targets[0]!.sceneNo),
+  targets: targets.map(s => ({ scene_no: s.sceneNo, body: s.body, summary: s.summary })),
+}) };
+break;
+}
 case "summary":
 built = await summaryPrompt(db, novel, work, preview);
 break;
@@ -1061,7 +1075,7 @@ work: NovelWorkRow,
 // 検索なしで生成し（不足は構想後のリサーチへ回る）、リサーチだけは
 // 検索が本務のため仲介（muse）へ振り替える。執筆・推敲・批評・
 // 文体設計・紹介文では検索を有効化しない。
-const writingKinds = ["style_design", "scene", "summary", "material", "polish_overall", "polish_style", "polish_fix", "blurb"];
+const writingKinds = ["continuity", "style_design", "scene", "summary", "material", "polish_overall", "polish_style", "polish_fix", "blurb"];
 const useSnapshot = novel.confirmedPlanId!= null && writingKinds.includes(work.kind);
 const ai = (useSnapshot? await snapshotAi(db, novel): null)?? (await resolveNovelAi(db, novel));
 if (work.kind === "research" && !engineCanWebSearch(ai.engine)) {

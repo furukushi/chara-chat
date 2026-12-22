@@ -84,6 +84,7 @@ plan: "構想生成",
 plan_chapter: "構想生成（章別シーン割り）",
 plan_critique: "構想の批評",
 style_design: "作品の文体設計",
+continuity: "状態記録・整合性検査",
 plan_review: "構想の再生成",
 research: "リサーチ",
 // 表示専用: research のうち構想前の事前リサーチ（payload.phase="pre_plan"）。
@@ -996,6 +997,12 @@ await db
 export async function startPreResearch(db: Db, novelId: number): Promise<boolean> {
 const id = await enqueueNovelWork(db, novelId, "research", { topics: [], phase: "pre_plan" });
 if (id == null) return false;
+// 条件を変えたときは旧調査を履歴にだけ残す。検索が失敗しても旧条件を復活させない。
+const previous = memoItemsOf(await getLatestMemo(db, novelId));
+if (previous.some(i => i.origin === "research")) {
+await createMemoVersion(db, novelId, previous.filter(i => i.origin !== "research"), "research",
+"条件変更に伴う再調査", "前の条件の調査結果を履歴に移した");
+}
 await updateNovel(db, novelId, { status: "researching" });
 return true;
 }
@@ -1176,7 +1183,7 @@ typeof o.target_chapter_no === "number" && o.target_chapter_no > 0? o.target_cha
 };
 }
 
-async function novelScenes(db: Db, novelId: number): Promise<NovelSceneRow[]> {
+export async function novelScenes(db: Db, novelId: number): Promise<NovelSceneRow[]> {
 return db
 .select()
 .from(schema.novelScenes)
@@ -1228,9 +1235,17 @@ if (novel.needsAttention === 1) return;
 if (await unfinishedWork(db, novel.id)) return;
 const scenes = await novelScenes(db, novel.id);
 if (!scenes.length) return;
+// 推敲による変更は最後の修正が済んでから、影響範囲を順に再検査する。
+const fixing = novel.polishStage === "fix" && polishDataOf(novel).fix_queue.length > 0;
+const unchecked = scenes.filter(s => s.status === "done" && !s.continuityJson);
+if (!fixing && unchecked.length) {
+const batch = nextPolishBatch(unchecked);
+await enqueueNovelWork(db, novel.id, "continuity", { scene_ids: batch.map(s => s.id), scene_nos: batch.map(s => s.sceneNo) });
+return;
+}
 // シーン要約の作り直し（本文はあるが要約が無いシーン）。
 const needsSummary = scenes.find((s) => s.status === "done" &&!s.summary);
-if (needsSummary) {
+if (!fixing && needsSummary) {
 await enqueueNovelWork(db, novel.id, "summary", { scene_id: needsSummary.id});
 return;
 }
@@ -1242,7 +1257,7 @@ const chapters = await db
 .orderBy(asc(schema.novelChapters.chapterNo));
 for (const ch of chapters) {
 const chScenes = scenes.filter((s) => s.chapterId === ch.id);
-if (chScenes.length && chScenes.every((s) => s.status === "done") &&!ch.summary) {
+if (!fixing && chScenes.length && chScenes.every((s) => s.status === "done") &&!ch.summary) {
 await enqueueNovelWork(db, novel.id, "summary", { chapter_id: ch.id});
 return;
 }
@@ -1527,6 +1542,7 @@ return retryOrStop("plan", stageLabel);
 }
 case "plan_critique":
 case "style_design":
+case "continuity":
 return retryOrStop(work.kind, stageLabel);
 case "plan_review": {
 return retryOrStop("plan_review", stageLabel);
@@ -1538,12 +1554,13 @@ case "research": {
 await finishResearch(db, novel, work, null, "", "", [reason, detail].filter(Boolean).join(": "));
 return null;
 }
+case "summary":
+return retryOrStop("summary", stageLabel);
 case "material":
-case "scene":
-case "summary": {
+case "scene": {
 // シーン生成はまとまり全体を1件の仕事として扱う:
 // 試行回数はまとまりの全シーンへ同じく加算し、上限判定もまとまり
-// 単位で行う。資料・要約の失敗は従来通り対象シーン1件分。回数は
+// 単位で行う。資料の失敗は従来通り対象シーン1件分。回数は
 // payload ではなくシーンの attempts で数える（間隔指定の遅延再試行
 // では仕事が作り直され、payload の回数が引き継がれないため）。
 // attempts は失敗の回数で、再生成は attempts 回目に当たる。
@@ -1636,9 +1653,11 @@ const payload = parseJsonObjectSafe(work.payloadJson);
 const phase = typeof payload.phase === "string"? payload.phase: "initial";
 if (items) {
 const latest = await getLatestMemo(db, novel.id);
-const kept = memoItemsOf(latest).filter((i) =>
-  i.origin !== "research" || (phase === "polish" && !items.some((item) => item.heading === i.heading)),
-);
+const previous = memoItemsOf(latest);
+const protectedNames = new Set(previous.filter(i => i.origin !== "research").map(i => i.heading.trim()));
+const updates = new Map(items.filter(i => !protectedNames.has(i.heading.trim())).map(i => [i.heading.trim(), i]));
+items = [...updates.values()];
+const kept = previous.filter(i => i.origin !== "research" || (phase !== "pre_plan" && !updates.has(i.heading.trim())));
 await createMemoVersion(
 db,
 novel.id,

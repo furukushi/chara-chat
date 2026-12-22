@@ -1065,6 +1065,7 @@ export const novelChapters = sqliteTable("novel_chapters", {
 // シーン（構想確定時に plan から実体化する）。design_json はシーン設計の JSON。
 // memo_version / style_preset は生成時点の記録（推敲での検出用）。
 export const novelScenes = sqliteTable("novel_scenes", {
+  continuityJson: text("continuity_json").notNull().default(""),
   id: integer("id").primaryKey({ autoIncrement: true }),
   novelId: integer("novel_id").notNull(),
   planId: integer("plan_id").notNull(),
@@ -1174,6 +1175,7 @@ export const novelWorkItems = sqliteTable("novel_work_items", {
       "plan_review",
       "plan_critique",
       "style_design",
+      "continuity",
       "research",
       "material",
       "scene",
@@ -1485,3 +1487,14 @@ export const characterCreateDrafts = sqliteTable("character_create_drafts", {
   startedAt: startedAtCol(),
   finishedAt: finishedAtCol(),
 });
+
+// workId が null の行はインポートした参照専用の履歴。実行キューとは独立。
+export const novelGeneration = sqliteTable("novel_generation", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  novelId: integer("novel_id").notNull(),
+  workId: integer("work_id"),
+  requestJson: text("request_json").notNull(),
+  response: text("response"),
+  startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull(),
+  finishedAt: integer("finished_at", { mode: "timestamp_ms" }),
+}, (t) => [index("novel_generation_work").on(t.novelId, t.workId)]);

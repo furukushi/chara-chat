@@ -589,6 +589,13 @@
       "when": 1796772977233,
       "tag": "0084_add_novel_style_design",
       "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "6",
+      "when": 1796772977234,
+      "tag": "0085_novel_continuity",
+      "breakpoints": true
     }
   ]
 }

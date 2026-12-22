@@ -1055,6 +1055,7 @@ export const TEXTS = {
       plan_chapter: "構想生成（章別シーン割り）",
       plan_critique: "構想の批評",
       style_design: "作品の文体設計",
+      continuity: "状態記録・整合性検査",
       plan_review: "構想の再生成",
       research: "リサーチ",
       pre_research: "事前リサーチ",
@@ -1446,7 +1447,7 @@ export const TEXTS = {
     exportMd: "mdで出力",
     exportJson: "JSONで出力",
     exportJsonIncludeCover: "JSONに表紙画像を埋め込む",
-    exportJsonDesc: "作品設定・構想・作品メモ・紹介文・本文全文を含むJSONです。小説一覧から取り込めます。",
+    exportJsonDesc: "本文・設定・メモ・生成履歴（プロンプト、キャラ設定、修正前の文章など）を含みます。共有前に内容をご確認ください。小説一覧から取り込めます。",
     // 小説JSONの取り込み（一覧から）
     importButton: "作品を取り込む",
     importTitle: "小説JSONを取り込む",
