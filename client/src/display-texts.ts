@@ -347,6 +347,7 @@ export const TEXTS = {
     labelFirstPerson: "一人称",
     labelSecondPerson: "二人称",
     labelCatchphrase: "口癖",
+    hintCatchphrase: "ここに書いた言葉はそのまま設定に含まれます。「フレーバー」で設定した頻度と出る場面は、その特性だけに適用されます。",
     labelSpeechMemo: "話し方",
     labelThemeColor: "テーマカラー",
     hintThemeColor: "アバターの枠色に使います。未設定なら通常の色です。",

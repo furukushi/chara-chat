@@ -253,6 +253,11 @@ function DraftProfileDetail({ form }: { form: NonNullable<DraftDetail["form"]> }
               <p className="text-sm font-bold" style={{ color: "var(--text)" }}>
                 {tr.label}{tr.enabled ? "" : `（${E.traitDisabled}）`}
               </p>
+              <p className="text-xs" style={{ color: "var(--dim)" }}>
+                {E.traitFrequencyLabel} {tr.frequency ?? form.flavor_level}/5
+                {tr.frequency === null && `（${E.traitFrequencyFollow}）`}
+                {tr.scenes.length > 0 && ` ・ ${E.traitScenesLabel} ${tr.scenes.join("、")}`}
+              </p>
               {tr.examples.filter(Boolean).map((ex, i) => (
                 <p key={i} className="whitespace-pre-wrap text-sm" style={{ color: "var(--text)" }}>・{ex}</p>
               ))}

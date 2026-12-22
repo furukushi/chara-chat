@@ -1,3 +1,4 @@
+import { flavorLevelOf, traitFrequencyOf } from "./trait-frequency";
 import * as schema from "./schema";
 import { objVal, strVal, parseJsonRecord } from "./core";
 import type { CharacterRow, Db } from "./core";
@@ -83,20 +84,13 @@ parts.push(
 );
 }
 const flavor = objVal(profile["flavor"]);
-// 実効頻度: 書き出しJSONに effective_frequency があればそれを正とし、
-// 無ければ frequency ?? level（level の既定は新形式の既定値 3）。
-const flavorLevel = typeof flavor["level"] === "number"? (flavor["level"] as number): 3;
+const flavorLevel = flavorLevelOf(flavor);
 const traitsRaw = Array.isArray(flavor["traits"])? flavor["traits"]: [];
 const traits = traitsRaw
 .map((t) => objVal(t))
 .filter((t) => t["enabled"]!== false)
 .map((t) => {
-const eff =
-typeof t["effective_frequency"] === "number"
-? (t["effective_frequency"] as number)
-: typeof t["frequency"] === "number"
-? (t["frequency"] as number)
-: flavorLevel;
+const eff = traitFrequencyOf(t, flavorLevel) ?? flavorLevel;
 const ex = (Array.isArray(t["examples"])? t["examples"]: []).filter((e): e is string => typeof e === "string" &&!!e);
 const scenes = (Array.isArray(t["scenes"])? t["scenes"]: []).filter((e): e is string => typeof e === "string" &&!!e);
 const meta = [`頻度: ${eff}/5`, ...(scenes.length? [`場面: ${scenes.join("・")}`]: [])].join("、");

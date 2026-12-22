@@ -1,3 +1,4 @@
+import { flavorLevelOf, traitFrequencyOf } from "./trait-frequency";
 import { z } from "@hatch/space-sdk";
 import { objRec, strVal } from "./core";
 
@@ -244,10 +245,7 @@ export function profileToSettingsForm(
   const elementsObj = objRec(imageBase["elements"]);
   const flavor = objRec(profile["flavor"]);
   const traitsRaw = Array.isArray(flavor["traits"]) ? flavor["traits"] : [];
-  const clampInt = (v: unknown, min: number, max: number, fallbackValue: number): number =>
-    typeof v === "number" && Number.isFinite(v)
-      ? Math.min(max, Math.max(min, Math.round(v)))
-      : fallbackValue;
+  const flavorLevel = flavorLevelOf(flavor);
   const strArray = (v: unknown): string[] =>
     (Array.isArray(v) ? v : []).filter((l): l is string => typeof l === "string");
   return {
@@ -275,7 +273,7 @@ export function profileToSettingsForm(
     elements: Object.entries(elementsObj)
       .filter(([, v]) => typeof v === "string")
       .map(([key, value]) => ({ key, value: value as string })),
-    flavor_level: clampInt(flavor["level"], 0, 5, 3),
+    flavor_level: flavorLevel,
     traits: traitsRaw.map((t, i) => {
       const to = objRec(t);
       return {
@@ -283,10 +281,7 @@ export function profileToSettingsForm(
         label: strVal(to["label"]),
         examples: strArray(to["examples"]),
         enabled: to["enabled"] !== false,
-        frequency:
-          typeof to["frequency"] === "number" && Number.isFinite(to["frequency"])
-            ? clampInt(to["frequency"], 0, 5, 3)
-            : null,
+        frequency: traitFrequencyOf(to, flavorLevel),
         scenes: strArray(to["scenes"]).filter((x) => x.trim() !== ""),
       };
     }),
