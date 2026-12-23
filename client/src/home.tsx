@@ -13,7 +13,7 @@ import { ImageEditSheet } from "./image-edit";
 import { SchedulingSection, ScheduleEditSheet } from "./scheduling";
 import { CharacterSettingsEditSheet, RenameCharacterSheet } from "./settings-form";
 import { deviceKey, sortCharactersBy, categoryOccurrencesBy, saveFile, exportFolderName, imageExtFromMime, buildZipBlob, errMsg, useImportStatus, normalizeKanaForSearch, formatElapsed, elapsedSecondsSince, scrollToPageTop, FIELDS } from "./shared";
-import type { CharSort, CharSortDir, GroupItem, CharacterItem, SaveFileResult, View, ScheduleItem, GlobalSettings, Home, HomeTab } from "./shared";
+import type { CharSort, GroupItem, CharacterItem, SaveFileResult, View, ScheduleItem, GlobalSettings, Home, HomeTab } from "./shared";
 import { ConfirmSheet, SheetHeader, TopActionBar, useBackdropClose } from "./sheets";
 import { ReviewApprovalCells } from "./review";
 import { CharacterCreateCells } from "./character-auto-create";
@@ -28,7 +28,6 @@ import { CharacterVoiceSheet, VoiceGlobalSettings } from "./voice";
 // 表示するために残す。永続化の正はサーバ値で、
 // 一覧データ取得後に（この画面で変更していなければ）反映される。
 let sessionSort: CharSort | null = null;
-let sessionSortDir: CharSortDir | null = null;
 
 // グループ一覧のページ位置。画面遷移で失われないようセッション内に保持する。
 let sessionGroupPage = 0;
@@ -65,14 +64,13 @@ const CHAR_CHUNK_STEP = 100;
 // 初回取得はそのページ分を1回で取る。
 const CHAR_PAGE_SIZE = 100;
 
-/** 逐次取得の条件。sort / sortDir が undefined の時は保存済みの表示設定を
+/** 逐次取得の条件。sort が undefined の時は保存済みの表示設定を
  * サーバ側で使う（初回表示で画面がまだ設定を知らないため）。 */
 type ChunkParams = {
   search: string;
   categoryFilter: CategoryFilter;
   favoritesOnly: boolean;
   sort: CharSort | undefined;
-  sortDir: CharSortDir | undefined;
   // 表示中のページ（0始まり）。逐次取得はこのページの範囲だけを取る。
   page: number;
 };
@@ -84,7 +82,7 @@ type ChunkLoad = {
   total: number | null;
   totalCharacters: number | null;
   categories: CategoryItem[];
-  prefs: { sort: CharSort; dir: CharSortDir } | null;
+  prefs: { sort: CharSort } | null;
   done: boolean;
   failed: boolean;
 };
@@ -265,7 +263,7 @@ function ThemeColorSheet({
  * 一覧の並びは個人チャット一覧で現在設定されている並び方（sort）に一致させ、
  * 他のキャラ選択画面と同じカテゴリ絞り込みも持つ。絞り込みで隠れたキャラの
  * 選択状態は保持する（selected は表示対象とは独立に保持される）。 */
-function CharacterExportSheet({ characters, categories, sort, sortDir, onClose }: { characters: CharacterItem[]; categories: CategoryItem[]; sort: CharSort; sortDir: CharSortDir; onClose: () => void }) {
+function CharacterExportSheet({ characters, categories, sort, onClose }: { characters: CharacterItem[]; categories: CategoryItem[]; sort: CharSort; onClose: () => void }) {
   const [step, setStep] = useState<1 | 2>(1);
   const [selected, setSelected] = useState<number[]>([]);
   const [includeImages, setIncludeImages] = useState(false);
@@ -279,7 +277,6 @@ function CharacterExportSheet({ characters, categories, sort, sortDir, onClose }
   const visibleCharacters = sortCharactersBy(
     characters.filter((c) => charMatchesFilter(c, categories, catFilter)),
     sort,
-    sortDir,
     categories.map((c) => ({ id: c.id, parentId: c.parent_id ?? null })),
   );
   const toggle = (id: number) =>
@@ -532,17 +529,15 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // キャラ名検索: 入力がある間だけ、名前に入力文字列を含むキャラに絞る。
   // カテゴリ絞り込み・並び替えと併用する（displayedCharacters の算出で重ねる）。
   const [searchQuery, setSearchQuery] = useState("");
-  const [sort, setSort] = useState<CharSort>(() => sessionSort ?? "added");
-  const [sortDir, setSortDir] = useState<CharSortDir>(() => sessionSortDir ?? "asc");
+  const [sort, setSort] = useState<CharSort>(() => sessionSort ?? "oldest");
   // 逐次取得の条件と途中状態（初回表示のみ。全件取得が済んだ後は使わない）。
-  // 条件の sort / sortDir は、セッション内に選択が無ければ undefined にして
+  // 条件の sort は、セッション内に選択が無ければ undefined にして
   // 保存済みの表示設定をサーバ側で使わせる。
   const [chunkParams, setChunkParams] = useState<ChunkParams>(() => ({
     search: "",
     categoryFilter: "all",
     favoritesOnly: sessionCharFavoritesOnly,
     sort: sessionSort ?? undefined,
-    sortDir: sessionSortDir ?? undefined,
     page: sessionCharPage,
   }));
   const [chunkLoad, setChunkLoad] = useState<ChunkLoad | null>(null);
@@ -664,7 +659,6 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       // 2単位目以降は、最初の応答で分かった実効の並び替えを明示して
       // 条件を固定する（途中で保存設定が変わっても順番を崩さない）。
       let effectiveSort = resumable?.prefs?.sort ?? chunkParams.sort;
-      let effectiveDir = resumable?.prefs?.dir ?? chunkParams.sortDir;
       // このページで取る人数（総数が分かるまでは未定）。
       const pageStart = chunkParams.page * CHAR_PAGE_SIZE;
       const pageTarget = () =>
@@ -681,14 +675,12 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
             offset: pageStart + items.length,
             limit,
             sort: effectiveSort,
-            sort_dir: effectiveDir,
             search: chunkParams.search,
             category_filter: chunkParams.categoryFilter,
             favorites_only: chunkParams.favoritesOnly,
           });
           if (cancelled) return;
           effectiveSort = res.char_sort;
-          effectiveDir = res.char_sort_dir;
           total = res.total;
           // 保持していたページが総数の範囲外（キャラが減った等）なら、
           // 最終ページへ寄せて取り直す。
@@ -708,7 +700,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
             total,
             totalCharacters: res.total_characters,
             categories: res.categories,
-            prefs: { sort: res.char_sort, dir: res.char_sort_dir },
+            prefs: { sort: res.char_sort },
             done,
             failed: false,
           });
@@ -765,7 +757,8 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   const [scheduleSheet, setScheduleSheet] = useState<{ mode: "create" } | { mode: "edit"; schedule: ScheduleItem } | null>(null);
   // 全体設定: 返信が届いたらClaudeへ通知する ON/OFF。サーバ側（meta）に保存する。
   // 返信を考えるAI: reply_engine（antigravity / claude / muse / copilot / codex / gemini）と、
-  // エンジンごとのモデル claude_model / copilot_model / codex_model も同じ全体設定に
+  // エンジンごとのモデル antigravity_model / claude_model / codex_model /
+  // gemini_model / copilot_model も同じ全体設定に
   // 含まれる。保存は変更した項目だけを送る（saveSettings）。
   const globalSettings = useQuery({ queryKey: ["global-settings"], queryFn: () => api.getGlobalSettings({ device_key: deviceKey() }), staleTime: 60000, refetchOnWindowFocus: false });
   const saveGlobalSettings = useMutation({
@@ -826,23 +819,19 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // 利用者がこの画面で変更した後は、サーバ値で上書きしない（prefsTouchedRef）。
   // 変更時はセッション内ストアと一覧キャッシュにも即時反映し、チャット画面へ
   // 遷移して戻った時も手動更新なしで選択中の並び順で表示されるようにする。
-  const prefsTouchedRef = useRef(sessionSort !== null || sessionSortDir !== null);
+  const prefsTouchedRef = useRef(sessionSort !== null);
   const savePrefs = useMutation({
-    mutationFn: async (p: { char_sort: CharSort; char_sort_dir: CharSortDir }) =>
-      await api.saveListPrefs(p),
+    mutationFn: async (p: { char_sort: CharSort }) => await api.saveListPrefs(p),
   });
   // 表示設定のサーバ値は、全件取得より先に逐次取得の最初の単位でも届く。
   const serverSort = home.data?.char_sort ?? chunkLoad?.prefs?.sort;
-  const serverSortDir = home.data?.char_sort_dir ?? chunkLoad?.prefs?.dir;
   // サーバ保存の並び替えは描画前に反映する（useLayoutEffect）。
   // 描画後だと、初期値の並びで一瞬出てから並び替わるチカつきになる。
   useLayoutEffect(() => {
-    if (prefsTouchedRef.current || serverSort === undefined || serverSortDir === undefined) return;
+    if (prefsTouchedRef.current || serverSort === undefined) return;
     sessionSort = serverSort;
-    sessionSortDir = serverSortDir;
     setSort(serverSort);
-    setSortDir(serverSortDir);
-  }, [serverSort, serverSortDir]);
+  }, [serverSort]);
 
   const changeSort = (v: CharSort) => {
     prefsTouchedRef.current = true;
@@ -852,16 +841,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     queryClient.setQueryData<Home>(["home"], (old) => (old ? { ...old, char_sort: v } : old));
     resetCharPage();
     restartChunkLoad({ sort: v, page: 0 });
-    savePrefs.mutate({ char_sort: v, char_sort_dir: sortDir });
-  };
-  const changeSortDir = (v: CharSortDir) => {
-    prefsTouchedRef.current = true;
-    sessionSortDir = v;
-    setSortDir(v);
-    queryClient.setQueryData<Home>(["home"], (old) => (old ? { ...old, char_sort_dir: v } : old));
-    resetCharPage();
-    restartChunkLoad({ sortDir: v, page: 0 });
-    savePrefs.mutate({ char_sort: sort, char_sort_dir: v });
+    savePrefs.mutate({ char_sort: v });
   };
 
   // 検索・カテゴリ絞り込みの変更。逐次取得中は新しい条件で取り直す
@@ -1096,22 +1076,11 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
             className="rounded-full px-3 py-1.5 text-sm font-bold disabled:opacity-50"
             style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
           >
-            <option value="added">{T.home.sortAdded}</option>
-            <option value="gojuon">{T.home.sortGojuon}</option>
+            <option value="newest">{T.home.sortNewest}</option>
+            <option value="oldest">{T.home.sortOldest}</option>
             <option value="recent">{T.home.sortRecent}</option>
+            <option value="gojuon">{T.home.sortGojuon}</option>
             <option value="category">{T.home.sortCategory}</option>
-          </select>
-          <label className="sr-only" htmlFor="char-sort-dir">{T.home.sortDirLabel}</label>
-          <select
-            id="char-sort-dir"
-            disabled={disabled}
-            value={sortDir}
-            onChange={(e) => changeSortDir(e.target.value as CharSortDir)}
-            className="rounded-full px-3 py-1.5 text-sm font-bold disabled:opacity-50"
-            style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
-          >
-            <option value="asc">{T.home.sortAsc}</option>
-            <option value="desc">{T.home.sortDesc}</option>
           </select>
           <CategoryFilterSelect id="char-category-filter" categories={cats} value={categoryFilter} onChange={changeCategoryFilter} fixedWidth disabled={disabled} />
         </div>
@@ -1335,7 +1304,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
         />
       )}
       {showCharExport && (
-        <CharacterExportSheet characters={sheetCharacters} categories={sheetCategories} sort={sort} sortDir={sortDir} onClose={() => setShowCharExport(false)} />
+        <CharacterExportSheet characters={sheetCharacters} categories={sheetCategories} sort={sort} onClose={() => setShowCharExport(false)} />
       )}
       {scheduleSheet && schedulesQuery.data && (
         <ScheduleEditSheet
@@ -1465,9 +1434,9 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       <main className="mx-auto w-full max-w-2xl px-4 pb-10">
         {tabBar}
         {importBanners}
-        <NovelCompletionNotices go={go} homeTab={homeTab} />
+        <NovelCompletionNotices go={go} />
         <ReviewApprovalCells />
-        <CharacterCreateCells onContinueCreate={() => go({ kind: "character-add", mode: "auto" })} />
+        <CharacterCreateCells />
         {homeTab === "personal" && (
           <section aria-label={T.home.charactersSectionAria}>
             {personalControls(
@@ -1580,10 +1549,9 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     sort === "category"
       ? categoryOccurrencesBy(
           filteredCharacters,
-          sortDir,
           categories.map((c) => ({ id: c.id, parentId: c.parent_id ?? null })),
         )
-      : sortCharactersBy(filteredCharacters, sort, sortDir).map((item) => ({
+      : sortCharactersBy(filteredCharacters, sort).map((item) => ({
           item,
           sectionId: null as number | null,
         }));
@@ -1603,9 +1571,9 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     <main className="mx-auto w-full max-w-2xl px-4 pb-10">
       {tabBar}
       {importBanners}
-      <NovelCompletionNotices go={go} homeTab={homeTab} />
+      <NovelCompletionNotices go={go} />
       <ReviewApprovalCells />
-      <CharacterCreateCells onContinueCreate={() => go({ kind: "character-add", mode: "auto" })} />
+      <CharacterCreateCells />
       {homeTab === "personal" && (
       <section aria-label={T.home.charactersSectionAria}>
         {personalControls(false, categories, characters.length > 0)}

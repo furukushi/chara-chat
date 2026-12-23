@@ -90,6 +90,7 @@ import {
   DEFAULT_ANTIGRAVITY_BIN,
   DEFAULT_AVATAR_MANAGER_SLUG,
   DEFAULT_DECLARED_VOICES,
+  DEFAULT_GEMINI_HELPER_PATH,
   DEFAULT_IRODORI_BIN,
   DEFAULT_IRODORI_MODEL,
   DEFAULT_VOICE_DIR,
@@ -151,10 +152,11 @@ export const privileged = definePrivilegedContracts({
       // ~/.config/chara-chat/gemini-api-key）。値そのものは返さず、
       // パスのみを仲介手順へ渡す。
       gemini_api_key_path: z.string().min(1).max(1024),
-      // Gemini 接続ヘルパー（CHARA_CHAT_GEMINI_HELPER_PATH で指定。
-      // 既定パスは無く、未指定時は空文字＝直接API経路）。指定が
-      // 在る環境ではアダプタがそれを優先し、無い環境では環境変数
-      // キー等で直接APIを呼ぶ。パスのみを仲介手順へ渡す。
+      // Gemini 接続ヘルパー（CHARA_CHAT_GEMINI_HELPER_PATH、次点で
+      // env-defaults.ts の宣言既定値。どちらも無ければ空文字＝
+      // 直接API経路）。指定が在る環境ではアダプタがそれを優先し、
+      // 無い環境では環境変数キー等で直接APIを呼ぶ。パスのみを
+      // 仲介手順へ渡す。
       gemini_helper_path: z.string().max(1024),
       // Antigravity 生成アダプタの起動コマンド（環境変数
       // CHARA_CHAT_ANTIGRAVITY_ADAPTER_PATH で明示指定されたパス、
@@ -271,7 +273,7 @@ export const privileged = definePrivilegedContracts({
   // （トリミング済みJPEGのbase64）を、仲介の実行フォルダ配下
   // character-create-<draft_id>/image.jpg へファイルとして書き出し、
   // そのパスを返す。生成は仲介（Muse）自身が行い、画像を見て
-  // 見た目の要素へ反映するため、仲介が画像として開ける形で渡す。
+  // 外見の特徴へ反映するため、仲介が画像として開ける形で渡す。
   // 仕事フォルダの後始末は仲介手順（書き戻し直後に削除）が担う。
   writeCharacterCreateImage: {
     request: z.object({
@@ -306,7 +308,8 @@ export const privileged = definePrivilegedContracts({
       codex: z.object({ binary: z.boolean(), credentials: z.boolean() }),
       // Gemini: binary は同梱アダプタの有無、credentials はAPIキー
       // （環境変数 GEMINI_API_KEY / GOOGLE_API_KEY かキーファイル）
-      // か接続ヘルパーの有無。中身は読まない。
+      // か接続ヘルパー（実在、または宣言既定値）の有無。
+      // 中身は読まない。
       gemini: z.object({ binary: z.boolean(), credentials: z.boolean() }),
       // Antigravity CLI: binary は同梱アダプタと agy バイナリ
       // （宣言既定値を含む）の有無、credentials は認証情報ファイル
@@ -490,7 +493,12 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
           Boolean(process.env.GEMINI_API_KEY?.trim()) ||
           Boolean(process.env.GOOGLE_API_KEY?.trim()) ||
           existsSync(paths.gemini_api_key_path) ||
-          (paths.gemini_helper_path !== "" && existsSync(paths.gemini_helper_path)),
+          (paths.gemini_helper_path !== "" && existsSync(paths.gemini_helper_path)) ||
+          // 宣言既定値のヘルパーは、privileged 側からファイルが
+          // 見えなくても認証情報ありとする（宣言は実在と生成を
+          // 確認した環境でだけ書かれる前提。Antigravity の宣言と
+          // 同じ扱い）。
+          paths.gemini_helper_declared,
       },
     };
   },
@@ -752,13 +760,21 @@ function resolvePaths(slug?: string) {
     ),
     // Gemini 接続ヘルパー: キーを代理交換する接続
     // ヘルパーが在る環境ではアダプタがそれを優先し、無い環境では
-    // 環境変数キー等で直接APIを呼ぶ。既定パスは持たず、環境変数
-    // CHARA_CHAT_GEMINI_HELPER_PATH で指定した時だけ使う（未指定は
-    // 空文字＝直接API経路。ヘルパーを使う環境では環境変数の指定が
-    // 要る。環境固有のパスや個人情報は埋め込まない）。
-    gemini_helper_path: (() => {
+    // 環境変数キー等で直接APIを呼ぶ。解決順は環境変数
+    // CHARA_CHAT_GEMINI_HELPER_PATH → 宣言既定値（env-defaults.ts。
+    // 環境変数を設定する仕組みが無い環境で、取り込む Muse が
+    // 実在と生成を確認して書く）→ 空文字（直接API経路）。
+    // gemini_helper_declared は宣言既定値を使った印で、利用可否
+    // 判定が実在確認の代わりに使う（環境変数で明示指定された
+    // 場合は実在確認が正で、宣言では補わない）。
+    ...(() => {
       const v = process.env.CHARA_CHAT_GEMINI_HELPER_PATH?.trim();
-      return v ? expandHome(v) : "";
+      if (v) return { gemini_helper_path: expandHome(v), gemini_helper_declared: false };
+      const declared = DEFAULT_GEMINI_HELPER_PATH.trim();
+      return {
+        gemini_helper_path: declared ? expandHome(declared) : "",
+        gemini_helper_declared: declared !== "",
+      };
     })(),
     avatar_manager_slug:
       process.env.CHARA_CHAT_AVATAR_MANAGER_SLUG?.trim() || DEFAULT_AVATAR_MANAGER_SLUG,

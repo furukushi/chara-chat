@@ -15,7 +15,7 @@ import { sweepTimeouts, failRequestRow, failReviewRow, markReviewNoChange, holdR
 import { parseFlavors } from "./flavor-history";
 import { maybeNotifyReply, notifyAuthFailure, readNotifyOutbox, NOTIFY_OUTBOX_KEY } from "./notify";
 import { looksLikeRefusal, splitGroupOutput } from "./output-split";
-import { parseJsonRecord, profileToParts } from "./profile";
+import { parseJsonRecord, preserveRelationFields, profileToParts } from "./profile";
 import { saveContextSnapshot, recordOriginalRegeneration, snapshotPromptsForRequest } from "./regen";
 import { isPolishAfterGenerationEnabled } from "./global-prefs";
 import { buildPolishPrompts } from "./polish";
@@ -144,10 +144,14 @@ async function finalizeReplyOutput(
     const voiceAutoPending =
       voiceSettings.enabled && resolveVoiceMode(voiceSettings, c.voiceMode) === "auto" ? 1 : 0;
     let seq = c.nextSeq;
+    // 区切り線と区間: 履歴なし生成は、その回ごとに新しい区間を始める。
+    // 区間番号を「使わない」への切り替え時だけ進めると、履歴オフのまま
+    // 続けて生成した回（スケジュールの定期生成など）が前回と同じ区間に
+    // 入り、区切りの帯が出ない。履歴あり生成は現在の区間のまま。
+    const segmentNo = req.noHistory === 1 ? c.currentSegmentNo + 1 : c.currentSegmentNo;
     const stmts: BatchItem<"sqlite">[] = bubbles.map((b, i) =>
-      // 区切り線と区間: 履歴なし生成の返信には区切り線の印を付け
-      // （複数発言に分かれた場合は先頭の発言だけ）、所属区間は保存時点の
-      // 現在の区間にする。
+      // 履歴なし生成の返信には区切り線の印を付ける
+      // （複数発言に分かれた場合は先頭の発言だけ）。
       db.insert(schema.messages).values({
         characterId: c.id,
         speaker: "character",
@@ -156,34 +160,39 @@ async function finalizeReplyOutput(
         seq: seq + i,
         requestId: req.id,
         noHistory: req.noHistory === 1 && i === 0 ? 1 : 0,
-        segmentNo: c.currentSegmentNo,
+        segmentNo,
       }),
     );
     seq += bubbles.length;
     stmts.push(
-      db.update(schema.characters).set({ nextSeq: seq }).where(eq(schema.characters.id, c.id)),
+      db
+        .update(schema.characters)
+        .set({ nextSeq: seq, ...(req.noHistory === 1 ? { currentSegmentNo: segmentNo } : {}) })
+        .where(eq(schema.characters.id, c.id)),
       db
         .update(schema.replyRequests)
         .set({ status: "done", finishedAt: new Date(), polishDraft: null, polishTitle: "", polishSkipped: 0, polishSkipReason: "", voiceAutoPending })
         .where(eq(schema.replyRequests.id, req.id)),
     );
     // 履歴なし生成の区間付け替え: きっかけになった利用者発言も、生成された
-    // 返信と同じ区間（保存時点の現在の区間）へ付け替える。区間番号は
-    // 「使わない」への切り替え時点で進むため、投稿時点の区間のままだと
+    // 返信と同じ新しい区間へ付け替える。投稿時点の区間のままだと
     // 発言だけが前の区間に残り、画面では発言が上下の区間から切り離されて
     // 見える。区切りの帯は、この発言の前に置かれる形になる。
-    if (req.noHistory === 1 && req.origin === "manual") {
+    // 自動生成（auto）では、きっかけが自動議題の時だけ議題を移す
+    // （未返信のまま残った利用者発言は、その生成が見ていないため移さない）。
+    if (req.noHistory === 1) {
       const doneUpto = await lastDoneUpto(db, "chat", c.id);
       stmts.push(
         db
           .update(schema.messages)
-          .set({ segmentNo: c.currentSegmentNo })
+          .set({ segmentNo })
           .where(
             and(
               eq(schema.messages.characterId, c.id),
               eq(schema.messages.speaker, "user"),
               gt(schema.messages.seq, doneUpto),
               lte(schema.messages.seq, req.uptoSeq),
+              req.origin === "manual" ? undefined : eq(schema.messages.isTopic, 1),
             ),
           ),
       );
@@ -243,6 +252,10 @@ async function finalizeReplyOutput(
       : undefined,
   );
   let seq = g.nextSeq;
+  // 区切り線と区間: 1対1と同じく、履歴なし生成はその回ごとに
+  // 新しい区間を始める（履歴オフのまま続くスケジュール生成でも
+  // 毎回区切りの帯が出る）。履歴あり生成は現在の区間のまま。
+  const segmentNo = req.noHistory === 1 ? g.currentSegmentNo + 1 : g.currentSegmentNo;
   const stmts: BatchItem<"sqlite">[] = [];
   let lineIndex = 0;
   for (const line of lines) {
@@ -266,23 +279,22 @@ async function finalizeReplyOutput(
         // 収集から除外され続ける（各判定側のコメント参照）。
         aiAuthored: line.kind === "user" ? 1 : 0,
         splitStatus: line.kind === "raw" || abnormal ? "abnormal" : "normal",
-        // 区切り線と区間: 履歴なし生成ではバッチの先頭の
-        // 発言だけに区切り線の印を付け、所属区間は保存時点の現在の区間にする。
+        // 区切り線の印は、履歴なし生成のバッチ先頭の発言だけに付ける。
         noHistory: req.noHistory === 1 && lineIndex === 0 ? 1 : 0,
-        segmentNo: g.currentSegmentNo,
+        segmentNo,
       }),
     );
     lineIndex++;
   }
   // 履歴なし生成の区間付け替え（チャット側と同じ）: きっかけになった
   // 利用者発言（話題・指示と、なりきり発言）も、生成された掛け合いと
-  // 同じ区間（保存時点の現在の区間）へ付け替える。
-  if (req.noHistory === 1 && req.origin === "manual") {
+  // 同じ新しい区間へ付け替える。自動生成では自動議題だけを移す。
+  if (req.noHistory === 1) {
     const doneUpto = await lastDoneUpto(db, "group", g.id);
     stmts.push(
       db
         .update(schema.groupMessages)
-        .set({ segmentNo: g.currentSegmentNo })
+        .set({ segmentNo })
         .where(
           and(
             eq(schema.groupMessages.groupId, g.id),
@@ -292,6 +304,7 @@ async function finalizeReplyOutput(
               eq(schema.groupMessages.kind, "user"),
               and(eq(schema.groupMessages.kind, "character"), eq(schema.groupMessages.userAuthored, 1)),
             ),
+            req.origin === "manual" ? undefined : eq(schema.groupMessages.isTopic, 1),
           ),
         ),
     );
@@ -311,6 +324,7 @@ async function finalizeReplyOutput(
       .update(schema.groups)
       .set({
         nextSeq: seq,
+        ...(req.noHistory === 1 ? { currentSegmentNo: segmentNo } : {}),
         ...(autoTitle ? { name: autoTitle } : {}),
         ...(choiceJson !== null ? { pendingChoices: choiceJson } : {}),
       })
@@ -589,7 +603,7 @@ export const mediatorActions = {
   }),
 
   getTopicContext: defineAction({
-    description: "「自動」の仲介用: 議題を作るための材料（参加キャラの設定抜粋・プロフィール項目の抜き出し・関係の抜粋・直近の会話履歴・今日の日付・このアプリで最近起きた出来事・その会話のフレーバー・その会話の関係ない話題の頻度 unrelated_frequency・その会話のリクエスト auto_topic_request）と投下可否を返します。スケジュール経由の議題では、対象側の設定ではなくそのスケジュールに保存された頻度・リクエストを返します。議題の準備中でない対象や、返信待ち・生成中の対象には ok=false を返します。",
+    description: "「自動」の仲介用: 議題を作るための材料（参加キャラの設定抜粋・プロフィール項目の抜き出し・直近の会話履歴・今日の日付・このアプリで最近起きた出来事・その会話のフレーバー・その会話の関係ない話題の頻度 unrelated_frequency・その会話のリクエスト auto_topic_request）と投下可否を返します。スケジュール経由の議題では、対象側の設定ではなくそのスケジュールに保存された頻度・リクエストを返します。議題の準備中でない対象や、返信待ち・生成中の対象には ok=false を返します。",
     request: z.object({
       target_kind: z.enum(["chat", "group"]),
       target_id: z.number().int().positive(),
@@ -611,7 +625,6 @@ export const mediatorActions = {
         z.object({
           name: z.string(),
           settings_excerpt: z.string(),
-          relation_excerpt: z.string(),
           profile_items: z.array(z.string()),
         }),
       ),
@@ -630,7 +643,7 @@ export const mediatorActions = {
         unrelated_frequency: "sometimes" as const,
         auto_topic_request: "",
         today: todayJstLabel(),
-        participants: [] as { name: string; settings_excerpt: string; relation_excerpt: string; profile_items: string[] }[],
+        participants: [] as { name: string; settings_excerpt: string; profile_items: string[] }[],
         history: [] as string[],
         events: [] as string[],
         flavors: [] as string[],
@@ -647,7 +660,7 @@ export const mediatorActions = {
       let unrelatedFrequency: "none" | "sometimes" | "often" | "always" = "sometimes";
       // リクエスト: 対象の会話の設定値を読む。
       let autoTopicRequest = "";
-      const participants: { name: string; settings_excerpt: string; relation_excerpt: string; profile_items: string[] }[] = [];
+      const participants: { name: string; settings_excerpt: string; profile_items: string[] }[] = [];
       const history: string[] = [];
       // フレーバー: その会話に指定された
       // フレーバーを議題の材料へ追加する。1対1は characters.flavors、
@@ -663,8 +676,7 @@ export const mediatorActions = {
         participants.push({
           name: c.displayName,
           settings_excerpt: c.settingsText.slice(0, 1200),
-          relation_excerpt: c.relationText.slice(0, 600),
-          profile_items: extractProfileItems(c.settingsText, c.relationText),
+          profile_items: extractProfileItems(c.settingsText),
         });
         const msgs = await db
           .select()
@@ -688,8 +700,7 @@ export const mediatorActions = {
             participants.push({
               name: m.character.displayName,
               settings_excerpt: m.character.settingsText.slice(0, 800),
-              relation_excerpt: m.character.relationText.slice(0, 400),
-              profile_items: extractProfileItems(m.character.settingsText, m.character.relationText),
+              profile_items: extractProfileItems(m.character.settingsText),
             });
           }
         }
@@ -791,6 +802,10 @@ export const mediatorActions = {
             seq,
             isTopic: 1,
             topicSource: args.source,
+            // 区間は投稿時点の現在の区間（省略すると既定の1になり、
+            // 履歴あり生成では議題だけが最初の区間に残ってしまう。
+            // 履歴なし生成では完了時に新しい区間へ付け替えられる）。
+            segmentNo: c.currentSegmentNo,
           }),
           db
             .update(schema.characters)
@@ -810,6 +825,8 @@ export const mediatorActions = {
             seq,
             isTopic: 1,
             topicSource: args.source,
+            // 区間は投稿時点の現在の区間（1対1と同じ理由）。
+            segmentNo: g.currentSegmentNo,
           }),
           db
             .update(schema.groups)
@@ -1005,7 +1022,6 @@ export const mediatorActions = {
           const chatWebSearch = c.webSearchEnabled === 1;
           const { systemPrompt, userPrompt } = buildChatPrompt({
             settingsText: c.settingsText,
-            relationText: c.relationText,
             flavors: parseFlavors(c.flavors),
             webSearch: chatWebSearch,
             historyLines: history.map((m) => `${m.speaker === "user" ? "相手" : "あなた"}: ${m.body}`),
@@ -1028,7 +1044,7 @@ export const mediatorActions = {
             v: 1,
             system_prompt: systemPrompt,
             user_prompt: userPrompt,
-            blocks: [{ character_id: c.id, display_name: c.displayName, settings_text: c.settingsText, relation_text: c.relationText }],
+            blocks: [{ character_id: c.id, display_name: c.displayName, settings_text: c.settingsText, relation_text: "" }],
             history: history.map((m) => ({ id: m.id, body: m.body })),
             target: target.map((m) => ({ id: m.id, body: m.body })),
             flavors: parseFlavors(c.flavors),
@@ -1892,6 +1908,9 @@ export const mediatorActions = {
       removeCatchphrase(parsed);
       const beforeParsed = parseJsonRecord(c.sourceJson) ?? {};
       removeCatchphrase(beforeParsed);
+      // 関係・呼び方はアバター管理互換の保持項目で、レビューでは
+      // 変更・削除させない（既存値をそのまま戻して差分にも出さない）。
+      preserveRelationFields(parsed, beforeParsed);
       const diff: DiffEntry[] = [];
       collectDiff("", beforeParsed, parsed, diff);
       // 従来形式（設定JSON全文が返ったが差分が無い）も「変更なし」として記録する。

@@ -995,7 +995,8 @@ await db
  * 入れてから構想生成（plan）へ進む二段構えの前段。構想後の不足情報
  * リサーチ（startResearchOrAdvance）と構想批評は後段として残す。
  * 検索の実行エンジンは resolveWorkAi が決める: Web検索が可能なエンジン
- * （Muse / Claude / Codex CLI / Gemini）はそのエンジン自身に検索を
+ * （Muse / Antigravity CLI / Claude / Codex CLI / Gemini）は
+ * そのエンジン自身に検索を
  * 有効化して実行し、検索できない GitHub Copilot の時だけ仲介（muse）へ
  * 振り替える。検索が失敗しても止まらず、finishResearch がメモを変更
  * せずに構想生成へ進める。投入できたら true（未完了の仕事があって
@@ -1080,7 +1081,7 @@ settings.push({
 character_id: row.id,
 name: row.displayName,
 settings_text: row.settingsText,
-relation_text: row.relationText,
+relation_text: "", // 関係・呼び方は生成に使わない（旧スナップショットの形だけ残す）
 });
 }
 }
@@ -1422,10 +1423,11 @@ await db.update(schema.novelScenes).set({ body: stripped }).where(eq(schema.nove
 
 export async function finishNovel(db: Db, novel: NovelRow) {
 // 完成通知: メインページの一覧上部に
-// 「小説「名前」が完成しました！」を出すための未表示の印を立てる。
-// 消すのは、通知セルを押して作品へ遷移した時と、小説タブを一度
-// 開いた時（dismissNovelCompletionNotices）。再推敲で再完成した
-// 時も改めて立てる。
+// 「小説「名前」が完成しました！」を出すための未消去の印を立てる。
+// 消すのは、その小説を開いた時（作品ページ・目次・本文のいずれでも）
+// と、通知セルの×ボタンを押した時（dismissNovelCompletionNotices）。
+// 小説タブを開いただけでは消えない。再推敲で再完成した時も
+// 改めて立てる。
 await updateNovel(db, novel.id, { status: "done", polishStage: "done", finishedAt: new Date(), nextRunAt: null, completionNotice: 1});
 await clearNovelFail(db, novel.id);
 await notifyNovelCompleted(db, novel.id, novel.title || "（タイトル未定）");
@@ -1513,6 +1515,7 @@ status: "pending",
 payloadJson: JSON.stringify(rest),
 failReason: "",
 failDetail: "",
+failEngine: "",
 kickCount: 0,
 lastKickAt: new Date(),
 startedAt: null,

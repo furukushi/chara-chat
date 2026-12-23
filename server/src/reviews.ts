@@ -51,7 +51,7 @@ export async function sweepReviewTimeouts(db: Db) {
 }
 
 /**
- * プロファイルJSONをキャラへ適用する（設定本文・関係の再変換は importCharacter の
+ * プロファイルJSONをキャラへ適用する（設定本文の再変換は importCharacter の
  * 再取り込みと同一経路）。会話履歴・画像には触れない。更新後の行を返す。
  * opts.extraSet: あわせて書き換える追加カラム（取り込み時の source_profile_id
  * 付け替えを、別の update に分けず同じ更新で済ませるため）。

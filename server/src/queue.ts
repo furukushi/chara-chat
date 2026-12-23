@@ -8,6 +8,7 @@ import { topicPendingStartedAt, clearTopicState, topicAuthWaitKey, topicRateWait
 import { rateLimitResumeAt } from "./rate-limit";
 import { VOICE_JOB_TERMINAL_SCRUB } from "./voice";
 import { setNovelFail, unfinishedWork, WORK_KIND_LABELS } from "./novel";
+import { isReplyEngine, readReplyAiSettings, waitEngineOf } from "./reply-ai";
 
 
 // ------------------------------------------------------- 生成待ちキュー
@@ -23,8 +24,10 @@ import { setNovelFail, unfinishedWork, WORK_KIND_LABELS } from "./novel";
 // - topic: meta の topic_pending が立っている対象（保留は topic_auth_wait、
 // 制限待ちは topic_rate_wait）
 //
-// auth_wait: 生成AI（Claude / GitHub Copilot / Codex CLI / Gemini）のログイン切れ（auth_error）で失敗と
-// せず保留している状態。キュー画面では「ログイン待ち」として通常の
+// auth_wait: 生成AI（Antigravity CLI / Claude / Codex CLI / Gemini /
+// GitHub Copilot）のログイン切れ・APIキー未設定や無効（auth_error）で
+// 失敗とせず保留している状態。キュー画面では「ログイン待ち」（Geminiは
+// 「APIキー認証待ち」）として通常の
 // 待機中・処理中と区別して表示する。再開は runSignalAll の保留再開判定
 // （releaseAuthHeld*）が担い、ここでは表示と取りやめだけを行う。
 // rate_wait: 生成AIの使用量上限（rate_limited）で失敗と
@@ -45,6 +48,8 @@ export type QueueItemRow = {
   created_at: string;
   /** 制限待ち（rate_wait）の再開予定時刻（ISO文字列）。それ以外は ""。 */
   resume_at: string;
+  /** ログイン待ち・制限待ちの理由表示用エンジン（分からない時・保留でない時は ""）。 */
+  engine: string;
 };
 
 /** テーブル行の状態をキュー表示の状態へ寄せる。 */
@@ -86,6 +91,7 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
       origin: fromSchedule ? "schedule" : r.origin === "auto" ? "auto" : "manual",
       created_at: r.createdAt.toISOString(),
       resume_at: r.status === "rate_wait" ? resumeAtIso(r.failDetail, r.finishedAt, r.createdAt) : "",
+      engine: r.status === "auth_wait" || r.status === "rate_wait" ? waitEngineOf("", r.failDetail) : "",
     });
   }
 
@@ -120,6 +126,7 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
       origin: r.reviewKind === "auto" ? "auto" : "manual",
       created_at: r.createdAt.toISOString(),
       resume_at: r.status === "rate_wait" ? resumeAtIso(r.failDetail, r.finishedAt, r.createdAt) : "",
+      engine: r.status === "auth_wait" || r.status === "rate_wait" ? waitEngineOf("", r.failDetail) : "",
     });
   }
 
@@ -141,6 +148,7 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
       origin: "manual",
       created_at: r.createdAt.toISOString(),
       resume_at: r.status === "rate_wait" ? resumeAtIso(r.error, r.finishedAt, r.createdAt) : "",
+      engine: r.status === "auth_wait" || r.status === "rate_wait" ? waitEngineOf("", r.error) : "",
     });
   }
 
@@ -182,6 +190,7 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
       origin: fromSchedule ? "schedule" : state.get(topicAutoKey(kind, targetId)) === "1" ? "auto" : "manual",
       created_at: new Date(startedAt).toISOString(),
       resume_at: rateResumeAt > 0 ? new Date(rateResumeAt).toISOString() : "",
+      engine: "",
     });
   }
 
@@ -261,6 +270,15 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
       origin: "manual",
       created_at: w.createdAt.toISOString(),
       resume_at: w.status === "rate_wait" ? resumeAtIso(w.failDetail, w.finishedAt, w.createdAt) : "",
+      // 理由表示用エンジン: 記録・失敗詳細の接頭辞が正で、無い旧行は
+      // 作品指定・全体設定のエンジンで補う（小説一覧・詳細と同じ規則）。
+      engine:
+        w.status === "auth_wait" || w.status === "rate_wait"
+          ? waitEngineOf(w.failEngine, w.failDetail) ||
+            (n && isReplyEngine(n.engine) && n.engine !== "muse"
+              ? n.engine
+              : await readReplyAiSettings(db).then((s) => (s.engine === "muse" ? "" : s.engine)))
+          : "",
     });
   }
 
@@ -290,6 +308,7 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
       origin: j.priority === "auto" ? "auto" : "manual",
       created_at: j.createdAt.toISOString(),
       resume_at: "",
+      engine: "",
     });
   }
 
@@ -312,6 +331,7 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
       origin: "manual",
       created_at: d.createdAt.toISOString(),
       resume_at: d.status === "rate_wait" ? resumeAtIso(d.failDetail, d.finishedAt, d.createdAt) : "",
+      engine: d.status === "auth_wait" || d.status === "rate_wait" ? waitEngineOf("", d.failDetail) : "",
     });
   }
 

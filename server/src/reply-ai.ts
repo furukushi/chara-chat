@@ -34,8 +34,8 @@ import type { Db } from "./core";
 // 確認できた現行ID / 自由入力から選べる。課金はトークン課金で、
 // 無料枠は使えるモデル・上限が限られ、送信内容と返答が製品改善に
 // 使われる。呼び出しは接続ヘルパー（環境変数
-// CHARA_CHAT_GEMINI_HELPER_PATH で指定。既定パスは無く、
-// 未指定時は直接API経路）が在る環境
+// CHARA_CHAT_GEMINI_HELPER_PATH、次点で env-defaults.ts の
+// 宣言既定値。どちらも無ければ直接API経路）が在る環境
 // ではそれを優先し、無い環境では環境変数 GEMINI_API_KEY か
 // キーファイル（~/.config/chara-chat/gemini-api-key、環境変数
 // CHARA_CHAT_GEMINI_API_KEY_PATH で上書き可）のキーで直接APIを
@@ -79,7 +79,8 @@ import type { Db } from "./core";
 //
 // モデル名の自由入力と実行可否の赤色表示:
 // モデル選択肢はコード内固定のため、新しいモデルが出ても一覧は更新
-// されない。そこで Claude / Copilot / Codex のモデル選択に「その他
+// されない。そこで Antigravity CLI / Claude / Codex CLI / Gemini /
+// GitHub Copilot のモデル選択に「その他
 // （モデル名を直接入力）」を足し、自由入力したモデル文字列をそのまま
 // 保存して生成コマンドの --model / -m へ渡せるようにした（全体設定・
 // 小説の作品別AI指定・再生成の全て）。検証は isValidModelName が正で、
@@ -184,8 +185,8 @@ export const ANTIGRAVITY_MODEL_LABELS: Record<string, string> = {
   "gemini-4-carbon-medium": "Gemini 4 Carbon (Medium)",
   "gemini-4-hydrogen-high": "Gemini 4 Hydrogen (High)",
   "gemini-4-hydrogen-medium": "Gemini 4 Hydrogen (Medium)",
-  "gemini-3.8-flash-high": "Gemini 3.8 Flash (High)",
-  "gemini-3.8-flash-medium": "Gemini 3.8 Flash (Medium)",
+  "gemini-helium-high": "Gemini Helium (High)",
+  "gemini-helium-medium": "Gemini Helium (Medium)",
 };
 
 /** エンジンの表示名（通知・ログ・画面で共用）。 */
@@ -205,6 +206,20 @@ export function isReplyEngine(v: string): v is ReplyEngine {
 /** エンジン名の表示用文字列。不正値は Muse として扱う。 */
 export function engineLabel(engine: string): string {
   return isReplyEngine(engine) ? ENGINE_LABELS[engine] : ENGINE_LABELS.muse;
+}
+
+/**
+ * ログイン待ち・制限待ちの理由表示に使う、その保留を作ったエンジン。
+ * 記録済みの fail_engine が正で、列追加前の保留行（fail_engine が空）は
+ * 失敗詳細のアダプタ接頭辞（GEMINI_ / ANTIGRAVITY_）から補う。
+ * どちらでも分からなければ空を返し、呼び出し側が作品指定・全体設定の
+ * エンジンで補うかどうか決める。
+ */
+export function waitEngineOf(failEngine: string, failDetail: string): string {
+  if (isReplyEngine(failEngine) && failEngine !== "muse") return failEngine;
+  if (/GEMINI_(?:AUTH_ERROR|RATE_LIMITED)/.test(failDetail)) return "gemini";
+  if (/ANTIGRAVITY_(?:AUTH_ERROR|RATE_LIMITED)/.test(failDetail)) return "antigravity";
+  return "";
 }
 
 /** そのエンジンの既定モデル。 */
@@ -294,7 +309,7 @@ export async function readReplyAiSettings(db: Db): Promise<ReplyAiSettings> {
   };
 }
 
-/** 全体ログの見出し等に使う、使用AIの表示名（例: "Claude / Sonnet"、"GitHub Copilot / GPT-6 Luna"、"Codex CLI / GPT-6 Astra"、"Muse"）。自由入力のモデル名はそのまま出す。 */
+/** 全体ログの見出し等に使う、使用AIの表示名（例: "Antigravity CLI / Gemini 4 Neon (High)"、"Claude / Sonnet"、"GitHub Copilot / GPT-6 Luna"、"Codex CLI / GPT-6 Astra"、"Gemini / Gemini 4 Neon"、"Muse"）。自由入力のモデル名はそのまま出す。 */
 export function replyAiLabel(s: ReplyAiChoice): string {
   if (s.engine === "muse") return ENGINE_LABELS.muse;
   const labels =

@@ -23,8 +23,8 @@
    | Claude Code | CLIと認証（`claude setup-token` の長期トークン（1年有効）を `~/.config/chara-chat/claude-oauth-token`（権限600）に置く運用に対応。トークンファイルがある場合は認証情報のコピーを上書きしない） |
    | Codex CLI | CLIと認証（システムプロンプトを分離して渡せる） |
    | GitHub Copilot | CLIと認証（システムプロンプトを分離する手段が無いため、設定と入力を区切り付きで連結して渡す） |
-   | Antigravity CLI | CLI（agy）と認証（Google AI Pro等のサブスクリプション枠。APIキー課金なし）。同梱アダプタ tools/antigravity-generate.py が区切り付き連結で渡し、ツールは deny ルールで無効化（Web検索オンの時だけ read_url を許可）、AIクレジットの超過課金は使わせない。導入は公式インストーラ（`curl -fsSL https://antigravity.google/cli/install.sh | bash` で `~/.local/bin/agy` へ）。ログインは `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login --no-browser` で認証URLを利用者に開いてもらい、表示された認可コードを貼り付ける（認証情報はファイル保存に統一する。キーリングの無い実行環境ではログイン時と生成時で読むトークンファイルが食い違うため、アダプタも同じ環境変数で実行する）。ログイン後は `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login --status` と短い生成で動作確認し、`markEngineLoginVerified`（engine: antigravity）で記録する |
-   | Gemini | PythonとAPIキー（同梱アダプタ tools/gemini-generate.py がシステムプロンプトを分離して渡す。アダプタの場所は自アプリ同梱か環境変数 CHARA_CHAT_GEMINI_ADAPTER_PATH の明示指定のみで、他アプリのスクリプトは使わない。どちらも実在しなければ未導入として扱い、明示指定が実在しない場合も同梱へは切り替えない）、または対応ヘルパー（環境変数 CHARA_CHAT_GEMINI_HELPER_PATH で指定。未指定時は GEMINI_API_KEY 等による直接API経路。Web検索は直接API経路でのみ有効） |
+   | Antigravity CLI | CLI（agy）と認証（Google AI Pro等のサブスクリプション枠。APIキー課金なし）。同梱アダプタ tools/antigravity-generate.py が区切り付き連結で渡し、ツールは deny ルールで無効化（Web検索オンの時だけ read_url を許可）、AIクレジットの超過課金は使わせない。導入は公式インストーラ（`curl -fsSL https://antigravity.google/cli/install.sh | bash` で `~/.local/bin/agy` へ）。ログインは同梱ヘルパー `python3 tools/antigravity-login.py start` で開始する。`agy login --no-browser` を直接シェル実行から起動すると、実行セッションの終了や標準入力の EOF で、利用者が認可コードを貼る前にログイン待ちプロセスが終了してしまうため、ヘルパーが監視プロセスを切り離して常駐させ、agy の標準入力を開いたまま保持する。表示された認証URLを利用者に開いてもらい、認可コードを受け取ったら `printf '%s' '<コード>' | python3 tools/antigravity-login.py submit-code` で渡し（コードは引数・ログ・報告へ出さない）、`python3 tools/antigravity-login.py status` で完了（status=done）を確認する。常駐は最大30分で、期限切れや失敗時は start からやり直して新しい認証URLを提示する（古いURLのコードは使えない）。認証情報はファイル保存に統一する（AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1。キーリングの無い実行環境ではログイン時と生成時で読むトークンファイルが食い違うため、アダプタも同じ環境変数で実行する）。ログイン後は `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login --status` と短い生成で動作確認し、`markEngineLoginVerified`（engine: antigravity）で記録する |
+   | Gemini | PythonとAPIキー（同梱アダプタ tools/gemini-generate.py がシステムプロンプトを分離して渡す。アダプタの場所は自アプリ同梱か環境変数 CHARA_CHAT_GEMINI_ADAPTER_PATH の明示指定のみで、他アプリのスクリプトは使わない。どちらも実在しなければ未導入として扱い、明示指定が実在しない場合も同梱へは切り替えない）、または対応ヘルパー（環境変数 CHARA_CHAT_GEMINI_HELPER_PATH、次点で `server/src/env-defaults.ts` の宣言既定値 `DEFAULT_GEMINI_HELPER_PATH` で指定。どちらも無ければ GEMINI_API_KEY 等による直接API経路。Web検索は直接API経路でのみ有効）。キーの登録・差し替えは接続側の安全な登録方法で行い、値をチャットやコードへ書かない。差し替え後はモデル一覧と短い生成で確認し、`markEngineLoginVerified`（engine: gemini）で記録する |
    | 音声生成 | 対応する音声生成ツール（下記「音声読み上げ・SE」） |
    | アバター管理連携 | 連携先Spaceとslug設定（環境変数 CHARA_CHAT_AVATAR_MANAGER_SLUG） |
 5. 環境変数をその環境に合わせて設定する（下の「環境変数」節の方針と判定表に従う）。既存Space・コマンド・ファイル／フォルダの実在とアプリ自身の利用可否判定を確認し、実在する対象を一意に特定でき、既定の解決では不足する項目だけを設定する。特定できない項目と、任意機能の新規導入・ログイン・キー登録は勝手に進めず、利用者へ確認・提案する。設定後はアプリの判定で有効化を確認し、完了報告は「設定した項目／既定で足りた項目（既存設定を維持したものを含む）／提案した項目／該当なし」に分ける。
@@ -181,7 +181,7 @@ Muse 以外の生成エンジン・音声・アバター連携は任意機能で
 | `CHARA_CHAT_CODEX_BIN` | Codex CLI バイナリのパス | `~/.local/bin/codex`、無ければ PATH から探す（PATH 上の古い同名バイナリよりユーザー導入分を優先） |
 | `CHARA_CHAT_CODEX_HOME` | 生成専用の CODEX_HOME（認証情報のコピーを置く） | `~/.config/chara-chat/codex-home` |
 | `CHARA_CHAT_CODEX_CREDENTIALS_PATH` | 認証情報のコピー元（Codex CLI のログイン情報ファイル） | `~/.codex/auth.json` |
-| `CHARA_CHAT_GEMINI_HELPER_PATH` | Gemini接続ヘルパーのパス | 空（未指定時は直接API経路） |
+| `CHARA_CHAT_GEMINI_HELPER_PATH` | Gemini接続ヘルパーのパス | 空（未指定時は `server/src/env-defaults.ts` の宣言既定値、それも無ければ直接API経路） |
 | `CHARA_CHAT_GEMINI_ADAPTER_PATH` | Gemini生成アダプタのパス（明示指定時のみ。実在しなければ未導入で、同梱へ切り替えない） | 空（未指定時は privileged が自Space同梱 `tools/gemini-generate.py` の実在を確認し、無ければ空＝未導入） |
 | `CHARA_CHAT_GEMINI_API_KEY_PATH` | Gemini APIキーファイルのパス（値は読まず、パスのみ仲介手順へ渡す） | `~/.config/chara-chat/gemini-api-key` |
 | `CHARA_CHAT_ANTIGRAVITY_BIN` | Antigravity CLI（agy）バイナリのパス | `~/.local/bin/agy`、無ければ PATH から探す |

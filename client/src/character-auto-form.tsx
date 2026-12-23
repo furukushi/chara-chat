@@ -5,7 +5,7 @@ import { useBackdropClose } from "./sheets";
 import { ImageSelectField } from "./image-edit";
 import type { SelectedImage } from "./image-edit";
 
-// キャラクター自動作成の入力フォームと、登録完了ウィンドウ。
+// キャラクター自動作成の入力フォームと、作成直後の続けて作成ウィンドウ。
 // 追加ページ・失敗時の入力修正・「一から作り直す」で共用する。
 // character-menu（設定レビュー）からも使うため、settings-form を
 // 経由する循環を避けてこのファイルへ切り出してある。
@@ -120,25 +120,29 @@ export function CharacterAutoCreateForm({
 }
 
 
-/** 登録完了ウィンドウ。手動作成と自動作成の承認後に
- * 「〇〇を登録しました！」を出し、続けて作成（空の入力で同じ作成
- * 画面へ戻る）か閉じる（一覧へ戻る）かを選ぶ。 */
+/** 作成直後の続けて作成ウィンドウ。手動作成の登録後と、自動作成の
+ * 「後はMuseに任せる」による受付後に出し、続けて作成（空の入力で
+ * 同じ作成画面へ戻る）か閉じる（一覧へ戻る）かを選ぶ。自動作成の
+ * 承認後には出さない。 */
 export function RegisteredSheet({
   name,
+  title,
   onContinue,
   onClose,
 }: {
   name: string;
+  title?: string;
   onContinue: () => void;
   onClose: () => void;
 }) {
   const backdrop = useBackdropClose(onClose);
+  const heading = title ?? T.characterAutoCreate.registeredTitle(name);
   return (
     <div
       className="sheet-overlay"
       role="dialog"
       aria-modal="true"
-      aria-label={T.characterAutoCreate.registeredTitle(name)}
+      aria-label={heading}
       {...backdrop}
     >
       <div
@@ -146,7 +150,7 @@ export function RegisteredSheet({
         style={{ background: "var(--surface)", color: "var(--text)" }}
         onClick={(e) => e.stopPropagation()}
       >
-        <p className="text-lg font-black">{T.characterAutoCreate.registeredTitle(name)}</p>
+        <p className="text-lg font-black">{heading}</p>
         <div className="mt-5 flex flex-col gap-2">
           <button
             type="button"

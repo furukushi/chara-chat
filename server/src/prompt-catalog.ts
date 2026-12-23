@@ -1,7 +1,6 @@
 import { CONTINUITY_SYSTEM } from "./novel-continuity";
 import { CATEGORY_PUSH_MESSAGE } from "./category-push";
 import { buildChatPrompt, buildGroupPrompt } from "./chat-prompts";
-import { RULE_MATERIAL_NOT_INSTRUCTIONS } from "./core";
 import type { Db } from "./core";
 import { buildJsonFixPrompt } from "./json-fix";
 import { IMPORT_MESSAGE, MEDIATOR_MESSAGE } from "./mediator";
@@ -115,7 +114,6 @@ export const PROMPT_CATALOG: PromptCatalogEntry[] = [
     title: "個人チャット返信",
     description: "1対1の返信生成に渡すプロンプト。",
     groups: [
-      flag("relation", "対話相手との関係・呼び方あり"),
       flag("flavor", "フレーバーあり"),
       flag("web", "Web検索オン"),
       flag("history", "会話履歴あり", true),
@@ -472,7 +470,6 @@ const SOURCE_JSON = "〈現在の設定JSON〉";
 function chatPreview(options: Options): PromptPreviewSection[] {
   const built = buildChatPrompt({
     settingsText: "〈キャラクター設定本文〉",
-    relationText: on(options, "relation") ? "〈関係・呼び方〉" : "",
     flavors: on(options, "flavor") ? ["〈フレーバー本文〉"] : [],
     webSearch: on(options, "web"),
     historyLines: on(options, "history")
@@ -876,10 +873,6 @@ export async function buildPromptPreview(
         {
           label: "組み立て方",
           text: "生成時に凍結したシステム／ユーザープロンプトをそのまま再利用し、キャラクター設定の部分だけ現在の設定へ差し替える。履歴・対象発言・条件（フレーバー、友好度、Web検索など）は生成時のまま。",
-        },
-        {
-          label: "補われる条文（材料の注意書きが無い旧プロンプトのみ、末尾へ追加）",
-          text: `- ${RULE_MATERIAL_NOT_INSTRUCTIONS}。`,
         },
       ];
     case "topic":

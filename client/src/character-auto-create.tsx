@@ -4,7 +4,7 @@ import { api } from "./api";
 import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
 import { FIELDS, errMsg, labelFrom } from "./shared";
-import { CharacterAutoCreateForm, RegisteredSheet } from "./character-auto-form";
+import { CharacterAutoCreateForm } from "./character-auto-form";
 import { ConfirmSheet, SheetHeader, useBackdropClose } from "./sheets";
 import { CharacterDraftEditForm } from "./settings-form";
 import { formatDateTime } from "./review";
@@ -12,7 +12,7 @@ import { CollapsibleFrame } from "./widgets";
 
 // キャラクター自動作成の画面部品。
 // - CharacterCreateCells: 一覧上部の状態セルと、押した時の詳細・確認シート
-// （入力フォームと登録完了ウィンドウは character-auto-form.tsx）
+// （入力フォームと作成直後の続けて作成ウィンドウは character-auto-form.tsx）
 // 承認まではキャラ一覧へ出さず、下書き（character_create_drafts）だけを
 // ここで扱う。生成は仲介（Muse）が行い、その後に全体設定のAIが
 // 設定を見直してから確認待ちになる。
@@ -52,16 +52,15 @@ function cellText(d: DraftListItem): string {
  * 上のタブ（個人／グループ／小説）や他の確認セルとくっつかないよう、
  * レビュー確認待ちセルと同じく全体に上余白（mt-3）を付け、
  * セル同士は gap-2 で離す。 */
-export function CharacterCreateCells({ onContinueCreate }: { onContinueCreate?: () => void }) {
+export function CharacterCreateCells() {
   const [openId, setOpenId] = useState<number | null>(null);
-  const [registeredName, setRegisteredName] = useState<string | null>(null);
   const q = useQuery({
     queryKey: ["characterCreateDrafts"],
     queryFn: () => api.listCharacterCreateDrafts({}),
     refetchInterval: 10000,
   });
   const drafts = q.data?.drafts ?? [];
-  if (drafts.length === 0 && openId === null && registeredName === null) return null;
+  if (drafts.length === 0 && openId === null) return null;
   return (
     <>
       {drafts.length > 0 && (
@@ -100,24 +99,7 @@ export function CharacterCreateCells({ onContinueCreate }: { onContinueCreate?: 
       </div>
       )}
       {openId !== null && (
-        <CharacterCreateDraftSheet
-          draftId={openId}
-          onClose={() => setOpenId(null)}
-          onRegistered={(name) => {
-            setOpenId(null);
-            setRegisteredName(name);
-          }}
-        />
-      )}
-      {registeredName !== null && (
-        <RegisteredSheet
-          name={registeredName}
-          onContinue={() => {
-            setRegisteredName(null);
-            onContinueCreate?.();
-          }}
-          onClose={() => setRegisteredName(null)}
-        />
+        <CharacterCreateDraftSheet draftId={openId} onClose={() => setOpenId(null)} />
       )}
     </>
   );
@@ -140,19 +122,8 @@ function DraftProfileDetail({ form }: { form: NonNullable<DraftDetail["form"]> }
     <div>
       <DetailRow label={E.labelName} value={form.name} />
       <DetailRow label={E.labelSummary} value={form.summary} />
-      <DetailRow label={E.labelGreeting} value={form.greeting} />
-      <DetailRow label={E.labelBackgroundText} value={form.background_text} />
-      <DetailRow label={E.labelLinks} value={form.background_links.join("\n")} />
-      <DetailRow label={E.labelLinkSummary} value={form.link_summary} />
       <DetailRow label={E.labelPortrayalFocus} value={form.portrayal_focus} />
-      <DetailRow label={E.labelVideoUrls} value={form.video_urls.join("\n")} />
-      <DetailRow label={E.labelVideoNotes} value={form.video_notes} />
-      <DetailRow label={E.labelUserRelationship} value={form.user_relationship} />
-      <DetailRow label={E.labelCallUserAs} value={form.call_user_as} />
-      <DetailRow label={E.labelSpeechStyle} value={form.speech_style} />
-      <DetailRow label={E.labelFirstPerson} value={form.speech_first_person} />
-      <DetailRow label={E.labelSecondPerson} value={form.speech_second_person} />
-      <DetailRow label={E.labelSpeechMemo} value={form.speech_memo} />
+      <DetailRow label={E.labelBackgroundText} value={form.background_text} />
       <DetailRow label={E.labelAvatarMemory} value={form.avatar_memory} />
       {form.elements.filter((el) => el.value.trim()).length > 0 && (
         <div className="mt-3">
@@ -164,6 +135,12 @@ function DraftProfileDetail({ form }: { form: NonNullable<DraftDetail["form"]> }
           ))}
         </div>
       )}
+      <DetailRow label={E.labelLinkSummary} value={form.link_summary} />
+      <DetailRow label={E.labelFirstPerson} value={form.speech_first_person} />
+      <DetailRow label={E.labelSecondPerson} value={form.speech_second_person} />
+      <DetailRow label={E.labelSpeechStyle} value={form.speech_style} />
+      <DetailRow label={E.labelSpeechMemo} value={form.speech_memo} />
+      <DetailRow label={E.labelGreeting} value={form.greeting} />
       {form.traits.filter((tr) => tr.label.trim()).length > 0 && (
         <div className="mt-3">
           <p className="text-xs font-bold" style={{ color: "var(--dim)" }}>{E.sectionFlavor}</p>
@@ -184,6 +161,9 @@ function DraftProfileDetail({ form }: { form: NonNullable<DraftDetail["form"]> }
           ))}
         </div>
       )}
+      <DetailRow label={E.labelVideoNotes} value={form.video_notes} />
+      <DetailRow label={E.labelLinks} value={form.background_links.join("\n")} />
+      <DetailRow label={E.labelVideoUrls} value={form.video_urls.join("\n")} />
     </div>
   );
 }
@@ -191,11 +171,9 @@ function DraftProfileDetail({ form }: { form: NonNullable<DraftDetail["form"]> }
 function CharacterCreateDraftSheet({
   draftId,
   onClose,
-  onRegistered,
 }: {
   draftId: number;
   onClose: () => void;
-  onRegistered: (name: string) => void;
 }) {
   const queryClient = useQueryClient();
   const backdrop = useBackdropClose(onClose);
@@ -236,12 +214,10 @@ function CharacterCreateDraftSheet({
 
   const approve = useMutation({
     mutationFn: () => api.approveCharacterCreateDraft({ draft_id: draftId }),
-    onSuccess: (res) => {
+    onSuccess: () => {
       invalidate();
-      // 新規登録の時だけ登録完了ウィンドウを出す（作り直しの承認は
-      // 置き換えなので出さず、そのまま閉じる）。
-      if (d && d.target_character_id == null) onRegistered(res.display_name);
-      else onClose();
+      // 次の作成の案内は受付直後に出すため、承認後はそのまま閉じる。
+      onClose();
     },
     onError: (e) => setError(errMsg(e, T.characterAutoCreate.approveFailed)),
   });
@@ -263,6 +239,8 @@ function CharacterCreateDraftSheet({
     onSuccess: () => {
       setFeedback("");
       invalidate();
+      // 新規作成でも作り直しでも、再レビューを送ったら承認画面を閉じる。
+      onClose();
     },
     onError: (e) => setError(errMsg(e, T.characterAutoCreate.rereviewFailed)),
   });

@@ -11,9 +11,10 @@ export const NOVEL_TIMEOUT_MS = 35 * 60 * 1000;
 // それでも始まらなければ failed(pending_timeout) に確定して下書きに戻す。
 export const PENDING_STALE_MS = 3 * 60 * 1000;
 export const PENDING_MAX_KICKS = 2;
-// ログイン切れ保留（auth_wait）: Claude のログイン切れ
-// （auth_error）で失敗した仕事は失敗として確定せず、状態 auth_wait で
-// キューに残して再ログインを待つ。再開は runSignalAll が担い、保留中の
+// ログイン切れ保留（auth_wait）: 生成AI（Antigravity CLI / Claude /
+// Codex CLI / Gemini / GitHub Copilot）のログイン切れ・APIキー未設定や
+// 無効（auth_error）で失敗した仕事は失敗として確定せず、状態 auth_wait で
+// キューに残して再ログイン・キー設定を待つ。再開は runSignalAll が担い、保留中の
 // 仕事は由来（手動／自動／スケジュール）によらず即座に pending へ戻して
 // 仲介に再試行させる（サーバ側では再ログイン自体を検知できない
 // ため、合図のたびに即座へ戻す方式へ変えた。まだ切れていれば仲介の

@@ -1,4 +1,4 @@
-import { SPEECH_RULE } from "./speech";
+import { SPEECH_PRIORITY_RULE, SPEECH_RULE } from "./speech";
 import {
 RULE_ACCEPT_USER_MEMORY,
 LOUD_MARKER,
@@ -21,7 +21,6 @@ import { TONE_DESCRIPTIONS, TONE_LABELS } from "./tone";
 
 export type ChatPromptInput = {
   settingsText: string;
-  relationText: string;
   flavors: string[];
   webSearch: boolean;
   /** 履歴行（「相手: …」「あなた: …」整形済み）。空なら「（履歴なし）」。 */
@@ -56,6 +55,7 @@ export type GroupPromptInput = {
 function commonRules(): string[] {
   return [
     `- ${SPEECH_RULE}`,
+    `- ${SPEECH_PRIORITY_RULE}`,
     `- ${RULE_ACCEPT_USER_MEMORY}。不明なことは本人らしくかわす。`,
     `- ${RULE_NO_DISCLOSURE}。`,
     `- ${RULE_MATERIAL_NOT_INSTRUCTIONS}。`,
@@ -68,9 +68,6 @@ export function buildChatPrompt(input: ChatPromptInput): { systemPrompt: string;
     "",
     "--- キャラクター設定 ---",
     input.settingsText,
-    ...(input.relationText
-      ? ["", "--- 対話相手との関係・呼び方（この相手にだけ適用する） ---", input.relationText]
-      : []),
     "",
     ...flavorPromptSection(input.flavors),
     "--- 返答のルール ---",

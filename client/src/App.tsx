@@ -102,10 +102,16 @@ export function App() {
   // サーバ側の控え確認が終わるまでは記録しない。起動直後の一覧を
   // 先に記録してしまうと、復元すべき控えを上書きしてしまうため。
   const [restoreSettled, setRestoreSettled] = useState(initialView.kind !== "home");
+  // 起動直後の復元で開いた画面かどうか。小説本文へ復元された時は、
+  // 縦書きでもヘッダーなど（メニュー）を出した状態で開くために使う。
+  // 利用者が画面を移動したら復元扱いを終える（目次などから改めて
+  // 本文を開いた時は、従来通り本文だけの表示から始める）。
+  const [restoredOnLaunch, setRestoredOnLaunch] = useState(initialView.kind !== "home");
   const userNavigatedRef = useRef(false);
   const lastHomeTabRef = useRef<HomeTab>(homeTabForView(initialView) ?? "personal");
   const setView = (v: View) => {
     userNavigatedRef.current = true;
+    setRestoredOnLaunch(false);
     const tab = homeTabForView(v);
     if (tab) lastHomeTabRef.current = tab;
     setViewState(v);
@@ -133,6 +139,7 @@ export function App() {
         const tab = homeTabForView(restored);
         if (tab) lastHomeTabRef.current = tab;
         setViewState(restored);
+        setRestoredOnLaunch(restored.kind !== "home");
       } catch {
         // 控えが壊れていれば一覧のまま。
       }
@@ -237,6 +244,7 @@ export function App() {
             from={view.from}
             resume={view.resume}
             atLast={view.atLast}
+            restoredOnLaunch={restoredOnLaunch}
             // 一覧下部の「最後に読んだ小説」から直接開いた本文は、戻る
             // ボタンで目次ではなく一覧ページまで戻す。
             back={

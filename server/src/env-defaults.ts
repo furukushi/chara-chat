@@ -25,7 +25,18 @@ export const DEFAULT_AVATAR_MANAGER_SLUG = "";
 // CHARA_CHAT_ANTIGRAVITY_BIN → ~/.local/bin/agy → PATH の順で探す。
 // 環境変数を設定する仕組みが無い環境では、ここへ書いてよい
 // （環境内だけに保持し、公開リポジトリへは戻さない）。
-// export const DEFAULT_ANTIGRAVITY_BIN = "";
+export const DEFAULT_ANTIGRAVITY_BIN = "";
+
+// Gemini 接続ヘルパーの宣言既定値。
+//
+// APIキーを接続側で代理交換するヘルパーを使う環境では、取り込む
+// Muse が実在と生成を確認した上でここへそのパスを宣言する
+// （privileged.ts の resolvePaths が環境変数
+// CHARA_CHAT_GEMINI_HELPER_PATH の次に使う。privileged 側から
+// ヘルパーが見えない場合も、宣言自体を認証情報ありの根拠とする）。
+// 既定は空文字（宣言なし＝環境変数キー・キーファイルによる直接API
+// 経路）。環境固有のパスのため、公開リポジトリへは戻さない。
+export const DEFAULT_GEMINI_HELPER_PATH = "";
 
 // 音声生成ツール（irodori-cpu）の宣言既定値。
 //

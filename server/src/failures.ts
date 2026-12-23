@@ -252,8 +252,10 @@ export async function failReviewRow(
 
 // ------------------------------------------------------- ログイン切れ保留（auth_wait）
 //
-// 生成AI（Claude / GitHub Copilot / Codex CLI / Gemini）のログイン切れ（auth_error）で失敗した仕事は、失敗として確定
-// させず状態 auth_wait でキューに残し、再ログインを待つ。保留中は各見張り
+// 生成AI（Antigravity CLI / Claude / Codex CLI / Gemini /
+// GitHub Copilot）のログイン切れ・APIキー未設定や無効（auth_error）で
+// 失敗した仕事は、失敗として確定させず状態 auth_wait でキューに残し、
+// 再ログイン・キー設定を待つ。保留中は各見張り
 // （processing タイムアウト・pending 放置・議題）の対象外になり、仕事は
 // 消費されない。保留の開始時刻は finished_at へ記録する（記録用で、再開の
 // 判定には使わない）。再開は runSignalAll の releaseAuthHeldRequestsAndReviews

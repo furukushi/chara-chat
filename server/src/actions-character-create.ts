@@ -21,7 +21,7 @@ import { fetchImageBytesDetailed, sha256Hex, validImageMime } from "./images-fet
 import { insertCharacterFromParts, replaceCharacterImage } from "./import-profile";
 import { buildJsonFixPrompt, parseJsonFixState } from "./json-fix";
 import { kickMediator } from "./mediator";
-import { parseAvatarProfile, profileToParts, uniqueDisplayName } from "./profile";
+import { buildExportProfileJson, clearRelationFields, parseAvatarProfile, preserveRelationFields, profileToParts, uniqueDisplayName } from "./profile";
 import { rateLimitResumeAt } from "./rate-limit";
 import {
   applySettingsFormToProfile,
@@ -40,7 +40,7 @@ import { runSignalAll } from "./signal";
 // キャラクター自動作成（「自動で作成する」）のアクション。
 // 名前・説明（必須）・任意の画像を受けて下書きを登録し、生成キューへ
 // 入れる。工程は2段で、生成（phase=create）は全体設定「返信を考える
-// AI」によらず常に仲介（Muse）自身が行い（画像を見て見た目の要素へ
+// AI」によらず常に仲介（Muse）自身が行い（画像を見て外見の特徴へ
 // 反映するため）、生成後に全体設定のAIが既存の設定見直し（設定全体
 // レビューと同じ材料・出力形式）で下書き設定を見直す
 // （phase=review）。見直しが終わって初めて確認待ちになり、利用者が
@@ -115,7 +115,7 @@ function draftSummary(d: CharacterCreateDraftRow) {
 export const characterCreateActions = {
   submitCharacterAutoCreate: defineAction({
     description:
-      "キャラクター自動作成を登録します: 名前と説明（どちらも必須）と任意の画像（トリミング済みbase64）を受けて下書きを保存し、生成キューへ入れます。生成は常に Muse（仲介自身）が行い、画像があれば見た目の要素へ反映します。生成後に全体設定「返信を考えるAI」が設定を見直してから確認待ちになります。既存キャラと同名でもそのまま作成します。承認するまでキャラ一覧には出ません。",
+      "キャラクター自動作成を登録します: 名前と説明（どちらも必須）と任意の画像（トリミング済みbase64）を受けて下書きを保存し、生成キューへ入れます。生成は常に Muse（仲介自身）が行い、画像があれば外見の特徴へ反映します。生成後に全体設定「返信を考えるAI」が設定を見直してから確認待ちになります。既存キャラと同名でもそのまま作成します。承認するまでキャラ一覧には出ません。",
     request: z.object({
       name: z.string().trim().min(1, "名前を入力してください").max(200),
       description: z.string().trim().min(1, "説明を入力してください").max(5000),
@@ -553,7 +553,15 @@ export const characterCreateActions = {
           // 差分・履歴として残し、レビュー履歴から戻せるようにする。
           const target = await getCharacterOrThrow(db, d.targetCharacterId);
           const oldProfile = parseAvatarProfile(target.sourceJson);
-          const updated = await applyProfileToCharacter(db, target, profile, d.profileJson, {
+          // 関係・呼び方はアバター管理互換の保持項目のため、作り直しでも
+          // 旧キャラの既存値をそのまま引き継ぐ（保持JSONが無い場合は
+          // 書き出しフォールバックから復元する）。
+          preserveRelationFields(
+            profile,
+            oldProfile ?? parseJsonRecord(buildExportProfileJson(target)) ?? {},
+          );
+          const rebuiltJson = JSON.stringify(profile, null, 2);
+          const updated = await applyProfileToCharacter(db, target, profile, rebuiltJson, {
             exactThemeColor: true,
             extraSet: { sourceProfileId: null, sourceUpdatedAt: null },
           });
@@ -626,7 +634,7 @@ export const characterCreateActions = {
             characterId: target.id,
             reviewId: lastReviewId,
             beforeJson: target.sourceJson,
-            afterJson: d.profileJson,
+            afterJson: rebuiltJson,
             diff: JSON.stringify(diff),
           });
           await db
@@ -828,7 +836,7 @@ export const characterCreateActions = {
         }
         if (d.phase === "review") {
           // 生成後の設定見直し: 既存の設定全体レビューと同じ組み立て。
-          // 画像は渡さない（見た目の要素は生成時に設定へ反映済みで、
+          // 画像は渡さない（外見の特徴は生成時に設定へ反映済みで、
           // 見直しのエンジンが画像を見られるとは限らないため）。
           const { systemPrompt, userPrompt } = buildAutoCreateReviewPrompt({
             name: d.name,
@@ -1109,6 +1117,10 @@ export const characterCreateActions = {
       delete parsed["updated_at"];
       delete parsed["theme_color"];
       delete parsed["theme_color_source"];
+      // 関係・呼び方はアバター管理の項目でこのアプリでは使わないため、
+      // 生成・見直しが書いてきても取り込まない（作り直しの場合は承認時に
+      // 旧キャラの既存値を温存する）。
+      clearRelationFields(parsed);
       removeCatchphrase(parsed);
       try {
         profileToParts(parsed);

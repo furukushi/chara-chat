@@ -2,7 +2,8 @@
 //
 // categories: キャラのカテゴリ分類。1キャラに複数カテゴリを設定できる。
 // character_categories: キャラとカテゴリの多対多の中間テーブル。
-// characters: 取り込んだキャラクター。設定本文と「関係・呼び方」は分離して保持する。
+// characters: 取り込んだキャラクター。設定本文を保持し、「関係・呼び方」
+// （relation_text）はアバター管理互換の保持用に分離して残す（生成・表示には使わない）。
 // messages: 1対1の会話ログ。seq はキャラごとの単調増加連番（カウンタは characters.next_seq）。
 // groups / group_members / group_messages: グループチャットと掛け合いログ。
 // reply_requests: 合図（返信リクエスト）の状態機械。pending/processing/done/failed/cancelled。
@@ -122,8 +123,10 @@ export const characters = sqliteTable("characters", {
   // 「使う」へ戻しても境界は動かず、再度「使わない」にした時だけ更新される。
   historyBoundarySeq: historyBoundarySeqCol(),
   // 区間: 現在の区間番号。チャット作成時は 1 で、
-  // 「使わない」へ切り替えるたびに +1 され新しい区間が始まる（「使う」へ
-  // 戻しても区間は分かれない）。各発言は segment_no に所属区間を保持する。
+  // 「使わない」へ切り替えるたびと、履歴を使わずに生成が完了するたびに
+  // +1 され新しい区間が始まる（履歴オフのまま続けて生成しても、回ごとに
+  // 区切りの帯が出る。「使う」へ戻しても区間は分かれない）。
+  // 各発言は segment_no に所属区間を保持する。
   currentSegmentNo: currentSegmentNoCol(),
   // 旧カテゴリ分類: 単一カテゴリ時代のカラム。
   // 正は character_categories 側になった。読み側の旧カラムフォールバックと
@@ -417,11 +420,13 @@ export const replyRequests = sqliteTable("reply_requests", {
   // その生成が過去の履歴を含まない場合は 1 を記録する。completeRequest は
   // これを見て、保存する発言群の先頭に区切り線の印（no_history）を付ける。
   noHistory: noHistoryCol(),
-  // auth_wait: Claude のログイン切れ（auth_error）で保留中の
-  // 状態。失敗として確定せず、再ログイン後に自動で再開する。保留の開始
+  // auth_wait: 生成AI（Antigravity CLI / Claude / Codex CLI /
+  // Gemini / GitHub Copilot）のログイン切れ・APIキー未設定や無効
+  // （auth_error）で保留中の状態。失敗として確定せず、再ログイン・
+  // キー設定後に自動で再開する。保留の開始
   // 時刻は finished_at へ記録する（記録用。修正で再開は
   // 経過時間によらず signalAll のたびに行うため、判定には使わない）。
-  // rate_wait: Claude の使用量上限（rate_limited）で保留中の
+  // rate_wait: 生成AIの使用量上限（rate_limited）で保留中の
   // 状態。auth_wait と同じく失敗として確定せず、失敗の詳細から求めた
   // リセット時刻（再開予定時刻）を過ぎたら自動で再開する（rate-limit.ts）。
   status: text("status", {
@@ -943,11 +948,13 @@ export const novels = sqliteTable("novels", {
     .notNull()
     .$defaultFn(() => new Date()),
   finishedAt: finishedAtCol(),
-  // 完成通知の未表示の印。finishNovel で完成
+  // 完成通知の未消去の印。finishNovel で完成
   // した時に 1 にし、メインページの一覧上部に「小説「名前」が完成
-  // しました！」の通知セルを出す。セルを押して作品へ遷移した時、または
-  // 小説タブを一度開いた時に 0 へ戻し、その後は再表示しない。取り込みで
-  // 完成済みとして入った作品は 0 のまま（通知しない）。
+  // しました！」の通知セルを出す。その小説を開いた時（作品ページ・
+  // 目次・本文のいずれでも）か、通知セルの×ボタンを押した時に
+  // 0 へ戻し、その後は再表示しない。小説タブを開いただけでは
+  // 消えない。取り込みで完成済みとして入った作品は 0 のまま
+  // （通知しない）。
   completionNotice: integer("completion_notice").notNull().default(0),
   // 小説の読み上げ設定: 本文ページの設定から
   // 選ぶ声・話し方・速さ・seed・読み辞書・感情付けのJSON
@@ -1196,6 +1203,11 @@ export const novelWorkItems = sqliteTable("novel_work_items", {
     .default("pending"),
   failReason: failReasonCol(),
   failDetail: failDetailCol(),
+  // ログイン待ち・制限待ちの理由表示用: その保留を作った生成エンジン
+  // （failNovelWork の engine）。保留でない時は空。列追加前の保留行は
+  // 空のままなので、表示側は fail_detail の接頭辞等から補う
+  // （reply-ai.ts の waitEngineOf）。
+  failEngine: text("fail_engine").notNull().default(""),
   kickCount: kickCountCol(),
   lastKickAt: lastKickAtCol(),
   createdAt: createdAtCol(),
@@ -1421,7 +1433,7 @@ export const soundEffects = sqliteTable("sound_effects", {
 
 // キャラクター自動作成の下書き: 「自動で作成する」で名前・説明・任意の
 // 画像を入れて「後はMuseに任せる」を押すと1件登録され、生成キューに
-// 入る。生成は常に仲介（Muse）自身が行い（画像を見て見た目の要素へ
+// 入る。生成は常に仲介（Muse）自身が行い（画像を見て外見の特徴へ
 // 反映するため。全体設定「返信を考えるAI」には従わない）、生成後に
 // 全体設定「返信を考えるAI」が既存の設定見直し（設定全体レビューと
 // 同じ材料・出力形式）で下書き設定を見直してから確認待ちにする。

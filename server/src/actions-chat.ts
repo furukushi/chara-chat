@@ -508,14 +508,13 @@ export const chatActions = {
   }),
 
   getCharacterSettings: defineAction({
-    description: "キャラクターの設定を閲覧用に返します（表示名・元の名前・設定本文・関係と呼び方・テーマカラー・取り込み元プロファイルID・登録日時・画像URL）。読み取り専用で、生成には影響しません。",
+    description: "キャラクターの設定を閲覧用に返します（表示名・元の名前・設定本文・テーマカラー・取り込み元プロファイルID・登録日時・画像URL）。読み取り専用で、生成には影響しません。",
     request: z.object({ character_id: z.number().int().positive() }),
     response: z.object({
       id: z.number(),
       name: z.string(),
       display_name: z.string(),
       settings_text: z.string(),
-      relation_text: z.string(),
       theme_color: z.string(),
       source_profile_id: z.string().nullable(),
       created_at: z.string(),
@@ -529,7 +528,6 @@ export const chatActions = {
         name: c.name,
         display_name: c.displayName,
         settings_text: c.settingsText,
-        relation_text: c.relationText,
         theme_color: c.themeColor,
         source_profile_id: c.sourceProfileId,
         created_at: c.createdAt.toISOString(),
@@ -620,7 +618,7 @@ export const chatActions = {
   }),
 
   getCharacterSettingsForm: defineAction({
-    description: "キャラクターの設定を項目ごとの編集フォーム用に返します（avatar-profile v1.0 の構造に対応: 名前・概要・挨拶・背景・演じる姿・状況・参考動画URL・性格・態度の所見（参考。内部キーは video_notes）・話し方・テーマカラー・関係と呼び方・見た目の要素・フレーバー全体の量と特性（個別頻度・出る場面含む））。JSON取り込みで保持されている既存値がそのまま入ります。元JSONが無い/読めない場合は editable=false を返します。",
+    description: "キャラクターの設定を項目ごとの編集フォーム用に返します（avatar-profile v1.0 の構造に対応: 名前・人物概要・演じる時期・状況・人物設定・過去の出来事・思い出・外見の特徴・補足設定・話し方（一人称・一般的な二人称・補足規則含む）・挨拶の例・特徴の出やすさと反応・振る舞いの特徴（個別頻度・出る場面含む）・行動・態度の補足（内部キーは video_notes）・テーマカラー・参考リンク・参考動画URL）。アバター管理の関係・呼び方項目はこのアプリでは扱わず、保持JSON内の既存値はそのまま残ります。JSON取り込みで保持されている既存値がそのまま入ります。元JSONが無い/読めない場合は editable=false を返します。",
     request: z.object({ character_id: z.number().int().positive() }),
     response: z.object({
       id: z.number(),
@@ -642,7 +640,7 @@ export const chatActions = {
   }),
 
   updateCharacterSettings: defineAction({
-    description: "キャラクターの設定を項目ごとのフォーム入力から保存します。元の設定JSONを土台に、フォームの項目だけを書き換えて再構築し（話し方チューニングなどフォームに無い項目は既存値を保持するが表示・生成には使わない）、レビュー適用と同じ経路で設定本文へ反映します。テーマカラーは空欄で未設定に戻ります（アバターの枠色は通常の色に戻ります）。表示名は変更しません。アバター管理ツールの正本には触れません。",
+    description: "キャラクターの設定を項目ごとのフォーム入力から保存します。元の設定JSONを土台に、フォームの項目だけを書き換えて再構築し（話し方チューニングやアバター管理の関係・呼び方などフォームに無い項目は既存値を保持するが表示・生成には使わない）、レビュー適用と同じ経路で設定本文へ反映します。テーマカラーは空欄で未設定に戻ります（アバターの枠色は通常の色に戻ります）。表示名は変更しません。アバター管理ツールの正本には触れません。",
     request: z.object({
       character_id: z.number().int().positive(),
       ...characterSettingsFormFields,
@@ -691,7 +689,7 @@ export const chatActions = {
         args,
       );
       const jsonStr = JSON.stringify(profile, null, 2);
-      // 妥当性検証を兼ねて、取り込みと同じ変換で設定本文・関係を組み立てる。
+      // 妥当性検証を兼ねて、取り込みと同じ変換で設定本文を組み立てる。
       const parts = profileToParts(profile);
       const displayName = await uniqueDisplayName(db, parts.name);
       // 画像指定があれば検証してから保存する（壊れた画像では作成しない）。
@@ -717,7 +715,7 @@ export const chatActions = {
   }),
 
   refreshCharacterSettingsTexts: defineAction({
-    description: "全キャラクターの設定本文・関係・呼び方を、保持している設定JSON（avatar-profile）から現在の変換で組み直します。変換仕様が変わった時に、取り込み済みキャラへ新しい変換を効かせるための保守用アクションです。設定JSON自体・表示名・画像・会話履歴は変更しません。JSONが無い/読めないキャラはそのまま残します。",
+    description: "全キャラクターの設定本文を、保持している設定JSON（avatar-profile）から現在の変換で組み直します（アバター管理互換の関係・呼び方の保持値もあわせて組み直します）。変換仕様が変わった時に、取り込み済みキャラへ新しい変換を効かせるための保守用アクションです。設定JSON自体・表示名・画像・会話履歴は変更しません。JSONが無い/読めないキャラはそのまま残します。",
     request: z.object({}),
     response: z.object({ updated: z.number(), skipped: z.number() }),
     async handler(ctx) {

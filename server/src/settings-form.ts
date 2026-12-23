@@ -22,8 +22,6 @@ export const characterSettingsFormFields = {
   portrayal_focus: z.string().max(2000),
   video_urls: z.array(z.string().max(2000)).max(20),
   video_notes: z.string().max(5000),
-  user_relationship: z.string().max(2000),
-  call_user_as: z.string().max(200),
   speech_style: z.string().max(5000),
   speech_first_person: z.string().max(100),
   speech_second_person: z.string().max(100),
@@ -37,7 +35,7 @@ export const characterSettingsFormFields = {
     .regex(/^$|^#[0-9a-fA-F]{6}$/, "テーマカラーは #rrggbb 形式か空欄で入力してください"),
   avatar_memory: z.string().max(5000),
   elements: z.array(z.object({ key: z.string().max(100), value: z.string().max(1000) })).max(50),
-  // フレーバー全体の量（flavor.level、0〜5）。特性の個別頻度が未設定
+  // 特徴の出やすさ（flavor.level、0〜5）。特徴の個別頻度が未設定
   // （frequency=null）の特性はこの量に従う。
   flavor_level: z.number().int().min(0).max(5),
   traits: z
@@ -78,7 +76,12 @@ export function applySettingsFormToProfile(
   profile["summary"] = args.summary;
   profile["greeting"] = args.greeting;
   profile["avatar_memory"] = args.avatar_memory;
-  profile["call_user_as"] = orNull(args.call_user_as);
+  // 関係・呼び方（background.user_relationship / call_user_as）は
+  // アバター管理の項目でこのアプリでは扱わないため、フォームに無く、
+  // 土台の既存値をそのまま保持する（表示・生成にも出さない。
+  // profile.ts 参照）。土台にキーが無い新規作成では、avatar-profile
+  // の形として null で残す。
+  if (!("call_user_as" in profile)) profile["call_user_as"] = null;
 
   const bg = objRec(profile["background"]);
   bg["text"] = args.background_text;
@@ -89,7 +92,7 @@ export function applySettingsFormToProfile(
   bg["portrayal_focus"] = orNull(args.portrayal_focus);
   bg["video_urls"] = args.video_urls.map((l) => l.trim()).filter(Boolean);
   bg["video_notes"] = orNull(args.video_notes);
-  bg["user_relationship"] = orNull(args.user_relationship);
+  if (!("user_relationship" in bg)) bg["user_relationship"] = null;
   profile["background"] = bg;
 
   const speech = objRec(profile["speech"]);
@@ -174,8 +177,6 @@ export const settingsFormResponseFields = {
   portrayal_focus: z.string(),
   video_urls: z.array(z.string()),
   video_notes: z.string(),
-  user_relationship: z.string(),
-  call_user_as: z.string(),
   speech_style: z.string(),
   speech_first_person: z.string(),
   speech_second_person: z.string(),
@@ -215,8 +216,6 @@ export function profileToSettingsForm(
     portrayal_focus: "",
     video_urls: [] as string[],
     video_notes: "",
-    user_relationship: "",
-    call_user_as: "",
     speech_style: "",
     speech_first_person: "",
     speech_second_person: "",
@@ -256,8 +255,6 @@ export function profileToSettingsForm(
     portrayal_focus: strVal(bg["portrayal_focus"]),
     video_urls: strArray(bg["video_urls"]),
     video_notes: strVal(bg["video_notes"]),
-    user_relationship: strVal(bg["user_relationship"]),
-    call_user_as: strVal(profile["call_user_as"]),
     speech_style: strVal(speech["style"]),
     speech_first_person: strVal(st["first_person"]),
     speech_second_person: strVal(st["second_person"]),

@@ -122,8 +122,7 @@ export function CharacterAddView({
   initialMode,
 }: {
   back: () => void;
-  /** 登録完了ウィンドウの「続けて作成」から来た時は、その作成画面を
-   * 空の入力で直接開く。 */
+  /** 作成画面を指定して来た時は、その画面を空の入力で直接開く。 */
   initialMode?: "auto" | "manual";
 }) {
   const queryClient = useQueryClient();
@@ -143,7 +142,12 @@ export function CharacterAddView({
   // 表示中の画面。控えに残っていた画面へ直接戻らず、開いた時は
   // 常に作成方法の選択画面から始める（復帰した入力は選んだ先で出す）。
   const [mode, setMode] = useState<CharacterInputDraftMode>(initialMode ?? "menu");
-  const [registeredName, setRegisteredName] = useState<string | null>(null);
+  // 作成直後に出す「続けて作成」の案内。自動は受付直後、手動は
+  // 登録直後に出し、続けて作成では同じ作成画面の空入力へ戻る。
+  const [continuePrompt, setContinuePrompt] = useState<{
+    name: string;
+    mode: "auto" | "manual";
+  } | null>(null);
   // 読み戻した時点で内容があった入力の区分。復帰の表示は、その区分の
   // 画面を開いた時だけ出す。
   const [restoredSections, setRestoredSections] = useState({
@@ -172,7 +176,7 @@ export function CharacterAddView({
         if (cancelled || draftRef.current) return;
         const parsed = parseCharacterInputDraft(data.draft_json);
         lastSavedRef.current = data.draft_json;
-        // 「続けて作成」から来た時は、その区分の入力を空にして開く
+        // 作成画面を指定して来た時は、その区分の入力を空にして開く
         // （控えに残っていた入力は出さない）。
         if (initialMode) {
           const empty = emptyCharacterInputDraft();
@@ -481,18 +485,18 @@ export function CharacterAddView({
                 clearDraftSection({ mode: "manual", manual: emptyCharacterInputDraft().manual });
                 setRestoredSections((prev) => ({ ...prev, manual: false }));
                 setFormResetSeq((seq) => seq + 1);
-                setRegisteredName(name);
+                setContinuePrompt({ name, mode: "manual" });
               }}
             />
           </section>
         </CreatePageShell>
         {discardConfirm}
-        {registeredName !== null && (
+        {continuePrompt?.mode === "manual" && (
           <RegisteredSheet
-            name={registeredName}
-            onContinue={() => setRegisteredName(null)}
+            name={continuePrompt.name}
+            onContinue={() => setContinuePrompt(null)}
             onClose={() => {
-              setRegisteredName(null);
+              setContinuePrompt(null);
               back();
             }}
           />
@@ -524,16 +528,28 @@ export function CharacterAddView({
                     ? { image_base64: input.image.image_base64, image_mime: input.image.image_mime }
                     : {}),
                 });
-                clearDraftSection({ mode: "menu", auto: emptyCharacterInputDraft().auto });
+                clearDraftSection({ mode: "auto", auto: emptyCharacterInputDraft().auto });
                 setRestoredSections((prev) => ({ ...prev, auto: false }));
-                setMode("menu");
+                setFormResetSeq((seq) => seq + 1);
                 void queryClient.invalidateQueries({ queryKey: ["characterCreateDrafts"] });
-                back();
+                // 承認後ではなく、受付直後に次の作成を促す。
+                setContinuePrompt({ name: input.name, mode: "auto" });
               }}
             />
           </section>
         </CreatePageShell>
         {discardConfirm}
+        {continuePrompt?.mode === "auto" && (
+          <RegisteredSheet
+            name={continuePrompt.name}
+            title={T.characterAutoCreate.submittedTitle(continuePrompt.name)}
+            onContinue={() => setContinuePrompt(null)}
+            onClose={() => {
+              setContinuePrompt(null);
+              back();
+            }}
+          />
+        )}
       </>
     );
   }

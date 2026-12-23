@@ -101,8 +101,8 @@ export const ANTIGRAVITY_MODEL_OPTIONS: { value: string; label: string }[] = [
   { value: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)" },
   { value: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)" },
   { value: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)" },
-  { value: "gemini-3.8-flash-high", label: "Gemini 3.8 Flash (High)" },
-  { value: "gemini-3.8-flash-medium", label: "Gemini 3.8 Flash (Medium)" },
+  { value: "gemini-helium-high", label: "Gemini Helium (High)" },
+  { value: "gemini-helium-medium", label: "Gemini Helium (Medium)" },
 ];
 
 // Claude のモデル選択肢（全体設定・再生成・小説のAI指定で共用。
@@ -298,7 +298,6 @@ export const TEXTS = {
     sourceProfileId: "取り込み元ID",
     createdAt: "登録日時",
     settingsTextHeading: "設定本文（生成に使われる内容）",
-    relationTextHeading: "関係・呼び方",
     reviewHeading: "設定全体へのレビュー",
     reviewDesc:
       "このキャラクターの設定全体に対する指摘を送れます。送信するとAIが設定全体を見直します。変更が出たら確認して承認すると適用されます。",
@@ -313,7 +312,7 @@ export const TEXTS = {
     // 指示書に沿って整理: 結果は他のレビューと同じく承認待ちにする。
     tidyHeading: "指示書に沿って整理",
     tidyDesc:
-      "設定の作り方の指示書に沿って、全欄の整理（不要な情報の削除・欄の移動・圧縮・重複の排除・関係の一元化）を行います。",
+      "設定の作り方の指示書に沿って、全欄の整理（不要な情報の削除・欄の移動・圧縮・重複の排除）を行います。",
     tidyGuideShow: "指示書を見る",
     tidyGuideHide: "指示書を閉じる",
     tidyButton: "整理を実行する",
@@ -341,39 +340,51 @@ export const TEXTS = {
     reviewBack: "設定の編集に戻る",
     reviewIntro: "ここでの変更は、この画面でそのまま保存されます。",
     nameRequired: "名前を入力してください。",
-    sectionBasic: "基本",
-    sectionBackground: "背景",
+    sectionBasic: "基本情報",
+    sectionBackground: "人物設定",
     sectionSpeech: "話し方",
-    sectionRelation: "相手との関係",
-    sectionAppearance: "見た目の要素",
-    sectionFlavor: "フレーバー",
-    sectionDetail: "詳細設定",
-    sectionMemo: "メモ",
-    hintMemo: "生成には使われない記録用です。",
-    hintAppearance: "生成に渡ります。伝えたい要点だけ書いてください。",
+    sectionAppearance: "外見の特徴",
+    sectionFlavor: "反応・振る舞い",
+    sectionDetail: "表示・参考資料",
+    tagNotForGeneration: "会話・小説生成対象外",
+    supplementExists: "補足あり",
+    appearanceNote: "会話や行動に関わる外見の特徴",
     foldCount: (n: number) => `${n}件`,
     labelName: "名前",
-    labelSummary: "概要",
+    placeholderName: "会話で使う名前",
+    labelSummary: "人物概要",
+    placeholderSummary: "何者で、どんな人物かを1〜2文で",
     labelGreeting: "挨拶の例",
-    labelAvatarMemory: "固有の記憶",
-    labelBackgroundText: "背景（本文）",
-    labelLinks: "関連リンク",
-    labelLinkSummary: "つながりの要約",
-    labelPortrayalFocus: "演じる姿・状況",
+    placeholderGreeting: "この人物らしい第一声を台詞で",
+    labelAvatarMemory: "過去の出来事・思い出",
+    placeholderAvatarMemory: "会話で振り返れる具体的なエピソード",
+    labelBackgroundText: "人物設定",
+    placeholderBackgroundText: "生い立ち、立場、価値観、現状、人間関係など。外見や話し方は別欄へ",
+    labelLinks: "参考リンク",
+    placeholderLinks: "設定の参考にしたページのURLを1行に1件",
+    labelLinkSummary: "補足設定",
+    placeholderLinkSummary: "他の欄に収まらない情報があれば",
+    labelPortrayalFocus: "演じる時期・状況",
     labelVideoUrls: "参考動画URL",
-    labelSpeechStyle: "話し方の説明",
-    hintSpeechStyle: "口調や語尾に加え、特徴的な言い回しがどんな相手や場面で自然に出るかを書けます。",
+    placeholderVideoUrls: "口調や振る舞いの参考にした動画のURLを1行に1件",
+    labelSpeechStyle: "話し方",
+    placeholderSpeechStyle: "口調、語尾、特徴的な言い回しや、それが出る相手・場面",
     labelFirstPerson: "一人称",
-    labelSecondPerson: "二人称",
-    labelSpeechMemo: "話し方のメモ",
+    placeholderFirstPerson: "例：私、僕、俺",
+    labelSecondPerson: "一般的な二人称",
+    placeholderSecondPerson: "相手全般への呼び方。例：あなた、君、お前",
+    labelSpeechMemo: "話し方の補足規則",
+    placeholderSpeechMemo: "話し方に書いていない言葉遣いのルール",
     labelThemeColor: "テーマカラー",
-    hintThemeColor: "アバターの枠色に使います。未設定なら通常の色です。",
+    themeColorNote: "アバターの枠色に使います。未設定時は通常色です。",
     themeColorUnset: "未設定",
     themeColorClear: "未設定に戻す",
     themeColorPickAria: "テーマカラーを選ぶ",
     themeColorHexAria: "テーマカラー（16進数）",
     themeColorInvalid: "テーマカラーは #rrggbb 形式で入力してください。",
-    labelFlavorLevel: "フレーバー全体の量",
+    labelFlavorLevel: "特徴の出やすさ",
+    flavorLevelNote: "頻度を個別に指定していない特徴に適用されます。",
+    traitsExampleNote: "例：褒められると照れて話題をそらす",
     flavorLevelDescriptions: [
       "出さない",
       "ここぞの場面だけ（ごく控えめ）",
@@ -386,33 +397,32 @@ export const TEXTS = {
     traitFrequencyLabel: "頻度",
     traitFrequencyFollow: "全体に従う",
     traitFrequencyCustom: "全体に従わない",
-    traitFrequencyAria: (i: number, v: string) => `フレーバー特性${i + 1}の頻度を${v}にする`,
-    traitFrequencySliderAria: (i: number) => `フレーバー特性${i + 1}の頻度（0〜5）`,
+    traitFrequencyAria: (i: number, v: string) => `反応・振る舞いの特徴${i + 1}の頻度を${v}にする`,
+    traitFrequencySliderAria: (i: number) => `反応・振る舞いの特徴${i + 1}の頻度（0〜5）`,
     traitScenesLabel: "出る場面",
     traitSceneAria: (i: number, scene: string, active: boolean) =>
-      `フレーバー特性${i + 1}の出る場面「${scene}」を${active ? "外す" : "加える"}`,
+      `反応・振る舞いの特徴${i + 1}の出る場面「${scene}」を${active ? "外す" : "加える"}`,
     traitSceneInputPlaceholder: "場面を自由入力",
-    traitSceneInputAria: (i: number) => `フレーバー特性${i + 1}の出る場面を自由入力`,
+    traitSceneInputAria: (i: number) => `反応・振る舞いの特徴${i + 1}の出る場面を自由入力`,
     traitSceneAdd: "追加",
-    traitSceneAddAria: (i: number) => `フレーバー特性${i + 1}の出る場面を追加`,
+    traitSceneAddAria: (i: number) => `反応・振る舞いの特徴${i + 1}の出る場面を追加`,
     traitScenesLimit: "場面は10件までです。",
-    labelVideoNotes: "性格・態度",
-    labelUserRelationship: "相手との関係",
-    labelCallUserAs: "相手の呼び方",
-    hintOnePerLine: "1行に1件ずつ入力してください。",
-    hintPortrayalFocus: "このキャラクターを演じる前提の姿・状況です。空欄なら指定なしです。",
-    elementKeyAria: (i: number) => `見た目の要素${i + 1}の項目名`,
-    elementValueAria: (i: number) => `見た目の要素${i + 1}の内容`,
-    elementDeleteAria: (i: number) => `見た目の要素${i + 1}を削除`,
-    elementKeyPlaceholder: "項目名（例: 髪）",
+    labelVideoNotes: "行動・態度の補足",
+    placeholderVideoNotes: "他の欄に書いていない行動や態度の特徴",
+    placeholderPortrayalFocus: "例：学生時代、旅に出た直後（空欄なら指定なし）",
+    elementKeyAria: (i: number) => `外見の特徴${i + 1}の項目名`,
+    elementValueAria: (i: number) => `外見の特徴${i + 1}の内容`,
+    elementDeleteAria: (i: number) => `外見の特徴${i + 1}を削除`,
+    elementKeyPlaceholder: "項目名（例：髪）",
     elementValuePlaceholder: "内容",
-    addElement: "＋ 要素を追加",
-    traitNameAria: (i: number) => `フレーバー特性${i + 1}の名前`,
-    traitDeleteAria: (i: number) => `フレーバー特性${i + 1}を削除`,
-    traitNamePlaceholder: "特性の名前",
-    traitExamplesLabel: "例（1行に1件）",
-    traitEnabled: "この特性を有効にする",
-    addTrait: "＋ 特性を追加",
+    addElement: "＋ 特徴を追加",
+    traitNameAria: (i: number) => `反応・振る舞いの特徴${i + 1}の名前`,
+    traitDeleteAria: (i: number) => `反応・振る舞いの特徴${i + 1}を削除`,
+    traitNamePlaceholder: "特徴名",
+    traitExamplesLabel: "発話例（1行に1件）",
+    traitExamplesPlaceholder: "表れたときの台詞",
+    traitEnabled: "この特徴を有効にする",
+    addTrait: "＋ 特徴を追加",
   },
 
   // ------------------------------------------------------------ 表示名の変更シート
@@ -707,6 +717,7 @@ export const TEXTS = {
     cellText: (title: string) => `小説「${title}」が完成しました！`,
     cellButton: "開く",
     cellAria: (title: string) => `小説「${title}」を開く`,
+    dismissAria: (title: string) => `小説「${title}」の完成通知を閉じる`,
   },
 
   // ------------------------------------------------------------ 自動レビューの結果（会話画面）
@@ -820,13 +831,11 @@ export const TEXTS = {
     searchLabel: "キャラ名で検索",
     searchPlaceholder: "キャラ名で検索",
     searchEmpty: "検索に一致するキャラクターはいません。",
-    sortAdded: "追加順",
+    sortNewest: "新しい順",
+    sortOldest: "古い順",
+    sortRecent: "最近話した順",
     sortGojuon: "五十音順",
-    sortRecent: "最近使用した順",
     sortCategory: "カテゴリ順",
-    sortDirLabel: "並び順の向き",
-    sortAsc: "昇順",
-    sortDesc: "降順",
     openChatAria: (name: string, unread: number) =>
       `${name}とのチャットを開く${unread > 0 ? `（未読の返信${unread}件）` : ""}`,
     favoriteMarkAria: "お気に入り",
@@ -1067,12 +1076,10 @@ export const TEXTS = {
     heading: "小説",
     createButton: "新規作成",
     sortLabel: "並び替え",
-    sortCreated: "作成順",
-    sortViewed: "閲覧順",
-    sortName: "名前順",
-    sortDirLabel: "並び順の向き",
-    sortAsc: "昇順",
-    sortDesc: "降順",
+    sortNewest: "新しい順",
+    sortOldest: "古い順",
+    sortRecentlyRead: "最近読んだ順",
+    sortGojuon: "五十音順",
     empty: "まだ作品がありません。「新規作成」から最初の作品を作れます。",
     // キャラが居ない間は「新規作成」をグレーアウトするため、案内も差し替える。
     emptyNoCharacters: "まだ作品がありません。先にキャラクターを追加してください。",
@@ -1106,11 +1113,35 @@ export const TEXTS = {
       cover: "表紙画像の生成",
     } as Record<string, string>,
     workStatus: (label: string) => `生成中: ${label}`,
-    workAuthWait: (label: string) => `ログイン待ち: ${label}（再ログイン後に自動で再開します）`,
-    workRateWait: (label: string, when: string) =>
-      when ? `制限待ち: ${label}（${when}に自動で再開します）` : `制限待ち: ${label}（使用量上限のリセット後に自動で再開します）`,
+    // ログイン待ち・制限待ちは、止まっている理由（どのAIの認証／
+    // 使用量上限か）まで出す。Gemini はログインではなくAPIキー方式の
+    // ため「APIキー認証待ち」と言い分ける。engineName が空の時は
+    // 従来の汎用表示に倒す。
+    workAuthWait: (label: string, engineName: string, gemini: boolean) =>
+      gemini
+        ? `APIキー認証待ち: ${label}（GeminiのAPIキーを設定し直すと自動で再開します）`
+        : engineName
+          ? `ログイン待ち: ${label}（${engineName}へ再ログインすると自動で再開します）`
+          : `ログイン待ち: ${label}（再ログイン後に自動で再開します）`,
+    workRateWait: (label: string, when: string, engineName: string) =>
+      engineName
+        ? when
+          ? `制限待ち: ${label}（${engineName}の使用量上限のため、${when}に自動で再開します）`
+          : `制限待ち: ${label}（${engineName}の使用量上限のリセット後に自動で再開します）`
+        : when
+          ? `制限待ち: ${label}（${when}に自動で再開します）`
+          : `制限待ち: ${label}（使用量上限のリセット後に自動で再開します）`,
     workPending: (label: string) => `生成待ち: ${label}`,
-    rateWaitList: (when: string) => `制限待ち（${when} 再開予定）`,
+    authWaitList: (engineName: string, gemini: boolean) =>
+      gemini ? "Gemini APIキー認証待ち" : engineName ? `${engineName} ログイン待ち` : "ログイン待ち",
+    rateWaitList: (when: string, engineName: string) =>
+      engineName
+        ? when
+          ? `${engineName}の使用量上限で制限待ち（${when} 再開予定）`
+          : `${engineName}の使用量上限で制限待ち`
+        : when
+          ? `制限待ち（${when} 再開予定）`
+          : "制限待ち",
     progress: (done: number, total: number) => `${done} / ${total} シーン`,
     // 完成した作品では全シーンが揃っているため、進捗ではなくシーン数
     // だけを示す（一覧・作品ページの本文欄で使う）。
@@ -1385,6 +1416,13 @@ export const TEXTS = {
     readerOrientationHorizontal: "横書き",
     readerOrientationVertical: "縦書き",
     readerOrientationSaveFailed: "文字の向きを保存できませんでした。",
+    // 改行時の空き（生成AIによる空行の有無を表示側でそろえる。
+    // 2行以上空いている所はどの選択でもそのまま）
+    readerBlankLineOption: "改行の空き",
+    readerBlankLineAsIs: "そのまま",
+    readerBlankLineSpaced: "一行空ける",
+    readerBlankLineCompact: "詰める",
+    readerBlankLineSaveFailed: "改行の空きを保存できませんでした。",
     readerNextPageAria: "次のページへ",
     readerPrevPageAria: "前のページへ",
     readerPageIndicator: (page: number, total: number) => `${page} / ${total}`,
@@ -1397,6 +1435,7 @@ export const TEXTS = {
     readerFontBizUdMincho: "BIZ UD明朝",
     readerFontKleeOne: "クレー One",
     readerFontGothic: "ゴシック",
+    readerFontMaru: "丸ゴシック",
     readerFontStandard: "標準",
     readerFontSaveFailed: "フォントを保存できませんでした。",
     readerFontSizeOption: "文字サイズ",
@@ -1433,11 +1472,20 @@ export const TEXTS = {
     // 未完了の生成仕事がある間は再推敲を開始できない。その理由を
     // 再推敲フォームの中に表示する（ボタンも無効化する）。
     rePolishBlocked: (label: string) => `${label}中です。終わってから再推敲できます。`,
-    rePolishBlockedAuthWait: (label: string) => `${label}がログイン待ちです。再ログインして、その作業が終わってから再推敲できます。`,
-    rePolishBlockedRateWait: (label: string, when: string) =>
-      when
-        ? `${label}が制限待ちです。${when}に再開して、その作業が終わってから再推敲できます。`
-        : `${label}が制限待ちです。再開して、その作業が終わってから再推敲できます。`,
+    rePolishBlockedAuthWait: (label: string, engineName: string, gemini: boolean) =>
+      gemini
+        ? `${label}がGeminiのAPIキー認証待ちです。APIキーを設定し直して、その作業が終わってから再推敲できます。`
+        : engineName
+          ? `${label}が${engineName}のログイン待ちです。再ログインして、その作業が終わってから再推敲できます。`
+          : `${label}がログイン待ちです。再ログインして、その作業が終わってから再推敲できます。`,
+    rePolishBlockedRateWait: (label: string, when: string, engineName: string) =>
+      engineName
+        ? when
+          ? `${label}が${engineName}の使用量上限で制限待ちです。${when}に再開して、その作業が終わってから再推敲できます。`
+          : `${label}が${engineName}の使用量上限で制限待ちです。再開して、その作業が終わってから再推敲できます。`
+        : when
+          ? `${label}が制限待ちです。${when}に再開して、その作業が終わってから再推敲できます。`
+          : `${label}が制限待ちです。再開して、その作業が終わってから再推敲できます。`,
     // 完成作品へのレビュー（作品レビュー）
     workReviewHeading: "作品レビュー",
     workReviewDesc: "完成した作品へのレビューを残せます。これにより作品内容が書き換わる事はありません。",
@@ -1555,7 +1603,7 @@ export const TEXTS = {
   queue: {
     title: "生成待ちキュー",
     description:
-      "いま生成を待っている・生成の途中のものの一覧です。古い順に並びます。終わったものは自動で消えます。「ログイン待ち」は生成AIのログイン切れで止まっているもので、再ログイン後に自動で再開します。「制限待ち」は生成AIの使用量上限で止まっているもので、表示の時刻に自動で再開します。各項目はキャンセルできます。",
+      "いま生成を待っている・生成の途中のものの一覧です。古い順に並びます。終わったものは自動で消えます。「ログイン待ち」は生成AIのログイン切れで止まっているもので、再ログイン後に自動で再開します（GeminiはAPIキー方式のため「APIキー認証待ち」と出ます）。「制限待ち」は生成AIの使用量上限で止まっているもので、表示の時刻に自動で再開します。各項目はキャンセルできます。",
     empty: "いま生成待ちのものはありません。",
     kindLabels: {
       reply: "返信生成",
@@ -1580,6 +1628,11 @@ export const TEXTS = {
     originLabel: (origin: string) => `由来: ${origin}`,
     queuedAtLabel: (when: string) => `投入: ${when}`,
     resumeAtLabel: (when: string) => `再開予定: ${when}`,
+    // ログイン待ち・制限待ちの理由（どのAIの認証／使用量上限か）。
+    authWaitBadgeGemini: "APIキー認証待ち",
+    authWaitReason: (engineName: string, gemini: boolean) =>
+      gemini ? "GeminiのAPIキー認証待ち" : `${engineName}のログイン待ち`,
+    rateWaitReason: (engineName: string) => `${engineName}の使用量上限`,
     scheduleDetail: (name: string) => `スケジュール「${name}」`,
     polishDetail: "推敲中",
     polishScheduleDetail: (name: string) => `推敲中・スケジュール「${name}」`,
@@ -1729,8 +1782,9 @@ export const TEXTS = {
     editInputFailed: "再投入に失敗しました",
     failReasonLabel: (reason: string) => `理由: ${reason}`,
     loadFailed: "読み込みに失敗しました。",
-    // 登録完了ウィンドウ
+    // 作成直後の続けて作成ウィンドウ（手動は登録完了、自動は作成受付）
     registeredTitle: (name: string) => `「${name}」を登録しました！`,
+    submittedTitle: (name: string) => `「${name}」の作成を受け付けました！`,
     registeredContinue: "続けて作成",
     // 一から作り直す
     rebuildButton: "一から作り直す",

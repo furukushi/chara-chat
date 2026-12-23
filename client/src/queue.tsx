@@ -16,8 +16,10 @@ import { SheetHeader } from "./sheets";
  * reply / topic = スケジュール名（スケジュール由来の時だけ）、
  * review = 対象キャラ名（設定全体レビューの時は "settings" の印）、
  * regen = 候補の連番（文字列）。
- * 状態 auth_wait は「ログイン待ち」: 生成AI（Claude / GitHub Copilot / Codex CLI / Gemini）のログイン切れで失敗とせず
- * 保留しているもので、再ログイン後に自動で再開する。通常の待機中・
+ * 状態 auth_wait は「ログイン待ち」: 生成AI（Antigravity CLI / Claude /
+ * Codex CLI / Gemini / GitHub Copilot）のログイン切れ・APIキー未設定や
+ * 無効で失敗とせず保留しているもので、再ログイン・キー設定後に自動で
+ * 再開する（Geminiは「APIキー認証待ち」と言い分ける）。通常の待機中・
  * 処理中とはバッジの色と言葉で区別する。
  * 状態 rate_wait は「制限待ち」: 生成AIの使用量上限で
  * 失敗とせず保留しているもので、再開予定時刻（resume_at）をあわせて
@@ -140,7 +142,9 @@ export function QueueView({ back }: { back: () => void }) {
                   {T.queue.kindLabels[it.kind] ?? it.kind}
                 </span>
                 <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold" style={statusStyle(it.status)}>
-                  {T.queue.statusLabels[it.status] ?? it.status}
+                  {it.status === "auth_wait" && it.engine === "gemini"
+                    ? T.queue.authWaitBadgeGemini
+                    : (T.queue.statusLabels[it.status] ?? it.status)}
                 </span>
                 <span className="min-w-0 flex-1 truncate text-sm font-bold" style={{ color: "var(--text)" }}>{it.target_label}</span>
                 <button
@@ -157,6 +161,13 @@ export function QueueView({ back }: { back: () => void }) {
               <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>
                 {[
                   detail,
+                  // ログイン待ち・制限待ちは理由（どのAIの認証／使用量
+                  // 上限か）も添える。エンジンが分からない項目は出さない。
+                  it.engine && it.status === "auth_wait"
+                    ? T.queue.authWaitReason(T.enginePicker.engineNames[it.engine] ?? it.engine, it.engine === "gemini")
+                    : it.engine && it.status === "rate_wait"
+                      ? T.queue.rateWaitReason(T.enginePicker.engineNames[it.engine] ?? it.engine)
+                      : "",
                   T.queue.originLabel(T.queue.originLabels[it.origin] ?? it.origin),
                   T.queue.queuedAtLabel(formatDateTime(it.created_at)),
                   it.status === "rate_wait" && it.resume_at ? T.queue.resumeAtLabel(formatDateTime(it.resume_at)) : "",

@@ -69,13 +69,15 @@ import { validImageMime } from "./images-fetch";
 // 小説の生成は既存の仲介（Muse エージェント）が担う。優先度はチャット返信・
 // レビュー・再生成より低く、それらの pending / processing がある間は
 // getNovelWorkItems は空を返す。1回の取得で最古の1件だけを返す。
-// engine が "claude" の item は分離Claude Codeの出力を、"copilot" の item は
-// 分離GitHub Copilot CLIの出力を、"codex" の item は分離Codex CLIの
-// 出力を使い、"muse" の item は仲介エージェント
-// 自身が材料に従って生成する。表紙だけはエンジンによらず muse 固定で
+// engine が "antigravity" の item は分離Antigravity CLIの出力を、
+// "claude" の item は分離Claude Codeの出力を、"codex" の item は
+// 分離Codex CLIの出力を、"gemini" の item はGemini APIアダプタの
+// 出力を、"copilot" の item は分離GitHub Copilot CLIの出力を使い、
+// "muse" の item は仲介エージェント自身が材料に従って生成する。
+// 表紙だけはエンジンによらず muse 固定で
 // 画像生成ツールで行う。Web検索はリサーチ工程（事前リサーチと
 // 構想後の不足情報リサーチ）だけに限定し、その item に
-// web_search=true が付き、検索が可能なエンジン（Muse / Claude /
+// web_search=true が付き、検索が可能なエンジン（Muse / Antigravity CLI / Claude /
 // Codex CLI / Gemini）ではそのエンジン自身に検索を有効化する。
 // 構想生成・章別シーン割り・構想の練り直しでは検索を有効化しない。
 // GitHub Copilot は検索できないためリサーチは muse へ振り替えて渡す。
@@ -715,11 +717,11 @@ async function applyWorkResult(db: Db, novel: NovelRow, work: NovelWorkRow, outp
 // 自動再試行でも work_id は同じ。開始時刻（ミリ秒）を試行IDとして照合し、
 // 遅れて届いた結果や監視処理と競合しても最初の1件だけが状態を進める。
 async function finishAttempt(db: Db, work: NovelWorkRow, status: "done" | "failed" | "rate_wait" | "auth_wait",
-  failReason = "", failDetail = "") {
+  failReason = "", failDetail = "", failEngine = "") {
   if (!work.startedAt) return false;
   const table = schema.novelWorkItems;
   const rows = await db.update(table)
-    .set({ status, failReason, failDetail, finishedAt: new Date() })
+    .set({ status, failReason, failDetail, failEngine, finishedAt: new Date() })
     .where(and(eq(table.id, work.id), eq(table.status, "processing"), eq(table.startedAt, work.startedAt)))
     .returning({ id: table.id });
   return rows.length > 0;
@@ -990,7 +992,7 @@ export const novelMediatorActions = {
 
   failNovelWork: defineAction({
     description:
-      "小説の仲介用: 生成の失敗を書き戻します。ファイル転送が再送を含め3回失敗したら transfer_error で報告し、出力を保持して停止します。engine にはその item の engine を渡してください（通知・ログにエンジン名を出すため）。reason が auth_error の場合は失敗として確定せず、ログイン待ちとしてキューに残し、再ログイン後に自動で再開します。reason が rate_limited（生成AIの使用量上限。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）の場合も失敗として確定せず、制限待ちとしてキューに残し、detail に含まれるリセット時刻（解釈できなければ1時間後、クレジット枯渇らしい場合は24時間後）に自動で再開します（自動再生成の回数には数えません）。それ以外は工程ごとの失敗規則で処理し、停止せずに最大5回まで自動で再生成します（JSON形式の工程では再生成ごとに形式だけを直す修正指示も改めて1回入ります。間隔指定のシーン生成は従来通り次回予定での再試行です）。上限まで再生成しても失敗したら要対応として止まります。全工程（構想・構想レビュー・リサーチ・執筆用資料・シーン・要約・推敲・紹介文・表紙）共通です。",
+      "小説の仲介用: 生成の失敗を書き戻します。ファイル転送が再送を含め3回失敗したら transfer_error で報告し、出力を保持して停止します。engine にはその item の engine を渡してください（通知・ログと、ログイン待ち・制限待ちの理由表示にエンジン名を出すため）。reason が auth_error の場合は失敗として確定せず、ログイン待ちとしてキューに残し、再ログイン後に自動で再開します。reason が rate_limited（生成AIの使用量上限。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）の場合も失敗として確定せず、制限待ちとしてキューに残し、detail に含まれるリセット時刻（解釈できなければ1時間後、クレジット枯渇らしい場合は24時間後）に自動で再開します（自動再生成の回数には数えません）。それ以外は工程ごとの失敗規則で処理し、停止せずに最大5回まで自動で再生成します（JSON形式の工程では再生成ごとに形式だけを直す修正指示も改めて1回入ります。間隔指定のシーン生成は従来通り次回予定での再試行です）。上限まで再生成しても失敗したら要対応として止まります。全工程（構想・構想レビュー・リサーチ・執筆用資料・シーン・要約・推敲・紹介文・表紙）共通です。",
     request: z.object({
       work_id: z.number().int().positive(),
       attempt_id: z.number().int().positive(),
@@ -1009,7 +1011,10 @@ export const novelMediatorActions = {
       const novel = await getPlanNovel(db, work.novelId);
       const detail = (args.detail ?? "").trim();
       const status = args.reason === "auth_error" ? "auth_wait" : args.reason === "rate_limited" ? "rate_wait" : "failed";
-      if (!await finishAttempt(db, work, status, args.reason, detail)) return { ok: true };
+      // 保留（auth_wait / rate_wait）の理由表示用に、失敗したエンジンも
+      // 一緒に残す（画面で「GeminiのAPIキー認証待ち」「Geminiの使用量
+      // 上限で制限待ち」のように出せるようにするため）。
+      if (!await finishAttempt(db, work, status, args.reason, detail, args.engine ?? "")) return { ok: true };
       await recordResponse(db, work, JSON.stringify({ failure: args.reason, detail }));
       if (args.reason === "auth_error") {
         await recordAttemptResult(db, work, "auth_wait", detail);

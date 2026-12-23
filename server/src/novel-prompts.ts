@@ -1,4 +1,4 @@
-import { SPEECH_RULE } from "./speech";
+import { SPEECH_PRIORITY_RULE, SPEECH_RULE } from "./speech";
 import { inspectionContext, sameTimeline, CONTINUITY_SYSTEM, writingMemory } from "./novel-continuity";
 import { asc, eq } from "drizzle-orm";
 import * as schema from "./schema";
@@ -141,7 +141,7 @@ return [
 ' "ending": "結末の具体的な内容（伏線を逆算できるよう具体的に）",',
 ' "chapters": [{"title": "章タイトル", "design": "その章で進むこと"}],',
 ' "scenes": [{"chapter": 章番号または null, "purpose": "シーンの目的", "characters": ["登場キャラ名"], "place_time": "場所と時間", "timeline": "W1", "source_facts": "この場面で採用する資料の事実。無ければ空文字", "turning_point": "そこで起きる出来事（事実だけ）", "target_chars": 想定文字数, "narrator_belief": "その時点で語り手が信じていること", "pending_errand": "まだ済んでいない用事", "present_surroundings": "今、目の前にあるもの", "character_drive": "人物の動機・葛藤", "relationship_shift": "感情や関係の変化", "pace": "場面の緩急"}],',
-' "characters": [{"kind": "main" または "added", "character_id": メインキャラのID（added の時は必ず null）, "name": "名前", "role": "役割", "reason": "追加理由（added の時は必須）", "profile": "未登録の新規人物の簡易プロフィール（性格・外見・話し方の要点。added の時は必須）。メインキャラの時は空"}],',
+' "characters": [{"kind": "main" または "added", "character_id": メインキャラのID（added の時は必ず null）, "name": "名前", "role": "役割", "reason": "追加理由（added の時は必須）", "profile": "未登録の新規人物の簡易プロフィール（性格・外見・話し方。added の時は必須）。メインキャラの時は空"}],',
 ' "viewpoint": {"name": "視点キャラ名", "person": "first" または "third"},',
 ...(review ? [' "revision_intent": "指摘に対する変更の意図と、維持した点の理由",'] : []),
 ' "reasoning": "なぜこの話にしたか（物語の狙い、なぜこの展開・構成にしたか、読者にどう読ませたいか）",',
@@ -193,7 +193,7 @@ for (const c of plan?.characters ?? []) if (c.character_id != null) ids.add(c.ch
 for (const id of ids) {
 const c = await findCharacter(db, id);
 if (!c) continue;
-parts.push(`### ${c.displayName}（ID: ${c.id}）\n${c.settingsText}${c.relationText? `\n（関係・呼び方）${c.relationText}`: ""}`);
+parts.push(`### ${c.displayName}（ID: ${c.id}）\n${c.settingsText}`);
 }
 return parts.join("\n\n");
 }
@@ -467,7 +467,8 @@ async function snapshotSettingsByName(db: Db, novel: NovelRow): Promise<Map<stri
 const rows = await db.select().from(schema.novelSnapshots).where(eq(schema.novelSnapshots.novelId, novel.id));
 const map = new Map<string, string>();
 if (!rows[0]) return map;
-const list = parseJsonArraySafe<{ character_id: number; name: string; settings_text: string; relation_text: string}>(
+// 旧スナップショットの relation_text は読まない（関係・呼び方は生成に使わない）。
+const list = parseJsonArraySafe<{ character_id: number; name: string; settings_text: string}>(
 rows[0].settingsJson,
 );
 for (const s of list) map.set(s.name, s.settings_text);
@@ -564,6 +565,7 @@ styleInstruction(novel),
 "今回の時間軸・日時と採用資料に合わせる。別の時間軸の記憶は設計で明示された範囲に限る。",
 "人物ごとの経験や望みによって、同じ出来事でも目に留まるものや受け取り方が変わる。言葉と本心の隔たりは、返事の間、言い直し、行動など、その人物に自然な形で表す。場面の設計は描写に生かし、心理の説明を逐一挟まず余白を残す。",
 SPEECH_RULE,
+SPEECH_PRIORITY_RULE,
 "台詞は人物固有の口調を優先する。認識の確かさに応じて、知覚した事実と推測や迷いを書き分ける。",
 "文の長短、比喩、内省、身体感覚、書き出しや結びは場面と文体に合わせて選ぶ。反復は人物の癖や演出に生かし、惰性で続く表現は見直す。",
 "回想や思考は物語の重みに応じて描写と要約を使い分ける。場面が変わるときは空行や描写を使い、時間や場所の移り変わりを読者がたどれるようにする。",
@@ -1096,8 +1098,9 @@ work: NovelWorkRow,
 // 確定前は作品指定→全体設定。
 // Web検索: リサーチ工程（事前リサーチ・構想後の不足情報リサーチ）
 // だけに限定する。構想生成・章別シーン割り・構想の練り直しでは
-// 有効化しない。検索が可能なエンジン（Muse / Claude / Codex CLI /
-// Gemini）ならそのエンジン自身に調べさせ、検索できない GitHub
+// 有効化しない。検索が可能なエンジン（Muse / Antigravity CLI /
+// Claude / Codex CLI / Gemini）ならそのエンジン自身に調べさせ、
+// 検索できない GitHub
 // Copilot では検索が本務のため仲介（muse）へ振り替える。執筆・
 // 推敲・批評・文体設計・紹介文でも検索を有効化しない。
 const writingKinds = ["continuity", "style_design", "scene", "summary", "material", "polish_overall", "polish_style", "polish_fix", "blurb"];

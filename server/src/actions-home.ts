@@ -5,7 +5,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { categoryDescendantIds, pruneAncestorCategoryIds } from "./category-tree";
 import { normalizeKanaForSearch, sortCharacterLike, sortCharacterOccurrencesByCategory } from "./character-list";
-import type { CharSort, CharSortDir } from "./character-list";
+import type { CharSort } from "./character-list";
 import { okResponse } from "./action-shared";
 import { addAppLog } from "./app-log";
 import { getDb, getMetaMany, setMeta, getCharacterOrThrow } from "./core";
@@ -344,21 +344,26 @@ async function buildCharacterItems(
   });
 }
 
-/** 保存済みの一覧表示設定（並び替え・向き）を meta から読む。 */
-async function readListPrefs(db: Db): Promise<{ sort: CharSort; dir: CharSortDir }> {
+/** 保存済みの一覧表示設定（並び替え）を meta から読む。
+ * 旧形式（種類＋昇順／降順）で保存されていた値は、新しい5項目のうち
+ * 同じ並びになるものへ読み替える（追加順・降順→新しい順、追加順・
+ * 昇順→古い順）。廃止した並び（最近使用した順・五十音順・カテゴリ順の
+ * 降順）は、同じ種類の通常の並びへ寄せる。未保存時の既定は古い順
+ * （旧形式の既定＝追加順・昇順と同じ）。 */
+async function readListPrefs(db: Db): Promise<CharSort> {
   const prefs = await getMetaMany(db, ["pref_char_sort", "pref_char_sort_dir"]);
   const savedSortRaw = prefs.get("pref_char_sort") ?? "";
-  return {
-    sort:
-      savedSortRaw === "gojuon"
-        ? "gojuon"
-        : savedSortRaw === "recent"
-          ? "recent"
-          : savedSortRaw === "category"
-            ? "category"
-            : "added",
-    dir: prefs.get("pref_char_sort_dir") === "desc" ? "desc" : "asc",
-  };
+  if (
+    savedSortRaw === "newest" ||
+    savedSortRaw === "oldest" ||
+    savedSortRaw === "recent" ||
+    savedSortRaw === "gojuon" ||
+    savedSortRaw === "category"
+  ) {
+    return savedSortRaw;
+  }
+  // 旧形式の「追加順」（未保存・不明値も従来は追加順扱い）。
+  return prefs.get("pref_char_sort_dir") === "desc" ? "newest" : "oldest";
 }
 
 const categoriesOut = z.array(
@@ -369,8 +374,7 @@ export const homeActions = {
     description: "キャラ一覧とグループ一覧（未返信数・リクエスト状態・音声生成中かどうかつき）を返します。request_status は一覧セルの状態タグ用で、none / pending（返信待ち）/ processing（生成中）/ polishing（推敲中。生成後に推敲する設定で原文を預かっている間）/ failed（失敗）のいずれかです。voice_generating はそのチャットに生成待ち・生成中の音声仕事が1件でもあれば true で、一覧セルの「音声生成中」タグ表示用です。device_key を渡し、その端末で新しい返信の自動再生がONの場合は、音声自動生成中の返信について last_message_preview を空にし last_message_preview_hidden=true を返します。その間は保留中の返信をまだ出来ていないものとして扱い、unread_count に数えず（新着バッジは出ません）、last_activity_at も保留分を除いた時刻にするため新着順でも前に移動しません。自動再生を切れば保留が解け、バッジと並び順は通常通りに戻ります。",
     request: z.object({ device_key: z.string().max(128).optional() }),
     response: z.object({
-      char_sort: z.enum(["added", "gojuon", "recent", "category"]),
-      char_sort_dir: z.enum(["asc", "desc"]),
+      char_sort: z.enum(["newest", "oldest", "recent", "gojuon", "category"]),
       categories: categoriesOut,
       characters: z.array(characterOut),
       groups: z.array(
@@ -536,8 +540,7 @@ export const homeActions = {
         };
       });
       return {
-        char_sort: prefs.sort,
-        char_sort_dir: prefs.dir,
+        char_sort: prefs,
         categories: categoryRows.map((c) => ({ id: c.id, name: c.name, parent_id: c.parentId ?? null })),
         characters: charList,
         groups: groupList,
@@ -553,7 +556,7 @@ export const homeActions = {
   // character-list.ts が正で、単位を連結した列は listHome の全件を
   // 画面側で絞り込み・並び替えた列と一致する（途中で順番は入れ替わらない）。
   // 集計・リクエスト状態・画像URLはその単位のキャラ分だけを読む。
-  // sort / sort_dir を省略すると保存済みの表示設定を使う（初回表示で
+  // sort を省略すると保存済みの表示設定を使う（初回表示で
   // 画面がまだ設定を知らないため）。応答には毎回、実効の表示設定と
   // カテゴリ一覧を含める（画面のコントロールを先行表示するため）。
   listHomeCharacters: defineAction({
@@ -562,8 +565,7 @@ export const homeActions = {
       device_key: z.string().max(128).optional(),
       offset: z.number().int().min(0).max(100000),
       limit: z.number().int().min(1).max(100),
-      sort: z.enum(["added", "gojuon", "recent", "category"]).optional(),
-      sort_dir: z.enum(["asc", "desc"]).optional(),
+      sort: z.enum(["newest", "oldest", "recent", "gojuon", "category"]).optional(),
       search: z.string().max(200).optional(),
       // "all" = 全員 / "none" = 未分類のみ / 数値 = そのカテゴリ（子孫含む）。
       category_filter: z.union([z.literal("all"), z.literal("none"), z.number().int().positive()]).optional(),
@@ -577,8 +579,7 @@ export const homeActions = {
       total: z.number(),
       total_characters: z.number(),
       offset: z.number(),
-      char_sort: z.enum(["added", "gojuon", "recent", "category"]),
-      char_sort_dir: z.enum(["asc", "desc"]),
+      char_sort: z.enum(["newest", "oldest", "recent", "gojuon", "category"]),
       categories: categoriesOut,
     }),
     privileged: [privileged.checkVoiceAvailability],
@@ -599,9 +600,8 @@ export const homeActions = {
         db.select().from(schema.categories).orderBy(asc(schema.categories.id)),
         categoryIdsByCharacter(db),
       ]);
-      const sort = args.sort ?? prefs.sort;
-      const dir = args.sort_dir ?? prefs.dir;
-      // 最近使用した順の時だけ、最終発言時刻の集計を読む。
+      const sort = args.sort ?? prefs;
+      // 最近話した順の時だけ、最終発言時刻の集計を読む。
       let lastActivityById = new Map<number, string | null>();
       if (sort === "recent") {
         const rows = await db
@@ -649,8 +649,8 @@ export const homeActions = {
       // 単位を連結した列は全件の出現列と一致する。
       const ordered =
         sort === "category"
-          ? sortCharacterOccurrencesByCategory(filtered, dir, orderKeys, categoryRows)
-          : sortCharacterLike(filtered, sort, dir, orderKeys).map((item) => ({
+          ? sortCharacterOccurrencesByCategory(filtered, orderKeys, categoryRows)
+          : sortCharacterLike(filtered, sort, orderKeys).map((item) => ({
               item,
               sectionId: null as number | null,
             }));
@@ -703,7 +703,6 @@ export const homeActions = {
         total_characters: orderRows.length,
         offset: args.offset,
         char_sort: sort,
-        char_sort_dir: dir,
         categories: categoryRows.map((c) => ({ id: c.id, name: c.name, parent_id: c.parentId ?? null })),
       };
     },
@@ -740,16 +739,17 @@ export const homeActions = {
   }),
 
   saveListPrefs: defineAction({
-    description: "キャラ一覧の並び替え（種類と昇順／降順）の選択をサーバ側に保存し、次回開いた時も保持します。表示形式は一覧表示のみです。",
+    description: "キャラ一覧の並び替え（新しい順／古い順／最近話した順／五十音順／カテゴリ順）の選択をサーバ側に保存し、次回開いた時も保持します。表示形式は一覧表示のみです。",
     request: z.object({
-      char_sort: z.enum(["added", "gojuon", "recent", "category"]),
-      char_sort_dir: z.enum(["asc", "desc"]),
+      char_sort: z.enum(["newest", "oldest", "recent", "gojuon", "category"]),
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
       const db = getDb(ctx);
       await setMeta(db, "pref_char_sort", args.char_sort);
-      await setMeta(db, "pref_char_sort_dir", args.char_sort_dir);
+      // 旧形式の向きの保存値は使わないため消しておく（読み替えは
+      // readListPrefs が旧形式の種類の時だけ行う）。
+      await setMeta(db, "pref_char_sort_dir", "");
       return { ok: true };
     },
   }),

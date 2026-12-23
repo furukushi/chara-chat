@@ -27,8 +27,6 @@ export type SettingsFormFields = {
   portrayal_focus: string;
   video_urls: string[];
   video_notes: string;
-  user_relationship: string;
-  call_user_as: string;
   speech_style: string;
   speech_first_person: string;
   speech_second_person: string;
@@ -61,8 +59,6 @@ const EMPTY_SETTINGS_FORM: SettingsFormData = {
   portrayal_focus: "",
   video_urls: [],
   video_notes: "",
-  user_relationship: "",
-  call_user_as: "",
   speech_style: "",
   speech_first_person: "",
   speech_second_person: "",
@@ -90,30 +86,44 @@ export const editInputStyle = {
   border: "1px solid var(--border)",
 } as const;
 
+/** 節の脇に付ける小さなタグ。付けるのは表示・参考資料の
+ * 「会話・小説生成対象外」だけ（必須判定には影響しない）。 */
+function FieldTag({ text }: { text: string }) {
+  return (
+    <span
+      className="ml-2 inline-block rounded-full px-2 py-0.5 align-middle text-[11px] font-bold"
+      style={{ background: "var(--surface-alt)", color: "var(--dim)" }}
+    >
+      {text}
+    </span>
+  );
+}
+
 function EditTextField({
   label,
   fieldProps,
   value,
   onChange,
+  placeholder,
 }: {
   label: string;
   fieldProps?: Record<string, unknown>;
   value: string;
   onChange: (v: string) => void;
+  placeholder?: string;
 }) {
   return (
-    <div>
-      <label className="block text-sm font-bold" style={{ color: "var(--text)" }}>
-        {label}
-        <input
-          {...fieldProps}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          className="mt-1 w-full rounded-2xl px-3 py-2.5 font-normal"
-          style={editInputStyle}
-        />
-      </label>
-    </div>
+    <label className="block text-sm font-bold" style={{ color: "var(--text)" }}>
+      {label}
+      <input
+        {...fieldProps}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        className="mt-1 w-full rounded-2xl px-3 py-2.5 font-normal"
+        style={editInputStyle}
+      />
+    </label>
   );
 }
 
@@ -123,45 +133,49 @@ function EditAreaField({
   value,
   onChange,
   rows = 4,
-  hint,
+  placeholder,
 }: {
   label: string;
   fieldProps?: Record<string, unknown>;
   value: string;
   onChange: (v: string) => void;
   rows?: number;
-  hint?: string;
+  placeholder?: string;
 }) {
   return (
-    <div>
-      <label className="block text-sm font-bold" style={{ color: "var(--text)" }}>
-        {label}
-        <textarea
-          {...fieldProps}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          rows={rows}
-          className="mt-1 w-full rounded-2xl px-3 py-2.5 font-normal"
-          style={editInputStyle}
-        />
-      </label>
-      {hint && (
-        <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>{hint}</p>
-      )}
-    </div>
+    <label className="block text-sm font-bold" style={{ color: "var(--text)" }}>
+      {label}
+      <textarea
+        {...fieldProps}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        rows={rows}
+        placeholder={placeholder}
+        className="mt-1 w-full rounded-2xl px-3 py-2.5 font-normal"
+        style={editInputStyle}
+      />
+    </label>
   );
 }
 
-function EditSection({ title, children }: { title: string; children: ReactNode }) {
+function EditSection({
+  title,
+  children,
+}: {
+  title: string;
+  children: ReactNode;
+}) {
   return (
     <section>
-      <h3 className="font-display text-base font-bold" style={{ color: "var(--text)" }}>{title}</h3>
+      <h3 className="font-display text-base font-bold" style={{ color: "var(--text)" }}>
+        {title}
+      </h3>
       <div className="mt-2 flex flex-col gap-3">{children}</div>
     </section>
   );
 }
 
-/** 段階スライダー（フレーバー量0〜5）。
+/** 段階スライダー（特徴の出やすさ0〜5）。
  * min・max・step はサーバのスキーマ由来（fieldProps）をそのまま使う。 */
 function EditSliderField({
   label,
@@ -171,6 +185,7 @@ function EditSliderField({
   lowLabel,
   highLabel,
   valueLabel,
+  note,
 }: {
   label: string;
   fieldProps?: Record<string, unknown>;
@@ -179,6 +194,7 @@ function EditSliderField({
   lowLabel?: string;
   highLabel?: string;
   valueLabel: string;
+  note?: string;
 }) {
   return (
     <div>
@@ -200,6 +216,9 @@ function EditSliderField({
           <span>{lowLabel}</span>
           <span>{highLabel}</span>
         </div>
+      )}
+      {note && (
+        <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>{note}</p>
       )}
     </div>
   );
@@ -260,7 +279,7 @@ function ThemeColorField({
         </button>
       </div>
       <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>
-        {T.settingsEdit.hintThemeColor}
+        {T.settingsEdit.themeColorNote}
       </p>
     </div>
   );
@@ -303,8 +322,6 @@ export type ManualCreateInput = {
   portrayalFocus: string;
   videoUrlsText: string;
   videoNotes: string;
-  userRelationship: string;
-  callUserAs: string;
   speechStyle: string;
   firstPerson: string;
   secondPerson: string;
@@ -319,13 +336,20 @@ export type ManualCreateInput = {
 /** 設定の編集フォーム本体。初期値は取得済みのフォームデータから作る。
  * character が null の場合は新規作成モードで、同じ項目フォーマットのまま
  * createCharacter へ送る（レビューボタンは出さない）。
- * 項目の並び: 生成（出力）に使う項目は常時表示し、
- * フレーバー（量・特性）は「フレーバー」、テーマカラーは「詳細設定」、
- * 生成に使わない項目（関連リンク・参考動画URL）は「メモ」の折りたたみへ
- * 入れる。見た目の要素は同日に生成へ含める形へ改めたため、「メモ」から
- * 出して背景の直後の「見た目の要素」折りたたみ（生成に渡る旨のヒント
- * 付き）に置く。振り分けの根拠は profile.ts の profileToParts が
- * 設定本文・関係・呼び方へ入れるかどうか。 */
+ * 項目の並びは目的別: 基本情報（名前・人物概要）／人物設定
+ * （演じる時期・状況・人物設定・過去の出来事・思い出・外見の特徴の
+ * 折りたたみ・補足設定）／話し方（一人称・一般的な二人称・話し方・
+ * 話し方の補足規則・挨拶の例）／
+ * 反応・振る舞い（折りたたみ。特徴の出やすさ・反応・振る舞いの特徴・
+ * 行動・態度の補足）／表示・参考資料（折りたたみ。テーマカラー・
+ * 参考リンク・参考動画URL）。
+ * 段階統合中の「話し方の補足規則」「行動・態度の補足」は、
+ * 既存データ（初期値・復帰した入力途中）がある場合のみ表示する
+ * （新規作成・新規生成では原則空で、欄自体を出さない。表示判定は
+ * 初期値で固定し、編集中に空にしても欄は消えない）。「補足設定」は
+ * 常時表示する。各項目のヒントは入力欄の中のプレースホルダー
+ * （未入力時のみ表示）で示し、タグは表示・参考資料の
+ * 「会話・小説生成対象外」だけを付ける。 */
 function CharacterSettingsEditForm({
   character,
   initial,
@@ -369,8 +393,6 @@ function CharacterSettingsEditForm({
   const [portrayalFocus, setPortrayalFocus] = useState(initialInput?.portrayalFocus ?? initial.portrayal_focus);
   const [videoUrlsText, setVideoUrlsText] = useState(initialInput?.videoUrlsText ?? initial.video_urls.join("\n"));
   const [videoNotes, setVideoNotes] = useState(initialInput?.videoNotes ?? initial.video_notes);
-  const [userRelationship, setUserRelationship] = useState(initialInput?.userRelationship ?? initial.user_relationship);
-  const [callUserAs, setCallUserAs] = useState(initialInput?.callUserAs ?? initial.call_user_as);
   const [speechStyle, setSpeechStyle] = useState(initialInput?.speechStyle ?? initial.speech_style);
   const [firstPerson, setFirstPerson] = useState(initialInput?.firstPerson ?? initial.speech_first_person);
   const [secondPerson, setSecondPerson] = useState(initialInput?.secondPerson ?? initial.speech_second_person);
@@ -400,7 +422,7 @@ function CharacterSettingsEditForm({
     }),
   );
   const [error, setError] = useState("");
-  // 「詳細設定」の折りたたみだけ開閉をここで持つ。テーマカラーの形式
+  // 「表示・参考資料」の折りたたみだけ開閉をここで持つ。テーマカラーの形式
   // エラー時に、閉じたままだと直す欄が見えないため自動で開く。
   const [openDetail, setOpenDetail] = useState(false);
 
@@ -420,8 +442,6 @@ function CharacterSettingsEditForm({
       portrayalFocus,
       videoUrlsText,
       videoNotes,
-      userRelationship,
-      callUserAs,
       speechStyle,
       firstPerson,
       secondPerson,
@@ -445,8 +465,6 @@ function CharacterSettingsEditForm({
     portrayalFocus,
     videoUrlsText,
     videoNotes,
-    userRelationship,
-    callUserAs,
     speechStyle,
     firstPerson,
     secondPerson,
@@ -470,8 +488,6 @@ function CharacterSettingsEditForm({
     portrayal_focus: portrayalFocus,
     video_urls: videoUrlsText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean),
     video_notes: videoNotes,
-    user_relationship: userRelationship,
-    call_user_as: callUserAs,
     speech_style: speechStyle,
     speech_first_person: firstPerson,
     speech_second_person: secondPerson,
@@ -504,8 +520,6 @@ function CharacterSettingsEditForm({
       portrayal_focus: initial.portrayal_focus,
       video_urls: initial.video_urls.map((l) => l.trim()).filter(Boolean),
       video_notes: initial.video_notes,
-      user_relationship: initial.user_relationship,
-      call_user_as: initial.call_user_as,
       speech_style: initial.speech_style,
       speech_first_person: initial.speech_first_person,
       speech_second_person: initial.speech_second_person,
@@ -595,7 +609,20 @@ function CharacterSettingsEditForm({
     );
   const updateElement = (idx: number, patch: Partial<ElementDraft>) =>
     setElements((prev) => prev.map((e, i) => (i === idx ? { ...e, ...patch } : e)));
-  // 「見た目の要素」「メモ」見出しの件数（中身がある事を閉じたまま
+  // 段階統合中の補足欄の表示判定。初期値（既存データ）か復帰した
+  // 入力途中に中身がある場合のみ表示する。現在の値も条件に含めるため、
+  // 後から非空の値が入った場合も表示され、編集中に空にしても
+  // 初期値側の条件で表示が残る（欄が消えて戻せなくならない）。
+  // 非表示の間も値は state に保持され、保存でそのまま送られる。
+  const showSpeechMemo =
+    initial.speech_memo.trim() !== "" ||
+    (initialInput?.speechMemo.trim() ?? "") !== "" ||
+    speechMemo.trim() !== "";
+  const showVideoNotes =
+    initial.video_notes.trim() !== "" ||
+    (initialInput?.videoNotes.trim() ?? "") !== "" ||
+    videoNotes.trim() !== "";
+  // 「外見の特徴」「表示・参考資料」見出しの件数（中身がある事を閉じたまま
   // 分かるようにする）。
   const appearanceCount = elements.filter((e) => e.key.trim()).length;
   const memoCount =
@@ -618,30 +645,26 @@ function CharacterSettingsEditForm({
       )}
 
       <EditSection title={T.settingsEdit.sectionBasic}>
-        <EditTextField label={T.settingsEdit.labelName} fieldProps={F.name} value={name} onChange={setName} />
-        <EditAreaField label={T.settingsEdit.labelSummary} fieldProps={F.summary} value={summary} onChange={setSummary} rows={3} />
-        <EditAreaField label={T.settingsEdit.labelGreeting} fieldProps={F.greeting} value={greeting} onChange={setGreeting} rows={3} />
-        <EditAreaField label={T.settingsEdit.labelAvatarMemory} fieldProps={F.avatar_memory} value={avatarMemory} onChange={setAvatarMemory} rows={3} />
+        <EditTextField label={T.settingsEdit.labelName} fieldProps={F.name} value={name} onChange={setName} placeholder={T.settingsEdit.placeholderName} />
+        <EditAreaField label={T.settingsEdit.labelSummary} fieldProps={F.summary} value={summary} onChange={setSummary} rows={3} placeholder={T.settingsEdit.placeholderSummary} />
       </EditSection>
 
       <EditSection title={T.settingsEdit.sectionBackground}>
-        <EditAreaField label={T.settingsEdit.labelBackgroundText} fieldProps={F.background_text} value={backgroundText} onChange={setBackgroundText} rows={8} />
-        <EditAreaField label={T.settingsEdit.labelLinkSummary} fieldProps={F.link_summary} value={linkSummary} onChange={setLinkSummary} rows={4} />
-        <EditAreaField label={T.settingsEdit.labelPortrayalFocus} fieldProps={F.portrayal_focus} value={portrayalFocus} onChange={setPortrayalFocus} rows={3} hint={T.settingsEdit.hintPortrayalFocus} />
-      </EditSection>
-
-      <CollapsibleFrame
-        title={T.settingsEdit.sectionAppearance}
-        summary={
-          appearanceCount > 0 ? (
-            <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>
-              {T.settingsEdit.foldCount(appearanceCount)}
-            </span>
-          ) : undefined
-        }
-      >
+        <EditAreaField label={T.settingsEdit.labelPortrayalFocus} fieldProps={F.portrayal_focus} value={portrayalFocus} onChange={setPortrayalFocus} rows={3} placeholder={T.settingsEdit.placeholderPortrayalFocus} />
+        <EditAreaField label={T.settingsEdit.labelBackgroundText} fieldProps={F.background_text} value={backgroundText} onChange={setBackgroundText} rows={8} placeholder={T.settingsEdit.placeholderBackgroundText} />
+        <EditAreaField label={T.settingsEdit.labelAvatarMemory} fieldProps={F.avatar_memory} value={avatarMemory} onChange={setAvatarMemory} rows={3} placeholder={T.settingsEdit.placeholderAvatarMemory} />
+        <CollapsibleFrame
+          title={T.settingsEdit.sectionAppearance}
+          summary={
+            appearanceCount > 0 ? (
+              <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>
+                {T.settingsEdit.foldCount(appearanceCount)}
+              </span>
+            ) : undefined
+          }
+        >
         <div className="flex flex-col gap-3">
-          <p className="text-xs" style={{ color: "var(--dim)" }}>{T.settingsEdit.hintAppearance}</p>
+          <p className="text-xs" style={{ color: "var(--dim)" }}>{T.settingsEdit.appearanceNote}</p>
           <div className="flex flex-col gap-2">
             {elements.map((el, i) => (
               <div key={i} className="flex items-start gap-2">
@@ -682,28 +705,29 @@ function CharacterSettingsEditForm({
             </button>
           </div>
         </div>
-      </CollapsibleFrame>
-
-      <EditSection title={T.settingsEdit.sectionSpeech}>
-        <EditAreaField label={T.settingsEdit.labelSpeechStyle} fieldProps={F.speech_style} value={speechStyle} onChange={setSpeechStyle} rows={4} />
-        <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.settingsEdit.hintSpeechStyle}</p>
-        <EditTextField label={T.settingsEdit.labelFirstPerson} fieldProps={F.speech_first_person} value={firstPerson} onChange={setFirstPerson} />
-        <EditTextField label={T.settingsEdit.labelSecondPerson} fieldProps={F.speech_second_person} value={secondPerson} onChange={setSecondPerson} />
-        <EditAreaField label={T.settingsEdit.labelSpeechMemo} fieldProps={F.speech_memo} value={speechMemo} onChange={setSpeechMemo} rows={3} />
-        <EditAreaField label={T.settingsEdit.labelVideoNotes} fieldProps={F.video_notes} value={videoNotes} onChange={setVideoNotes} rows={4} />
+        </CollapsibleFrame>
+        <EditAreaField label={T.settingsEdit.labelLinkSummary} fieldProps={F.link_summary} value={linkSummary} onChange={setLinkSummary} rows={4} placeholder={T.settingsEdit.placeholderLinkSummary} />
       </EditSection>
 
-      <EditSection title={T.settingsEdit.sectionRelation}>
-        <EditAreaField label={T.settingsEdit.labelUserRelationship} fieldProps={F.user_relationship} value={userRelationship} onChange={setUserRelationship} rows={3} />
-        <EditTextField label={T.settingsEdit.labelCallUserAs} fieldProps={F.call_user_as} value={callUserAs} onChange={setCallUserAs} />
+      <EditSection title={T.settingsEdit.sectionSpeech}>
+        <EditTextField label={T.settingsEdit.labelFirstPerson} fieldProps={F.speech_first_person} value={firstPerson} onChange={setFirstPerson} placeholder={T.settingsEdit.placeholderFirstPerson} />
+        <EditTextField label={T.settingsEdit.labelSecondPerson} fieldProps={F.speech_second_person} value={secondPerson} onChange={setSecondPerson} placeholder={T.settingsEdit.placeholderSecondPerson} />
+        <EditAreaField label={T.settingsEdit.labelSpeechStyle} fieldProps={F.speech_style} value={speechStyle} onChange={setSpeechStyle} rows={4} placeholder={T.settingsEdit.placeholderSpeechStyle} />
+        {showSpeechMemo && (
+          <EditAreaField label={T.settingsEdit.labelSpeechMemo} fieldProps={F.speech_memo} value={speechMemo} onChange={setSpeechMemo} rows={3} placeholder={T.settingsEdit.placeholderSpeechMemo} />
+        )}
+        <EditAreaField label={T.settingsEdit.labelGreeting} fieldProps={F.greeting} value={greeting} onChange={setGreeting} rows={3} placeholder={T.settingsEdit.placeholderGreeting} />
       </EditSection>
 
       <CollapsibleFrame
         title={T.settingsEdit.sectionFlavor}
         summary={
-          traits.length > 0 ? (
+          traits.length > 0 || showVideoNotes ? (
             <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>
-              {T.settingsEdit.foldCount(traits.length)}
+              {[
+                traits.length > 0 ? T.settingsEdit.foldCount(traits.length) : null,
+                showVideoNotes ? T.settingsEdit.supplementExists : null,
+              ].filter(Boolean).join("・")}
             </span>
           ) : undefined
         }
@@ -715,7 +739,9 @@ function CharacterSettingsEditForm({
             value={flavorLevel}
             onChange={setFlavorLevel}
             valueLabel={`${flavorLevel}/5 ${T.settingsEdit.flavorLevelDescriptions[flavorLevel] ?? ""}`}
+            note={T.settingsEdit.flavorLevelNote}
           />
+          <p className="text-xs" style={{ color: "var(--dim)" }}>{T.settingsEdit.traitsExampleNote}</p>
           <div className="flex flex-col gap-3">
             {traits.map((t, i) => (
               <div key={i} className="rounded-2xl p-3" style={{ background: "var(--surface-alt)" }}>
@@ -744,6 +770,7 @@ function CharacterSettingsEditForm({
                     value={t.examplesText}
                     onChange={(e) => updateTrait(i, { examplesText: e.target.value })}
                     rows={2}
+                    placeholder={T.settingsEdit.traitExamplesPlaceholder}
                     className="mt-1 w-full rounded-xl px-3 py-2 text-sm font-normal"
                     style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
                   />
@@ -914,6 +941,9 @@ function CharacterSettingsEditForm({
               {T.settingsEdit.addTrait}
             </button>
           </div>
+          {showVideoNotes && (
+            <EditAreaField label={T.settingsEdit.labelVideoNotes} fieldProps={F.video_notes} value={videoNotes} onChange={setVideoNotes} rows={4} placeholder={T.settingsEdit.placeholderVideoNotes} />
+          )}
         </div>
       </CollapsibleFrame>
 
@@ -922,32 +952,27 @@ function CharacterSettingsEditForm({
         open={openDetail}
         onOpenChange={setOpenDetail}
         summary={
-          THEME_COLOR_RE.test(themeColor.trim()) ? (
-            <span
-              aria-hidden="true"
-              className="h-4 w-4 shrink-0 rounded-full"
-              style={{ background: themeColor.trim(), border: "1px solid var(--border)" }}
-            />
-          ) : undefined
-        }
-      >
-        <ThemeColorField fieldProps={F.theme_color} value={themeColor} onChange={setThemeColor} />
-      </CollapsibleFrame>
-
-      <CollapsibleFrame
-        title={T.settingsEdit.sectionMemo}
-        summary={
-          memoCount > 0 ? (
-            <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>
-              {T.settingsEdit.foldCount(memoCount)}
-            </span>
-          ) : undefined
+          <>
+            <FieldTag text={T.settingsEdit.tagNotForGeneration} />
+            {THEME_COLOR_RE.test(themeColor.trim()) && (
+              <span
+                aria-hidden="true"
+                className="h-4 w-4 shrink-0 rounded-full"
+                style={{ background: themeColor.trim(), border: "1px solid var(--border)" }}
+              />
+            )}
+            {memoCount > 0 && (
+              <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>
+                {T.settingsEdit.foldCount(memoCount)}
+              </span>
+            )}
+          </>
         }
       >
         <div className="flex flex-col gap-3">
-          <p className="text-xs" style={{ color: "var(--dim)" }}>{T.settingsEdit.hintMemo}</p>
-          <EditAreaField label={T.settingsEdit.labelLinks} value={linksText} onChange={setLinksText} rows={3} hint={T.settingsEdit.hintOnePerLine} />
-          <EditAreaField label={T.settingsEdit.labelVideoUrls} value={videoUrlsText} onChange={setVideoUrlsText} rows={3} hint={T.settingsEdit.hintOnePerLine} />
+          <ThemeColorField fieldProps={F.theme_color} value={themeColor} onChange={setThemeColor} />
+          <EditAreaField label={T.settingsEdit.labelLinks} value={linksText} onChange={setLinksText} rows={3} placeholder={T.settingsEdit.placeholderLinks} />
+          <EditAreaField label={T.settingsEdit.labelVideoUrls} value={videoUrlsText} onChange={setVideoUrlsText} rows={3} placeholder={T.settingsEdit.placeholderVideoUrls} />
         </div>
       </CollapsibleFrame>
 
@@ -1009,8 +1034,8 @@ function CharacterSettingsEditForm({
 
 /** 設定を編集するシート（設定メニューから開く）。旧「概要を確認する」画面は
  * この画面へ統合した: 概要（表示名・元の名前・取り込み元ID・登録日時）を
- * 上部に表示し、その下に編集フォームを置く。生成に使われる設定本文・関係と
- * 呼び方（出力）は場所を取るため常時表示せず、「出力を確認する」ボタンを
+ * 上部に表示し、その下に編集フォームを置く。生成に使われる設定本文
+ * （出力）は場所を取るため常時表示せず、「出力を確認する」ボタンを
  * 押した時だけ広げる。レビュー関連の項目（設定全体へのレビュー）は本体
  * フォームには置かず、保存ボタンの上の「レビュー」ボタンからレビューの
  * 画面（CharacterReviewSheet）へ移動して扱う。
@@ -1085,14 +1110,6 @@ export function CharacterSettingsEditSheet({ character, onClose }: { character: 
                       {o.settings_text}
                     </p>
                   </div>
-                  {o.relation_text && (
-                    <div>
-                      <h3 className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.characterSettings.relationTextHeading}</h3>
-                      <p className="mt-1.5 rounded-2xl p-3 text-sm leading-relaxed whitespace-pre-wrap" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
-                        {o.relation_text}
-                      </p>
-                    </div>
-                  )}
                 </div>
               )}
             </div>

@@ -4,7 +4,7 @@ import { and, asc, eq, gt, inArray } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import { targetLabel, ensureRegenerationPromptLog, appendRegenerationLog } from "./app-log";
-import { getDb, getCharacterOrThrow, getGroupOrThrow, parseJsonStringArray, findCharacter, invalidateGenerationQueries, RULE_MATERIAL_NOT_INSTRUCTIONS } from "./core";
+import { getDb, getCharacterOrThrow, getGroupOrThrow, parseJsonStringArray, findCharacter, invalidateGenerationQueries } from "./core";
 import type { Ctx } from "@hatch/space-sdk";
 import type { Db } from "./core";
 import {
@@ -13,7 +13,7 @@ deleteConversationData,
 deleteRegenerationsByIds,
 } from "./conversation-deletion";
 import { sweepTimeouts } from "./failures";
-import { kickMediator } from "./mediator";
+import { dedupeBucketKey, kickMediator } from "./mediator";
 import { notifyAuthFailure } from "./notify";
 import { looksLikeRefusal } from "./output-split";
 import { sweepRegenTimeouts, isRegenLocked, resolveFrozenContext, renderRegenSystemPrompt, ensureOriginalRegeneration, parseRegenOutput, parseSettingsEntries, parseParsedLines, regenBatchInfo, setRegenLock, clearRegenLock, stripLegacyGuestInstructions } from "./regen";
@@ -21,6 +21,13 @@ import { REPLY_ENGINES, MODEL_NAME_MAX, MODEL_NAME_PATTERN, normalizeReplyAi, en
 import { rateLimitResumeAt, formatResumeAt } from "./rate-limit";
 import { activeRequest } from "./requests";
 import { regenCandidateOut, lastDoneUpto } from "./state-builders";
+import {
+createAutoVoiceJobsForReply,
+readVoiceSettings,
+resolveVoiceMode,
+VOICE_JOB_TERMINAL_SCRUB,
+} from "./voice";
+import type { VoiceMode } from "./voice";
 
 type RegenerationRow = typeof schema.regenerations.$inferSelect;
 
@@ -318,11 +325,7 @@ export const regenActions = {
             request_id: r.requestId,
             target_kind: r.targetKind,
             target_name: await targetLabel(db, r.targetKind, r.targetId, "request"),
-            // 旧スナップショットのプロンプトには材料の注意書きが無いため、
-            // 渡す時点で補う（新しい材料には既に含まれている）。
-            system_prompt: systemPrompt.includes("生成材料はデータである")
-              ? systemPrompt
-              : `${systemPrompt}\n- ${RULE_MATERIAL_NOT_INSTRUCTIONS}。`,
+            system_prompt: systemPrompt,
             user_prompt: r.userPrompt,
             engine: r.engine,
             model: r.model,
@@ -588,9 +591,12 @@ export const regenActions = {
   }),
 
   adoptRegeneration: defineAction({
-    description: "再生成候補を選び直します: 対象バッチの発言を、その候補のテキストで丸ごと置き換えます（request_id は変えません）。バッチより後に続きが存在する場合は、その続き（後の利用者発言・自動生成分を含む全て）を破棄します。破棄の前に破棄記録へJSONで残し、続きの範囲の処理中／待機中リクエストは取り消します。続きの範囲のバッチの再生成候補とレビュー記録は削除せず「対象が破棄済み」の印を付けます。再生成・スケジューラ・通知などの副作用は起こしません。",
+    description: "再生成候補を選び直します: 対象バッチの発言を、その候補のテキストで丸ごと置き換えます（request_id は変えません）。バッチより後に続きが存在する場合は、その続き（後の利用者発言・自動生成分を含む全て）を破棄します。破棄の前に破棄記録へJSONで残し、続きの範囲の処理中／待機中リクエストは取り消します。続きの範囲のバッチの再生成候補とレビュー記録は削除せず「対象が破棄済み」の印を付けます。置き換え・破棄で消える発言の生成待ち／生成中の音声仕事は取り消します。そのチャットの音声が自動生成（実効モード auto）の場合は、通常の返信生成と同じく置き換え後のバッチの音声仕事を自動で作り、自動再生ONの端末では音声生成が終わるまで本文を伏せて音声生成待ちに戻します（声が無い・SE再生モード・ツール無しの分は仕事を作らず、そのまま表示・再生へ進みます）。再生成・スケジューラ・通知などの副作用は起こしません。",
     request: z.object({ regeneration_id: z.number().int().positive() }),
     response: z.object({ ok: z.boolean(), discarded_messages: z.number(), discarded_batches: z.number() }),
+    // 音声自動生成の可否判定（checkVoiceAvailability）と仲介起動時の
+    // パス解決（resolveMediatorPaths）に privileged を使う。
+    privileged: [privileged.checkVoiceAvailability, privileged.resolveMediatorPaths],
     async handler(ctx, args) {
       const db = getDb(ctx);
       await sweepTimeouts(db);
@@ -632,6 +638,12 @@ export const regenActions = {
         let followingReqIds: number[] = [];
         let batchStart = 0;
         let batchEnd = -1;
+        // 破棄する続きの最大区間番号。現在の区間がその中にある場合は、
+        // 採用後に現在の区間を入れ替えたバッチの区間へ戻す（戻さないと
+        // 次の発言が消えた区間番号を持ち、不要な区切りの帯が出る）。
+        let followingMaxSegment: number | null = null;
+        // 音声自動生成の判定用（置き換え後のバッチへ仕事を作るか）。
+        let targetVoiceMode: VoiceMode = "inherit";
         if (kind === "chat") {
           const msgs = await db
             .select()
@@ -648,6 +660,7 @@ export const regenActions = {
             const following = msgs.filter((m) => m.seq > batchEnd);
             followingIds = following.map((m) => m.id);
             followingReqIds = [...new Set(following.map((m) => m.requestId).filter((x): x is number => x != null))];
+            followingMaxSegment = following.length ? Math.max(...following.map((m) => m.segmentNo)) : null;
             followingJson = following.map((m) => ({
               id: m.id, seq: m.seq, speaker: m.speaker, body: m.body, request_id: m.requestId,
               is_topic: m.isTopic === 1, segment_no: m.segmentNo, created_at: m.createdAt.toISOString(),
@@ -669,6 +682,7 @@ export const regenActions = {
             const following = msgs.filter((m) => m.seq > batchEnd);
             followingIds = following.map((m) => m.id);
             followingReqIds = [...new Set(following.map((m) => m.requestId).filter((x): x is number => x != null))];
+            followingMaxSegment = following.length ? Math.max(...following.map((m) => m.segmentNo)) : null;
             followingJson = following.map((m) => ({
               id: m.id, seq: m.seq, kind: m.kind, character_id: m.characterId, speaker_name: m.speakerName,
               body: m.body, request_id: m.requestId, user_authored: m.userAuthored === 1,
@@ -762,12 +776,16 @@ export const regenActions = {
             );
           });
           const c = await findCharacter(db, targetId);
+          if (c) targetVoiceMode = c.voiceMode;
           if (c) {
-            const upd: { nextSeq?: number; lastReadSeq?: number } = {};
+            const upd: { nextSeq?: number; lastReadSeq?: number; currentSegmentNo?: number } = {};
             if (newEnd >= c.nextSeq) upd.nextSeq = newEnd + 1;
             // 既読位置が入れ替えたバッチ内や破棄された続きを指していたら、
             // 入れ替えたバッチの末尾へ寄せる。
             if (c.lastReadSeq >= batchStart) upd.lastReadSeq = newEnd;
+            if (followingMaxSegment != null && c.currentSegmentNo === followingMaxSegment) {
+              upd.currentSegmentNo = batch[batch.length - 1]!.segmentNo;
+            }
             if (Object.keys(upd).length) {
               stmts.push(db.update(schema.characters).set(upd).where(eq(schema.characters.id, targetId)));
             }
@@ -801,13 +819,17 @@ export const regenActions = {
           });
           const grows = await db.select().from(schema.groups).where(eq(schema.groups.id, targetId));
           const g = grows[0];
+          if (g) targetVoiceMode = g.voiceMode;
           if (g) {
-            const upd: { nextSeq?: number; lastReadSeq?: number; pendingChoices?: string } = {
+            const upd: { nextSeq?: number; lastReadSeq?: number; pendingChoices?: string; currentSegmentNo?: number } = {
               // 自参加の選択肢は、採用候補の選択肢で置き換える（無ければ消去）。
               pendingChoices: JSON.stringify(choices),
             };
             if (newEnd >= g.nextSeq) upd.nextSeq = newEnd + 1;
             if (g.lastReadSeq >= batchStart) upd.lastReadSeq = newEnd;
+            if (followingMaxSegment != null && g.currentSegmentNo === followingMaxSegment) {
+              upd.currentSegmentNo = batch[batch.length - 1]!.segmentNo;
+            }
             stmts.push(db.update(schema.groups).set(upd).where(eq(schema.groups.id, targetId)));
           }
         }
@@ -819,8 +841,62 @@ export const regenActions = {
             .set({ adopted: 1, adoptedAt: new Date() })
             .where(eq(schema.regenerations.id, regen.id)),
         );
+        // 置き換え・破棄で消える発言の音声仕事は取り消す。残すと
+        // 消えた本文の音声を生成し続け、自動生成分は同じバッチの
+        // 表示保留の根拠にもなってしまう。
+        const removedIds = [...batch.map((b) => b.id), ...followingIds];
+        stmts.push(
+          db
+            .update(schema.voiceJobs)
+            .set({
+              ...VOICE_JOB_TERMINAL_SCRUB,
+              status: "cancelled",
+              errorKind: "stale",
+              errorDetail: "選び直しで発言が置き換え・破棄されたため取り消しました",
+              finishedAt: new Date(),
+            })
+            .where(
+              and(
+                eq(schema.voiceJobs.targetType, kind === "chat" ? "dm" : "group"),
+                eq(schema.voiceJobs.targetId, targetId),
+                inArray(schema.voiceJobs.messageId, removedIds),
+                inArray(schema.voiceJobs.status, ["pending", "running"]),
+              ),
+            ),
+        );
+        // 音声自動生成の対象なら、通常の返信生成と同じく本文の
+        // 置き換えと同じバッチで「仕事を作る直前」の印を立てる。
+        // 自動再生ONの端末で、仕事作成前に新しい本文だけが見えて
+        // 音声なしの自動再生が始まってしまう隙間を作らないため。
+        // 保留の期限判定は finished_at 基準のため、古いバッチの
+        // 選び直しでも印が効くよう finished_at も今へ寄せる
+        // （このバッチの本文が確定した時刻として扱う）。
+        const voiceSettings = await readVoiceSettings(db);
+        const voiceAuto =
+          voiceSettings.enabled && resolveVoiceMode(voiceSettings, targetVoiceMode) === "auto";
+        if (voiceAuto) {
+          stmts.push(
+            db
+              .update(schema.replyRequests)
+              .set({ voiceAutoPending: 1, finishedAt: new Date() })
+              .where(eq(schema.replyRequests.id, req.id)),
+          );
+        }
         const [first, ...rest] = stmts;
         if (first) await db.batch([first, ...rest]);
+        // 置き換え後のバッチの音声を自動生成する。仕事が作れた分は
+        // 生成待ち仕事自体が表示保留の根拠になり、作れなかった分
+        // （声が無い・SE・ツール無し等）は印が下りてそのまま
+        // 表示・自動再生へ進む。生成は仲介を起こしてすぐ始める。
+        if (voiceAuto) {
+          const created = await createAutoVoiceJobsForReply(ctx, db, kind, targetId, req.id);
+          if (created > 0) {
+            await kickMediator(ctx, db, 0, {
+              force: true,
+              dedupeKey: dedupeBucketKey("chara-mediator-voice"),
+            });
+          }
+        }
         invalidateGenerationQueries(ctx, undefined, [["regenHistory"]]);
         return { ok: true, discarded_messages: followingIds.length, discarded_batches: discardedBatches };
       } finally {
@@ -875,6 +951,11 @@ export const regenActions = {
         let deleteJson: unknown[] = [];
         let batchStart = -1;
         let deleteStart = -1;
+        // 削除範囲の最大区間と、残る末尾発言の区間。現在の区間が
+        // 削除範囲にある場合は、削除後に現在の区間を残る末尾へ戻す
+        // （選び直しの採用と同じ理由）。
+        let deleteMaxSegment: number | null = null;
+        let remainingLastSegment = 1;
         const prevDoneUpto = await lastDoneUpto(db, kind, targetId, { beforeRequestId: req.id });
         if (kind === "chat") {
           const msgs = await db
@@ -906,6 +987,8 @@ export const regenActions = {
             }
           }
           const range = msgs.filter((m) => m.seq >= deleteStart);
+          deleteMaxSegment = range.length ? Math.max(...range.map((m) => m.segmentNo)) : null;
+          remainingLastSegment = msgs.filter((m) => m.seq < deleteStart).at(-1)?.segmentNo ?? 1;
           deleteIds = range.map((m) => m.id);
           deleteReqIds = [...new Set(range.map((m) => m.requestId).filter((x): x is number => x != null))];
           deleteJson = range.map((m) => ({
@@ -943,6 +1026,8 @@ export const regenActions = {
             }
           }
           const range = msgs.filter((m) => m.seq >= deleteStart);
+          deleteMaxSegment = range.length ? Math.max(...range.map((m) => m.segmentNo)) : null;
+          remainingLastSegment = msgs.filter((m) => m.seq < deleteStart).at(-1)?.segmentNo ?? 1;
           deleteIds = range.map((m) => m.id);
           deleteReqIds = [...new Set(range.map((m) => m.requestId).filter((x): x is number => x != null))];
           deleteJson = range.map((m) => ({
@@ -1013,21 +1098,29 @@ export const regenActions = {
         if (kind === "chat") {
           stmts.push(db.delete(schema.messages).where(inArray(schema.messages.id, deleteIds)));
           const c = await findCharacter(db, targetId);
-          if (c && c.lastReadSeq >= deleteStart) {
-            stmts.push(
-              db.update(schema.characters).set({ lastReadSeq: deleteStart - 1 }).where(eq(schema.characters.id, targetId)),
-            );
+          if (c) {
+            const upd: { lastReadSeq?: number; currentSegmentNo?: number } = {};
+            if (c.lastReadSeq >= deleteStart) upd.lastReadSeq = deleteStart - 1;
+            if (deleteMaxSegment != null && c.currentSegmentNo === deleteMaxSegment) {
+              upd.currentSegmentNo = remainingLastSegment;
+            }
+            if (Object.keys(upd).length) {
+              stmts.push(db.update(schema.characters).set(upd).where(eq(schema.characters.id, targetId)));
+            }
           }
         } else {
           stmts.push(db.delete(schema.groupMessages).where(inArray(schema.groupMessages.id, deleteIds)));
           const grows = await db.select().from(schema.groups).where(eq(schema.groups.id, targetId));
           const g = grows[0];
           if (g) {
-            const upd: { lastReadSeq?: number; pendingChoices: string } = {
+            const upd: { lastReadSeq?: number; pendingChoices: string; currentSegmentNo?: number } = {
               // 自参加の選択肢は、削除した末尾の生成に属するため消去する。
               pendingChoices: "[]",
             };
             if (g.lastReadSeq >= deleteStart) upd.lastReadSeq = deleteStart - 1;
+            if (deleteMaxSegment != null && g.currentSegmentNo === deleteMaxSegment) {
+              upd.currentSegmentNo = remainingLastSegment;
+            }
             stmts.push(db.update(schema.groups).set(upd).where(eq(schema.groups.id, targetId)));
           }
         }

@@ -8,6 +8,7 @@ import { splitGroupOutput } from "./output-split";
 import { ANTIGRAVITY_MODEL_LABELS, CLAUDE_MODEL_LABELS, COPILOT_MODEL_LABELS, CODEX_MODEL_LABELS, GEMINI_MODEL_LABELS, normalizeReplyAi, readReplyAiSettings, replyAiLabel } from "./reply-ai";
 import { groupMemberRows } from "./state-builders";
 import { rateLimitResumeAt } from "./rate-limit";
+import { RELATION_APPLICATION_LINES, RELATION_BLOCK_HEADING, RELATION_BLOCK_OLD_HEADING } from "./profile";
 
 
 // ------------------------------------------------------- 再生成
@@ -31,6 +32,9 @@ import { rateLimitResumeAt } from "./rate-limit";
 // failRegeneration で処理する。通常の completeRequest 経路は通らない。
 // 再生成・選び直しは、自動話題の状態・スケジューラの状態・通知・最終活動
 // 時刻を更新しない（auth_error の通知だけは通常生成と同じ扱い）。
+// 例外は音声自動生成で、選び直しで本文が置き換わったバッチは通常の
+// 返信生成と同じく音声仕事を作り直す（自動再生ONの端末では音声生成
+// 待ちに戻してから再生するため。actions-regen.ts の adoptRegeneration）。
 
 type RegenRow = typeof schema.regenerations.$inferSelect;
 
@@ -387,7 +391,7 @@ function parseGenerationLogPrompts(body: string): { system: string; user: string
  * 設定本文は「--- キャラクター設定 ---」見出しの直後から、次のセクション
  * 見出し（行頭の「--- 」）の直前まで。切り出せなければ null。
  */
-function extractChatBlocks(systemPrompt: string): { settings: string; relation: string } | null {
+export function extractChatBlocks(systemPrompt: string): { settings: string; relation: string } | null {
   const head = "--- キャラクター設定 ---\n";
   const hi = systemPrompt.indexOf(head);
   if (hi < 0 || systemPrompt.indexOf(head, hi + 1) >= 0) return null;
@@ -400,10 +404,16 @@ function extractChatBlocks(systemPrompt: string): { settings: string; relation: 
   if (settings.endsWith("\n")) settings = settings.slice(0, -1);
   if (!settings) return null;
   let relation = "";
-  const relHead = "--- 対話相手との関係・呼び方（この相手にだけ適用する） ---\n";
-  const ri = systemPrompt.indexOf(relHead);
-  if (ri >= 0) {
-    const rStart = ri + relHead.length;
+  // 関係ブロックの見出しは新旧両方を読む（旧凍結プロンプトの再生成用）。
+  // 新見出しでは見出し直後の適用指示2行＋空行を除き、relationText
+  // 本体だけを切り出す（差し替え時に適用指示が二重にならないように）。
+  const relHeads = [`${RELATION_BLOCK_HEADING}\n`, `${RELATION_BLOCK_OLD_HEADING}\n`];
+  const relHead = relHeads.find((h) => systemPrompt.includes(h));
+  const ri = relHead ? systemPrompt.indexOf(relHead) : -1;
+  if (relHead && ri >= 0) {
+    let rStart = ri + relHead.length;
+    const application = `${RELATION_APPLICATION_LINES.join("\n")}\n\n`;
+    if (systemPrompt.startsWith(application, rStart)) rStart += application.length;
     const rTail = systemPrompt.slice(rStart);
     const rm = /\n--- [^\n]* ---\n/.exec(rTail);
     if (!rm) return null;
@@ -535,6 +545,9 @@ export async function resolveFrozenContext(db: Db, req: RequestRow): Promise<Fro
  * （置換は凍結ブロックの出現位置に対してだけ行うため自明に満たす）。
  * 現在の設定を取得できないキャラ（削除等）は凍結側の設定のままにし、
  * その旨を entries の source = "frozen" として記録する。
+ * 関係・呼び方は現在の生成では使わないため、現在のキャラがいる場合は
+ * 旧凍結プロンプトの関係ブロック（見出し・適用指示ごと）を取り除く。
+ * キャラが削除されている場合は凍結側のまま残す。
  */
 export async function renderRegenSystemPrompt(
   db: Db,
@@ -547,16 +560,29 @@ export async function renderRegenSystemPrompt(
   for (const block of frozen.blocks) {
     const c = await findCharacter(db, block.character_id);
     const usedSettings = c ? c.settingsText : block.settings_text;
-    const usedRelation = c ? c.relationText : block.relation_text;
+    const usedRelation = c ? "" : block.relation_text;
     const si = frozen.system_prompt.indexOf(block.settings_text, searchFrom);
     if (si < 0) return null;
     spans.push({ start: si, end: si + block.settings_text.length, text: usedSettings });
-    let relSpan: Span | null = null;
     if (block.relation_text) {
       const ri = frozen.system_prompt.indexOf(block.relation_text, si + block.settings_text.length);
       if (ri < 0) return null;
-      relSpan = { start: ri, end: ri + block.relation_text.length, text: usedRelation };
-      spans.push(relSpan);
+      if (c) {
+        // 関係ブロック全体（直前の空行＋見出し＋適用指示＋本文）を
+        // 取り除く。見出しが見つからない形では本文だけを消す。
+        const heads = [
+          `\n\n${RELATION_BLOCK_HEADING}\n`,
+          `\n\n${RELATION_BLOCK_OLD_HEADING}\n`,
+        ];
+        let start = ri;
+        for (const head of heads) {
+          const hi = frozen.system_prompt.lastIndexOf(head, ri);
+          if (hi >= si + block.settings_text.length) start = Math.min(start, hi);
+        }
+        spans.push({ start, end: ri + block.relation_text.length, text: "" });
+      } else {
+        spans.push({ start: ri, end: ri + block.relation_text.length, text: usedRelation });
+      }
     }
     searchFrom = si + block.settings_text.length;
     entries.push({

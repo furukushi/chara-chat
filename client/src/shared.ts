@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { normalizeKanaForSearch, sortCharacterLike, sortCharacterOccurrencesByCategory } from "../../server/src/character-list";
-import type { CategorySortNode, CharSort, CharSortDir } from "../../server/src/character-list";
+import type { CategorySortNode, CharSort } from "../../server/src/character-list";
 import { api } from "./api";
 import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
@@ -443,7 +443,7 @@ export function useTopScrollRef<T extends HTMLElement>() {
 }
 // ------------------------------------------------------------------ home
 
-export type { CharSort, CharSortDir };
+export type { CharSort };
 
 /** 選択中の並び替えでキャラ配列を並べ替える（一覧とグループ作成で共用）。
  * 規則の実体は共用モジュール（server/src/character-list）の
@@ -452,10 +452,9 @@ export type { CharSort, CharSortDir };
 export function sortCharactersBy(
   list: CharacterItem[],
   sort: CharSort,
-  dir: CharSortDir = "asc",
   categories: readonly CategorySortNode[] = [],
 ): CharacterItem[] {
-  return sortCharacterLike(list, sort, dir, characterSortKeys, categories);
+  return sortCharacterLike(list, sort, characterSortKeys, categories);
 }
 
 function characterSortKeys(c: CharacterItem) {
@@ -474,10 +473,9 @@ function characterSortKeys(c: CharacterItem) {
  * 逐次表示のサーバ側の切り分けと同一順になる。 */
 export function categoryOccurrencesBy(
   list: CharacterItem[],
-  dir: CharSortDir,
   categories: readonly CategorySortNode[],
 ): { item: CharacterItem; sectionId: number | null }[] {
-  return sortCharacterOccurrencesByCategory(list, dir, characterSortKeys, categories);
+  return sortCharacterOccurrencesByCategory(list, characterSortKeys, categories);
 }
 
 /** ファイルのダウンロード（このアプリが生成した内容をブラウザへ保存する）。 */

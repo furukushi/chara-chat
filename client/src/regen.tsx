@@ -297,6 +297,9 @@ export function RegenHistorySheet({ target, onClose }: { target: RegenTarget; on
     mutationFn: async (id: number) => await api.adoptRegeneration({ regeneration_id: id }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: [target.kind === "chat" ? "chat" : "group", target.id] });
+      // 音声自動生成の対象では選び直しで新しい音声仕事が作られ、
+      // 音声生成待ちに戻るため、音声状態も取り直す。
+      queryClient.invalidateQueries({ queryKey: ["voice-state", target.kind, target.id] });
       queryClient.invalidateQueries({ queryKey: ["home"] });
       onClose();
     },

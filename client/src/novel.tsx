@@ -4,6 +4,7 @@ import { bytesToBase64 } from "@hatch/space-sdk/client";
 import { api } from "./api";
 import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
+import { adjustedBlankBefore, type ReaderBlankLineMode } from "./reader-blank-lines";
 import { EngineWarning, ModelPicker, isValidModelName } from "./engine-picker";
 import { formatDateTime } from "./review";
 import { ConfirmSheet, SheetHeader, TopActionBar, useBackdropClose } from "./sheets";
@@ -97,6 +98,30 @@ function tierLabel(tier: string, status: string, bodyChars: number): string {
 function novelWorkLabel(work: { kind: string; scene_nos: number[] }): string {
   const label = T.novel.workLabels[work.kind] ?? work.kind;
   return work.kind === "scene" || work.kind === "continuity" ? `${label}${T.novel.sceneRange(work.scene_nos)}` : label;
+}
+
+/** ログイン待ち・制限待ちの理由表示に使うエンジン名（分からなければ空）。 */
+function waitEngineName(engine: string): string {
+  return T.enginePicker.engineNames[engine] ?? "";
+}
+
+/** 小説の生成に使うAIの選択肢（新規作成・作品設定・生成設定で共用）。
+ *  並びは全体設定と同じ: 全体設定に従う／Muse が先で、他は表示名の
+ *  アルファベット順（Antigravity CLI / Claude / Codex CLI / Gemini /
+ *  GitHub Copilot）。選択肢をここ1か所に集約し、エンジン追加時に
+ *  一部の画面だけ欠けることがないようにする。 */
+function NovelAiEngineOptions() {
+  return (
+    <>
+      <option value="">{T.novel.aiFollowGlobal}</option>
+      <option value="muse">{T.novel.aiMuse}</option>
+      <option value="antigravity">{T.novel.aiAntigravity}</option>
+      <option value="claude">{T.novel.aiClaude}</option>
+      <option value="codex">{T.novel.aiCodex}</option>
+      <option value="gemini">{T.novel.aiGemini}</option>
+      <option value="copilot">{T.novel.aiCopilot}</option>
+    </>
+  );
 }
 
 function formatNextRun(iso: string): string {
@@ -668,19 +693,12 @@ export function IntervalEditor({
 }
 
 /** メインページのタブ下に出す、小説の完成通知セル。完成した小説ごとに「小説「名前」が完成しました！」
- *  と表示し、押すとその小説へ遷移する。押さなくても小説タブを一度
- *  開くと表示済みになり、その後は再表示しない。小説タブを開いた
- *  時点でサーバ側は消去するが、その滞在中は表示を続け（押して
- *  遷移もできる）、タブを離れたら以後表示しない。完成通知が無ければ
- *  何も表示しない。レビュー結果の確認待ちセルと同じ形で、右端に
- *  「開く」ボタンも出す。 */
-export function NovelCompletionNotices({
-  go,
-  homeTab,
-}: {
-  go: (v: View) => void;
-  homeTab: "personal" | "group" | "novel";
-}) {
+ *  と表示し、押すとその小説へ遷移する。通知は、その小説を開く
+ *  （通知セルからでも一覧などからでも）か、右端の×ボタンを押すまで
+ *  表示し続ける（小説タブを開いただけでは消えない）。完成通知が
+ *  無ければ何も表示しない。レビュー結果の確認待ちセルと同じ形で、
+ *  右端に「開く」ボタンと×ボタンも出す。 */
+export function NovelCompletionNotices({ go }: { go: (v: View) => void }) {
   const queryClient = useQueryClient();
   const noticesQuery = useQuery({
     queryKey: ["novelCompletionNotices"],
@@ -689,55 +707,35 @@ export function NovelCompletionNotices({
     refetchOnWindowFocus: false,
   });
   const notices = noticesQuery.data?.notices ?? [];
-  // 小説タブを開いて表示済みにした通知。その滞在中は表示を続け、
-  // タブを離れたら expiredIds へ移して以後表示しない。
-  const [visitedIds, setVisitedIds] = useState<ReadonlySet<number>>(new Set());
-  const [expiredIds, setExpiredIds] = useState<ReadonlySet<number>>(new Set());
   const dismiss = useMutation({
-    mutationFn: async (ids: number[]) => await api.dismissNovelCompletionNotices({ novel_ids: ids }),
-    // 表示済み化の失敗で画面に通知を出さない（サーバ側に残るため、
-    // 次に開いた時に改めて表示され、小説タブ訪問やタップで消せる）。
-    onError: () => {},
+    mutationFn: async (novelId: number) =>
+      await api.dismissNovelCompletionNotices({ novel_ids: [novelId] }),
+    onMutate: (novelId) => {
+      // 押した直後にセルを消す。消去に失敗したら取り直して再表示し、
+      // 開く／×を押すまで通知が残る形を保つ。
+      queryClient.setQueryData<{ notices: { novel_id: number; title: string }[] }>(
+        ["novelCompletionNotices"],
+        (prev) =>
+          prev ? { notices: prev.notices.filter((n) => n.novel_id !== novelId) } : prev,
+      );
+    },
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: ["novelCompletionNotices"] });
+    },
   });
-  const dismissMutate = dismiss.mutate;
-  // 小説タブ滞在中に届いた通知も含め、表示中の通知は表示済みにする。
-  useEffect(() => {
-    if (homeTab !== "novel") return;
-    const ids = notices
-      .map((n) => n.novel_id)
-      .filter((id) => !visitedIds.has(id) && !expiredIds.has(id));
-    if (!ids.length) return;
-    setVisitedIds((prev) => new Set([...prev, ...ids]));
-    dismissMutate(ids);
-  }, [homeTab, notices, visitedIds, expiredIds, dismissMutate]);
-  // 小説タブを離れたら、表示済みの通知は以後表示しない。
-  const prevTabRef = useRef(homeTab);
-  useEffect(() => {
-    const prev = prevTabRef.current;
-    prevTabRef.current = homeTab;
-    if (prev === "novel" && homeTab !== "novel" && visitedIds.size) {
-      setExpiredIds((prevExpired) => new Set([...prevExpired, ...visitedIds]));
-    }
-  }, [homeTab, visitedIds]);
-  const visible = notices.filter(
-    (n) => !expiredIds.has(n.novel_id) && (homeTab === "novel" || !visitedIds.has(n.novel_id)),
-  );
-  if (!visible.length) return null;
+  if (!notices.length) return null;
   const openNovel = (novelId: number) => {
-    setExpiredIds((prev) => new Set([...prev, novelId]));
-    dismissMutate([novelId], {
-      onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["novelCompletionNotices"] }),
-    });
+    dismiss.mutate(novelId);
     go({ kind: "novel", novelId });
   };
   return (
     <div className="mt-3 flex flex-col gap-2">
-      {visible.map((n) => {
+      {notices.map((n) => {
         const title = n.title || T.novel.untitled;
         return (
           <div
             key={n.novel_id}
-            className="flex w-full items-center gap-3 rounded-2xl px-4 py-3"
+            className="flex w-full items-center gap-2 rounded-2xl py-3 pr-2 pl-4"
             style={{ background: "var(--good-soft)", border: "1px solid var(--good)" }}
           >
             <button
@@ -756,6 +754,15 @@ export function NovelCompletionNotices({
               style={{ background: "var(--surface)", color: "var(--good)", border: "1px solid var(--good)" }}
             >
               {T.novelCompletion.cellButton}
+            </button>
+            <button
+              type="button"
+              aria-label={T.novelCompletion.dismissAria(title)}
+              onClick={() => dismiss.mutate(n.novel_id)}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-lg leading-none font-bold"
+              style={{ color: "var(--dim)" }}
+            >
+              ×
             </button>
           </div>
         );
@@ -782,10 +789,9 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
   // 戻ると、共有のルート要素のスクロール位置がそのまま残って一覧の
   // 途中から表示されてしまうため、マウント時に先頭へ戻す。
   useScrollToTopOnMount();
-  const [sort, setSort] = useState<"created" | "viewed" | "name">("created");
-  // 並び順の向き: キャラ一覧と同じく、選んだ
-  // 並び替えの通常順（asc）かその逆順（desc）かを選べる。
-  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+  // 並び替えはこの4項目だけ（昇順／降順の向きは持たない）。
+  // 既定は新しい順（従来の作成順・昇順と同じ）。
+  const [sort, setSort] = useState<"newest" | "oldest" | "recently_read" | "gojuon">("newest");
   // 30作品/ページのページ位置。並び替えを変えた時は先頭ページへ戻す。
   const [novelPage, setNovelPage] = useState(sessionNovelPage);
   const changeNovelPage = (p: number) => {
@@ -800,8 +806,8 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
   };
   const [showImport, setShowImport] = useState(false);
   const novels = useQuery({
-    queryKey: ["novels", sort, sortDir],
-    queryFn: () => api.listNovels({ sort, sort_dir: sortDir }),
+    queryKey: ["novels", sort],
+    queryFn: () => api.listNovels({ sort }),
     // タブを開くたびの再取得を避ける: 先読み済み・直前に
     // 取得済みの一覧はそのまま表示し、15秒経ってから裏で取り直す。
     staleTime: 15000,
@@ -859,24 +865,14 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
         <select
           id="novel-sort"
           value={sort}
-          onChange={(e) => { setSort(e.target.value as "created" | "viewed" | "name"); resetNovelPage(); }}
+          onChange={(e) => { setSort(e.target.value as "newest" | "oldest" | "recently_read" | "gojuon"); resetNovelPage(); }}
           className="rounded-full px-3 py-1.5 text-sm font-bold"
           style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
         >
-          <option value="created">{T.novel.sortCreated}</option>
-          <option value="viewed">{T.novel.sortViewed}</option>
-          <option value="name">{T.novel.sortName}</option>
-        </select>
-        <label className="sr-only" htmlFor="novel-sort-dir">{T.novel.sortDirLabel}</label>
-        <select
-          id="novel-sort-dir"
-          value={sortDir}
-          onChange={(e) => { setSortDir(e.target.value as "asc" | "desc"); resetNovelPage(); }}
-          className="rounded-full px-3 py-1.5 text-sm font-bold"
-          style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
-        >
-          <option value="asc">{T.novel.sortAsc}</option>
-          <option value="desc">{T.novel.sortDesc}</option>
+          <option value="newest">{T.novel.sortNewest}</option>
+          <option value="oldest">{T.novel.sortOldest}</option>
+          <option value="recently_read">{T.novel.sortRecentlyRead}</option>
+          <option value="gojuon">{T.novel.sortGojuon}</option>
         </select>
       </div>
       {novels.isError && (
@@ -947,11 +943,13 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
               </span>
             )}
             {n.work_status === "auth_wait" && (
-              <span className="block text-xs font-bold" style={{ color: "var(--accent)" }}>ログイン待ち</span>
+              <span className="block text-xs font-bold" style={{ color: "var(--accent)" }}>
+                {T.novel.authWaitList(waitEngineName(n.work_engine), n.work_engine === "gemini")}
+              </span>
             )}
             {n.work_status === "rate_wait" && (
               <span className="block text-xs font-bold" style={{ color: "var(--gold)" }}>
-                {n.work_resume_at ? T.novel.rateWaitList(formatNextRun(n.work_resume_at)) : "制限待ち"}
+                {T.novel.rateWaitList(n.work_resume_at ? formatNextRun(n.work_resume_at) : "", waitEngineName(n.work_engine))}
               </span>
             )}
             {n.needs_attention && (
@@ -1415,13 +1413,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
               className="rounded-full px-3 py-2 text-sm font-bold"
               style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
             >
-              <option value="">{T.novel.aiFollowGlobal}</option>
-              <option value="muse">{T.novel.aiMuse}</option>
-              <option value="antigravity">{T.novel.aiAntigravity}</option>
-              <option value="claude">{T.novel.aiClaude}</option>
-              <option value="codex">{T.novel.aiCodex}</option>
-              <option value="gemini">{T.novel.aiGemini}</option>
-              <option value="copilot">{T.novel.aiCopilot}</option>
+              <NovelAiEngineOptions />
             </select>
             {(engine === "antigravity" || engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (
               <ModelPicker
@@ -2546,9 +2538,9 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
       {data.work && (
         <p className="mt-3 rounded-2xl px-4 py-2.5 text-sm font-bold" style={{ background: "var(--info-soft)", color: "var(--info)" }} role="status">
           {data.work.status === "auth_wait"
-            ? T.novel.workAuthWait(novelWorkLabel(data.work))
+            ? T.novel.workAuthWait(novelWorkLabel(data.work), waitEngineName(data.work.engine), data.work.engine === "gemini")
             : data.work.status === "rate_wait"
-              ? T.novel.workRateWait(novelWorkLabel(data.work), data.work.resume_at ? formatNextRun(data.work.resume_at) : "")
+              ? T.novel.workRateWait(novelWorkLabel(data.work), data.work.resume_at ? formatNextRun(data.work.resume_at) : "", waitEngineName(data.work.engine))
               : data.work.status === "processing"
                 ? T.novel.workStatus(novelWorkLabel(data.work))
                 : T.novel.workPending(novelWorkLabel(data.work))}
@@ -3002,9 +2994,9 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
             {data.work && (
               <p className="mt-2 text-xs leading-relaxed font-bold" role="status" style={{ color: "var(--info)" }}>
                 {data.work.status === "auth_wait"
-                  ? T.novel.rePolishBlockedAuthWait(novelWorkLabel(data.work))
+                  ? T.novel.rePolishBlockedAuthWait(novelWorkLabel(data.work), waitEngineName(data.work.engine), data.work.engine === "gemini")
                   : data.work.status === "rate_wait"
-                    ? T.novel.rePolishBlockedRateWait(novelWorkLabel(data.work), data.work.resume_at ? formatNextRun(data.work.resume_at) : "")
+                    ? T.novel.rePolishBlockedRateWait(novelWorkLabel(data.work), data.work.resume_at ? formatNextRun(data.work.resume_at) : "", waitEngineName(data.work.engine))
                     : T.novel.rePolishBlocked(novelWorkLabel(data.work))}
               </p>
             )}
@@ -3420,9 +3412,9 @@ export function NovelTocView({
       {data.work && (
         <p className="mt-3 rounded-2xl px-4 py-2.5 text-sm font-bold" style={{ background: "var(--info-soft)", color: "var(--info)" }} role="status">
           {data.work.status === "auth_wait"
-            ? T.novel.workAuthWait(novelWorkLabel(data.work))
+            ? T.novel.workAuthWait(novelWorkLabel(data.work), waitEngineName(data.work.engine), data.work.engine === "gemini")
             : data.work.status === "rate_wait"
-              ? T.novel.workRateWait(novelWorkLabel(data.work), data.work.resume_at ? formatNextRun(data.work.resume_at) : "")
+              ? T.novel.workRateWait(novelWorkLabel(data.work), data.work.resume_at ? formatNextRun(data.work.resume_at) : "", waitEngineName(data.work.engine))
               : data.work.status === "processing"
                 ? T.novel.workStatus(novelWorkLabel(data.work))
                 : T.novel.workPending(novelWorkLabel(data.work))}
@@ -3545,10 +3537,11 @@ export function NovelTocView({
 /** 本文ページの文字の向き（横書き／縦書き）。 */
 type ReaderOrientation = NovelDetail["reader_orientation"];
 
-/** 本文ページのフォント（しっぽり明朝／BIZ UD明朝／クレー One／ゴシック／標準）。
- *  小説の本文ページだけに効く。しっぽり明朝・BIZ UD明朝・クレー One は
- *  Google Fonts から選択時に遅延ロードし、初期起動時の再描画やアプリ容量の
- *  肥大化を避ける。標準はアプリ全体の継承。 */
+/** 本文ページのフォント（しっぽり明朝／BIZ UD明朝／クレー One／ゴシック／
+ *  丸ゴシック／標準）。小説の本文ページだけに効く。しっぽり明朝・
+ *  BIZ UD明朝・クレー One・丸ゴシック（Zen Maru Gothic）は Google Fonts
+ *  から選択時に遅延ロードし、初期起動時の再描画やアプリ容量の肥大化を
+ *  避ける。標準はアプリ全体の継承。 */
 type ReaderFont = NovelDetail["reader_typography"][ReaderOrientation]["font"];
 type ReaderTypography = NovelDetail["reader_typography"][ReaderOrientation];
 const READER_FONT_FAMILY: Record<ReaderFont, string> = {
@@ -3560,6 +3553,8 @@ const READER_FONT_FAMILY: Record<ReaderFont, string> = {
     '"Klee One", "Klee", "UD Digi Kyokasho N-R", "Hiragino Maru Gothic ProN", "YuMincho", serif',
   gothic:
     '"Hiragino Sans", "Hiragino Kaku Gothic ProN", "BIZ UDPGothic", "Yu Gothic", "Noto Sans JP", sans-serif',
+  maru:
+    '"Zen Maru Gothic", "Hiragino Maru Gothic ProN", "M PLUS Rounded 1c", "Yu Gothic", "Noto Sans JP", sans-serif',
   default: "inherit",
 };
 
@@ -3580,6 +3575,10 @@ const READER_WEB_FONT_SPECS: Partial<Record<ReaderFont, ReaderWebFontSpec>> = {
   klee_one: {
     cssFamily: "Klee One",
     href: "https://fonts.googleapis.com/css2?family=Klee+One:wght@400;600&display=swap",
+  },
+  maru: {
+    cssFamily: "Zen Maru Gothic",
+    href: "https://fonts.googleapis.com/css2?family=Zen+Maru+Gothic:wght@400;700&display=swap",
   },
 };
 
@@ -3691,6 +3690,9 @@ function ReaderLoading({ className, style }: { className: string; style?: CSSPro
  *  ページ／前章の最後のページを並べてスライドで見せる。先読みが
  *  終わっていない時は代わりにローディング表示を並べ、跨いだ後に
  *  組版する。作品全体の最初・最後ではそれ以上スライドさせない。
+ *  最後のページで次のページへ進む操作（端タップ・矢印キー）を
+ *  した時は、中央タップと完全に同じくメニューを出し入れする
+ *  （開いている時にもう一度押すと閉じる）。
  *  移り先の章の表示位置は呼び出し側が決める。前の章へ戻った時は
  *  startAtLast でその章の最後のページから表示する）。メニュー表示中は
  *  下部にページ移動スライダーをフェードで出し、スライドで一気に
@@ -3714,8 +3716,13 @@ function ReaderLoading({ className, style }: { className: string; style?: CSSPro
 type VerticalItem = { text: string; heading?: boolean; chapter?: boolean; blankBefore: number };
 
 /** 本文を行単位の項目に分ける。空行は次の項目の blankBefore（空ける
- *  列数）に変える。 */
-function verticalItemsFromText(text: string): VerticalItem[] {
+ *  列数）に変える。改行の空きの設定（blankLineMode）で、空行が無い
+ *  改行に空行を入れたり、1行の空行を詰めたりする（2行以上空いて
+ *  いる所はどの設定でもそのまま。reader-blank-lines.ts 参照）。 */
+function verticalItemsFromText(
+  text: string,
+  blankLineMode: ReaderBlankLineMode,
+): VerticalItem[] {
   const items: VerticalItem[] = [];
   let blank = 0;
   for (const line of text.split("\n")) {
@@ -3723,7 +3730,11 @@ function verticalItemsFromText(text: string): VerticalItem[] {
       blank += 1;
       continue;
     }
-    items.push({ text: line, blankBefore: items.length === 0 ? 0 : blank });
+    items.push({
+      text: line,
+      blankBefore:
+        items.length === 0 ? 0 : adjustedBlankBefore(blank, blankLineMode),
+    });
     blank = 0;
   }
   return items;
@@ -3739,7 +3750,11 @@ const NORMAL_SCENE_SEPARATOR = "\n\n\n";
  *  章の始まりには「第N章」の見出しを置く（縦書きの時だけ。横書きの本文には出さない）。見出しと本文の間は
  *  2列空ける。章が無い作品（全体で1単位）と、読める本文がまだ無い
  *  章では見出しを出さない（後者は空表示を出すため項目列も空にする）。 */
-function verticalItemsForUnit(unit: ReadUnit, displayMode: ReaderDisplayMode): VerticalItem[] {
+function verticalItemsForUnit(
+  unit: ReadUnit,
+  displayMode: ReaderDisplayMode,
+  blankLineMode: ReaderBlankLineMode,
+): VerticalItem[] {
   const doneScenes = unit.scenes.filter((s) => s.status === "done");
   if (doneScenes.length === 0) return [];
   const bodyItems =
@@ -3750,9 +3765,12 @@ function verticalItemsForUnit(unit: ReadUnit, displayMode: ReaderDisplayMode): V
             heading: true,
             blankBefore: i > 0 ? 1 : 0,
           },
-          ...verticalItemsFromText(sc.body),
+          ...verticalItemsFromText(sc.body, blankLineMode),
         ])
-      : verticalItemsFromText(doneScenes.map((s) => s.body).join(NORMAL_SCENE_SEPARATOR));
+      : verticalItemsFromText(
+          doneScenes.map((s) => s.body).join(NORMAL_SCENE_SEPARATOR),
+          blankLineMode,
+        );
   if (unit.chapterNo == null) return bodyItems;
   const first = bodyItems[0];
   if (first) bodyItems[0] = { ...first, blankBefore: Math.max(2, first.blankBefore) };
@@ -4144,8 +4162,8 @@ type VerticalCountUnit = { unitKey: string; version: string; unit: ReadUnit };
  *  章の中でも実測用のまとまり（約4000文字）ごとに分けて測り、
  *  数え終わった章から呼び出し側へ知らせる。数え終わるまでは
  *  呼び出し側が文字数から見積もったページ数で表示する。
- *  文字サイズ・行間・フォント・表示オプション・枠の寸法が変わったら
- *  countKey が変わり、古い計測は捨てて同じく裏で数え直す。
+ *  文字サイズ・行間・フォント・表示オプション・改行の空き・枠の寸法が
+ *  変わったら countKey が変わり、古い計測は捨てて同じく裏で数え直す。
  *  スライダーを操作している間（paused）は新しい計測を始めず、
  *  総ページ数が操作の途中で変わらないようにする。
  *  測った列配置は組版キャッシュへも入れるため、その章を開いた時に
@@ -4155,6 +4173,7 @@ function VerticalPageCounter({
   countedKeys,
   countKey,
   displayMode,
+  blankLineMode,
   fontSize,
   fontFamily,
   lineHeight,
@@ -4171,6 +4190,7 @@ function VerticalPageCounter({
   /** 組版条件（表示オプション・文字サイズ等・枠寸法）のキー。 */
   countKey: string;
   displayMode: ReaderDisplayMode;
+  blankLineMode: ReaderBlankLineMode;
   fontSize: number;
   fontFamily: string;
   lineHeight: number;
@@ -4204,6 +4224,7 @@ function VerticalPageCounter({
     countedKeys,
     countKey,
     displayMode,
+    blankLineMode,
     fontSize,
     fontFamily,
     lineHeight,
@@ -4217,6 +4238,7 @@ function VerticalPageCounter({
     countedKeys,
     countKey,
     displayMode,
+    blankLineMode,
     fontSize,
     fontFamily,
     lineHeight,
@@ -4237,7 +4259,7 @@ function VerticalPageCounter({
       );
       if (!target) return;
       const key = `${p.countKey}|${target.version}`;
-      const items = verticalItemsForUnit(target.unit, p.displayMode);
+      const items = verticalItemsForUnit(target.unit, p.displayMode, p.blankLineMode);
       if (items.length === 0) {
         p.onCounted(target.unitKey, key, 1);
         return;
@@ -4393,6 +4415,9 @@ function VerticalReader({
    *  （横書きへ切り替えた時のスクロール先と、サーバへの記録用）。 */
   onAnchorChange?: (anchor: ReaderAnchor) => void;
   chromeVisible: boolean;
+  /** メニュー（ヘッダー等）の表示／非表示を切り替える。中央タップと、
+   *  作品全体の最後のページで次のページへ進もうとした時（端タップ・
+   *  矢印キー）の両方で、完全に同じ操作として使う。 */
   onToggleChrome: () => void;
   /** 章内の現在ページ・総ページ数を呼び出し側へ知らせる。呼び出し側は
    *  全章分のページ数と合わせて全章通しのページ数を求め、フッターの
@@ -4739,11 +4764,19 @@ function VerticalReader({
   // direction: 1 = 次のページ（右へ送る）、-1 = 前のページ（左へ送る）。
   // 章の境界でも通常のページ送りと同じスライドで跨ぐ。隣には隣の章の端のページ（先読み未完了なら
   // ローディング表示）を並べてあり、スライドし切ってから章を
-  // 切り替える。作品全体の端では何も起きない。
+  // 切り替える。作品全体の最後のページで進もうとした時（端タップ・
+  // 矢印キー）は、中央タップと完全に同じくメニュー（ヘッダー等）を
+  // 出し入れする（開いている時にもう一度押すと閉じる）。
+  // 最初のページで戻ろうとした時は何も起きない。
   const goPage = (direction: 1 | -1) => {
     if (slideBusyRef.current) return;
     if (direction === 1) {
-      if (!canGoNext) return;
+      if (!canGoNext) {
+        // 組版・表示位置が確定する前は最後のページかどうか分からない
+        // ため切り替えない。
+        if (layout && pos != null) onToggleChrome();
+        return;
+      }
       if (page < totalPages - 1) animateSlide(pageStep, () => setPos(page + 1));
       else if (nextItems) animateSlide(pageStep, () => onNextChapter?.());
       else onNextChapter?.();
@@ -5101,7 +5134,12 @@ function VerticalReader({
       />
       <button
         type="button"
-        aria-label={T.novel.readerNextPageAria}
+        aria-label={
+          layout && pos != null && !canGoNext
+            ? T.novel.readerChromeToggleAria(chromeVisible)
+            : T.novel.readerNextPageAria
+        }
+        aria-expanded={layout && pos != null && !canGoNext ? chromeVisible : undefined}
         onClick={goNext}
         className={`${READER_TAP_CLASS} inset-y-0 left-0 z-20`}
         style={{ ...tapStyle, width: "min(clamp(132px, 36vw, 216px), 42%)" }}
@@ -5461,6 +5499,7 @@ export function NovelReaderView({
   from,
   resume,
   atLast,
+  restoredOnLaunch,
   back,
   go,
 }: {
@@ -5477,6 +5516,11 @@ export function NovelReaderView({
   /** 縦書きでページ端・スライドで前の章へ戻った印。その章の最後の
    *  ページから開く（前の章ボタン・目次から選んだ時は付かず先頭から）。 */
   atLast?: boolean;
+  /** アプリ再開（再読み込み）直後の画面復元で本文へ戻ってきた印。
+   *  縦書きの時は、本文だけの表示ではなくヘッダーなど（メニュー）を
+   *  出した状態で開く。開いた直後の初期表示にだけ効き、章を移動
+   *  した後の開閉は従来の規則（章移動で本文だけに戻す等）に従う。 */
+  restoredOnLaunch?: boolean;
   back: () => void;
   go: (v: View) => void;
 }) {
@@ -5537,8 +5581,31 @@ export function NovelReaderView({
       setOrientationError(T.novel.readerOrientationSaveFailed);
     },
   });
-  // changeDisplayMode / changeOrientation は、切り替え前の読み位置の
-  // 目印を取るために本文データが揃った後（下の方）で定義する。
+  // 改行の空き（そのまま／一行空ける／詰める）も同じくサーバ保存値が
+  // 正。向きによらず横書き・縦書きの両方に効く。
+  const [blankLineOverride, setBlankLineOverride] =
+    useState<ReaderBlankLineMode | null>(null);
+  const [blankLineError, setBlankLineError] = useState("");
+  const setBlankLineM = useMutation({
+    mutationFn: async (mode: ReaderBlankLineMode) =>
+      await api.setNovelReaderBlankLineMode({
+        mode,
+        device_key: readerDeviceKey(),
+      }),
+    onSuccess: (_res, mode) => {
+      setBlankLineError("");
+      queryClient.setQueryData<NovelDetail>(["novel", novelId], (prev) =>
+        prev ? { ...prev, reader_blank_line_mode: mode } : prev,
+      );
+    },
+    onError: () => {
+      setBlankLineOverride(null);
+      setBlankLineError(T.novel.readerBlankLineSaveFailed);
+    },
+  });
+  // changeDisplayMode / changeOrientation / changeBlankLineMode は、
+  // 切り替え前の読み位置の目印を取るために本文データが揃った後
+  // （下の方）で定義する。
   // フォント・文字サイズ・行間も同じくサーバ保存値が正（本文ページ
   // だけに効く）。横書き用と縦書き用で別々の値を保持し（デバイス×向き
   // の組み合わせごと）、設定シートで向きを
@@ -5551,6 +5618,8 @@ export function NovelReaderView({
     displayOverride ?? data?.reader_display_mode ?? "normal";
   const orientation: ReaderOrientation =
     orientationOverride ?? data?.reader_orientation ?? "vertical";
+  const blankLineMode: ReaderBlankLineMode =
+    blankLineOverride ?? data?.reader_blank_line_mode ?? "as_is";
   const setTypographyField = (
     orientation: ReaderOrientation,
     patch: Partial<ReaderTypography>,
@@ -5787,7 +5856,11 @@ export function NovelReaderView({
   // 出ている時に章一覧の吹き出しから章を選んだ場合は、移動先の章でも
   // ヘッダーを開いたままにする（対象は当時の
   // 前後の章ボタンから章一覧へ引き継いだ）。
-  const [chromeVisible, setChromeVisible] = useState(false);
+  // アプリ再開で本文へ復元された時だけは、最初からヘッダーなどを
+  // 出した状態で開く（どこを読んでいたか・戻り先がすぐ分かるように）。
+  // 向きは本文データ取得後に確定するが、横書きではヘッダーが常時
+  // 出ているため、この初期値が表示に影響するのは縦書きの時だけ。
+  const [chromeVisible, setChromeVisible] = useState(restoredOnLaunch ?? false);
   // 縦書きのヘッダーの章タイトルをタップすると出る章一覧の吹き出し。
   // 全章のタイトルが並び、今の章が中央に
   // 来る位置からスクロールできる。章を選ぶとその章の最初へ移動する。
@@ -5818,7 +5891,19 @@ export function NovelReaderView({
     },
     [],
   );
+  // 上の章移動時の開閉は、本文を開いた直後（章がまだ変わっていない
+  // 初回）には適用しない。適用すると、アプリ再開の復元で出した
+  // ヘッダーが開いた直後に閉じてしまうため。開いた時の章を控えて
+  // おき、実際に章が変わった時だけ開閉を決める。
+  const chromeChapterRef = useRef({ novelId, chapterNo });
   useEffect(() => {
+    if (
+      chromeChapterRef.current.novelId === novelId &&
+      chromeChapterRef.current.chapterNo === chapterNo
+    ) {
+      return;
+    }
+    chromeChapterRef.current = { novelId, chapterNo };
     setChapterListOpen(false);
     if (keepChromeRef.current === "show") {
       keepChromeRef.current = null;
@@ -5999,6 +6084,18 @@ export function NovelReaderView({
     setNovelNowPlayingSuppressed(immersiveVertical && !chromeVisible);
     return () => setNovelNowPlayingSuppressed(false);
   }, [immersiveVertical, chromeVisible]);
+  // アプリを離れて戻ってきた時（再読み込みされず画面が残っていた
+  // 場合）も、縦書きではヘッダーなどを出した状態にする。再読み込み
+  // されて画面復元で戻る場合は、開く時の初期値（restoredOnLaunch）
+  // で同じ状態になる。
+  useEffect(() => {
+    if (!immersiveVertical) return;
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") setChromeVisible(true);
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [immersiveVertical]);
   // 章単位再生の章の終わりでフッターの「次へ」を押し、次の章に
   // 音声が無い時は、再生を止めて本文表示だけ次の章へ移す。
   // 移動の受け口は本文ページ表示中
@@ -6078,7 +6175,8 @@ export function NovelReaderView({
     };
   }, [immersiveVertical]);
 
-  // 横書きへ切り替えた時（横書きのまま表示オプションを変えた時）は、
+  // 横書きへ切り替えた時（横書きのまま表示オプションや改行の空きを
+  // 変えた時）は、
   // 切り替え前の読み位置の目印の文が固定ヘッダーのすぐ下に来るよう
   // スクロールする。縦書きの時は
   // VerticalReader が目印のページから開くため、ここでは何もせず
@@ -6096,7 +6194,7 @@ export function NovelReaderView({
       const unitsNow = buildReadUnits(data);
       const unitNow = unitsNow.find((u) => u.chapterNo === chapterNo) ?? unitsNow[0];
       if (!unitNow) return;
-      const itemsNow = verticalItemsForUnit(unitNow, displayMode);
+      const itemsNow = verticalItemsForUnit(unitNow, displayMode, blankLineMode);
       const resolved = resolveReaderAnchor(itemsNow, anchor);
       if (!resolved) return;
       const els = Array.from(
@@ -6144,7 +6242,7 @@ export function NovelReaderView({
       setEntryAnchor(null);
     });
     return () => cancelAnimationFrame(raf);
-  }, [entryAnchor, data, orientation, displayMode, chapterNo]);
+  }, [entryAnchor, data, orientation, displayMode, blankLineMode, chapterNo]);
 
   // 章を移動したら先頭から読む（目次から開いた直後も含む）。
   useEffect(() => {
@@ -6160,22 +6258,25 @@ export function NovelReaderView({
   const nextUnitForItems =
     unitIndexForItems < units.length - 1 ? units[unitIndexForItems + 1] : undefined;
   const verticalItems = useMemo(
-    () => (unitForItems ? verticalItemsForUnit(unitForItems, displayMode) : []),
-    [unitForItems, displayMode],
+    () =>
+      unitForItems
+        ? verticalItemsForUnit(unitForItems, displayMode, blankLineMode)
+        : [],
+    [unitForItems, displayMode, blankLineMode],
   );
   const prevVerticalItems = useMemo(
     () =>
       prevUnitForItems && unitDoneCount(prevUnitForItems) > 0
-        ? verticalItemsForUnit(prevUnitForItems, displayMode)
+        ? verticalItemsForUnit(prevUnitForItems, displayMode, blankLineMode)
         : null,
-    [prevUnitForItems, displayMode],
+    [prevUnitForItems, displayMode, blankLineMode],
   );
   const nextVerticalItems = useMemo(
     () =>
       nextUnitForItems && unitDoneCount(nextUnitForItems) > 0
-        ? verticalItemsForUnit(nextUnitForItems, displayMode)
+        ? verticalItemsForUnit(nextUnitForItems, displayMode, blankLineMode)
         : null,
-    [nextUnitForItems, displayMode],
+    [nextUnitForItems, displayMode, blankLineMode],
   );
   const horizontalItems = useMemo(
     () =>
@@ -6362,6 +6463,19 @@ export function NovelReaderView({
     setOrientationOverride(nextOrientation);
     setOrientationError("");
     setOrientationM.mutate(nextOrientation);
+  };
+  const changeBlankLineMode = (mode: ReaderBlankLineMode) => {
+    if (mode !== blankLineMode) {
+      // 空きが変わるとページ分けも変わるため、スライダーの着地先の
+      // 控えは捨てる（全章のページ数は裏で数え直す）。読み位置は
+      // 切り替え前の目印から近い場所へ合わせる（縦書きは組版の
+      // 変化に追随して同じ文のページへ補正される）。
+      setPendingJump(null);
+      rememberEntryAnchor();
+    }
+    setBlankLineOverride(mode);
+    setBlankLineError("");
+    setBlankLineM.mutate(mode);
   };
   // 「続きから読む」の復帰先（記録済みのページ先頭の文）。同じ章の
   // 記録で、まだ使い終わっていない時だけ縦書きの開くページに使う。
@@ -6665,6 +6779,21 @@ export function NovelReaderView({
           <option value="vertical">{T.novel.readerOrientationVertical}</option>
         </ReaderSettingSelect>
         <ReaderSettingSelect
+          id="novel-reader-blank-line"
+          label={T.novel.readerBlankLineOption}
+          ariaLabel={T.novel.readerBlankLineOption}
+          error={blankLineError}
+          value={blankLineMode}
+          // JSON表示は元データそのままのため、改行の空きは効かせない
+          // （保存済みの選択はそのまま残り、通常／詳細に戻すと戻る）。
+          disabled={setBlankLineM.isPending || displayMode === "json"}
+          onChange={(v) => changeBlankLineMode(v as ReaderBlankLineMode)}
+        >
+          <option value="as_is">{T.novel.readerBlankLineAsIs}</option>
+          <option value="spaced">{T.novel.readerBlankLineSpaced}</option>
+          <option value="compact">{T.novel.readerBlankLineCompact}</option>
+        </ReaderSettingSelect>
+        <ReaderSettingSelect
           id="novel-reader-font"
           label={`${T.novel.readerFontOption}${typographyForLabel}`}
           ariaLabel={T.novel.readerFontOption}
@@ -6677,6 +6806,7 @@ export function NovelReaderView({
           <option value="biz_ud_mincho">{T.novel.readerFontBizUdMincho}</option>
           <option value="klee_one">{T.novel.readerFontKleeOne}</option>
           <option value="gothic">{T.novel.readerFontGothic}</option>
+          <option value="maru">{T.novel.readerFontMaru}</option>
           <option value="default">{T.novel.readerFontStandard}</option>
         </ReaderSettingSelect>
         <ReaderSettingSlider
@@ -6781,6 +6911,7 @@ export function NovelReaderView({
     const pageCountKey = [
       novelId,
       displayMode,
+      blankLineMode,
       readerFont,
       readerFontSize,
       readerLineHeight,
@@ -7044,6 +7175,7 @@ export function NovelReaderView({
           countedKeys={countedKeys}
           countKey={pageCountKey}
           displayMode={displayMode}
+          blankLineMode={blankLineMode}
           fontSize={readerFontSize}
           fontFamily={READER_FONT_FAMILY[readerFont]}
           lineHeight={readerLineHeight}
@@ -7635,12 +7767,7 @@ function NovelSettingsSheet({
                 className="rounded-full px-3 py-2 text-sm font-bold disabled:opacity-50"
                 style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
               >
-                <option value="">{T.novel.aiFollowGlobal}</option>
-                <option value="muse">{T.novel.aiMuse}</option>
-                <option value="claude">{T.novel.aiClaude}</option>
-                <option value="codex">{T.novel.aiCodex}</option>
-                <option value="gemini">{T.novel.aiGemini}</option>
-                <option value="copilot">{T.novel.aiCopilot}</option>
+                <NovelAiEngineOptions />
               </select>
               {(engine === "antigravity" || engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (
                 <ModelPicker
@@ -7812,12 +7939,7 @@ function NovelGenSettingsSheet({
                 className="rounded-full px-3 py-2 text-sm font-bold disabled:opacity-50"
                 style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
               >
-                <option value="">{T.novel.aiFollowGlobal}</option>
-                <option value="muse">{T.novel.aiMuse}</option>
-                <option value="claude">{T.novel.aiClaude}</option>
-                <option value="codex">{T.novel.aiCodex}</option>
-                <option value="gemini">{T.novel.aiGemini}</option>
-                <option value="copilot">{T.novel.aiCopilot}</option>
+                <NovelAiEngineOptions />
               </select>
               {(engine === "antigravity" || engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (
                 <ModelPicker
@@ -8087,7 +8209,11 @@ function NovelCoverSheet({
                 </button>
                 {data.work != null && (
                   <p className="mt-1.5 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
-                    {T.novel.workPending(novelWorkLabel(data.work))}
+                    {data.work.status === "auth_wait"
+                      ? T.novel.workAuthWait(novelWorkLabel(data.work), waitEngineName(data.work.engine), data.work.engine === "gemini")
+                      : data.work.status === "rate_wait"
+                        ? T.novel.workRateWait(novelWorkLabel(data.work), data.work.resume_at ? formatNextRun(data.work.resume_at) : "", waitEngineName(data.work.engine))
+                        : T.novel.workPending(novelWorkLabel(data.work))}
                   </p>
                 )}
               </>
