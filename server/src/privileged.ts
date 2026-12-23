@@ -40,12 +40,17 @@
 //
 // checkAvatarManagerAvailability: 連携先の
 // アバター管理ツール（アバター総合管理アプリ）がこの実行環境にあるかの
-// 判定口。連携先スペース（slug は環境変数 CHARA_CHAT_AVATAR_MANAGER_SLUG
-// で指定する。未指定時は空＝連携先なしで、判定は false）のフォルダが
-// ~/workspace/ts-spaces/<slug>（旧形式の ~/workspace/spaces/<slug> も
-// 含む）にあるかで判定する。無い環境では「アバター管理との連携」と
-// 「アバター管理から一括取り込み」を選択できない形（グレーアウト）で
-// 出し、説明は「アバター管理ツールが必要です」だけにする。
+// 判定口。連携先スペースの slug（環境変数
+// CHARA_CHAT_AVATAR_MANAGER_SLUG、または env-defaults.ts の既定値）が
+// 設定されていれば利用可とする。slug は取り込む Muse が実在する
+// アバター管理Spaceを特定した上で設定するもので、その設定自体が
+// 連携先の宣言になる。特権側の実行環境からは他Spaceのフォルダ
+// （~/workspace/ts-spaces/<slug>）が見えないため、フォルダの実在では
+// 判定しない（見えないことを「無い」と誤判定し、設定済みでも
+// グレーアウトのままになるため）。未指定（空）の環境では
+// 「アバター管理との連携」と「アバター管理から一括取り込み」を
+// 選択できない形（グレーアウト）で出し、説明は
+// 「アバター管理ツールが必要です」だけにする。
 //
 // checkVoiceAvailability: 音声生成ツール
 // （第一版は irodori-cpu＋同梱アダプタ tools/tts-adapter-irodori.py）
@@ -81,7 +86,13 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { lookup } from "node:dns/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, join, resolve, sep } from "node:path";
-import { DEFAULT_AVATAR_MANAGER_SLUG } from "./env-defaults";
+import {
+  DEFAULT_AVATAR_MANAGER_SLUG,
+  DEFAULT_DECLARED_VOICES,
+  DEFAULT_IRODORI_BIN,
+  DEFAULT_IRODORI_MODEL,
+  DEFAULT_VOICE_DIR,
+} from "./env-defaults";
 
 export const privileged = definePrivilegedContracts({
   resolveHostAddresses: {
@@ -339,11 +350,15 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       files: args.voice_files.map((file_name) => ({
         file_name,
         // 声フォルダの外を指す相対名（../ 等）は実在しない扱いにする。
+        // 宣言既定値の声フォルダで、宣言された声ファイルは、
+        // privileged 側からフォルダが見えなくても在るものとする。
         exists:
           file_name !== "" &&
           !file_name.includes("..") &&
           !file_name.startsWith("/") &&
-          existsSync(join(v.voice_dir, file_name)),
+          (existsSync(join(v.voice_dir, file_name)) ||
+            (v.voice_dir_declared &&
+              DEFAULT_DECLARED_VOICES.some((d) => d.fileName === file_name))),
       })),
       present_files: (() => {
         try {
@@ -353,7 +368,11 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
             .sort()
             .slice(0, 64);
         } catch {
-          return [];
+          // 声フォルダが見えない環境では、宣言された声ファイルを
+          // 在るものとして返す（未登録一覧・登録の入口になる）。
+          return v.voice_dir_declared
+            ? DEFAULT_DECLARED_VOICES.map((d) => d.fileName).sort().slice(0, 64)
+            : [];
         }
       })(),
     };
@@ -405,16 +424,10 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
   },
 
   async checkAvatarManagerAvailability() {
-    const home = process.env.HOME?.trim() || homedir();
     const slug = resolvePaths().avatar_manager_slug;
-    // slug は環境変数で指定されるため、フォルダ名として安全な形の
-    // 時だけパスを組み立てる（未指定の空文字や、区切り文字等を含む
-    // 値は「無い」扱い＝連携先なし）。
-    if (!/^[a-z0-9][a-z0-9-]*$/.test(slug)) return { available: false };
-    const available =
-      existsSync(join(home, "workspace", "ts-spaces", slug, "space.json")) ||
-      existsSync(join(home, "workspace", "spaces", slug, "space.json"));
-    return { available };
+    // 設定済みの slug 自体が連携先の宣言（冒頭コメント参照）。
+    // 未指定の空文字や、slug として不正な値は「無い」扱い＝連携先なし。
+    return { available: /^[a-z0-9][a-z0-9-]*$/.test(slug) };
   },
 
   async checkEngineAvailability(args) {
@@ -497,7 +510,11 @@ async function synthesizeVoiceSampleItems(args: {
   if (
     args.voiceFile.includes("..") ||
     args.voiceFile.startsWith("/") ||
-    !existsSync(join(v.voice_dir, args.voiceFile))
+    (!existsSync(join(v.voice_dir, args.voiceFile)) &&
+      !(
+        v.voice_dir_declared &&
+        DEFAULT_DECLARED_VOICES.some((d) => d.fileName === args.voiceFile)
+      ))
   ) {
     return failAll("声ファイルがありません");
   }
@@ -524,7 +541,19 @@ async function synthesizeVoiceSampleItems(args: {
     // 同じ形で起動し、入力は標準入力のJSONだけを渡す（本文を
     // シェル引数にしない）。
     const stdout = await new Promise<string>((resolvePromise, reject) => {
-      const child = spawn(v.tts_cmd, { shell: true });
+      const child = spawn(v.tts_cmd, {
+        shell: true,
+        // 解決済みの irodori-cpu パスをアダプタへ明示する
+        // （アダプタ側の探索が privileged 側の狭い PATH・
+        // 見えないホーム配下で失敗しないように）。
+        env: {
+          ...process.env,
+          CHARA_CHAT_IRODORI_BIN: v.irodori_bin,
+          ...(v.irodori_model
+            ? { CHARA_CHAT_IRODORI_MODEL: v.irodori_model }
+            : {}),
+        },
+      });
       let out = "";
       let err = "";
       const timer = setTimeout(() => {
@@ -724,22 +753,42 @@ function resolveVoicePaths(slug?: string) {
     return v;
   };
   const genericBase = join(home, ".local", "share", "chara-chat");
-  // 声フォルダ: 環境変数 → 既存の irodori 用フォルダ → 汎用。
+  // 声フォルダ: 環境変数 → 宣言既定値（env-defaults.ts）→ 既存の
+  // irodori 用フォルダ → 汎用。宣言は、privileged 側から声フォルダが
+  // 見えない環境で、取り込む Muse が実在を確認して書いたもの。
+  // その場合はフォルダ・声ファイルの実在確認が見えなさで失敗しても、
+  // 宣言を根拠に在るものとして扱う（voice_dir_declared）。
   const voiceDirEnv = process.env.CHARA_CHAT_VOICE_DIR?.trim();
+  const declaredVoiceDir = DEFAULT_VOICE_DIR.trim();
   const legacyVoiceDir = join(home, "workspace", "irodori-voice");
   const voice_dir = voiceDirEnv
     ? expandHome(voiceDirEnv)
-    : existsSync(legacyVoiceDir)
-      ? legacyVoiceDir
-      : join(genericBase, "voices");
-  // irodori-cpu バイナリ: 環境変数 → ~/.local/bin → PATH。
+    : declaredVoiceDir
+      ? expandHome(declaredVoiceDir)
+      : existsSync(legacyVoiceDir)
+        ? legacyVoiceDir
+        : join(genericBase, "voices");
+  const voice_dir_declared = !voiceDirEnv && declaredVoiceDir !== "";
+  // irodori-cpu バイナリ: 環境変数 → 宣言既定値 → ~/.local/bin → PATH。
+  // 宣言がある場合は、privileged 側からバイナリが見えなくても
+  // 利用可とする（宣言は合成確認済みの環境でだけ書かれる前提。
+  // 実際の合成は仲介のシェルが同じパスで実行する）。
   const irodoriEnv = process.env.CHARA_CHAT_IRODORI_BIN?.trim();
+  const declaredIrodoriBin = DEFAULT_IRODORI_BIN.trim();
   const irodoriBin = irodoriEnv
     ? expandHome(irodoriEnv)
-    : existsSync(join(home, ".local", "bin", "irodori-cpu"))
-      ? join(home, ".local", "bin", "irodori-cpu")
-      : "irodori-cpu";
-  const irodori_available = binaryExists(irodoriBin);
+    : declaredIrodoriBin
+      ? expandHome(declaredIrodoriBin)
+      : existsSync(join(home, ".local", "bin", "irodori-cpu"))
+        ? join(home, ".local", "bin", "irodori-cpu")
+        : "irodori-cpu";
+  const irodori_declared = !irodoriEnv && declaredIrodoriBin !== "";
+  const irodori_available = binaryExists(irodoriBin) || irodori_declared;
+  // モデル指定: 環境変数 → 宣言既定値（実体パス）→ 空（アダプタ既定の
+  // モデル名）。privileged 側のサンプル合成でアダプタへ渡す。
+  const irodori_model =
+    process.env.CHARA_CHAT_IRODORI_MODEL?.trim() ||
+    (DEFAULT_IRODORI_MODEL.trim() ? expandHome(DEFAULT_IRODORI_MODEL.trim()) : "");
 
   const ttsEnv = process.env.CHARA_CHAT_TTS_CMD?.trim();
   if (ttsEnv) {
@@ -748,6 +797,9 @@ function resolveVoicePaths(slug?: string) {
     return {
       tts_cmd: available ? command : "",
       voice_dir,
+      voice_dir_declared,
+      irodori_bin: irodoriBin,
+      irodori_model,
       adapter_available: available,
       irodori_available,
       tool_available: available,
@@ -762,6 +814,9 @@ function resolveVoicePaths(slug?: string) {
   return {
     tts_cmd: adapter_available ? `python3 ${adapter}` : "",
     voice_dir,
+    voice_dir_declared,
+    irodori_bin: irodoriBin,
+    irodori_model,
     adapter_available,
     irodori_available,
     tool_available: adapter_available && irodori_available,

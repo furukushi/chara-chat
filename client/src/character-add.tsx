@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
-import { extractProfileImageUrl, errMsg, scrollToPageTop, FIELDS } from "./shared";
+import { deviceKey, elapsedSecondsSince, extractProfileImageUrl, errMsg, formatElapsed, scrollToPageTop, useImportStatus, FIELDS } from "./shared";
 import { ConfirmSheet, CreatePageShell } from "./sheets";
 import { CollapsibleFrame } from "./widgets";
 import { CharacterCreateForm } from "./settings-form";
@@ -23,7 +23,10 @@ import type { CharacterInputDraft, CharacterInputDraftMode } from "./character-i
  * ウィンドウではなく一画面に広げて表示する。
  * 入り口は「自動で作成する」（名前・説明・任意の画像から Muse が
  * 設定を作り、確認待ちを経て登録）「手動で作成する」（項目を自分で
- * 入力）と、折りたたみの「取り込んで作成」（書き出しJSON）。
+ * 入力）と、折りたたみの「取り込んで作成」（書き出しJSONと、
+ * アバター管理からの一括取り込み）。一括取り込みは個人タブの
+ * 「その他」には置かず、この展開の中だけに置く（キャラが居ない
+ * 時の一覧のボタンは従来通り）。
  * 自動を優先して使わせるため、ボタンを大きく青くする。
  * カテゴリをアバター管理へ反映する導線はカテゴリ管理ウィンドウへ
  * 移したため、ここには置かない。
@@ -39,6 +42,80 @@ import type { CharacterInputDraft, CharacterInputDraftMode } from "./character-i
 /** 入力途中の控えの区分。復帰の表示・入力を消す操作は区分ごとに
  * 独立させ、自動の復帰が手動の画面に出る（逆も）ことはない。 */
 type InputDraftSection = "auto" | "manual" | "importJson";
+
+/**
+ * アバター管理からの一括取り込みの導線。「取り込んで作成」の展開の
+ * 一番下に置く（以前は個人タブの「その他」にあった）。
+ * アバター管理との連携（全体設定、既定 OFF。既存データのある環境では
+ * サーバ側で ON が維持される）が未連携の時はグレーアウトして出し、
+ * 理由を添える。アバター管理ツールが無い環境でも同じく
+ * グレーアウト表示のまま、理由は「アバター管理ツールが必要です」に
+ * する（カテゴリ反映の導線と同じ形）。
+ */
+function BulkImportSection() {
+  const { importKick, importStatus, dismissImport, now: importNow } = useImportStatus();
+  const globalSettings = useQuery({
+    queryKey: ["global-settings"],
+    queryFn: () => api.getGlobalSettings({ device_key: deviceKey() }),
+    staleTime: 60000,
+    refetchOnWindowFocus: false,
+  });
+  const avatarLinkEnabled = globalSettings.data?.avatar_link_enabled ?? false;
+  // 未取得の間は有る側に倒し、取得後にグレーアウトへ切り替わる
+  // ちらつきを避ける（一覧・全体設定と同じ扱い）。
+  const avatarToolAvailable = globalSettings.data?.avatar_tool_available ?? true;
+  const avatarLinkUsable = avatarLinkEnabled && avatarToolAvailable;
+  const importRunning = importStatus.data?.state === "running";
+  return (
+    <div className="mt-5 border-t pt-4" style={{ borderColor: "var(--border)" }}>
+      <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.home.bulkImportDesc}</p>
+      <button
+        type="button"
+        onClick={() => importKick.mutate()}
+        disabled={!avatarLinkUsable || importKick.isPending || importRunning}
+        className="mt-2 w-full rounded-full px-4 py-2.5 font-bold disabled:opacity-50"
+        style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+      >
+        {avatarLinkUsable && importRunning ? T.importStatus.running : T.home.bulkImport}
+      </button>
+      {!avatarLinkUsable && (
+        <p className="mt-2 text-xs" style={{ color: "var(--dim)" }}>
+          {avatarToolAvailable ? T.home.bulkImportLinkOff : T.home.bulkImportToolRequired}
+        </p>
+      )}
+      {importRunning && (
+        <p className="mt-2 text-xs" style={{ color: "var(--dim)" }} role="status">
+          {T.importStatus.runningBanner(
+            importStatus.data?.started_at
+              ? formatElapsed(elapsedSecondsSince(importStatus.data.started_at, importNow))
+              : "",
+          )} {T.importStatus.runningNote}
+        </p>
+      )}
+      {/* 結果表示は閉じたらどの画面でも再表示しない（一覧のバナーで
+          閉じた結果がここに出直すことはない）。ここでも閉じられる。 */}
+      {!importStatus.data?.dismissed && importStatus.data?.state === "done" && importStatus.data.finished_at && (
+        <div className="mt-2 flex items-start gap-2">
+          <p className="min-w-0 flex-1 text-xs" style={{ color: "var(--dim)" }} role="status">{T.importStatus.doneBanner(importStatus.data.note)}</p>
+          <button type="button" onClick={() => { const finishedAt = importStatus.data?.finished_at; if (finishedAt) dismissImport.mutate(finishedAt); }} aria-label={T.importStatus.dismissAria} className="shrink-0 text-xs font-bold" style={{ color: "var(--dim)" }}>
+            ×
+          </button>
+        </div>
+      )}
+      {!importStatus.data?.dismissed && importStatus.data?.state === "failed" && importStatus.data.finished_at && (
+        <div className="mt-2 flex items-start gap-2">
+          <p className="min-w-0 flex-1 text-xs" style={{ color: "var(--danger)" }} role="alert">{T.importStatus.failedBanner(importStatus.data.note)}</p>
+          <button type="button" onClick={() => { const finishedAt = importStatus.data?.finished_at; if (finishedAt) dismissImport.mutate(finishedAt); }} aria-label={T.importStatus.dismissAria} className="shrink-0 text-xs font-bold" style={{ color: "var(--dim)" }}>
+            ×
+          </button>
+        </div>
+      )}
+      {importKick.isSuccess && importStatus.data?.state !== "running" && importStatus.data?.state !== "done" && importStatus.data?.state !== "failed" && (
+        <p className="mt-2 text-xs" style={{ color: "var(--dim)" }}>{T.home.importStartedShort}</p>
+      )}
+    </div>
+  );
+}
 
 export function CharacterAddView({
   back,
@@ -239,68 +316,83 @@ export function CharacterAddView({
     },
     onError: (e) => setError(errMsg(e, T.importSheet.importFailed)),
   });
-  // ファイル取り込み: 選んだ .json ファイルの内容を読み取り、貼り付けと
-  // 同じ取り込み処理（importCharacter）へそのまま渡す。複数人分のJSON
-  // （配列、または profiles 配列を持つ一括形式）が入ったファイルは、
-  // 1人分ずつ同じ処理で順に取り込む。1件の失敗で全体は止めず、失敗した
-  // キャラ名を集めて結果に表示する。
-  const importFromFile = async (file: File) => {
+  // ファイル取り込み: 選んだ .json ファイル（複数選択可。書き出しJSONは
+  // 1ファイル1キャラが前提）を順に読み取り、貼り付けと同じ取り込み処理
+  // （importCharacter）へそのまま渡す。1件の失敗で全体は止めず、失敗した
+  // キャラ名（分からなければファイル名）を集めて結果に表示する。
+  // 念のため、配列や profiles 配列を持つ一括形式のファイルも1人分ずつ
+  // 取り込む。
+  const importFromFiles = async (files: File[]) => {
+    if (files.length === 0) return;
     setError("");
     setDone("");
-    let text: string;
-    try {
-      text = await file.text();
-    } catch {
-      setError(T.importSheet.fileReadFailed);
-      return;
-    }
-    if (!text.trim()) {
-      setError(T.importSheet.jsonRequired);
-      return;
-    }
-    let entries: unknown[] | null = null;
-    try {
-      const parsed = JSON.parse(text) as unknown;
-      if (Array.isArray(parsed)) {
-        entries = parsed;
-      } else if (parsed && typeof parsed === "object" && Array.isArray((parsed as { profiles?: unknown }).profiles)) {
-        entries = (parsed as { profiles: unknown[] }).profiles;
-      }
-    } catch {
-      // JSONとして読めない場合は単発フローへ渡し、サーバ側の検証エラーに委ねる。
-    }
-    if (!entries) {
-      importChar.mutate(text);
-      return;
-    }
-    if (entries.length === 0) {
-      setError(T.importSheet.fileNoCharacters);
-      return;
-    }
-    if (entries.length === 1) {
-      importChar.mutate(typeof entries[0] === "string" ? (entries[0] as string) : JSON.stringify(entries[0]));
-      return;
-    }
     setFileBusy(true);
     let added = 0;
     let updated = 0;
+    let attempted = 0;
+    let lastResult: { display_name: string; is_new: boolean } | null = null;
+    let firstError: unknown = null;
     const failedNames: string[] = [];
-    for (const entry of entries) {
-      const entryText = typeof entry === "string" ? entry : JSON.stringify(entry);
+    for (const file of files) {
+      let text: string;
       try {
-        const r = await api.importCharacter({ json: entryText, image_url: extractProfileImageUrl(entryText) });
-        if (r.is_new) added += 1;
-        else updated += 1;
+        text = await file.text();
       } catch {
-        const nm = entry && typeof entry === "object" && typeof (entry as { name?: unknown }).name === "string"
-          ? ((entry as { name: string }).name)
-          : "";
-        failedNames.push(nm || "?");
+        attempted += 1;
+        failedNames.push(file.name);
+        firstError ??= new Error(T.importSheet.fileReadFailed);
+        continue;
+      }
+      if (!text.trim()) {
+        attempted += 1;
+        failedNames.push(file.name);
+        firstError ??= new Error(T.importSheet.fileNoCharacters);
+        continue;
+      }
+      // 1ファイル1キャラが前提。配列・profiles 形式なら中身を1人分ずつに
+      // 分け、それ以外（JSONとして読めない場合も含む）はファイル全体を
+      // 1件としてサーバ側の検証に委ねる。
+      let entries: unknown[] = [text];
+      try {
+        const parsed = JSON.parse(text) as unknown;
+        if (Array.isArray(parsed)) {
+          entries = parsed;
+        } else if (parsed && typeof parsed === "object" && Array.isArray((parsed as { profiles?: unknown }).profiles)) {
+          entries = (parsed as { profiles: unknown[] }).profiles;
+        }
+      } catch {
+        // そのまま1件として渡す。
+      }
+      if (entries.length === 0) {
+        attempted += 1;
+        failedNames.push(file.name);
+        firstError ??= new Error(T.importSheet.fileNoCharacters);
+        continue;
+      }
+      for (const entry of entries) {
+        attempted += 1;
+        const entryText = typeof entry === "string" ? entry : JSON.stringify(entry);
+        try {
+          const r = await api.importCharacter({ json: entryText, image_url: extractProfileImageUrl(entryText) });
+          if (r.is_new) added += 1;
+          else updated += 1;
+          lastResult = r;
+        } catch (e) {
+          firstError ??= e;
+          const nm = entry && typeof entry === "object" && typeof (entry as { name?: unknown }).name === "string"
+            ? ((entry as { name: string }).name)
+            : "";
+          failedNames.push(nm || file.name);
+        }
       }
     }
     setFileBusy(false);
     queryClient.invalidateQueries({ queryKey: ["home"] });
-    if (failedNames.length > 0) {
+    if (attempted === 1 && failedNames.length === 0 && lastResult) {
+      setDone(lastResult.is_new ? T.importSheet.addedNotice(lastResult.display_name) : T.importSheet.updatedNotice(lastResult.display_name));
+    } else if (attempted === 1 && failedNames.length === 1) {
+      setError(errMsg(firstError, T.importSheet.importFailed));
+    } else if (failedNames.length > 0) {
       setError(T.importSheet.multiPartial(added, updated, failedNames));
     } else {
       setDone(T.importSheet.multiDone(added, updated));
@@ -502,12 +594,13 @@ export function CharacterAddView({
               ref={fileInputRef}
               type="file"
               accept=".json,application/json"
+              multiple
               className="hidden"
               aria-label={T.importSheet.fileButton}
               onChange={(e) => {
-                const f = e.target.files?.[0];
+                const files = e.target.files ? Array.from(e.target.files) : [];
                 e.target.value = "";
-                if (f) void importFromFile(f);
+                if (files.length > 0) void importFromFiles(files);
               }}
             />
             <button
@@ -534,6 +627,7 @@ export function CharacterAddView({
             >
               {T.importSheet.importButton}
             </button>
+            <BulkImportSection />
           </CollapsibleFrame>
         </section>
       </CreatePageShell>

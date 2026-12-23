@@ -796,6 +796,26 @@ async function lastReadProgressPercent(
   return Math.min(100, Math.max(0, percent));
 }
 
+// 新規作成で最後に選んだ長さ（長さ区分＋目標文字数）の控え（meta）。
+// 次の新規作成では長さだけをこの値から引き継ぎ、他の項目は従来通り
+// 初期値に戻す。取り込み・複製・作品設定での長さ変更では更新しない
+// （「作成した時に選んだ長さ」だけを覚える）。
+const NOVEL_LAST_CREATE_LENGTH_KEY = "novel_last_create_length";
+const NOVEL_LENGTH_TIERS = ["scene", "short", "medium", "long"] as const;
+type NovelLengthTier = (typeof NOVEL_LENGTH_TIERS)[number];
+
+function parseNovelLengthTier(value: unknown): NovelLengthTier | null {
+  return typeof value === "string" && (NOVEL_LENGTH_TIERS as readonly string[]).includes(value)
+    ? (value as NovelLengthTier)
+    : null;
+}
+
+function parseNovelTargetChars(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 10000000
+    ? value
+    : null;
+}
+
 export const novelActions = {
 getLastReadNovel: defineAction({
   description:
@@ -1078,11 +1098,45 @@ return { novels: ordered.map(({ _fav, _created, _viewed, ...rest }) => rest) };
 },
 }),
 
+getNovelCreateDefaults: defineAction({
+  description:
+    "小説の新規作成画面で長さの初期値に使う、前回作成した時に選んだ長さ（length_tier = 長さ区分、target_chars = 目標文字数。未指定なら null）を返します。まだ一度も作成していない場合は、既存の最新作品の長さ、それも無ければ短編・目標文字数なしを返します。長さ以外の項目は引き継ぎません。",
+  request: z.object({}),
+  response: z.object({
+    length_tier: z.enum(NOVEL_LENGTH_TIERS),
+    target_chars: z.number().nullable(),
+  }),
+  async handler(ctx) {
+    const db = getDb(ctx);
+    const saved = await getMeta(db, NOVEL_LAST_CREATE_LENGTH_KEY);
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved) as { length_tier?: unknown; target_chars?: unknown };
+        const tier = parseNovelLengthTier(parsed.length_tier);
+        if (tier) return { length_tier: tier, target_chars: parseNovelTargetChars(parsed.target_chars) };
+      } catch {
+        // 控えが壊れていれば既存作品からの推定へ落とす。
+      }
+    }
+    // この控えを入れる前に作成した作品しか無い環境でも、直近に作成した
+    // 作品の長さを引き継げるようにする。
+    const latest = await db
+      .select({ lengthTier: schema.novels.lengthTier, targetChars: schema.novels.targetChars })
+      .from(schema.novels)
+      .orderBy(desc(schema.novels.id))
+      .limit(1);
+    const row = latest[0];
+    const tier = row ? parseNovelLengthTier(row.lengthTier) : null;
+    if (row && tier) return { length_tier: tier, target_chars: parseNovelTargetChars(row.targetChars) };
+    return { length_tier: "short" as const, target_chars: null };
+  },
+}),
+
 createNovel: defineAction({
 // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
 privileged: [privileged.resolveMediatorPaths],
 description:
-"小説を新規作成し、構想前の事前リサーチ（テーマ・物語の種・メインキャラから物語の前提になる現実の事実をWeb検索し、作品メモへ入れる）から開始して、続けて構想生成、構想後の不足情報リサーチと構想批評へ進みます。Web検索は、検索が可能なエンジン（Muse / Claude / Codex CLI / Gemini）ではそのエンジンで有効化され、GitHub Copilot の時だけ仲介が検索します。メインキャラは登録キャラクターから最大16人。engine / model で作品ごとのAI指定ができます（engine = claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。",
+"小説を新規作成し、構想前の事前リサーチ（テーマ・物語の種・メインキャラから物語の前提になる現実の事実をWeb検索し、作品メモへ入れる）から開始して、続けて構想生成、構想後の不足情報リサーチと構想批評へ進みます。Web検索は、検索が可能なエンジン（Muse / Claude / Codex CLI / Gemini）ではそのエンジンで有効化され、GitHub Copilot の時だけ仲介が検索します。メインキャラは登録キャラクターから最大16人。engine / model で作品ごとのAI指定ができます（engine = claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。作成時に選んだ長さ（length_tier と target_chars）だけは覚え、次回の新規作成画面の長さの初期値に引き継ぎます（getNovelCreateDefaults）。",
 request: z.object({
 character_ids: z.array(z.number().int().positive()).min(1).max(16),
 length_tier: z.enum(["scene", "short", "medium", "long"]),
@@ -1140,6 +1194,12 @@ weeklyTime: args.weekly_time,
 })
 .returning({ id: schema.novels.id});
 const novelId = ins[0]!.id;
+// 次回の新規作成で長さだけを引き継ぐため、今回選んだ長さを覚える。
+await setMeta(
+  db,
+  NOVEL_LAST_CREATE_LENGTH_KEY,
+  JSON.stringify({ length_tier: args.length_tier, target_chars: args.target_chars }),
+);
 for (let i = 0; i < args.character_ids.length; i++) {
 await db
 .insert(schema.novelMainCharacters)

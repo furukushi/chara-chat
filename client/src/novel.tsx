@@ -1102,6 +1102,20 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
     staleTime: 60000,
     refetchOnWindowFocus: false,
   });
+  // 長さだけは前回作成した時に選んだ値を引き継ぐ（他の項目は初期値のまま）。
+  // 取得が終わる前に利用者が長さを変更していたら、そちらを優先する。
+  const createDefaults = useQuery({
+    queryKey: ["novel-create-defaults"],
+    queryFn: () => api.getNovelCreateDefaults({}),
+    refetchOnWindowFocus: false,
+  });
+  const lengthTouchedRef = useRef(false);
+  useEffect(() => {
+    const data = createDefaults.data;
+    if (!data || lengthTouchedRef.current) return;
+    setTier(data.length_tier);
+    setTargetChars(data.target_chars != null ? String(data.target_chars) : "");
+  }, [createDefaults.data]);
   const [error, setError] = useState("");
   const [step, setStep] = useState<1 | 2>(1);
 
@@ -1151,6 +1165,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
     },
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ["novels"] });
+      queryClient.invalidateQueries({ queryKey: ["novel-create-defaults"] });
       go({ kind: "novel", novelId: res.novel_id });
     },
     onError: (e) => setError(errMsg(e, T.novel.createFailed)),
@@ -1259,7 +1274,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
           <div className="mt-2 flex flex-col gap-2">
             {(Object.keys(T.novel.lengthTiers) as ("scene" | "short" | "medium" | "long")[]).map((k) => (
               <label key={k} className="flex items-center gap-2 text-sm font-bold" style={{ color: "var(--text)" }}>
-                <input type="radio" name="novel-tier" checked={tier === k} onChange={() => setTier(k)} className="h-5 w-5" />
+                <input type="radio" name="novel-tier" checked={tier === k} onChange={() => { lengthTouchedRef.current = true; setTier(k); }} className="h-5 w-5" />
                 {T.novel.lengthTiers[k]}
                 <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>（{T.novel.lengthTierTargets[k]}）</span>
               </label>
@@ -1273,7 +1288,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
             {...FIELDS.createNovel.target_chars}
             inputMode="numeric"
             value={targetChars}
-            onChange={(e) => setTargetChars(e.target.value)}
+            onChange={(e) => { lengthTouchedRef.current = true; setTargetChars(e.target.value); }}
             placeholder={T.novel.targetCharsPlaceholder}
             className="mt-1 w-44 rounded-full px-4 py-2 text-sm"
             style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}

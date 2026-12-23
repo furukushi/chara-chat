@@ -450,7 +450,7 @@ export const TEXTS = {
     running: "取り込み中…",
     runningBanner: (elapsed: string) =>
       elapsed ? `アバター管理から一括取り込み中です…（${elapsed}経過）` : "アバター管理から一括取り込み中です…",
-    runningNote: "取り込み中です。完了するまでしばらくお待ちください。このシートを閉じても取り込みは続きます。",
+    runningNote: "取り込み中です。完了するまでしばらくお待ちください。この画面を離れても取り込みは続きます。",
     doneBanner: (note: string) => (note ? `${IMPORT_DONE}${note}` : IMPORT_DONE),
     failedBanner: (note: string) => (note ? `${IMPORT_FAILED}${note}` : IMPORT_FAILED),
     doneNote: (note: string) => (note ? note : IMPORT_DONE),
@@ -895,6 +895,12 @@ export const TEXTS = {
     avatarLinkDesc:
       "ONの時は、アバター管理からの一括取り込みとカテゴリの反映が使えます。OFFにするとそれらの導線はグレーアウトし、連携先からの受け取りも止まります。書き出しJSONを貼る手動の取り込みはOFFでも使えます。",
     avatarToolRequired: AVATAR_TOOL_REQUIRED,
+    // 未接続時のMuseへの依頼文は全体設定のこの説明文だけに出す。
+    // 一括取り込み・カテゴリ反映など他の導線は短い理由文のまま。
+    // 依頼文は、そのままMuseへ送っても誤解されない形にする
+    // （連携先の特定と設定、見つからない場合の提案まで含める）。
+    avatarLinkToolRequired:
+      "アバター管理ツールがこの環境に接続されていません。Museに「キャラクターチャットのアバター管理との連携が使えるよう、この環境のアバター管理Spaceを特定して連携先として設定して。見つからない場合はどうすればよいか提案して」と頼んでください。",
     groupAutoDelete: "古いグループチャットを自動削除",
     groupRetention: "チャット保持期間",
     groupRetentionPeriod: "保持期間",
@@ -1458,7 +1464,7 @@ export const TEXTS = {
     exportJson: "JSONで出力",
     exportJsonIncludeCover: "JSONに表紙画像を埋め込む",
     exportJsonDesc: "本文・設定・構想・作品メモなどを保存します。小説一覧から取り込めます。",
-    exportJsonDevelopment: "開発向け情報を含む",
+    exportJsonDevelopment: "JSONに開発向け情報を含む",
     exportJsonWarning: "プロンプト、キャラ設定、AIの応答、修正前の本文なども保存します。共有前に内容をご確認ください。",
     // 小説JSONの取り込み（一覧から）
     importButton: "作品を取り込む",
@@ -1573,7 +1579,7 @@ export const TEXTS = {
     manualButtonNote: "設定の項目を自分で入力して作成します。",
     importHeading: "取り込んで作成",
     description:
-      "書き出しJSONを貼るか、端末の .json ファイルを選ぶとキャラクターを追加できます。複数人分が入ったファイルもそのまま取り込めます。",
+      "書き出しJSONを貼るか、端末の .json ファイルを選ぶとキャラクターを追加できます。ファイルは複数選べます。",
     jsonLabel: "書き出しJSON",
     addedNotice: (name: string) => `「${name}」を追加しました。`,
     updatedNotice: (name: string) =>
@@ -1581,7 +1587,7 @@ export const TEXTS = {
     importFailed: "取り込みに失敗しました",
     jsonRequired: "JSONを貼ってください。",
     importButton: "取り込む",
-    fileButton: "ファイルから選ぶ（.json）",
+    fileButton: "ファイルから選ぶ（.json・複数可）",
     fileImporting: "ファイルを取り込んでいます…",
     fileReadFailed: "ファイルを読み取れませんでした。",
     fileNoCharacters: "ファイルに取り込めるキャラクターが含まれていません。",

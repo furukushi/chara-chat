@@ -12,7 +12,8 @@ import { useDraftRestore } from "./image-edit";
 import { RegenBatchBar, RegenSheet, RegenHistorySheet, DeleteBatchSheet } from "./regen";
 import type { RegenBatch } from "./regen";
 import { ReviewPanel, ReviewHistorySheet, ConversationReviewHistorySheet } from "./review";
-import { CharacterSettingsEditSheet, RenameSheet } from "./settings-form";
+import { RenameSheet } from "./settings-form";
+import { CharacterIconMenu } from "./character-icon-menu";
 import { errMsg, FIELDS, sortCharactersBy, useLockBodyScroll, formatClock, loudBubbleClass, isTouchPrimary, CHAT_BOTTOM_PADDING, deviceKey } from "./shared";
 import type { CharacterSettingsTarget, GroupState, CharacterItem } from "./shared";
 import { groupIntoSegments, SegmentBand, NewMessageDivider, ExportSheet, ConfirmSheet, SheetHeader, TopActionBar } from "./sheets";
@@ -973,11 +974,19 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   const [reviewError, setReviewError] = useState("");
   const [reviewNotice, setReviewNotice] = useState("");
   const [historyChar, setHistoryChar] = useState<{ id: number; name: string } | null>(null);
-  // キャラのアイコン（参加者チップ・発言）のタップで開くキャラ設定
-  // ウィンドウの対象（一覧セルの設定
-  // メニューから開く既存のウィンドウと同じもの）。削除済みキャラと
-  // 登録の無いモブ（過去のゲスト発言を含む）は設定が無いため開かない。
-  const [settingsChar, setSettingsChar] = useState<CharacterSettingsTarget | null>(null);
+  // キャラのアイコン（参加者チップ・発言）のタップで開く設定吹き出し
+  // （個人タブの「⋯」と同じ項目で、削除だけ省く）。同じアイコンを
+  // もう一度タップすると閉じる。削除済みキャラと登録の無いモブ
+  // （過去のゲスト発言を含む）は設定が無いため開かない。
+  const [iconMenu, setIconMenu] = useState<{
+    character: { id: number; display_name: string; image_url: string | null };
+    anchor: PopoverAnchor;
+    anchorId: string;
+  } | null>(null);
+  const toggleIconMenu =
+    (character: { id: number; display_name: string; image_url: string | null }, anchorId: string) =>
+    (anchor: PopoverAnchor) =>
+      setIconMenu((prev) => (prev?.anchorId === anchorId ? null : { character, anchor, anchorId }));
   // 吹き出し下のボタンから開く、発言ごとのレビュー履歴シートの対象発言。
   const [reviewMessageId, setReviewMessageId] = useState<number | null>(null);
   // 再生成シート（作成／履歴）の対象バッチ。
@@ -1381,11 +1390,16 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                     name={m.display_name}
                     themeColor={m.theme_color}
                     size={22}
-                    onTapSettings={
+                    onTapMenu={
                       m.present
-                        ? () => setSettingsChar({ id: m.character_id, display_name: m.display_name })
+                        ? toggleIconMenu(
+                            { id: m.character_id, display_name: m.display_name, image_url: m.image_url },
+                            `group-char-icon-chip-${m.character_id}`,
+                          )
                         : undefined
                     }
+                    menuAnchorId={`group-char-icon-chip-${m.character_id}`}
+                    menuExpanded={iconMenu?.anchorId === `group-char-icon-chip-${m.character_id}`}
                   />
                   {!iconOnly && <>{m.display_name}{!m.present ? T.group.deletedSuffix : ""}</>}
                   {/* メンバー別の上書きがあるキャラは、アイコンの横に実効レベルを
@@ -1652,7 +1666,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
             // 利用者本人が書いた物だと分かるよう通常の送信と同じ色にする。
             // 自分で書いた発言はレビュー対象にしない。
             const isRoleplayLine = m.user_authored;
-            // アイコンタップで開くキャラ設定の対象。参加者・元参加者は
+            // アイコンタップで開く設定吹き出しの対象。参加者・元参加者は
             // キャラ本体が残っている時だけ、過去のゲスト発言は登録キャラと
             // 紐付いている時だけ開く（モブは開かない）。
             const settingsTarget: CharacterSettingsTarget | null =
@@ -1671,7 +1685,13 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                   name={m.speaker_name}
                   themeColor={avatarThemeColor}
                   size={32}
-                  onTapSettings={settingsTarget ? () => setSettingsChar(settingsTarget) : undefined}
+                  onTapMenu={
+                    settingsTarget
+                      ? toggleIconMenu({ ...settingsTarget, image_url: avatarImageUrl }, `group-char-icon-${m.id}`)
+                      : undefined
+                  }
+                  menuAnchorId={`group-char-icon-${m.id}`}
+                  menuExpanded={iconMenu?.anchorId === `group-char-icon-${m.id}`}
                 />
                 <div className="flex max-w-[82%] flex-col">
                   <span className="font-display mb-0.5 text-xs font-bold" style={{ color: "var(--dim)" }}>{m.speaker_name}</span>
@@ -1831,8 +1851,13 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
         </div>
       )}
 
-      {settingsChar && (
-        <CharacterSettingsEditSheet character={settingsChar} onClose={() => setSettingsChar(null)} />
+      {iconMenu && (
+        <CharacterIconMenu
+          character={iconMenu.character}
+          anchor={iconMenu.anchor}
+          anchorId={iconMenu.anchorId}
+          onClose={() => setIconMenu(null)}
+        />
       )}
 
       {historyChar && (

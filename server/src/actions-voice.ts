@@ -13,6 +13,7 @@ import { deviceKeyArg, okResponse } from "./action-shared";
 import { addAppLog } from "./app-log";
 import { deviceMetaKey, getCharacterOrThrow, getDb, getDeviceMeta, getGroupOrThrow, parseJsonRecord, setMeta, invalidateScopedQueries } from "./core";
 import type { CharacterRow, Db, GroupRow } from "./core";
+import { DEFAULT_DECLARED_VOICES } from "./env-defaults";
 import { sha256Hex } from "./images-fetch";
 import { charImageUrl } from "./state-builders";
 import { sniffAudioKind } from "./audio-format";
@@ -348,6 +349,49 @@ export const voiceActions = {
       });
       invalidateScopedQueries(ctx, [["voice-settings"], ["character-voice"], ["voice-state"], ["queue"]]);
       return { ok: true };
+    },
+  }),
+
+  setupDeclaredVoices: defineAction({
+    description:
+      "この環境で用意済みの声として宣言されている分（env-defaults.ts の DEFAULT_DECLARED_VOICES。音声生成ツール導入時に Muse が実在確認の上で宣言する）を、未登録の分だけ声の登録簿へ登録し、音声読み上げを有効化します。登録済みの声は上書きしません。宣言が無い環境では何も登録せず、registered=0 を返します（有効化も行いません）。キャラへの声の割当やモブ・ナレーター・自分のテキストの役割設定は行いません。",
+    request: z.object({}),
+    response: z.object({ registered: z.number(), enabled: z.boolean() }),
+    async handler(ctx) {
+      const db = getDb(ctx);
+      if (DEFAULT_DECLARED_VOICES.length === 0) {
+        return { registered: 0, enabled: false };
+      }
+      const existing = new Set(
+        (await db.select({ id: schema.voices.id }).from(schema.voices)).map((r) => r.id),
+      );
+      let registered = 0;
+      for (const voice of DEFAULT_DECLARED_VOICES) {
+        if (existing.has(voice.id)) continue;
+        if (voice.fileName.includes("..") || voice.fileName.startsWith("/")) continue;
+        await db.insert(schema.voices).values({
+          id: voice.id,
+          displayName: voice.displayName,
+          fileName: voice.fileName,
+          caption: voice.caption,
+          commaPauseMs: voice.commaPauseMs,
+          periodPauseMs: voice.periodPauseMs,
+        });
+        registered++;
+      }
+      await setMeta(db, VOICE_META_KEYS.enabled, "1");
+      if (registered > 0) {
+        await addAppLog(
+          db,
+          "settings",
+          `宣言された声を登録: ${registered}件`,
+          DEFAULT_DECLARED_VOICES.filter((v) => !existing.has(v.id))
+            .map((v) => `${v.displayName}（id: ${v.id}）`)
+            .join("\n"),
+        );
+      }
+      invalidateScopedQueries(ctx, [["voice-settings"], ["character-voice"], ["voice-state"], ["queue"]]);
+      return { registered, enabled: true };
     },
   }),
 

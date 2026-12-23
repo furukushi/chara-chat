@@ -299,9 +299,12 @@ export function elapsedSecondsSince(iso: string | null | undefined, now: number)
 }
 
 /**
- * 一括取り込みの状態まわり（一覧と取り込みシートで共用）: キック、状態の
+ * 一括取り込みの状態まわり（一覧とキャラクターを追加ページで共用）: キック、状態の
  * ポーリング、running→done/failed 遷移時の一覧再取得、取り込み中の
- * 経過表示用の現在時刻。
+ * 経過表示用の現在時刻、結果表示を閉じる操作。
+ * 閉じたことはサーバに記録する（dismissImport）。画面側の状態だけだと
+ * 画面を離れて戻る／再読み込みするたびに同じ結果が再表示されてしまう。
+ * 閉じた結果は dismissed=true になり、どの画面でも表示しない。
  */
 export function useImportStatus() {
   const queryClient = useQueryClient();
@@ -330,9 +333,24 @@ export function useImportStatus() {
       queryClient.invalidateQueries({ queryKey: ["home"] });
     }
   }, [importStatus.data?.state, queryClient]);
+  // 結果表示を閉じる。押した時点で表示を消し（キャッシュを先に更新）、
+  // サーバへ記録する。記録に失敗したら状態を取り直す（その場合は
+  // 次の表示で改めて閉じられる。失敗の通知は出さない）。
+  const dismissImport = useMutation({
+    mutationFn: async (finishedAt: string) =>
+      await api.dismissImportStatus({ finished_at: finishedAt }),
+    onMutate: (finishedAt) => {
+      queryClient.setQueryData(["import-status"], (prev: typeof importStatus.data) =>
+        prev && prev.finished_at === finishedAt ? { ...prev, dismissed: true } : prev,
+      );
+    },
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: ["import-status"] });
+    },
+  });
   // 取り込み中の経過時間表示用に現在時刻を定期更新する。
   const now = useNow(importStatus.data?.state === "running");
-  return { importKick, importStatus, now };
+  return { importKick, importStatus, dismissImport, now };
 }
 
 /**

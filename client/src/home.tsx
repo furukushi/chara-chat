@@ -117,25 +117,14 @@ function GroupListMenuPopover({
 
 /** 個人タブの「その他」メニュー。項目は今後ここへ追加していく。
  * テーマカラーはここから開く。
- * アバター管理からの一括取り込みもここにあり、順序は一番下にする。
- * 連携していない時（連携 OFF、またはアバター管理ツールが無い環境）は
- * 項目をグレーアウトして出し、説明文で理由を示す（全体設定の表示は従来通り）。 */
-function OtherMenuSheet({ onClose, onExportCharacters, onCategoryManage, onThemeColor, avatarLinkEnabled, avatarToolAvailable, importRunning, onBulkImport }: { onClose: () => void; onExportCharacters: () => void; onCategoryManage: () => void; onThemeColor: () => void; avatarLinkEnabled: boolean; avatarToolAvailable: boolean; importRunning: boolean; onBulkImport: () => void }) {
-  const avatarLinkUsable = avatarToolAvailable && avatarLinkEnabled;
+ * アバター管理からの一括取り込みはここには置かず、「追加」→
+ * 「取り込んで作成」の展開の中に置く（キャラが居ない時の一覧の
+ * ボタンは従来通り）。 */
+function OtherMenuSheet({ onClose, onExportCharacters, onCategoryManage, onThemeColor }: { onClose: () => void; onExportCharacters: () => void; onCategoryManage: () => void; onThemeColor: () => void }) {
   const items: { label: string; description: string; onSelect: () => void; disabled?: boolean }[] = [
     { label: T.home.themeColor, description: T.home.themeColorDesc, onSelect: onThemeColor },
     { label: T.home.exportCharacters, description: T.home.exportCharactersDesc, onSelect: onExportCharacters },
     { label: T.categoryManage.title, description: T.home.categoryManageDesc, onSelect: onCategoryManage },
-    {
-      label: avatarLinkUsable && importRunning ? T.importStatus.running : T.home.bulkImport,
-      description: !avatarToolAvailable
-        ? T.home.bulkImportToolRequired
-        : !avatarLinkEnabled
-          ? T.home.bulkImportLinkOff
-          : T.home.bulkImportDesc,
-      onSelect: onBulkImport,
-      disabled: !avatarLinkUsable || importRunning,
-    },
   ];
   return (
     <MenuSheet title={T.home.otherMenuTitle} ariaLabel={T.home.otherMenuAria} items={items} onClose={onClose} />
@@ -956,7 +945,9 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // ランダム選択は「グループを追加」の
   // キャラ選択で誰も選ばずに次へ進んだ時の確認に移し、スケジュールは
   // グループタブ下部のスケジューリング欄から直接作る。
-  const { importKick, importStatus, now: importNow } = useImportStatus();
+  const { importKick, importStatus, dismissImport, now: importNow } = useImportStatus();
+  // 閉じた直後の即時非表示用。閉じたこと自体はサーバに記録されるため
+  // （dismissImport）、画面を離れて戻っても再表示されない。
   const [importBannerDismissedFor, setImportBannerDismissedFor] = useState<string | null>(null);
   const importFinishedKey = importStatus.data?.finished_at ?? null;
 
@@ -1138,12 +1129,12 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           )}
         </div>
       )}
-      {importStatus.data && (importStatus.data.state === "done" || importStatus.data.state === "failed") && importFinishedKey && importBannerDismissedFor !== importFinishedKey && importStatus.data.finished_at && Date.now() - new Date(importStatus.data.finished_at).getTime() < 10 * 60 * 1000 && (
+      {importStatus.data && (importStatus.data.state === "done" || importStatus.data.state === "failed") && !importStatus.data.dismissed && importFinishedKey && importBannerDismissedFor !== importFinishedKey && importStatus.data.finished_at && Date.now() - new Date(importStatus.data.finished_at).getTime() < 10 * 60 * 1000 && (
         <div className="mt-3 flex items-start gap-2 rounded-2xl px-4 py-3 text-sm" style={{ background: "var(--accent-soft)", color: importStatus.data.state === "failed" ? "var(--danger)" : "var(--text)" }} role="status">
           <p className="min-w-0 flex-1">
             {importStatus.data.state === "done" ? T.importStatus.doneBanner(importStatus.data.note) : T.importStatus.failedBanner(importStatus.data.note)}
           </p>
-          <button type="button" onClick={() => setImportBannerDismissedFor(importFinishedKey)} aria-label={T.importStatus.dismissAria} className="shrink-0 text-sm font-bold" style={{ color: "var(--dim)" }}>
+          <button type="button" onClick={() => { setImportBannerDismissedFor(importFinishedKey); dismissImport.mutate(importFinishedKey); }} aria-label={T.importStatus.dismissAria} className="shrink-0 text-sm font-bold" style={{ color: "var(--dim)" }}>
             ×
           </button>
         </div>
@@ -1320,10 +1311,6 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           onThemeColor={() => { setShowThemeColor(true); setShowOtherMenu(false); }}
           onExportCharacters={() => { openCharExport(); setShowOtherMenu(false); }}
           onCategoryManage={() => { setShowCategoryManage(true); setShowOtherMenu(false); }}
-          avatarLinkEnabled={settingsAvatarLink}
-          avatarToolAvailable={settingsAvatarToolAvailable}
-          importRunning={importKick.isPending || importStatus.data?.state === "running"}
-          onBulkImport={() => { importKick.mutate(); setShowOtherMenu(false); }}
         />
       )}
       {showGroupOtherMenu && (
@@ -1657,11 +1644,24 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
               {settingsAvatarLink && settingsAvatarToolAvailable && importStatus.data?.state === "running" && (
                 <p className="text-xs" style={{ color: "var(--dim)" }}>{T.importStatus.runningNote}</p>
               )}
-              {importStatus.data?.state === "done" && importStatus.data.note && (
-                <p className="text-xs" style={{ color: "var(--dim)" }}>{T.importStatus.doneNote(importStatus.data.note)}</p>
+              {/* 結果表示は閉じたらどの画面でも再表示しない。バナーの
+                  表示期限（10分）を過ぎてもここには残るため、ここでも
+                  閉じられるようにする。 */}
+              {!importStatus.data?.dismissed && importStatus.data?.state === "done" && importStatus.data.note && importStatus.data.finished_at && (
+                <div className="flex items-start gap-2">
+                  <p className="min-w-0 flex-1 text-xs" style={{ color: "var(--dim)" }}>{T.importStatus.doneNote(importStatus.data.note)}</p>
+                  <button type="button" onClick={() => { const finishedAt = importStatus.data?.finished_at; if (finishedAt) dismissImport.mutate(finishedAt); }} aria-label={T.importStatus.dismissAria} className="shrink-0 text-xs font-bold" style={{ color: "var(--dim)" }}>
+                    ×
+                  </button>
+                </div>
               )}
-              {importStatus.data?.state === "failed" && (
-                <p className="text-xs" style={{ color: "var(--danger)" }}>{T.importStatus.failedNote(importStatus.data.note)}</p>
+              {!importStatus.data?.dismissed && importStatus.data?.state === "failed" && importStatus.data.finished_at && (
+                <div className="flex items-start gap-2">
+                  <p className="min-w-0 flex-1 text-xs" style={{ color: "var(--danger)" }}>{T.importStatus.failedNote(importStatus.data.note)}</p>
+                  <button type="button" onClick={() => { const finishedAt = importStatus.data?.finished_at; if (finishedAt) dismissImport.mutate(finishedAt); }} aria-label={T.importStatus.dismissAria} className="shrink-0 text-xs font-bold" style={{ color: "var(--dim)" }}>
+                    ×
+                  </button>
+                </div>
               )}
               {importKick.isSuccess && importStatus.data?.state !== "running" && !importStatus.data?.note && (
                 <p className="text-xs" style={{ color: "var(--dim)" }}>{T.home.importStarted}</p>
@@ -1910,24 +1910,27 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
             ある環境では ON が維持される）。OFF では一括
             取り込み・カテゴリ反映の導線をグレーアウトし、受け口も閉じる。
             手動のJSON取り込みは OFF でも使える。
-            アバター管理ツールが無い環境では選択できない形
-            （グレーアウト）で出し、説明は「アバター管理ツールが
-            必要です」だけにする。保存値は
-            そのまま保持し、ツールがある環境へ戻れば従来通り使える。 */}
-        <label className={`mt-5 flex items-start gap-3 ${settingsAvatarToolAvailable ? "" : "opacity-50"}`}>
+            アバター管理ツールが無い（未接続の）環境では選択できない形
+            （グレーアウト）で出し、説明文にはMuseへどう頼むかの
+            文章も添える（この全体設定の説明文だけ。他の導線は短い
+            理由文のまま）。依頼文が読めるよう、グレーアウトは
+            チェックボックスと見出しだけに掛け、説明文は通常の濃さで出す。
+            保存値はそのまま保持し、ツールがある環境へ戻れば
+            従来通り使える。 */}
+        <label className="mt-5 flex items-start gap-3">
           <input
             type="checkbox"
             checked={settingsAvatarLink}
             disabled={!settingsAvatarToolAvailable || globalSettings.isPending || saveGlobalSettings.isPending}
             onChange={(e) => saveSettings({ avatar_link_enabled: e.target.checked })}
             aria-label={T.home.avatarLink}
-            className="mt-0.5 h-5 w-5 shrink-0"
+            className={`mt-0.5 h-5 w-5 shrink-0 ${settingsAvatarToolAvailable ? "" : "opacity-50"}`}
             style={{ accentColor: "var(--accent)" }}
           />
           <span>
-            <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>{T.home.avatarLink}</span>
+            <span className={`block text-sm font-bold ${settingsAvatarToolAvailable ? "" : "opacity-50"}`} style={{ color: "var(--text)" }}>{T.home.avatarLink}</span>
             <span className="mt-1 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
-              {settingsAvatarToolAvailable ? T.home.avatarLinkDesc : T.home.avatarToolRequired}
+              {settingsAvatarToolAvailable ? T.home.avatarLinkDesc : T.home.avatarLinkToolRequired}
             </span>
           </span>
         </label>

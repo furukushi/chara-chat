@@ -10,9 +10,9 @@ import { useDraftRestore } from "./image-edit";
 import { RegenBatchBar, RegenSheet, RegenHistorySheet, DeleteBatchSheet } from "./regen";
 import type { RegenBatch } from "./regen";
 import { ReviewPanel, ReviewHistorySheet, ConversationReviewHistorySheet } from "./review";
-import { CharacterSettingsEditSheet } from "./settings-form";
+import { CharacterIconMenu } from "./character-icon-menu";
 import { useLockBodyScroll, errMsg, formatClock, loudBubbleClass, FIELDS, isTouchPrimary, CHAT_BOTTOM_PADDING, deviceKey } from "./shared";
-import type { CharacterSettingsTarget, ChatState } from "./shared";
+import type { ChatState } from "./shared";
 import { groupIntoSegments, SegmentBand, NewMessageDivider, ExportSheet, ConfirmSheet } from "./sheets";
 import { Avatar, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice, LoadingIndicator } from "./widgets";
 import { ChatVoiceSettingsSheet, VoiceAllPlayBar, VoiceBatchBar, VoiceBubbleButton, useVoiceState } from "./voice";
@@ -55,10 +55,12 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   const [reviewError, setReviewError] = useState("");
   const [reviewNotice, setReviewNotice] = useState("");
   const [showReviewHistory, setShowReviewHistory] = useState(false);
-  // キャラのアイコン（ヘッダー・発言）のタップで開くキャラ設定
-  // ウィンドウの対象（一覧セルの設定
-  // メニューから開く既存のウィンドウと同じもの）。
-  const [settingsChar, setSettingsChar] = useState<CharacterSettingsTarget | null>(null);
+  // キャラのアイコン（ヘッダー・発言）のタップで開く設定吹き出し
+  // （個人タブの「⋯」と同じ項目で、削除だけ省く）。同じアイコンを
+  // もう一度タップすると閉じる。
+  const [iconMenu, setIconMenu] = useState<{ anchor: PopoverAnchor; anchorId: string } | null>(null);
+  const toggleIconMenu = (anchorId: string) => (anchor: PopoverAnchor) =>
+    setIconMenu((prev) => (prev?.anchorId === anchorId ? null : { anchor, anchorId }));
   // 吹き出し下のボタンから開く、発言ごとのレビュー履歴シートの対象発言。
   const [reviewMessageId, setReviewMessageId] = useState<number | null>(null);
   // 再生成シート（作成／履歴）の対象バッチ。
@@ -377,7 +379,9 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
                 name={data.character.display_name}
                 themeColor={data.character.theme_color}
                 size={40}
-                onTapSettings={() => setSettingsChar({ id: data.character.id, display_name: data.character.display_name })}
+                onTapMenu={toggleIconMenu("chat-char-icon-header")}
+                menuAnchorId="chat-char-icon-header"
+                menuExpanded={iconMenu?.anchorId === "chat-char-icon-header"}
               />
               <h2 className="font-display min-w-0 flex-1 truncate text-lg font-black" style={{ color: "var(--text)" }}>{data.character.display_name}</h2>
               <button
@@ -542,11 +546,9 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
                   name={chatCharacter?.display_name ?? ""}
                   themeColor={chatCharacter?.theme_color ?? ""}
                   size={32}
-                  onTapSettings={
-                    chatCharacter
-                      ? () => setSettingsChar({ id: chatCharacter.id, display_name: chatCharacter.display_name })
-                      : undefined
-                  }
+                  onTapMenu={chatCharacter ? toggleIconMenu(`chat-char-icon-${m.id}`) : undefined}
+                  menuAnchorId={`chat-char-icon-${m.id}`}
+                  menuExpanded={iconMenu?.anchorId === `chat-char-icon-${m.id}`}
                 />
                 <div className="flex max-w-[82%] flex-col">
                   {reviewMode ? (
@@ -809,8 +811,13 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
         />
       )}
 
-      {settingsChar && (
-        <CharacterSettingsEditSheet character={settingsChar} onClose={() => setSettingsChar(null)} />
+      {iconMenu && data && (
+        <CharacterIconMenu
+          character={data.character}
+          anchor={iconMenu.anchor}
+          anchorId={iconMenu.anchorId}
+          onClose={() => setIconMenu(null)}
+        />
       )}
 
       {confirmClear && (

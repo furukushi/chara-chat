@@ -55,6 +55,7 @@ import { and, asc, desc, eq, gt, inArray, lt, or, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { getDeviceMeta, getMetaMany, objRec, parseJsonRecord, strVal } from "./core";
 import type { CharacterRow, Db, GroupRow } from "./core";
+import { addAppLog } from "./app-log";
 import { sha256Hex } from "./images-fetch";
 
 export const VOICE_TOOL_REQUIRED_MESSAGE =
@@ -619,6 +620,14 @@ export async function prepareVoiceSamples(
       });
       if (!r.ok || !r.audio_base64) {
         failed++;
+        // 失敗理由を残す（画面では再試行の案内だけのため、
+        // 原因調査は全体ログでできるようにする）。
+        await addAppLog(
+          db,
+          "settings",
+          `声サンプルの用意に失敗: ${voice.displayName}（id: ${voice.id}）`,
+          r.error || "理由不明",
+        ).catch(() => undefined);
         continue;
       }
       const bytes = new Uint8Array(Buffer.from(r.audio_base64, "base64"));
@@ -649,8 +658,14 @@ export async function prepareVoiceSamples(
         await db.insert(schema.voiceSamples).values(values);
       }
       prepared++;
-    } catch {
+    } catch (e) {
       failed++;
+      await addAppLog(
+        db,
+        "settings",
+        `声サンプルの用意に失敗: ${voice.displayName}（id: ${voice.id}）`,
+        e instanceof Error ? e.message : String(e),
+      ).catch(() => undefined);
     }
   }
   return { prepared, failed };

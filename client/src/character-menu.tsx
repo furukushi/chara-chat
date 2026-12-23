@@ -7,7 +7,7 @@ import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
 import { ReviewHistorySheet, ReviewStatusBadge, ReviewOutcome, DiffList, ReviewPromptResponse } from "./review";
 import { errMsg, FIELDS } from "./shared";
-import type { CharacterItem, CharacterSettingsTarget } from "./shared";
+import type { CharacterSettingsTarget } from "./shared";
 import { SheetHeader, useBackdropClose } from "./sheets";
 import { useVoiceSettings } from "./voice";
 import { CharacterAutoCreateForm } from "./character-auto-form";
@@ -462,8 +462,12 @@ export function ActiveSettingBadges({
   );
 }
 
-/** 個人タブのセル「⋯」から開く設定の吹き出し。
- * 項目はアイコン＋名前だけで、押すと各項目のウィンドウが開く。 */
+/** 個人タブのセル「⋯」と、チャット画面のキャラアイコンから開く
+ * 設定の吹き出し。項目はアイコン＋名前だけで、押すと各項目の
+ * ウィンドウが開く。onDelete を渡さない場合は「キャラクターを削除」
+ * を出さない（チャット画面のアイコンから開く時は削除を省く）。
+ * onEditImage / onSetCategory を渡さない間はその項目を選べない
+ * （チャット画面では一覧データの取得が終わるまで待つため）。 */
 export function CharacterCellMenuPopover({
   character,
   anchor,
@@ -476,16 +480,16 @@ export function CharacterCellMenuPopover({
   onVoiceSettings,
   onDelete,
 }: {
-  character: CharacterItem;
+  character: { display_name: string };
   anchor: PopoverAnchor;
   anchorId: string;
   onClose: () => void;
   onEditSettings: () => void;
-  onEditImage: () => void;
+  onEditImage?: () => void;
   onRename: () => void;
-  onSetCategory: () => void;
+  onSetCategory?: () => void;
   onVoiceSettings: () => void;
-  onDelete: () => void;
+  onDelete?: () => void;
 }) {
   // 音声読み上げ: 全体ONの時だけ「音声設定」を出す。
   // シート自体は呼び出し側が持つ（吹き出しを閉じるとこの部品ごと
@@ -493,13 +497,15 @@ export function CharacterCellMenuPopover({
   const voiceSettings = useVoiceSettings();
   const items: PopoverMenuItem[] = [
     { label: T.characterMenu.editSettings, icon: popoverIcons.editSettings, onSelect: onEditSettings },
-    { label: T.characterMenu.editImage, icon: popoverIcons.editImage, onSelect: onEditImage },
+    { label: T.characterMenu.editImage, icon: popoverIcons.editImage, onSelect: onEditImage ?? (() => {}), disabled: !onEditImage },
     { label: T.characterMenu.rename, icon: popoverIcons.rename, onSelect: onRename },
-    { label: T.characterMenu.setCategory, icon: popoverIcons.setCategory, onSelect: onSetCategory },
+    { label: T.characterMenu.setCategory, icon: popoverIcons.setCategory, onSelect: onSetCategory ?? (() => {}), disabled: !onSetCategory },
     ...(voiceSettings.data?.enabled
       ? [{ label: T.voice.characterSettings, icon: popoverIcons.voice, onSelect: onVoiceSettings }]
       : []),
-    { label: T.characterMenu.deleteCharacter, icon: popoverIcons.delete, onSelect: onDelete, danger: true },
+    ...(onDelete
+      ? [{ label: T.characterMenu.deleteCharacter, icon: popoverIcons.delete, onSelect: onDelete, danger: true }]
+      : []),
   ];
   return (
     <CellMenuPopover

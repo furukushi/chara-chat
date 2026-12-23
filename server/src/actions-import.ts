@@ -18,7 +18,7 @@ import type { CharacterRow } from "./core";
 import { sha256Hex, IMAGE_FETCH_MAX_BYTES, validImageMime } from "./images-fetch";
 import { importOneProfile, profileImageUrl, profileImageThumbBase64, listImageFetchFailures, clearImageFetchFailure, saveCharacterImageBlob, replaceCharacterImage } from "./import-profile";
 import type { ImportImageStatus } from "./import-profile";
-import { readImportStatus, writeImportStatus } from "./import-status";
+import { dismissImportStatus, readImportStatus, writeImportStatus } from "./import-status";
 import { allCategoryRows, categoryIdsByCharacter, categoryNamePath } from "./state-builders";
 
 // キャラクターの追加・取り込みまわりのアクション。追加の経路は
@@ -261,13 +261,14 @@ export const importActions = {
   }),
 
   getImportStatus: defineAction({
-    description: "一括取り込みの状態を返します（idle / running / done / failed、開始・終了時刻、追加・更新・スキップ件数などを含む報告文）。running のまま20分を超えた場合は時間切れとして failed に確定させて返します。未解消の画像取得の失敗記録（image_failures）も常に含みます。",
+    description: "一括取り込みの状態を返します（idle / running / done / failed、開始・終了時刻、追加・更新・スキップ件数などを含む報告文）。running のまま20分を超えた場合は時間切れとして failed に確定させて返します。未解消の画像取得の失敗記録（image_failures）も常に含みます。dismissed は、その結果表示を利用者が閉じたかどうかです（閉じた結果は画面に再表示しません）。",
     request: z.object({}),
     response: z.object({
       state: z.enum(["idle", "running", "done", "failed"]),
       started_at: z.string().nullable(),
       finished_at: z.string().nullable(),
       note: z.string(),
+      dismissed: z.boolean(),
       image_failures: z.array(imageFailureOutSchema),
     }),
     async handler(ctx) {
@@ -275,6 +276,17 @@ export const importActions = {
       const base = await readImportStatus(db);
       const image_failures = await listImageFetchFailures(db);
       return { ...base, image_failures };
+    },
+  }),
+
+  dismissImportStatus: defineAction({
+    description: "一括取り込みの結果表示を閉じたことを記録します。finished_at は閉じた表示の終了時刻（getImportStatus の finished_at）で、現在の結果と一致する時だけ記録し、その後は同じ結果を表示しません。次の取り込み結果は通常通り表示されます。",
+    request: z.object({ finished_at: z.string().trim().min(1).max(100) }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      await dismissImportStatus(db, args.finished_at);
+      return { ok: true };
     },
   }),
 

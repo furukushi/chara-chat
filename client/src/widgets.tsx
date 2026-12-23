@@ -103,9 +103,13 @@ function avatarUrlKey(url: string): string {
  * 明示し、自然サイズがレイアウトへ効く余地を無くす。プレースホルダの
  * 明滅も、セルごとにずれて光って見えるため付けない。
  *
- * onTapSettings を渡すとアイコン自体がボタンになり、タップでその
- * キャラのキャラ設定ウィンドウを開く入口になる（チャット画面のヘッダー・発言・参加者チップで使う）。
- * ボタンの大きさはアイコンと同寸にし、周りのレイアウトは変えない。
+ * onTapMenu を渡すとアイコン自体がボタンになり、タップでそのキャラの
+ * 設定吹き出し（個人タブの「⋯」と同じ項目。ただし削除は無い）を開く
+ * 入口になる（チャット画面のヘッダー・発言・参加者チップで使う）。
+ * 吹き出しの位置決めに使うため、ボタンの矩形を渡す。menuAnchorId は
+ * 吹き出し側の anchorId と対応させ、同じアイコンの再タップで閉じられる
+ * ようにする。ボタンの大きさはアイコンと同寸にし、周りのレイアウトは
+ * 変えない。
  */
 export function Avatar({
   imageUrl,
@@ -113,7 +117,9 @@ export function Avatar({
   themeColor,
   size,
   eager = false,
-  onTapSettings,
+  onTapMenu,
+  menuAnchorId,
+  menuExpanded = false,
   thinRing = false,
 }: {
   imageUrl: string | null;
@@ -121,7 +127,9 @@ export function Avatar({
   themeColor: string;
   size: number;
   eager?: boolean;
-  onTapSettings?: () => void;
+  onTapMenu?: (anchor: { top: number; bottom: number; left: number; right: number }) => void;
+  menuAnchorId?: string;
+  menuExpanded?: boolean;
   /** イメージカラーの枠を細くする（音声再生フッターの小さいアイコン用）。 */
   thinRing?: boolean;
 }) {
@@ -147,12 +155,17 @@ export function Avatar({
       : `0 0 0 2px var(--surface), 0 0 0 4px ${ring}`,
   } as const;
   const wrap = (frame: ReactNode) =>
-    onTapSettings ? (
+    onTapMenu ? (
       <button
         type="button"
-        onClick={onTapSettings}
-        aria-label={T.settingsEdit.sheetAria(name)}
-        aria-haspopup="dialog"
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          onTapMenu({ top: r.top, bottom: r.bottom, left: r.left, right: r.right });
+        }}
+        data-cell-menu-anchor={menuAnchorId}
+        aria-label={T.characterMenu.menuAria(name)}
+        aria-haspopup="menu"
+        aria-expanded={menuExpanded}
         className="block min-h-0 shrink-0 rounded-full p-0 leading-none"
         style={{ width: size, height: size, background: "transparent" }}
       >
@@ -164,9 +177,9 @@ export function Avatar({
   if (!imageUrl || errorUrl === imageUrl) {
     return wrap(
       <span
-        aria-label={onTapSettings ? undefined : name}
-        role={onTapSettings ? undefined : "img"}
-        aria-hidden={onTapSettings ? true : undefined}
+        aria-label={onTapMenu ? undefined : name}
+        role={onTapMenu ? undefined : "img"}
+        aria-hidden={onTapMenu ? true : undefined}
         className="relative block shrink-0 overflow-hidden rounded-full"
         style={frameStyle}
       >
@@ -177,7 +190,7 @@ export function Avatar({
   const loaded = loadedUrl === imageUrl || loadedAvatarUrls.has(avatarUrlKey(imageUrl));
   return wrap(
     <span
-      aria-hidden={onTapSettings ? true : undefined}
+      aria-hidden={onTapMenu ? true : undefined}
       className="relative block shrink-0 overflow-hidden rounded-full"
       style={frameStyle}
     >
