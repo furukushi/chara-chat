@@ -664,27 +664,14 @@ async function applyBlurbResult(db: Db, novel: NovelRow, _work: NovelWorkRow, ou
 }
 
 async function applyWorkResult(db: Db, novel: NovelRow, work: NovelWorkRow, output: string) {
-  // 文字化け対策: 少量ならその箇所だけ取り除いて部分採用し、多量なら
-  // 全体を棄却して同じ条件で再生成するのではなく、文字化け箇所だけを
-  // 直す修正指示（JSON形式の工程）へ回す。JSONでない工程の多量の
-  // 文字化けは失敗として自動再生成へ回す（3回目以降は条件変更付き）。
+  // 欠損した文字を黙って消さず、JSON は修正へ、本文は既存の再試行へ回す。
   const garbled = output.match(/[\uFFFD\uD800-\uDFFF]/gu)?.length ?? 0;
   const escaped = output.match(/\\ufffd/giu)?.length ?? 0;
   const garbledCount = garbled + escaped;
   if (garbledCount > 0) {
-    if (garbledCount <= 8 && garbledCount / Math.max(1, output.length) <= 0.002) {
-      output = output
-        .replace(/\\ufffd/giu, "")
-        .replace(/[\uFFFD\uD800-\uDFFF]/gu, "");
-      await appendNovelWorkLog(
-        db,
-        work,
-        "文字化けを除去して採用",
-        `生成結果に文字化けが${garbledCount}箇所ありました。少量のため、その箇所だけを取り除いて採用します。`,
-      );
-    } else if (JSON_WORK_KINDS.has(work.kind)) {
+    if (JSON_WORK_KINDS.has(work.kind)) {
       throw new JsonFormatError(
-        `生成結果に文字化け（�）が${garbledCount}箇所あります。内容は変えず、文字化けした箇所だけを文脈から復元して直してください。復元できない箇所は、その文字を取り除いてください。`,
+        `生成結果に文字化け（�）が${garbledCount}箇所あります。内容は変えず、文字化けした箇所だけを文脈から復元して直してください。復元できない箇所はそのまま残してください。`,
       );
     } else {
       throw new Error(`生成結果に文字化けが${garbledCount}箇所あります。再生成します`);
@@ -725,10 +712,23 @@ async function applyWorkResult(db: Db, novel: NovelRow, work: NovelWorkRow, outp
   }
 }
 
+// 自動再試行でも work_id は同じ。開始時刻（ミリ秒）を試行IDとして照合し、
+// 遅れて届いた結果や監視処理と競合しても最初の1件だけが状態を進める。
+async function finishAttempt(db: Db, work: NovelWorkRow, status: "done" | "failed" | "rate_wait" | "auth_wait",
+  failReason = "", failDetail = "") {
+  if (!work.startedAt) return false;
+  const table = schema.novelWorkItems;
+  const rows = await db.update(table)
+    .set({ status, failReason, failDetail, finishedAt: new Date() })
+    .where(and(eq(table.id, work.id), eq(table.status, "processing"), eq(table.startedAt, work.startedAt)))
+    .returning({ id: table.id });
+  return rows.length > 0;
+}
+
 export const novelMediatorActions = {
   getNovelWorkItems: defineAction({
     description:
-      "小説の仲介用: 未処理の小説生成の仕事を最古の1件だけ返します（チャット返信・レビュー・再生成より低優先度で、それらの待ちがある間は空を返します）。item の engine が claude の場合は分離Claude Codeの出力を、copilot の場合は分離GitHub Copilot CLIの出力（システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し、model を --model に渡す）を、codex の場合は分離Codex CLIの出力（システムプロンプトを model_instructions_file で分離して渡し、model を -m に渡す。auto の時は -m を付けない）を、gemini の場合はGemini APIアダプタの出力（システムプロンプトを systemInstruction で分離して渡し、model を --model に渡す。auto も --model auto と明示してよい）を、antigravity の場合はAntigravity CLIアダプタの出力（システムプロンプトとユーザープロンプトを区切り付きで連結して渡し、model を --model に渡す。auto も --model auto と明示してよい）を、muse の場合は仲介エージェント自身が材料に従って生成した結果を、completeNovelWork へ原文のまま渡してください。web_search=true の item（リサーチ工程＝事前リサーチ・構想後の不足情報リサーチで、検索が可能なエンジンの場合。構想生成・章別シーン割り・構想の練り直しでは検索を有効化しません）は、生成するAIが必要に応じてWeb検索できるよう、エンジンごとの検索有効化（Claude Code は WebSearch / WebFetch だけを許可、Codex CLI は web_search=\"live\"、Gemini と Antigravity CLI は --web-search、Muse は仲介自身が検索してよい）を仲介手順に従って行ってください。web_search=false の item では検索を有効化せず、Codex CLI では web_search=\"disabled\" を明示し、Gemini と Antigravity CLI では --web-search を付けないでください（GitHub Copilot は検索ツールが無いため常に検索なしで、リサーチの item はその場合 engine=muse へ振り替えて渡されます）。kind が research の item は、Web検索で調べた結果を指定形式のJSONで渡します（kind_label が「事前リサーチ」のものは構想前の事前リサーチ）。kind が cover の item は、仲介エージェント自身が画像生成ツールで表紙イラスト（縦横比2:3、タイトル等の文字なし）を生成し、completeNovelCover へ画像ファイルを渡します（cover も常に engine=muse で渡されます）。json_fix=true の item は、前回の生成結果がJSON形式違反だったため自動で入った修正指示です。新規生成や再検索はせず、プロンプトの材料（違反した出力）の形式だけを直した結果を completeNovelWork へ渡してください（research の json_fix でもWeb検索は不要です）。",
+      "小説の仲介用: 未処理の小説生成の仕事を最古の1件だけ返します（チャット返信・レビュー・再生成より低優先度で、それらの待ちがある間は空を返します）。item の engine が claude の場合は分離Claude Codeの出力を、copilot の場合は分離GitHub Copilot CLIの出力（システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し、model を --model に渡す）を、codex の場合は分離Codex CLIの出力（システムプロンプトを model_instructions_file で分離して渡し、model を -m に渡す。auto の時は -m を付けない）を、gemini の場合はGemini APIアダプタの出力（システムプロンプトを systemInstruction で分離して渡し、model を --model に渡す。auto も --model auto と明示してよい）を、antigravity の場合はAntigravity CLIアダプタの出力（システムプロンプトとユーザープロンプトを区切り付きで連結して渡し、model を --model に渡す。auto も --model auto と明示してよい）を、muse の場合は仲介エージェント自身が材料に従って生成した結果を、completeNovelWork へ渡してください。分離生成は output_file_base64（$file）と output_bytes、Muse自身の生成は output を使います。書き戻しには beginNovelWork が返した attempt_id が必須です。web_search=true の item（リサーチ工程＝事前リサーチ・構想後の不足情報リサーチで、検索が可能なエンジンの場合。構想生成・章別シーン割り・構想の練り直しでは検索を有効化しません）は、生成するAIが必要に応じてWeb検索できるよう、エンジンごとの検索有効化（Claude Code は WebSearch / WebFetch だけを許可、Codex CLI は web_search=\"live\"、Gemini と Antigravity CLI は --web-search、Muse は仲介自身が検索してよい）を仲介手順に従って行ってください。web_search=false の item では検索を有効化せず、Codex CLI では web_search=\"disabled\" を明示し、Gemini と Antigravity CLI では --web-search を付けないでください（GitHub Copilot は検索ツールが無いため常に検索なしで、リサーチの item はその場合 engine=muse へ振り替えて渡されます）。kind が research の item は、Web検索で調べた結果を指定形式のJSONで渡します（kind_label が「事前リサーチ」のものは構想前の事前リサーチ）。kind が cover の item は、仲介エージェント自身が画像生成ツールで表紙イラスト（縦横比2:3、タイトル等の文字なし）を生成し、completeNovelCover へ画像ファイルを渡します（cover も常に engine=muse で渡されます）。json_fix=true の item は、前回の生成結果がJSON形式違反だったため自動で入った修正指示です。新規生成や再検索はせず、プロンプトの材料（違反した出力）の形式だけを直した結果を completeNovelWork へ渡してください（research の json_fix でもWeb検索は不要です）。",
     request: z.object({}),
     response: z.object({ items: z.array(workItemShape) }),
     async handler(ctx) {
@@ -821,52 +821,70 @@ export const novelMediatorActions = {
   }),
 
   beginNovelWork: defineAction({
-    description: "小説の仲介用: 仕事を pending から processing へ原子的に遷移させます。二重生成の防止のため、最初に遷移できた仲介だけが ok=true を受け取ります。",
+    description: "小説の仲介用: 仕事を pending から processing へ原子的に遷移させます。二重生成の防止のため、最初に遷移できた仲介だけが ok=true を受け取ります。返された attempt_id はこの試行の全ての書き戻しに必須です。",
     request: z.object({ work_id: z.number().int().positive() }),
-    response: z.object({ ok: z.boolean() }),
+    response: z.object({ ok: z.boolean(), attempt_id: z.number().nullable() }),
     async handler(ctx, args) {
       const db = getDb(ctx);
+      const startedAt = new Date();
       const res = await db
         .update(schema.novelWorkItems)
-        .set({ status: "processing", startedAt: new Date() })
+        .set({ status: "processing", startedAt, failReason: "", failDetail: "" })
         .where(and(eq(schema.novelWorkItems.id, args.work_id), eq(schema.novelWorkItems.status, "pending")))
         .returning({ id: schema.novelWorkItems.id });
-      return { ok: res.length > 0 };
+      return { ok: res.length > 0, attempt_id: res.length ? startedAt.getTime() : null };
     },
   }),
 
   completeNovelWork: defineAction({
     description:
-      "小説の仲介用: 生成結果を書き戻します。分離生成（Claude / Copilot / Codex / Gemini / Antigravity）の結果は、本文を書き写さず output_file_base64 に生成出力ファイル（output.txt）を指定して渡してください（ファイルの実バイト列が届きます）。仲介自身が書いた結果（muse・json_fix）は output に平文で渡します。processing の時だけ受理します。結果の解釈（構想JSONの検証・シーン保存・推敲の記録など）はサーバ側で行います。JSON形式の出力を要求する工程（構想・章別シーン割り・構想の練り直し・リサーチ・推敲の全体／文体チェック）で結果が形式違反（解釈できない・必須項目の欠落など）だった場合は、失敗として確定せず、その出力を材料に形式だけを直す修正指示（json_fix=true の item）を自動で1回だけ追加実行します。修正後も形式違反だった場合や、それ以外の生成失敗の場合は、停止せずに最大5回まで自動で再生成します（再生成のたびに、形式違反への修正指示も改めて1回入ります。間隔指定のシーン生成は従来通り次回予定での再試行です）。上限まで再生成しても失敗したら要対応として止まります。",
-    request: z.object({ work_id: z.number().int().positive(), output: z.string().max(1600100).optional(), output_file_base64: z.string().max(1700000).optional() }),
-    response: z.object({ ok: z.boolean() }),
+      "小説の仲介用: 生成結果を書き戻します。分離生成（Claude / Copilot / Codex / Gemini / Antigravity）の結果は、output_bytes に生成時のバイト数を、output_file_base64 に生成出力ファイル（output.txt）を指定して渡してください（ファイルの実バイト列が届きます）。retry_transfer=true なら生成は行わず同じファイルを再送してください。仲介自身が書いた結果（muse）は output に平文で渡します。processing の時だけ受理します。結果の解釈（構想JSONの検証・シーン保存・推敲の記録など）はサーバ側で行います。JSON形式の出力を要求する工程（構想・章別シーン割り・構想の練り直し・リサーチ・推敲の全体／文体チェック）で結果が形式違反（解釈できない・必須項目の欠落など）だった場合は、失敗として確定せず、その出力を材料に形式だけを直す修正指示（json_fix=true の item）を自動で1回だけ追加実行します。修正後も形式違反だった場合や、それ以外の生成失敗の場合は、停止せずに最大5回まで自動で再生成します（再生成のたびに、形式違反への修正指示も改めて1回入ります。間隔指定のシーン生成は従来通り次回予定での再試行です）。上限まで再生成しても失敗したら要対応として止まります。",
+    request: z.object({
+      work_id: z.number().int().positive(),
+      attempt_id: z.number().int().positive(),
+      output: z.string().max(1600100).optional(),
+      output_bytes: z.number().int().positive().optional(),
+      output_file_base64: z.string().max(1700000).optional(),
+    }),
+    response: z.object({ ok: z.boolean(), retry_transfer: z.boolean().optional(), detail: z.string().optional() }),
     // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
     privileged: [privileged.resolveMediatorPaths],
     async handler(ctx, args) {
       const db = getDb(ctx);
       const rows = await db.select().from(schema.novelWorkItems).where(eq(schema.novelWorkItems.id, args.work_id));
       const work = rows[0];
-      if (!work || work.status !== "processing") return { ok: false };
+      if (!work || work.startedAt?.getTime() !== args.attempt_id || work.status !== "processing") return { ok: false };
       const novel = await getPlanNovel(db, work.novelId);
       if (!novel) return { ok: false };
-      // 生成結果が返ってきた＝そのエンジンのログインは生きているため、
-      // 赤色表示用のログイン切れ記録を消す（表紙と、仲介自身が担う
-      // muse の仕事はエンジンを使わないため対象外。リサーチも検索が
-      // 可能なエンジンで実行される場合は対象になる）。
-      let output = "";
-      let transportError: unknown;
-      try { output = args.output_file_base64 != null ? decodeNovelFileOutput(args.output_file_base64) : decodeNovelOutput(args.output ?? ""); } catch (e) { transportError = e; }
-      await recordResponse(db, work, transportError ? String(transportError) : output);
-      if (work.kind !== "cover" && output.trim()) {
-        const ai = await resolveWorkAi(db, novel, work);
-        if (ai.engine !== "muse") await clearEngineAuthError(db, ai.engine);
-      }
-      await db
-        .update(schema.novelWorkItems)
-        .set({ status: "done", finishedAt: new Date() })
-        .where(eq(schema.novelWorkItems.id, work.id));
+      if (work.kind === "cover") return { ok: false };
+      let output: string;
       try {
-        if (transportError) throw transportError;
+        if (args.output_file_base64 != null || args.output_bytes != null) {
+          if (args.output != null || !args.output_file_base64 || !args.output_bytes) {
+            throw new Error("ファイルと生成時のバイト数を指定してください");
+          }
+          output = decodeNovelFileOutput(args.output_file_base64, args.output_bytes);
+        } else {
+          if (!args.output?.trim()) throw new Error("生成結果がありません");
+          output = decodeNovelOutput(args.output);
+        }
+      } catch (e) {
+        // 生成履歴・試行回数は消費しない。仲介は同じ試行の出力を再送できる。
+        const detail = e instanceof Error ? e.message : String(e);
+        // 仲介が再送中に途切れた場合も、監視が高コストな生成からやり直さないようにする。
+        const table = schema.novelWorkItems;
+        const waiting = await db.update(table)
+          .set({ failReason: "transfer_error", failDetail: detail })
+          .where(and(eq(table.id, work.id), eq(table.status, "processing"), eq(table.startedAt, work.startedAt)))
+          .returning({ id: table.id });
+        if (!waiting.length) return { ok: false };
+        return { ok: false, retry_transfer: true, detail };
+      }
+      const ai = await resolveWorkAi(db, novel, work);
+      if (!await finishAttempt(db, work, "done")) return { ok: false };
+      await recordResponse(db, work, output);
+      if (ai.engine !== "muse") await clearEngineAuthError(db, ai.engine);
+      try {
         await applyWorkResult(db, novel, work, output);
       } catch (e) {
         const detail = e instanceof Error ? e.message : String(e);
@@ -933,6 +951,7 @@ export const novelMediatorActions = {
       "小説の仲介用: 表紙生成（kind=cover）の結果画像を書き戻します。processing の時だけ受理します。画像の実体は blobs に保存し、作品の表紙として設定します（以前の表紙があれば実体ごと差し替えます）。画像はファイルとして渡してください（image_base64 にファイルを指定すると実バイト列が届きます）。",
     request: z.object({
       work_id: z.number().int().positive(),
+      attempt_id: z.number().int().positive(),
       image_base64: z.string().min(1).max(20_000_000),
       image_mime: z.string().trim().min(1).max(100),
     }),
@@ -941,7 +960,7 @@ export const novelMediatorActions = {
       const db = getDb(ctx);
       const rows = await db.select().from(schema.novelWorkItems).where(eq(schema.novelWorkItems.id, args.work_id));
       const work = rows[0];
-      if (!work || work.status !== "processing" || work.kind !== "cover") return { ok: false };
+      if (!work || work.startedAt?.getTime() !== args.attempt_id || work.status !== "processing" || work.kind !== "cover") return { ok: false };
       const novel = await getPlanNovel(db, work.novelId);
       if (!novel) return { ok: false };
       const allowed = ["image/png", "image/jpeg", "image/webp"];
@@ -949,8 +968,12 @@ export const novelMediatorActions = {
       const bytes = new Uint8Array(Buffer.from(args.image_base64, "base64"));
       if (!bytes.length) throw new Error("画像データを読み取れませんでした");
       if (validImageMime(bytes) !== args.image_mime) throw new Error("画像データが壊れているため保存できませんでした");
-      const key = `novel-cover/${novel.id}-${Date.now()}`;
+      const key = `novel-cover/${novel.id}-${crypto.randomUUID()}`;
       await ctx.blobs.put(key, bytes, { contentType: args.image_mime });
+      if (!await finishAttempt(db, work, "done")) {
+        await ctx.blobs.delete(key).catch(() => {});
+        return { ok: false };
+      }
       if (novel.coverBlobKey) await ctx.blobs.delete(novel.coverBlobKey).catch(() => {});
       // 縮小版は旧表紙のものなので一緒に消す（新しい表紙の縮小版は画面側が
       // 原寸を読み込んだ時に作り直して登録する）。
@@ -958,10 +981,6 @@ export const novelMediatorActions = {
       await recordResponse(db, work, "表紙画像を生成して設定しました");
       await recordAttemptResult(db, work, "done");
       await updateNovel(db, novel.id, { coverBlobKey: key, coverThumbBlobKey: null });
-      await db
-        .update(schema.novelWorkItems)
-        .set({ status: "done", finishedAt: new Date() })
-        .where(eq(schema.novelWorkItems.id, work.id));
       if (novel.failStage === "cover") await clearNovelFail(db, novel.id);
       await appendNovelWorkLog(db, work, "表紙画像", "表紙画像を生成して設定しました");
       invalidateScopedQueries(ctx, [["home"], ["novels"], ["novel"], ["novel-header"], ["novel-detail"], ["novel-plan"], ["novelCompletionNotices"], ["last-read-novel"], ["queue"]]);
@@ -971,9 +990,10 @@ export const novelMediatorActions = {
 
   failNovelWork: defineAction({
     description:
-      "小説の仲介用: 生成の失敗を書き戻します。engine にはその item の engine を渡してください（通知・ログにエンジン名を出すため）。reason が auth_error の場合は失敗として確定せず、ログイン待ちとしてキューに残し、再ログイン後に自動で再開します。reason が rate_limited（生成AIの使用量上限。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）の場合も失敗として確定せず、制限待ちとしてキューに残し、detail に含まれるリセット時刻（解釈できなければ1時間後、クレジット枯渇らしい場合は24時間後）に自動で再開します（自動再生成の回数には数えません）。それ以外は工程ごとの失敗規則で処理し、停止せずに最大5回まで自動で再生成します（JSON形式の工程では再生成ごとに形式だけを直す修正指示も改めて1回入ります。間隔指定のシーン生成は従来通り次回予定での再試行です）。上限まで再生成しても失敗したら要対応として止まります。全工程（構想・構想レビュー・リサーチ・執筆用資料・シーン・要約・推敲・紹介文・表紙）共通です。",
+      "小説の仲介用: 生成の失敗を書き戻します。ファイル転送が再送を含め3回失敗したら transfer_error で報告し、出力を保持して停止します。engine にはその item の engine を渡してください（通知・ログにエンジン名を出すため）。reason が auth_error の場合は失敗として確定せず、ログイン待ちとしてキューに残し、再ログイン後に自動で再開します。reason が rate_limited（生成AIの使用量上限。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）の場合も失敗として確定せず、制限待ちとしてキューに残し、detail に含まれるリセット時刻（解釈できなければ1時間後、クレジット枯渇らしい場合は24時間後）に自動で再開します（自動再生成の回数には数えません）。それ以外は工程ごとの失敗規則で処理し、停止せずに最大5回まで自動で再生成します（JSON形式の工程では再生成ごとに形式だけを直す修正指示も改めて1回入ります。間隔指定のシーン生成は従来通り次回予定での再試行です）。上限まで再生成しても失敗したら要対応として止まります。全工程（構想・構想レビュー・リサーチ・執筆用資料・シーン・要約・推敲・紹介文・表紙）共通です。",
     request: z.object({
       work_id: z.number().int().positive(),
+      attempt_id: z.number().int().positive(),
       reason: z.string().trim().min(1).max(100),
       detail: z.string().max(4000).optional(),
       engine: z.enum(REPLY_ENGINES).optional(),
@@ -985,15 +1005,13 @@ export const novelMediatorActions = {
       const db = getDb(ctx);
       const rows = await db.select().from(schema.novelWorkItems).where(eq(schema.novelWorkItems.id, args.work_id));
       const work = rows[0];
-      if (!work || work.status !== "processing") return { ok: true };
+      if (!work || work.startedAt?.getTime() !== args.attempt_id || work.status !== "processing") return { ok: true };
       const novel = await getPlanNovel(db, work.novelId);
       const detail = (args.detail ?? "").trim();
+      const status = args.reason === "auth_error" ? "auth_wait" : args.reason === "rate_limited" ? "rate_wait" : "failed";
+      if (!await finishAttempt(db, work, status, args.reason, detail)) return { ok: true };
       await recordResponse(db, work, JSON.stringify({ failure: args.reason, detail }));
       if (args.reason === "auth_error") {
-        await db
-          .update(schema.novelWorkItems)
-          .set({ status: "auth_wait", failReason: "auth_error", failDetail: detail, finishedAt: new Date() })
-          .where(eq(schema.novelWorkItems.id, work.id));
         await recordAttemptResult(db, work, "auth_wait", detail);
         await appendNovelWorkLog(db, work, "ログイン待ち", detail || `${engineLabel(args.engine ?? "claude")}のログイン切れのため保留`);
         await notifyAuthFailure(db, `小説「${novel?.title || "（タイトル未定）"}」の${WORK_KIND_LABELS[work.kind] ?? work.kind}`, args.engine);
@@ -1008,19 +1026,11 @@ export const novelMediatorActions = {
         // releaseDueRateHeldNovelWork が担う。
         const now = Date.now();
         const resumeAt = rateLimitResumeAt(detail, now);
-        await db
-          .update(schema.novelWorkItems)
-          .set({ status: "rate_wait", failReason: "rate_limited", failDetail: detail, finishedAt: new Date(now) })
-          .where(eq(schema.novelWorkItems.id, work.id));
         await recordAttemptResult(db, work, "rate_wait", detail);
         await appendNovelWorkLog(db, work, "制限待ち", `理由: rate_limited（${engineLabel(args.engine ?? "claude")}の使用量上限）。${formatResumeAt(resumeAt)}（日本時間）に自動で再開します。${detail ? `\n詳細: ${detail}` : ""}`);
         invalidateScopedQueries(ctx, [["home"], ["novels"], ["novel"], ["novel-header"], ["novel-detail"], ["novel-plan"], ["novelCompletionNotices"], ["last-read-novel"], ["queue"]]);
         return { ok: true };
       }
-      await db
-        .update(schema.novelWorkItems)
-        .set({ status: "failed", failReason: args.reason, failDetail: detail, finishedAt: new Date() })
-        .where(eq(schema.novelWorkItems.id, work.id));
       await recordAttemptResult(db, work, "failed", `${args.reason}${detail ? `: ${detail}` : ""}`);
       await appendNovelWorkLog(db, work, "失敗", `理由: ${args.reason}${detail ? `\n${detail}` : ""}`);
       let autoRetry: number | null = null;

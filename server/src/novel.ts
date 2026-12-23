@@ -1547,6 +1547,11 @@ detail: string,
 ): Promise<number | null> {
 const payload = parseJsonObjectSafe(work.payloadJson);
 const stageLabel = WORK_KIND_LABELS[work.kind]?? work.kind;
+// 転送だけの障害では、シーンの試行回数も再生成の予算も消費しない。
+if (reason === "transfer_error") {
+await setNovelFail(db, novel.id, work.kind, stageLabel, reason, detail, true);
+return null;
+}
 // payload の回数で数える工程（構想・推敲・紹介文）共通の判定。
 // 上限未満なら失敗を再試行待ちとして記録して同じ仕事を再生成へ戻し、
 // 上限に達していたら要対応として止める。
