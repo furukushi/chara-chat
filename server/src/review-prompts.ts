@@ -209,7 +209,7 @@ export function buildAutoCreateReviewPrompt(input: {
   sourceJson: string;
 }): { systemPrompt: string; userPrompt: string } {
   const contextLines = [
-    "（このレビューは、キャラクター自動作成で生成されたばかりの設定に対する見直しです。対象の発言はありません。生成の元になった入力は次の通りです）",
+    "（このレビューは、キャラクター自動作成で生成されたばかりの設定に対する見直しです。対象の発言はありません。説明や修正指示で利用者が「お任せ」「補ってほしい」等の創作・補完を求めている部分について、作成時に補われた設定は方向性に矛盾しない限り削らず尊重してください。生成の元になった入力は次の通りです）",
     "",
     `名前: ${input.name}`,
     "",

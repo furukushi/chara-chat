@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { TEXTS as T } from "./display-texts";
 import { FIELDS, errMsg } from "./shared";
-import { useBackdropClose } from "./sheets";
+import { SheetHeader, useBackdropClose } from "./sheets";
 import { ImageSelectField } from "./image-edit";
 import type { SelectedImage } from "./image-edit";
 
@@ -20,6 +20,62 @@ export type AutoCreateInput = {
  * 入力中にアプリを離れても復帰できるよう、追加ページが控えとして
  * 保存・復元する。 */
 export type AutoCreateDraftInput = AutoCreateInput & { imageUrl: string };
+
+function AutoCreateTipsSheet({ onClose }: { onClose: () => void }) {
+  const backdrop = useBackdropClose(onClose);
+  const C = T.characterAutoCreate;
+  return (
+    <div
+      className="sheet-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label={C.tipsTitle}
+      {...backdrop}
+    >
+      <div
+        className="flex max-h-full w-full max-w-md flex-col rounded-3xl p-5"
+        style={{ background: "var(--surface)", color: "var(--text)" }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <SheetHeader title={C.tipsTitle} closeAria={C.tipsCloseAria} onClose={onClose} />
+        <div className="mt-3 min-h-0 flex-1 space-y-3 overflow-y-auto pr-0.5 text-sm leading-relaxed">
+          <p style={{ color: "var(--dim)" }}>{C.tipsIntro}</p>
+          <div className="space-y-3">
+            {C.tipsItems.map((item) => (
+              <div key={item.heading}>
+                <p className="font-bold" style={{ color: "var(--text)" }}>
+                  {item.heading}
+                </p>
+                <p className="mt-0.5 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+                  {item.body}
+                </p>
+              </div>
+            ))}
+          </div>
+          <div className="space-y-2.5 pt-1">
+            <p className="text-xs font-bold" style={{ color: "var(--text)" }}>
+              {C.tipsExamplesHeading}
+            </p>
+            {C.tipsExamples.map((ex) => (
+              <div
+                key={ex.label}
+                className="rounded-2xl p-3"
+                style={{ background: "var(--surface-alt)", border: "1px solid var(--border)" }}
+              >
+                <p className="text-xs font-bold" style={{ color: "var(--text)" }}>
+                  {ex.label}
+                </p>
+                <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+                  {ex.body}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function CharacterAutoCreateForm({
   initial,
@@ -44,6 +100,7 @@ export function CharacterAutoCreateForm({
   const [imageUrl, setImageUrl] = useState(initial?.imageUrl ?? "");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [tipsOpen, setTipsOpen] = useState(false);
   const ready = name.trim() !== "" && description.trim() !== "";
 
   // 入力途中の控え用に、現在の内容を呼び出し側へ渡す。開いた直後にも
@@ -82,9 +139,19 @@ export function CharacterAutoCreateForm({
         className="mt-1 w-full rounded-xl px-3 py-2.5"
         style={{ background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }}
       />
-      <label className="mt-4 block text-sm font-bold" style={{ color: "var(--text)" }} htmlFor="auto-create-description">
-        {T.characterAutoCreate.descriptionLabel}
-      </label>
+      <div className="mt-4 flex items-center justify-between gap-2">
+        <label className="block text-sm font-bold" style={{ color: "var(--text)" }} htmlFor="auto-create-description">
+          {T.characterAutoCreate.descriptionLabel}
+        </label>
+        <button
+          type="button"
+          onClick={() => setTipsOpen(true)}
+          className="shrink-0 rounded-full px-3 py-1 text-xs font-bold"
+          style={{ background: "var(--surface-alt)", color: "var(--accent)", border: "1px solid var(--border)" }}
+        >
+          {T.characterAutoCreate.tipsButton}
+        </button>
+      </div>
       <textarea
         id="auto-create-description"
         rows={6}
@@ -115,6 +182,7 @@ export function CharacterAutoCreateForm({
       >
         {busy ? submittingLabel : submitLabel}
       </button>
+      {tipsOpen && <AutoCreateTipsSheet onClose={() => setTipsOpen(false)} />}
     </div>
   );
 }
