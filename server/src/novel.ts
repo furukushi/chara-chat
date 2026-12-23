@@ -552,8 +552,10 @@ const model = isValidModelName(novel.model)
 ? global.codexModel
 : engine === "gemini"
 ? global.geminiModel
+: engine === "antigravity"
+? global.antigravityModel
 : global.claudeModel;
-return { engine, model, claudeModel: global.claudeModel, copilotModel: global.copilotModel, codexModel: global.codexModel, geminiModel: global.geminiModel };
+return { engine, model, claudeModel: global.claudeModel, copilotModel: global.copilotModel, codexModel: global.codexModel, geminiModel: global.geminiModel, antigravityModel: global.antigravityModel };
 }
 
 /** 確定済み作品ではスナップショットのAIを使う。 */

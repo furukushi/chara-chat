@@ -45,6 +45,20 @@ import type { Db } from "./core";
 // （auth_wait）、レート制限・quota は制限待ち（rate_wait）。
 // Web検索オンの item では Google 検索グラウンディングを付ける
 // （直接API経路でのみ効き、ヘルパーしか無い環境では検索なし）。
+// - "antigravity": 分離した Antigravity CLI（agy）の
+// 非対話実行が生成・見直しする。Google AI Pro 等のサブスクリプション
+// 枠を使い、APIキー課金なしで Gemini 系モデルを使える（既定は
+// "auto" で、--model 自体を付けず Antigravity CLI 側の既定モデルに
+// 任せる。モデル名は努力量込みのスラッグ gemini-4-neon-high 等）。
+// Copilot と同じくシステムプロンプトを分離して渡す手段が無いため、
+// 同梱アダプタ tools/antigravity-generate.py が区切り付きで連結して
+// stream-json 入力で渡す。ツールはアダプタが --settings の deny
+// ルールで無効化し（Web検索オンの時だけ read_url を許可）、
+// AIクレジットの超過課金も使わせない（useG1Credits=false）。
+// 利用量は契約枠（5時間ごとの回復＋週上限等）を消費し、小説の
+// ような長文生成は消費が重い。認証は Antigravity CLI へのログインが
+// 別途必要で、未ログイン・ログイン切れはログイン待ち（auth_wait）、
+// 枠の上限は制限待ち（rate_wait）に載せる。
 // - "codex": 分離した Codex CLI の
 // 非対話実行（codex exec）が生成・見直しする。ChatGPT の契約枠
 // （Plus 等）で GPT 系モデルを使える（既定は "auto" で、
@@ -88,11 +102,12 @@ export const CLAUDE_MODEL_KEY = "pref_claude_model";
 export const COPILOT_MODEL_KEY = "pref_copilot_model";
 export const CODEX_MODEL_KEY = "pref_codex_model";
 export const GEMINI_MODEL_KEY = "pref_gemini_model";
+export const ANTIGRAVITY_MODEL_KEY = "pref_antigravity_model";
 // 返信AIの値集合の正はこの定数群。検証（zod enum）もフォールバック判定もここを参照する。
 // 並びは画面の選択肢と同じ: Muse が一番上（未保存時のデフォルト）、
-// 他は表示名のアルファベット順（Claude / Codex CLI / Gemini /
-// GitHub Copilot）。
-export const REPLY_ENGINES = ["muse", "claude", "codex", "gemini", "copilot"] as const;
+// 他は表示名のアルファベット順（Antigravity CLI / Claude /
+// Codex CLI / Gemini / GitHub Copilot）。
+export const REPLY_ENGINES = ["muse", "antigravity", "claude", "codex", "gemini", "copilot"] as const;
 export type ReplyEngine = (typeof REPLY_ENGINES)[number];
 export const CLAUDE_MODEL_LABELS: Record<string, string> = { sonnet: "Sonnet", opus: "Opus", haiku: "Haiku", auto: "自動" };
 // Copilot のモデル文字列は、導入済み Copilot CLI（1.0.114）の /model 一覧に
@@ -152,9 +167,31 @@ export const GEMINI_MODEL_LABELS: Record<string, string> = {
   "gemini-3.1-pro-preview": "Gemini 3.1 Pro Preview",
 };
 
+// Antigravity CLI のモデル文字列は、公式ドキュメントのモデル一覧
+// （agy models の出力例）に載るスラッグのうち、Google AI Pro の枠で
+// 使える系統（Neon / Carbon / Hydrogen / Flash）を中心に載せる。
+// 努力量はスラッグ末尾（-low / -medium / -high / -xhigh）で決まる。
+// "auto" は --model 自体を付けず CLI 側の既定モデルに任せる。
+// 利用可能モデルは契約プランや時期で変わるため、使えないモデルは
+// 生成時にエラーになる（その場合は「自動」へ切り替える）。画面側の
+// 選択肢（display-texts.ts の ANTIGRAVITY_MODEL_OPTIONS）と表示名を
+// 揃えること。
+export const ANTIGRAVITY_MODEL_LABELS: Record<string, string> = {
+  auto: "自動",
+  "gemini-4-neon-high": "Gemini 4 Neon (High)",
+  "gemini-4-neon-medium": "Gemini 4 Neon (Medium)",
+  "gemini-4-carbon-high": "Gemini 4 Carbon (High)",
+  "gemini-4-carbon-medium": "Gemini 4 Carbon (Medium)",
+  "gemini-4-hydrogen-high": "Gemini 4 Hydrogen (High)",
+  "gemini-4-hydrogen-medium": "Gemini 4 Hydrogen (Medium)",
+  "gemini-3.8-flash-high": "Gemini 3.8 Flash (High)",
+  "gemini-3.8-flash-medium": "Gemini 3.8 Flash (Medium)",
+};
+
 /** エンジンの表示名（通知・ログ・画面で共用）。 */
 export const ENGINE_LABELS: Record<ReplyEngine, string> = {
   muse: "Muse",
+  antigravity: "Antigravity CLI",
   claude: "Claude",
   codex: "Codex CLI",
   gemini: "Gemini",
@@ -172,7 +209,7 @@ export function engineLabel(engine: string): string {
 
 /** そのエンジンの既定モデル。 */
 export function defaultModelForEngine(engine: ReplyEngine): string {
-  return engine === "copilot" || engine === "codex" || engine === "gemini" ? "auto" : "sonnet";
+  return engine === "copilot" || engine === "codex" || engine === "gemini" || engine === "antigravity" ? "auto" : "sonnet";
 }
 
 /** エンジンとモデルの組。model はそのエンジンで使うモデル文字列。 */
@@ -217,7 +254,7 @@ export function normalizeReplyAi(engine: string, model: string): ReplyAiChoice {
 
 /**
  * 全体設定の返信AI。model は選択中エンジンで使うモデルで、claudeModel /
- * copilotModel / codexModel / geminiModel はエンジンごとの保存値（切り替えて戻しても
+ * copilotModel / codexModel / geminiModel / antigravityModel はエンジンごとの保存値（切り替えて戻しても
  * 選択が残るよう、全てを保持する。muse の時は model = claudeModel）。
  */
 export type ReplyAiSettings = ReplyAiChoice & {
@@ -226,16 +263,18 @@ export type ReplyAiSettings = ReplyAiChoice & {
   copilotModel: string;
   codexModel: string;
   geminiModel: string;
+  antigravityModel: string;
 };
 
 export async function readReplyAiSettings(db: Db): Promise<ReplyAiSettings> {
-  const m = await getMetaMany(db, [REPLY_ENGINE_KEY, CLAUDE_MODEL_KEY, COPILOT_MODEL_KEY, CODEX_MODEL_KEY, GEMINI_MODEL_KEY]);
+  const m = await getMetaMany(db, [REPLY_ENGINE_KEY, CLAUDE_MODEL_KEY, COPILOT_MODEL_KEY, CODEX_MODEL_KEY, GEMINI_MODEL_KEY, ANTIGRAVITY_MODEL_KEY]);
   const engineRaw = m.get(REPLY_ENGINE_KEY) ?? "";
   const claudeModelRaw = m.get(CLAUDE_MODEL_KEY) ?? "";
   const copilotModelRaw = m.get(COPILOT_MODEL_KEY) ?? "";
   const codexModelRaw = m.get(CODEX_MODEL_KEY) ?? "";
   const geminiModelRaw = m.get(GEMINI_MODEL_KEY) ?? "";
-  // 既定は muse: 明示的に "claude" / "copilot" / "codex" / "gemini" と保存されて
+  const antigravityModelRaw = m.get(ANTIGRAVITY_MODEL_KEY) ?? "";
+  // 既定は muse: 明示的に "antigravity" / "claude" / "copilot" / "codex" / "gemini" と保存されて
   // いる場合だけそのエンジンにし、未保存・不正値は muse として扱う
   // （保存済みの値はそのまま尊重する）。
   const engine: ReplyEngine = isReplyEngine(engineRaw) ? engineRaw : "muse";
@@ -243,13 +282,15 @@ export async function readReplyAiSettings(db: Db): Promise<ReplyAiSettings> {
   const copilotModel = isValidModelName(copilotModelRaw) ? copilotModelRaw : "auto";
   const codexModel = isValidModelName(codexModelRaw) ? codexModelRaw : "auto";
   const geminiModel = isValidModelName(geminiModelRaw) ? geminiModelRaw : "auto";
+  const antigravityModel = isValidModelName(antigravityModelRaw) ? antigravityModelRaw : "auto";
   return {
     engine,
-    model: engine === "copilot" ? copilotModel : engine === "codex" ? codexModel : engine === "gemini" ? geminiModel : claudeModel,
+    model: engine === "copilot" ? copilotModel : engine === "codex" ? codexModel : engine === "gemini" ? geminiModel : engine === "antigravity" ? antigravityModel : claudeModel,
     claudeModel,
     copilotModel,
     codexModel,
     geminiModel,
+    antigravityModel,
   };
 }
 
@@ -263,7 +304,9 @@ export function replyAiLabel(s: ReplyAiChoice): string {
         ? CODEX_MODEL_LABELS
         : s.engine === "gemini"
           ? GEMINI_MODEL_LABELS
-          : CLAUDE_MODEL_LABELS;
+          : s.engine === "antigravity"
+            ? ANTIGRAVITY_MODEL_LABELS
+            : CLAUDE_MODEL_LABELS;
   return `${ENGINE_LABELS[s.engine]} / ${labels[s.model] ?? s.model}`;
 }
 
@@ -323,18 +366,20 @@ export async function recordEngineLoginVerified(
 /** エンジンごとのログイン設定済み記録。 */
 export async function readEngineLoginVerified(
   db: Db,
-): Promise<{ claude: boolean; copilot: boolean; codex: boolean; gemini: boolean }> {
+): Promise<{ claude: boolean; copilot: boolean; codex: boolean; gemini: boolean; antigravity: boolean }> {
   const m = await getMetaMany(db, [
     `${LOGIN_VERIFIED_META_PREFIX}claude`,
     `${LOGIN_VERIFIED_META_PREFIX}copilot`,
     `${LOGIN_VERIFIED_META_PREFIX}codex`,
     `${LOGIN_VERIFIED_META_PREFIX}gemini`,
+    `${LOGIN_VERIFIED_META_PREFIX}antigravity`,
   ]);
   return {
     claude: m.get(`${LOGIN_VERIFIED_META_PREFIX}claude`) === "1",
     copilot: m.get(`${LOGIN_VERIFIED_META_PREFIX}copilot`) === "1",
     codex: m.get(`${LOGIN_VERIFIED_META_PREFIX}codex`) === "1",
     gemini: m.get(`${LOGIN_VERIFIED_META_PREFIX}gemini`) === "1",
+    antigravity: m.get(`${LOGIN_VERIFIED_META_PREFIX}antigravity`) === "1",
   };
 }
 
@@ -352,17 +397,19 @@ export async function clearGlobalEngineAuthError(db: Db): Promise<void> {
 /** エンジンごとのログイン切れ記録（true = 最後の生成が auth_error）。 */
 export async function readEngineAuthErrors(
   db: Db,
-): Promise<{ claude: boolean; copilot: boolean; codex: boolean; gemini: boolean }> {
+): Promise<{ claude: boolean; copilot: boolean; codex: boolean; gemini: boolean; antigravity: boolean }> {
   const m = await getMetaMany(db, [
     `${AUTH_ERROR_META_PREFIX}claude`,
     `${AUTH_ERROR_META_PREFIX}copilot`,
     `${AUTH_ERROR_META_PREFIX}codex`,
     `${AUTH_ERROR_META_PREFIX}gemini`,
+    `${AUTH_ERROR_META_PREFIX}antigravity`,
   ]);
   return {
     claude: m.get(`${AUTH_ERROR_META_PREFIX}claude`) === "1",
     copilot: m.get(`${AUTH_ERROR_META_PREFIX}copilot`) === "1",
     codex: m.get(`${AUTH_ERROR_META_PREFIX}codex`) === "1",
     gemini: m.get(`${AUTH_ERROR_META_PREFIX}gemini`) === "1",
+    antigravity: m.get(`${AUTH_ERROR_META_PREFIX}antigravity`) === "1",
   };
 }

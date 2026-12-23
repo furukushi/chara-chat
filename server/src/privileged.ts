@@ -17,7 +17,7 @@
 // 汎用的なデフォルト」。この環境では既存パスがそのまま返るため、従来の
 // 動作は変わらない。
 //
-// checkEngineAvailability: 生成AI（Claude Code /
+// checkEngineAvailability: 生成AI（Antigravity CLI / Claude Code /
 // GitHub Copilot / Codex CLI / Gemini API）がこの環境で実行できるかの判定口。解決済み
 // バイナリが見つかるか（パスなら実在確認、コマンド名だけなら PATH 上を
 // 探す）と、認証情報ファイル（~/.claude/.credentials.json /
@@ -87,6 +87,7 @@ import { lookup } from "node:dns/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, join, resolve, sep } from "node:path";
 import {
+  DEFAULT_ANTIGRAVITY_BIN,
   DEFAULT_AVATAR_MANAGER_SLUG,
   DEFAULT_DECLARED_VOICES,
   DEFAULT_IRODORI_BIN,
@@ -155,6 +156,15 @@ export const privileged = definePrivilegedContracts({
       // 在る環境ではアダプタがそれを優先し、無い環境では環境変数
       // キー等で直接APIを呼ぶ。パスのみを仲介手順へ渡す。
       gemini_helper_path: z.string().max(1024),
+      // Antigravity 生成アダプタの起動コマンド（環境変数
+      // CHARA_CHAT_ANTIGRAVITY_ADAPTER_PATH で明示指定されたパス、
+      // または自アプリ同梱 tools/antigravity-generate.py を python3
+      // で起動する形。どちらも見つからなければ空文字）。
+      antigravity_cmd: z.string().max(1024),
+      // Antigravity CLI（agy）バイナリ（環境変数
+      // CHARA_CHAT_ANTIGRAVITY_BIN → 宣言既定値 → ~/.local/bin/agy
+      // → コマンド名 "agy"）。アダプタへ --bin で渡す。
+      antigravity_bin: z.string().min(1).max(1024),
       // 連携先（アバター総合管理）のスペース slug
       // （CHARA_CHAT_AVATAR_MANAGER_SLUG で指定。未指定時は空文字＝
       // 連携先なし）。
@@ -298,6 +308,11 @@ export const privileged = definePrivilegedContracts({
       // （環境変数 GEMINI_API_KEY / GOOGLE_API_KEY かキーファイル）
       // か接続ヘルパーの有無。中身は読まない。
       gemini: z.object({ binary: z.boolean(), credentials: z.boolean() }),
+      // Antigravity CLI: binary は同梱アダプタと agy バイナリ
+      // （宣言既定値を含む）の有無、credentials は認証情報ファイル
+      // （~/.gemini/antigravity-cli/antigravity-oauth-token 系）の
+      // 有無。中身は読まない。
+      antigravity: z.object({ binary: z.boolean(), credentials: z.boolean() }),
     }),
   },
 });
@@ -323,7 +338,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
   },
 
   async resolveMediatorPaths(args) {
-    return { ...resolvePaths(args.slug), ...resolveVoicePaths(args.slug), ...resolveGeminiPaths(args.slug) };
+    return { ...resolvePaths(args.slug), ...resolveVoicePaths(args.slug), ...resolveGeminiPaths(args.slug), ...resolveAntigravityPaths(args.slug) };
   },
 
   async writeCharacterCreateImage(args) {
@@ -458,6 +473,17 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
         paths.codex_credentials_path,
         join(paths.codex_home, "auth.json"),
       ]),
+      antigravity: (() => {
+        const a = resolveAntigravityPaths(args.slug);
+        const home = process.env.HOME?.trim() || homedir();
+        return {
+          binary: a.antigravity_cmd !== "" && (binaryExists(a.antigravity_bin) || a.antigravity_declared),
+          credentials: [
+            join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified"),
+            join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+          ].some((p) => existsSync(p)),
+        };
+      })(),
       gemini: {
         binary: resolveGeminiPaths(args.slug).gemini_cmd !== "",
         credentials:
@@ -850,6 +876,51 @@ function resolveGeminiPaths(slug?: string) {
       ? join(home, "workspace", "ts-spaces", slug, "tools", "gemini-generate.py")
       : "";
   return { gemini_cmd: adapter && existsSync(adapter) ? `python3 ${adapter}` : "" };
+}
+
+// Antigravity CLI 生成アダプタと agy バイナリの解決。アダプタは
+// Gemini と同じく、環境変数 CHARA_CHAT_ANTIGRAVITY_ADAPTER_PATH で
+// 明示指定されたパスと、自アプリ同梱アダプタ（自 slug の
+// tools/antigravity-generate.py）だけを使う。agy バイナリは環境変数
+// CHARA_CHAT_ANTIGRAVITY_BIN → 宣言既定値（env-defaults.ts。
+// 取り込む Muse が導入確認済みの環境でだけ書かれる）→
+// ~/.local/bin/agy → コマンド名 "agy" の順。宣言がある場合は、
+// privileged 側からバイナリが見えなくても導入済みとして扱う
+// （antigravity_declared。実際の生成は仲介のシェルが同じパスで
+// 実行する）。
+function resolveAntigravityPaths(slug?: string) {
+  const home = process.env.HOME?.trim() || homedir();
+  const expandHome = (v: string): string => {
+    if (v.startsWith("~/")) return join(home, v.slice(2));
+    if (v.startsWith("$HOME/")) return join(home, v.slice(6));
+    return v;
+  };
+  const explicitAdapter = process.env.CHARA_CHAT_ANTIGRAVITY_ADAPTER_PATH?.trim();
+  const antigravity_cmd = (() => {
+    if (explicitAdapter) {
+      const adapter = expandHome(explicitAdapter);
+      return existsSync(adapter) ? `python3 ${adapter}` : "";
+    }
+    const adapter =
+      slug && /^[a-z0-9][a-z0-9-]*$/.test(slug)
+        ? join(home, "workspace", "ts-spaces", slug, "tools", "antigravity-generate.py")
+        : "";
+    return adapter && existsSync(adapter) ? `python3 ${adapter}` : "";
+  })();
+  const binEnv = process.env.CHARA_CHAT_ANTIGRAVITY_BIN?.trim();
+  const declaredBin = DEFAULT_ANTIGRAVITY_BIN.trim();
+  const antigravity_bin = binEnv
+    ? expandHome(binEnv)
+    : declaredBin
+      ? expandHome(declaredBin)
+      : existsSync(join(home, ".local", "bin", "agy"))
+        ? join(home, ".local", "bin", "agy")
+        : "agy";
+  return {
+    antigravity_cmd,
+    antigravity_bin,
+    antigravity_declared: !binEnv && declaredBin !== "",
+  };
 }
 
 function executableFileExists(path: string): boolean {

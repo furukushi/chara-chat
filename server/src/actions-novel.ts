@@ -1136,7 +1136,7 @@ createNovel: defineAction({
 // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
 privileged: [privileged.resolveMediatorPaths],
 description:
-"小説を新規作成し、構想前の事前リサーチ（テーマ・物語の種・メインキャラから物語の前提になる現実の事実をWeb検索し、作品メモへ入れる）から開始して、続けて構想生成、構想後の不足情報リサーチと構想批評へ進みます。Web検索は、検索が可能なエンジン（Muse / Claude / Codex CLI / Gemini）ではそのエンジンで有効化され、GitHub Copilot の時だけ仲介が検索します。メインキャラは登録キャラクターから最大16人。engine / model で作品ごとのAI指定ができます（engine = claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。作成時に選んだ長さ（length_tier と target_chars）だけは覚え、次回の新規作成画面の長さの初期値に引き継ぎます（getNovelCreateDefaults）。",
+"小説を新規作成し、構想前の事前リサーチ（テーマ・物語の種・メインキャラから物語の前提になる現実の事実をWeb検索し、作品メモへ入れる）から開始して、続けて構想生成、構想後の不足情報リサーチと構想批評へ進みます。Web検索は、検索が可能なエンジン（Muse / Antigravity CLI / Claude / Codex CLI / Gemini）ではそのエンジンで有効化され、GitHub Copilot の時だけ仲介が検索します。メインキャラは登録キャラクターから最大16人。engine / model で作品ごとのAI指定ができます（engine = antigravity / claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。作成時に選んだ長さ（length_tier と target_chars）だけは覚え、次回の新規作成画面の長さの初期値に引き継ぎます（getNovelCreateDefaults）。",
 request: z.object({
 character_ids: z.array(z.number().int().positive()).min(1).max(16),
 length_tier: z.enum(["scene", "short", "medium", "long"]),
@@ -2422,7 +2422,7 @@ return { ok: true};
 updateNovelSettings: defineAction({
 privileged: [privileged.resolveMediatorPaths],
 description:
-"小説の作品設定を変更します。生成間隔と文体と文体見本と作品ごとのAI指定（engine = claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）は変更できます（間隔は次回予定を変更時刻から数え直し、文体と文体見本は次のシーン生成から反映）。文体見本は完成した作品でも変更できます。長さ・テーマ・物語の種・メインキャラの変更はレビュー中のみで、事前リサーチから構想を作り直します。確定前にキャラが削除されて要対応になった作品では、状態によらずメインキャラを外す／差し替えることができ、その場合も事前リサーチから構想を作り直します。",
+"小説の作品設定を変更します。生成間隔と文体と文体見本と作品ごとのAI指定（engine = antigravity / claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）は変更できます（間隔は次回予定を変更時刻から数え直し、文体と文体見本は次のシーン生成から反映）。文体見本は完成した作品でも変更できます。長さ・テーマ・物語の種・メインキャラの変更はレビュー中のみで、事前リサーチから構想を作り直します。確定前にキャラが削除されて要対応になった作品では、状態によらずメインキャラを外す／差し替えることができ、その場合も事前リサーチから構想を作り直します。",
 request: z.object({
 novel_id: novelIdArg,
 interval_kind: z.enum(["immediate", "minutes", "weekly"]).optional(),

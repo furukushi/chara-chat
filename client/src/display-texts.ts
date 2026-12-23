@@ -88,6 +88,23 @@ export const GEMINI_MODEL_OPTIONS: { value: string; label: string }[] = [
   { value: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro Preview" },
 ];
 
+// Antigravity CLI のモデル選択肢（全体設定・再生成・小説のAI指定で
+// 共用。サーバ側 reply-ai.ts の ANTIGRAVITY_MODEL_LABELS と値・
+// 表示名を揃えること。モデル名は努力量込みのスラッグで、契約で
+// 使えるモデルはプランにより異なる。「自動」は --model を付けず
+// CLI 側の既定モデルに任せる）。
+export const ANTIGRAVITY_MODEL_OPTIONS: { value: string; label: string }[] = [
+  { value: "auto", label: "自動（auto）" },
+  { value: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
+  { value: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)" },
+  { value: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)" },
+  { value: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)" },
+  { value: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)" },
+  { value: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)" },
+  { value: "gemini-3.8-flash-high", label: "Gemini 3.8 Flash (High)" },
+  { value: "gemini-3.8-flash-medium", label: "Gemini 3.8 Flash (Medium)" },
+];
+
 // Claude のモデル選択肢（全体設定・再生成・小説のAI指定で共用。
 // サーバ側 reply-ai.ts の CLAUDE_MODEL_LABELS と値・表示名を揃えること。
 // sonnet / opus / haiku はエイリアスで、その時点の最新版を指す）。
@@ -740,6 +757,7 @@ export const TEXTS = {
     engineCopilot: "GitHub Copilot",
     engineCodex: "Codex CLI",
     engineGemini: "Gemini",
+    engineAntigravity: "Antigravity CLI",
     start: "生成",
     starting: "開始中…",
     startFailed: "再生成を開始できませんでした",
@@ -876,10 +894,12 @@ export const TEXTS = {
     engineCopilot: "GitHub Copilot",
     engineCodex: "Codex CLI",
     engineGemini: "Gemini",
+    engineAntigravity: "Antigravity CLI",
     claudeModel: "Claudeのモデル",
     copilotModel: "Copilotのモデル",
     codexModel: "Codexのモデル",
     geminiModel: "Geminiのモデル",
+    antigravityModel: "Antigravity CLIのモデル",
     engineClaudeCaution:
       "Claudeの注意点: 生成にはClaudeの契約とログインが必要です。ログインが切れると返信が作れなくなります。生成は履歴とは完全に切り離されたヘッドレス実行で行われるため、普段の会話の記憶や人格がキャラの返信に混ざることはありません。キャラ設定と会話履歴だけを材料に返信を作ります。",
     engineMuseCaution:
@@ -888,6 +908,8 @@ export const TEXTS = {
       "GitHub Copilotのメリット: 課金中のCopilot枠を使え、GPT・Claude・Geminiなどモデルを選べます。デメリット: システムプロンプトを分離して渡せないため、キャラ設定と会話履歴を連結して渡します。その分、履歴に引っ張られて設定から外れやすくなる可能性があります。また月次AIクレジットを消費し、小説のような長文生成は消費が重くなります。使うにはCopilot CLIへのログインが別途必要で、認証が切れたりクレジットを使い切ったりすると生成が止まります。",
     engineCodexCaution:
       "Codex CLIのメリット: ChatGPTの契約枠（Plus等）でGPT系モデルを使えます。システムプロンプトを分離して渡せるため、キャラ設定が会話履歴に引っ張られにくくなります。デメリット: ChatGPTの使用量枠を消費し、小説のような長文生成は消費が重くなります。使うにはCodex CLIへのログインが別途必要で、認証が切れたり使用量上限に達したりすると生成が止まります。",
+    engineAntigravityCaution:
+      "Antigravity CLIのメリット: Google AI Pro等の契約枠でGemini系モデルを使え、APIキー課金がかかりません。デメリット: システムプロンプトを分離して渡せないため、キャラ設定と会話履歴を連結して渡します。その分、履歴に引っ張られて設定から外れやすくなる可能性があります。また契約枠（5時間ごとの回復と週上限）を消費し、小説のような長文生成は消費が重くなります。使うにはAntigravity CLIへのログインが別途必要で、認証が切れたり枠の上限に達したりすると生成が止まります（AIクレジットの超過課金は使いません）。",
     engineGeminiCaution:
       "Geminiのメリット: システムプロンプトを分離して渡せるためキャラ設定が会話履歴に引っ張られにくく、モデルも幅広く選べます。デメリット: トークン課金で、思考トークンも含まれるため長文生成は費用が積み上がります。無料枠は使えるモデルと上限が限られ、送信内容と返答が製品改善に使われます。使うにはGemini APIキーの設定が別途必要で、キーが無い・無効な場合や上限に達した場合は生成が止まります。Web検索はAPIキーを直接使う環境でのみ効き、接続ヘルパー経由の環境では検索なしで生成します。",
     globalSettingsSaveFailed: "設定の保存に失敗しました。もう一度お試しください。",
@@ -940,6 +962,7 @@ export const TEXTS = {
       copilot: "GitHub Copilot CLI",
       codex: "Codex CLI",
       gemini: "Gemini",
+      antigravity: "Antigravity CLI",
     } as Record<string, string>,
     notInstalled: (name: string) =>
       `${name}がこの環境に導入されていません。Museに「キャラクターチャットの生成に使えるよう、${name}を導入してログインまで済ませて」と頼んでください。`,
@@ -1167,6 +1190,7 @@ export const TEXTS = {
     aiCopilot: "GitHub Copilot",
     aiCodex: "Codex CLI",
     aiGemini: "Gemini",
+    aiAntigravity: "Antigravity CLI",
     createSubmit: "構想を作る",
     creating: "作成中…",
     errNoCharacter: "メインの登場人物を1人以上選んでください",

@@ -125,7 +125,7 @@ export const regenActions = {
   // ----------------------------------------------------- regeneration
 
   startRegeneration: defineAction({
-    description: "再生成を開始します: レビューモード中の会話で、対象の生成バッチ（request_id）について、現在のキャラ設定と凍結した元の文脈で、指定した段数（1〜10）・段ごとのAI種別（claude / muse / copilot / codex / gemini）とそのエンジンのモデル（選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで）で再生成を登録します。結果はチャットへ反映されず、再生成履歴にだけ保存されます（反映は adoptRegeneration）。自動生成・スケジュール生成のバッチも対象です。Web検索のON/OFFは元の生成のスナップショットから引き継ぎます（現在のチャット／グループ設定では決めません）。",
+    description: "再生成を開始します: レビューモード中の会話で、対象の生成バッチ（request_id）について、現在のキャラ設定と凍結した元の文脈で、指定した段数（1〜10）・段ごとのAI種別（antigravity / claude / muse / copilot / codex / gemini）とそのエンジンのモデル（選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで）で再生成を登録します。結果はチャットへ反映されず、再生成履歴にだけ保存されます（反映は adoptRegeneration）。自動生成・スケジュール生成のバッチも対象です。Web検索のON/OFFは元の生成のスナップショットから引き継ぎます（現在のチャット／グループ設定では決めません）。",
     request: z.object({
       target_kind: z.enum(["chat", "group"]),
       target_id: z.number().int().positive(),
@@ -275,7 +275,7 @@ export const regenActions = {
   }),
 
   getRegenerationWorkItems: defineAction({
-    description: "仲介用: pending の再生成を最古の1件だけ返します（実行は逐次）。各 item の engine / model はその段で選ばれたAI種別とそのエンジンのモデルで、返信生成と同じ規則で処理してください（claude = 分離Claude Codeで生成し model を --model に渡す / copilot = 分離GitHub Copilot CLIで生成し、システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し model を --model に渡す / codex = 分離Codex CLIで生成し、システムプロンプトを model_instructions_file で分離して渡し model を -m に渡す（auto の時は -m を付けない） / gemini = Gemini APIアダプタで生成し、システムプロンプトを systemInstruction で分離して渡し model を --model に渡す（auto も --model auto と明示してよい） / muse = 仲介エージェント自身が材料に従って文を考えて completeRegeneration へ代入する）。web_search は元の生成のスナップショットから引き継いだWeb検索ON/OFFで、返信生成と同じ規則で検索の有効化／無効化を生成コマンドへ反映してください（true の時は Claude Code は WebSearch / WebFetch だけを許可、Codex CLI は web_search=\"live\"、Gemini は --web-search、Muse は仲介自身が検索してよい。GitHub Copilot は検索なし。false の時は検索を有効化せず、Codex CLI では web_search=\"disabled\" を明示し、Gemini では --web-search を付けない）。結果は completeRegeneration / failRegeneration で書き戻し、通常の completeRequest / failRequest は使わないでください。",
+    description: "仲介用: pending の再生成を最古の1件だけ返します（実行は逐次）。各 item の engine / model はその段で選ばれたAI種別とそのエンジンのモデルで、返信生成と同じ規則で処理してください（claude = 分離Claude Codeで生成し model を --model に渡す / copilot = 分離GitHub Copilot CLIで生成し、システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し model を --model に渡す / codex = 分離Codex CLIで生成し、システムプロンプトを model_instructions_file で分離して渡し model を -m に渡す（auto の時は -m を付けない） / gemini = Gemini APIアダプタで生成し、システムプロンプトを systemInstruction で分離して渡し model を --model に渡す（auto も --model auto と明示してよい） / antigravity = Antigravity CLIアダプタで生成し、システムプロンプトとユーザープロンプトを区切り付きで連結して渡し model を --model に渡す（auto も --model auto と明示してよい） / muse = 仲介エージェント自身が材料に従って文を考えて completeRegeneration へ代入する）。web_search は元の生成のスナップショットから引き継いだWeb検索ON/OFFで、返信生成と同じ規則で検索の有効化／無効化を生成コマンドへ反映してください（true の時は Claude Code は WebSearch / WebFetch だけを許可、Codex CLI は web_search=\"live\"、Gemini と Antigravity CLI は --web-search、Muse は仲介自身が検索してよい。GitHub Copilot は検索なし。false の時は検索を有効化せず、Codex CLI では web_search=\"disabled\" を明示し、Gemini と Antigravity CLI では --web-search を付けない）。結果は completeRegeneration / failRegeneration で書き戻し、通常の completeRequest / failRequest は使わないでください。",
     request: z.object({}),
     response: z.object({
       items: z.array(

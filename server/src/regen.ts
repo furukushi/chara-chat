@@ -5,7 +5,7 @@ import { findCharacter, getMeta, setMeta, TEN_MIN_MS, stripLoudMarker, stripDial
 import type { Db, RequestRow, CharacterRow } from "./core";
 import { sha256Hex } from "./images-fetch";
 import { splitGroupOutput } from "./output-split";
-import { CLAUDE_MODEL_LABELS, COPILOT_MODEL_LABELS, CODEX_MODEL_LABELS, GEMINI_MODEL_LABELS, normalizeReplyAi, readReplyAiSettings, replyAiLabel } from "./reply-ai";
+import { ANTIGRAVITY_MODEL_LABELS, CLAUDE_MODEL_LABELS, COPILOT_MODEL_LABELS, CODEX_MODEL_LABELS, GEMINI_MODEL_LABELS, normalizeReplyAi, readReplyAiSettings, replyAiLabel } from "./reply-ai";
 import { groupMemberRows } from "./state-builders";
 import { rateLimitResumeAt } from "./rate-limit";
 
@@ -601,6 +601,11 @@ function parseAiLabelFromLogTitle(title: string): { engine: string; model: strin
   if (xm) {
     const model = Object.entries(CODEX_MODEL_LABELS).find(([, v]) => v === xm[1])?.[0] ?? xm[1]!;
     return { engine: "codex", model };
+  }
+  const am = /^Antigravity CLI \/ (.+)$/.exec(label);
+  if (am) {
+    const model = Object.entries(ANTIGRAVITY_MODEL_LABELS).find(([, v]) => v === am[1])?.[0] ?? am[1]!;
+    return { engine: "antigravity", model };
   }
   const gm = /^Gemini \/ (.+)$/.exec(label);
   if (gm) {

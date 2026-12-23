@@ -764,7 +764,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   const schedulesQuery = useQuery({ queryKey: ["schedules"], queryFn: () => api.listSchedules({}), refetchInterval: 30000, refetchOnWindowFocus: false, enabled: homeTab === "group" });
   const [scheduleSheet, setScheduleSheet] = useState<{ mode: "create" } | { mode: "edit"; schedule: ScheduleItem } | null>(null);
   // 全体設定: 返信が届いたらClaudeへ通知する ON/OFF。サーバ側（meta）に保存する。
-  // 返信を考えるAI: reply_engine（claude / muse / copilot / codex / gemini）と、
+  // 返信を考えるAI: reply_engine（antigravity / claude / muse / copilot / codex / gemini）と、
   // エンジンごとのモデル claude_model / copilot_model / codex_model も同じ全体設定に
   // 含まれる。保存は変更した項目だけを送る（saveSettings）。
   const globalSettings = useQuery({ queryKey: ["global-settings"], queryFn: () => api.getGlobalSettings({ device_key: deviceKey() }), staleTime: 60000, refetchOnWindowFocus: false });
@@ -780,6 +780,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   const settingsCopilotModel = globalSettings.data?.copilot_model ?? "auto";
   const settingsCodexModel = globalSettings.data?.codex_model ?? "auto";
   const settingsGeminiModel = globalSettings.data?.gemini_model ?? "auto";
+  const settingsAntigravityModel = globalSettings.data?.antigravity_model ?? "auto";
   const settingsTheme = globalSettings.data?.theme_color ?? "default";
   // 自動削除（既定 OFF・保持期間90日）とアバター管理連携（既定 OFF。
   // 既存データのある環境ではサーバ側で ON が維持される）は、未取得の間も
@@ -1966,7 +1967,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
         </div>
 
         {/* 返信を考えるAI: 音声読み上げの下に置く全体適用の選択。
-            Claude / GitHub Copilot / Codex CLI / Gemini の時だけそのエンジンの
+            Antigravity CLI / Claude / GitHub Copilot / Codex CLI / Gemini の時だけそのエンジンの
             モデルのプルダウンを出し、選択中のAIの注意点（Copilot /
             Codex はメリット・デメリット）をその下に表示する。Muse の
             時はモデル欄自体を
@@ -1979,18 +1980,36 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
               {...FIELDS.saveGlobalSettings.reply_engine}
               value={settingsEngine}
               disabled={globalSettings.isPending || saveGlobalSettings.isPending}
-              onChange={(e) => changeReplyEngine(e.target.value as "claude" | "muse" | "copilot" | "codex" | "gemini")}
+              onChange={(e) => changeReplyEngine(e.target.value as "antigravity" | "claude" | "muse" | "copilot" | "codex" | "gemini")}
               className="rounded-full px-3 py-1.5 text-sm font-bold"
               style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
             >
               {/* 並びは Muse が一番上（未設定時のデフォルト）、他は
                   表示名のアルファベット順。 */}
               <option value="muse">{T.home.engineMuse}</option>
+              <option value="antigravity">{T.home.engineAntigravity}</option>
               <option value="claude">{T.home.engineClaude}</option>
               <option value="codex">{T.home.engineCodex}</option>
               <option value="gemini">{T.home.engineGemini}</option>
               <option value="copilot">{T.home.engineCopilot}</option>
             </select>
+            {settingsEngine === "antigravity" && (
+              <>
+                <label className="text-xs font-bold" style={{ color: "var(--dim)" }} htmlFor="antigravity-model">{T.home.antigravityModel}</label>
+                <ModelPicker
+                  engine="antigravity"
+                  value={settingsAntigravityModel}
+                  commitOn="blur"
+                  selectId="antigravity-model"
+                  ariaLabel={T.home.antigravityModel}
+                  disabled={globalSettings.isPending || saveGlobalSettings.isPending}
+                  fieldProps={FIELDS.saveGlobalSettings.antigravity_model}
+                  onChange={(model) => saveSettings({ antigravity_model: model })}
+                  selectClassName="rounded-full px-3 py-1.5 text-sm font-bold"
+                  selectStyle={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+                />
+              </>
+            )}
             {settingsEngine === "claude" && (
               <>
                 <label className="text-xs font-bold" style={{ color: "var(--dim)" }} htmlFor="claude-model">{T.home.claudeModel}</label>
@@ -2069,7 +2088,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
               警告は出さない。選択自体は禁止しない）。 */}
           <EngineWarning status={globalSettings.data?.engine_status} engine={settingsEngine} />
           <p className="mt-2 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
-            {settingsEngine === "muse" ? T.home.engineMuseCaution : settingsEngine === "copilot" ? T.home.engineCopilotCaution : settingsEngine === "codex" ? T.home.engineCodexCaution : settingsEngine === "gemini" ? T.home.engineGeminiCaution : T.home.engineClaudeCaution}
+            {settingsEngine === "muse" ? T.home.engineMuseCaution : settingsEngine === "copilot" ? T.home.engineCopilotCaution : settingsEngine === "codex" ? T.home.engineCodexCaution : settingsEngine === "gemini" ? T.home.engineGeminiCaution : settingsEngine === "antigravity" ? T.home.engineAntigravityCaution : T.home.engineClaudeCaution}
           </p>
         </div>
         {saveGlobalSettings.isError && (

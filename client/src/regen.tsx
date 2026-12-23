@@ -16,7 +16,7 @@ export type RegenBatch = ChatState["regen_batches"][number];
 type RegenHistoryData = ApiResponse<typeof api, "getRegenerationHistory">;
 type RegenTarget = { kind: "chat" | "group"; id: number; requestId: number };
 type RegenSlot = {
-  engine: "claude" | "muse" | "copilot" | "codex" | "gemini";
+  engine: "antigravity" | "claude" | "muse" | "copilot" | "codex" | "gemini";
   // モデルは選択肢の値に加え自由入力の文字列も入る。
   model: string;
 };
@@ -142,6 +142,8 @@ export function RegenSheet({ target, onClose }: { target: RegenTarget; onClose: 
                 ? settings.data.codex_model
                 : settings.data.reply_engine === "gemini"
                   ? settings.data.gemini_model
+                  : settings.data.reply_engine === "antigravity"
+                    ? settings.data.antigravity_model
                   : settings.data.claude_model,
         },
       ]);
@@ -157,6 +159,8 @@ export function RegenSheet({ target, onClose }: { target: RegenTarget; onClose: 
           ? (settings.data?.codex_model ?? "auto")
           : engine === "gemini"
             ? (settings.data?.gemini_model ?? "auto")
+            : engine === "antigravity"
+              ? (settings.data?.antigravity_model ?? "auto")
             : (settings.data?.claude_model ?? "sonnet");
     setSlot(i, { engine, model });
   };
@@ -222,6 +226,7 @@ export function RegenSheet({ target, onClose }: { target: RegenTarget; onClose: 
                       style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
                     >
                       <option value="muse">{T.regen.engineMuse}</option>
+                      <option value="antigravity">{T.regen.engineAntigravity}</option>
                       <option value="claude">{T.regen.engineClaude}</option>
                       <option value="codex">{T.regen.engineCodex}</option>
                       <option value="gemini">{T.regen.engineGemini}</option>

@@ -1,11 +1,36 @@
-// 仲介の標準出力がバイト境界で分割されても、UTF-8 の復号はサーバーで一度だけ行う。
-// Bash の pipefail で外部 CLI の終了コード（timeout 等）を保持する。
-export function novelCommand(command: string) {
-  return `(set -o pipefail; ${command} | (if command -v python3 >/dev/null; then python3 -c 'import sys,base64; b=sys.stdin.buffer.read(); b and print("novel64:%d:"%len(b)+base64.b64encode(b).decode("ascii"))'; else cat; fi))`;
+// 小説の生成結果は、仲介エージェントの文脈を経由させずファイルで渡す。
+// 以前は標準出力を base64 化した一行（novel64:…）を仲介がそのまま
+// completeNovelWork の output へ書き写す方式だったが、シーン本文級の
+// 長さ（数万字）では書き写しが信頼できず、生成自体は成功していても
+// generation_error になる事故があった。そのため生成コマンドの標準出力は
+// output.txt へ直接書き、仲介は終了コードとバイト数だけを見て、
+// output_file_base64 に {"$file": output.txt のパス} を渡す。
+// 実バイト列は実行環境が base64 化して届け、サーバ側で一度だけ復号する。
+export const NOVEL_OUTPUT_PATH = "{{runtime_dir}}/novel-<work_id>/output.txt";
+
+export function novelCommand(command: string, outputPath: string = NOVEL_OUTPUT_PATH) {
+  return `{ ${command}; } > ${outputPath}; s=$?; echo "novel_exit=$s novel_bytes=$(wc -c < ${outputPath} | tr -d ' ')"`;
 }
 
+/** output_file_base64（output.txt の実バイト列）から生成本文を復元する。 */
+export function decodeNovelFileOutput(base64: string): string {
+  const text = base64.trim();
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(text) || text.length % 4 !== 0) {
+    throw new Error("小説の転送形式が不正です");
+  }
+  const bytes = Buffer.from(text, "base64");
+  if (!bytes.length || bytes.toString("base64") !== text) {
+    throw new Error("小説の転送データが欠落または破損しています");
+  }
+  const output = bytes.toString("utf8");
+  if (!output.trim() || output.length > 400000 || !Buffer.from(output, "utf8").equals(bytes)) {
+    throw new Error("小説の転送データが欠落または破損しています");
+  }
+  return output;
+}
+
+// 旧方式（novel64 一行の書き写し）と、仲介自身が書く平文の互換用。
 export function decodeNovelOutput(raw: string): string {
-  // Muse 自身の生成と従来の仲介は従来通り平文。
   const text = raw.trim();
   if (!text.startsWith("novel64:")) {
     if (raw.length > 400000) throw new Error("生成結果が長すぎます");

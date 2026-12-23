@@ -32,13 +32,14 @@ import type { NovelChapterRow, NovelRow, NovelSceneRow, NovelWorkRow, PlanData }
 export type WorkPrompt = { system: string; user: string; engine: string; model: string; webSearch: boolean};
 
 /**
- * Web検索が可能なエンジン。Muse（仲介自身）・Claude（WebSearch /
- * WebFetch）・Codex CLI（web_search="live"）・Gemini（Google検索
- * グラウンディング、直接API経路のみ）は検索を有効化できる。
+ * Web検索が可能なエンジン。Muse（仲介自身）・Antigravity CLI
+ * （read_url のみ許可）・Claude（WebSearch / WebFetch）・Codex CLI
+ * （web_search="live"）・Gemini（Google検索グラウンディング、
+ * 直接API経路のみ）は検索を有効化できる。
  * GitHub Copilot には検索ツールが無いため有効化できない。
  */
 export function engineCanWebSearch(engine: string): boolean {
-return engine === "muse" || engine === "claude" || engine === "codex" || engine === "gemini";
+return engine === "muse" || engine === "antigravity" || engine === "claude" || engine === "codex" || engine === "gemini";
 }
 
 /** Web検索を有効化する仕事種別。検索はリサーチ工程（事前リサーチと

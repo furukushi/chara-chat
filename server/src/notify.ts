@@ -11,7 +11,7 @@ import { engineLabel, readReplyAiSettings, recordEngineAuthError } from "./reply
 // 返信が届いた時（生成の成功時）に、Muse 側（メインのチャット）へ通知
 // メッセージを送る。全体設定「返信が届いたらClaudeに通知する」（meta の
 // pref_notify_reply、既定は OFF）が ON の時だけ送る。
-// ただし、生成AI（Claude / GitHub Copilot / Codex CLI / Gemini）のログイン切れ
+// ただし、生成AI（Antigravity CLI / Claude / GitHub Copilot / Codex CLI / Gemini）のログイン切れ
 // （トークン切れ＝auth_error）による生成失敗は、設定にかかわらず必ず
 // 通知する（再ログインしないと全ての生成が失敗し続けるため）。
 // 認証失敗の通知は、失敗が連続しても煩くならないようエンジンごとに
@@ -140,6 +140,8 @@ export async function notifyAuthFailure(db: Db, where: string, engineArg?: strin
         ? "Codex CLIへ再ログインしてください（codex login）。"
         : engine === "gemini"
           ? "GeminiのAPIキーを設定し直してください。"
+          : engine === "antigravity"
+            ? "Antigravity CLIへ再ログインしてください（agy login --no-browser）。"
           : `${name}へ再ログインしてください。`;
   await enqueueNotification(
     db,

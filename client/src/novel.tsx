@@ -1173,7 +1173,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
 
   const submit = () => {
     setError("");
-    if ((engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (!modelValid || (model !== "" && !isValidModelName(model)))) {
+    if ((engine === "antigravity" || engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (!modelValid || (model !== "" && !isValidModelName(model)))) {
       return setError(T.enginePicker.customRequired);
     }
     if (!selected.length) { setStep(1); return setError(T.novel.errNoCharacter); }
@@ -1411,21 +1411,22 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
             <select
               aria-label={T.novel.aiSetting}
               value={engine}
-              onChange={(e) => { setEngine(e.target.value); setModel(e.target.value === "claude" ? "sonnet" : e.target.value === "copilot" || e.target.value === "codex" || e.target.value === "gemini" ? "auto" : ""); }}
+              onChange={(e) => { setEngine(e.target.value); setModel(e.target.value === "claude" ? "sonnet" : e.target.value === "antigravity" || e.target.value === "copilot" || e.target.value === "codex" || e.target.value === "gemini" ? "auto" : ""); }}
               className="rounded-full px-3 py-2 text-sm font-bold"
               style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
             >
               <option value="">{T.novel.aiFollowGlobal}</option>
               <option value="muse">{T.novel.aiMuse}</option>
+              <option value="antigravity">{T.novel.aiAntigravity}</option>
               <option value="claude">{T.novel.aiClaude}</option>
               <option value="codex">{T.novel.aiCodex}</option>
               <option value="gemini">{T.novel.aiGemini}</option>
               <option value="copilot">{T.novel.aiCopilot}</option>
             </select>
-            {(engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (
+            {(engine === "antigravity" || engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (
               <ModelPicker
-                engine={engine as "claude" | "copilot" | "codex" | "gemini"}
-                value={model || (engine === "copilot" || engine === "codex" || engine === "gemini" ? "auto" : "sonnet")}
+                engine={engine as "antigravity" | "claude" | "copilot" | "codex" | "gemini"}
+                value={model || (engine === "antigravity" || engine === "copilot" || engine === "codex" || engine === "gemini" ? "auto" : "sonnet")}
                 ariaLabel={T.enginePicker.modelLabel}
                 onChange={setModel}
                 onValidityChange={setModelValid}
@@ -7440,7 +7441,7 @@ function NovelSettingsSheet({
             onLeft={structuralEditable ? () => setStep(1) : onClose}
             rightLabel={T.novel.saveSettings}
             onRight={() => {
-              if ((engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (!modelValid || (model !== "" && !isValidModelName(model)))) {
+              if ((engine === "antigravity" || engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (!modelValid || (model !== "" && !isValidModelName(model)))) {
                 setError(T.enginePicker.customRequired);
                 return;
               }
@@ -7514,7 +7515,7 @@ function NovelSettingsSheet({
                 aria-label={T.novel.aiSetting}
                 value={engine}
                 disabled={completed}
-                onChange={(e) => { setEngine(e.target.value); setModel(e.target.value === "claude" ? "sonnet" : e.target.value === "copilot" || e.target.value === "codex" || e.target.value === "gemini" ? "auto" : ""); }}
+                onChange={(e) => { setEngine(e.target.value); setModel(e.target.value === "claude" ? "sonnet" : e.target.value === "antigravity" || e.target.value === "copilot" || e.target.value === "codex" || e.target.value === "gemini" ? "auto" : ""); }}
                 className="rounded-full px-3 py-2 text-sm font-bold disabled:opacity-50"
                 style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
               >
@@ -7525,10 +7526,10 @@ function NovelSettingsSheet({
                 <option value="gemini">{T.novel.aiGemini}</option>
                 <option value="copilot">{T.novel.aiCopilot}</option>
               </select>
-              {(engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (
+              {(engine === "antigravity" || engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (
                 <ModelPicker
-                  engine={engine as "claude" | "copilot" | "codex" | "gemini"}
-                  value={model || (engine === "copilot" || engine === "codex" || engine === "gemini" ? "auto" : "sonnet")}
+                  engine={engine as "antigravity" | "claude" | "copilot" | "codex" | "gemini"}
+                  value={model || (engine === "antigravity" || engine === "copilot" || engine === "codex" || engine === "gemini" ? "auto" : "sonnet")}
                   disabled={completed}
                   ariaLabel={T.enginePicker.modelLabel}
                   onChange={setModel}
@@ -7656,7 +7657,7 @@ function NovelGenSettingsSheet({
     onError: (e) => setError(errMsg(e, T.novel.actionFailed)),
   });
   const submit = () => {
-    if ((engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (!modelValid || (model !== "" && !isValidModelName(model)))) {
+    if ((engine === "antigravity" || engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (!modelValid || (model !== "" && !isValidModelName(model)))) {
       setError(T.enginePicker.customRequired);
       return;
     }
@@ -7691,7 +7692,7 @@ function NovelGenSettingsSheet({
                 aria-label={T.novel.aiSetting}
                 value={engine}
                 disabled={completed}
-                onChange={(e) => { setEngine(e.target.value); setModel(e.target.value === "claude" ? "sonnet" : e.target.value === "copilot" || e.target.value === "codex" || e.target.value === "gemini" ? "auto" : ""); }}
+                onChange={(e) => { setEngine(e.target.value); setModel(e.target.value === "claude" ? "sonnet" : e.target.value === "antigravity" || e.target.value === "copilot" || e.target.value === "codex" || e.target.value === "gemini" ? "auto" : ""); }}
                 className="rounded-full px-3 py-2 text-sm font-bold disabled:opacity-50"
                 style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
               >
@@ -7702,10 +7703,10 @@ function NovelGenSettingsSheet({
                 <option value="gemini">{T.novel.aiGemini}</option>
                 <option value="copilot">{T.novel.aiCopilot}</option>
               </select>
-              {(engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (
+              {(engine === "antigravity" || engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (
                 <ModelPicker
-                  engine={engine as "claude" | "copilot" | "codex" | "gemini"}
-                  value={model || (engine === "copilot" || engine === "codex" || engine === "gemini" ? "auto" : "sonnet")}
+                  engine={engine as "antigravity" | "claude" | "copilot" | "codex" | "gemini"}
+                  value={model || (engine === "antigravity" || engine === "copilot" || engine === "codex" || engine === "gemini" ? "auto" : "sonnet")}
                   disabled={completed}
                   ariaLabel={T.enginePicker.modelLabel}
                   onChange={setModel}

@@ -14,6 +14,19 @@
 // ため、ここに1つだけ置く。
 export const DEFAULT_AVATAR_MANAGER_SLUG = "";
 
+// Antigravity CLI（agy）バイナリの宣言既定値。
+//
+// privileged 側の実行環境からは ~/.local/bin/agy が見えないことが
+// あるため、取り込む Muse が導入とバージョン確認を済ませた上で
+// ここへ宣言した場合は、その宣言自体を導入済みの根拠とする
+// （privileged.ts の checkEngineAvailability。ログイン済みかどうかは
+// 別で、認証情報ファイルかログイン設定済み記録で判定する）。
+// 既定は空文字（宣言なし）で、その場合は環境変数
+// CHARA_CHAT_ANTIGRAVITY_BIN → ~/.local/bin/agy → PATH の順で探す。
+// 環境変数を設定する仕組みが無い環境では、ここへ書いてよい
+// （環境内だけに保持し、公開リポジトリへは戻さない）。
+// export const DEFAULT_ANTIGRAVITY_BIN = "";
+
 // 音声生成ツール（irodori-cpu）の宣言既定値。
 //
 // privileged 側の実行環境からは、ホーム配下の導入先
@@ -29,17 +42,21 @@ export const DEFAULT_AVATAR_MANAGER_SLUG = "";
 // （CHARA_CHAT_VOICE_DIR / CHARA_CHAT_IRODORI_BIN）と実在確認で
 // 判定する。環境変数を設定する仕組みが無い環境では、ここへ書いて
 // よい（環境内だけに保持し、公開リポジトリへは戻さない）。
-// privileged 側からホーム配下が見えない環境では、実体を自Space内
-// （voices/・tools/irodori-cpu 等。.gitignore 対象）へ置き、そのパスを
-// ここへ宣言する。声を追加・更新したら実体を置き直し、宣言へも足すこと。
+// この環境では、privileged 側からも見える自Space内へ実体を置いた
+// （声ファイルは voices/、バイナリは tools/irodori-cpu。どちらも
+// .gitignore 対象で公開リポジトリへは戻さない）。元の声ファイルは
+// ~/workspace/irodori-voice、バイナリ本体は ~/.local/bin/irodori-cpu
+// （0.2.1）で、こちらはそのコピー。声を追加・更新したら voices/ へ
+// コピーし直し、宣言へも足すこと。
 export const DEFAULT_VOICE_DIR = "";
 export const DEFAULT_IRODORI_BIN = "";
-// モデル実体（.gguf）のパスも宣言できる。privileged 側のサンプル合成は
-// モデルキャッシュを見られないことがあり、モデル名指定だと取得待ちで
-// 実行予算を超えるため、その場合は実体パスを宣言してアダプタへ渡す。
+// モデル実体（.gguf）も自Space内へ置いた（models/、.gitignore 対象）。
+// privileged 側のサンプル合成はモデルキャッシュ（~/.cache）を見られず、
+// モデル名指定だと取得待ちで実行予算（30秒）を超えるため、実体パスを
+// 宣言してアダプタへ渡す。仲介のシェル側は従来通りモデル名＋キャッシュ。
 export const DEFAULT_IRODORI_MODEL = "";
 
-// その環境で既に用意されている声の宣言。setupDeclaredVoices
+// この環境で既に用意されている声の宣言。setupDeclaredVoices
 // アクションが、未登録の分だけを登録簿へ登録し、音声読み上げを
 // 有効化する（登録済みの声は上書きしない）。privileged 側から
 // 声フォルダが見えない環境では未登録ファイル一覧に出ないため、
