@@ -1,4 +1,4 @@
-import type { AutoCreateDraftInput } from "./character-auto-create";
+import type { AutoCreateDraftInput } from "./character-auto-form";
 import type { ManualCreateInput, TraitDraft } from "./settings-form";
 import type { SelectedImage } from "./image-edit";
 

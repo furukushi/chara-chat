@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { bytesToBase64 } from "@hatch/space-sdk/client";
 import { api } from "./api";
 import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
@@ -9,6 +10,9 @@ import { errMsg, FIELDS } from "./shared";
 import type { CharacterItem, CharacterSettingsTarget } from "./shared";
 import { SheetHeader, useBackdropClose } from "./sheets";
 import { useVoiceSettings } from "./voice";
+import { CharacterAutoCreateForm } from "./character-auto-form";
+import type { AutoCreateInput } from "./character-auto-form";
+import type { SelectedImage } from "./image-edit";
 
 
 // ------------------------------------------------------------------ character settings menu
@@ -520,6 +524,7 @@ function SettingsReviewSection({ characterId, characterName }: { characterId: nu
   const [showHistory, setShowHistory] = useState(false);
   const [tidyError, setTidyError] = useState("");
   const [tidyDone, setTidyDone] = useState(false);
+  const [showRebuild, setShowRebuild] = useState(false);
   // 指示書の本文表示: 「指示書に沿って整理」欄で
   // 指示書そのものを読めるようにする。正本はサーバ側（settings-guide.ts）
   // にあるため、開いた時に getSettingsGuide で取得して欄内に展開する
@@ -684,10 +689,114 @@ function SettingsReviewSection({ characterId, characterName }: { characterId: nu
           </button>
         </div>
       </div>
+      {/* 一から作り直す: 設定レビュー欄の一番下。名前・説明・画像だけ
+          から設定を作り直し、承認で置き換える。 */}
+      <button
+        type="button"
+        onClick={() => setShowRebuild(true)}
+        className="mt-3 w-full rounded-full px-4 py-2.5 font-bold"
+        style={{ background: "var(--surface-alt)", color: "var(--danger)" }}
+      >
+        {T.characterAutoCreate.rebuildButton}
+      </button>
       {showHistory && (
         <ReviewHistorySheet characterId={characterId} characterName={characterName} onClose={() => setShowHistory(false)} />
       )}
+      {showRebuild && (
+        <CharacterRebuildSheet characterId={characterId} onClose={() => setShowRebuild(false)} />
+      )}
     </>
+  );
+}
+
+/** 現在の画像を作り直しフォームの初期値にする。元画像がそのまま
+ * 送れる大きさ・形式ならバイト列を変えずに使い、大きすぎる場合は
+ * 512px の JPEG へ縮小する（触らなければ承認後も同じ画像になる）。 */
+async function prepareCurrentImage(url: string): Promise<SelectedImage | null> {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    const allowed = ["image/png", "image/jpeg", "image/webp"];
+    if (allowed.includes(blob.type) && blob.size <= 1_400_000) {
+      return { image_base64: bytesToBase64(new Uint8Array(await blob.arrayBuffer())), image_mime: blob.type };
+    }
+    const bitmap = await createImageBitmap(blob);
+    const scale = Math.min(1, 512 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const ctx2d = canvas.getContext("2d");
+    if (!ctx2d) return null;
+    ctx2d.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.9);
+    return { image_base64: dataUrl.split(",")[1] ?? "", image_mime: "image/jpeg" };
+  } catch {
+    return null;
+  }
+}
+
+/** 「一から作り直す」のウィンドウ。自動作成とほぼ同じ入力で、名前と
+ * 画像は現在のものを初期値にし、説明は空から書く。現在の設定は
+ * 生成・見直しの材料に使わない。 */
+function CharacterRebuildSheet({ characterId, onClose }: { characterId: number; onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const backdrop = useBackdropClose(onClose);
+  const [initial, setInitial] = useState<AutoCreateInput | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getCharacterSettings({ character_id: characterId })
+      .then(async (data) => {
+        const image = data.image_url ? await prepareCurrentImage(data.image_url) : null;
+        if (!cancelled) setInitial({ name: data.name, description: "", image });
+      })
+      .catch(() => {
+        if (!cancelled) setLoadError(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [characterId]);
+  return (
+    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.characterAutoCreate.rebuildTitle} {...backdrop}>
+      <div
+        className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5"
+        style={{ background: "var(--surface)", color: "var(--text)" }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <SheetHeader title={T.characterAutoCreate.rebuildTitle} closeAria={T.common.close} onClose={onClose} />
+        <p className="mt-2 mb-4 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+          {T.characterAutoCreate.rebuildIntro}
+        </p>
+        {loadError ? (
+          <p className="py-8 text-center text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
+        ) : !initial ? (
+          <p className="py-8 text-center text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>
+        ) : (
+          <CharacterAutoCreateForm
+            initial={initial}
+            submitLabel={T.characterAutoCreate.submit}
+            submittingLabel={T.characterAutoCreate.submitting}
+            failLabel={T.characterAutoCreate.rebuildSubmitFailed}
+            onSubmit={async (input) => {
+              await api.submitCharacterRebuild({
+                character_id: characterId,
+                name: input.name,
+                description: input.description,
+                ...(input.image
+                  ? { image_base64: input.image.image_base64, image_mime: input.image.image_mime }
+                  : {}),
+              });
+              void queryClient.invalidateQueries({ queryKey: ["characterCreateDrafts"] });
+              void queryClient.invalidateQueries({ queryKey: ["home"] });
+              onClose();
+            }}
+          />
+        )}
+      </div>
+    </div>
   );
 }
 

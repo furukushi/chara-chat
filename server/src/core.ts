@@ -4,12 +4,12 @@ import * as schema from "./schema";
 
 
 export const TEN_MIN_MS = 10 * 60 * 1000;
-// 小説生成の制限時間: シーンを最大3つまとめて
-// 生成するようになり、10分で終わらない生成が出たため、小説の仕事だけ
-// processing の見張りを15分へ延ばした。仲介側の生成コマンドも小説だけ
-// timeout 900（15分）に合わせている（mediator.ts 手順6d）。チャット返信・
-// レビュー・再生成・議題は従来通り10分（TEN_MIN_MS 等）。
-export const NOVEL_TIMEOUT_MS = 15 * 60 * 1000;
+// 小説生成の制限時間: 構想など大きな生成が15分でも終わらないことが
+// あったため、小説の仕事だけ processing の見張りを30分にしている。
+// 仲介側の生成コマンドも小説だけ timeout 1800（30分）に合わせている
+// （mediator.ts 手順6）。チャット返信・レビュー・再生成・議題は
+// 従来通り10分（TEN_MIN_MS 等）。
+export const NOVEL_TIMEOUT_MS = 30 * 60 * 1000;
 // pending 放置の見張り: pending のまま
 // 3分開始されなければ仲介を叩き直し（最大2回、各回の間隔も3分空ける）、
 // それでも始まらなければ failed(pending_timeout) に確定して下書きに戻す。

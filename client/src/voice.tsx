@@ -2719,24 +2719,18 @@ export function VoiceBubbleButton({
     "flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold disabled:opacity-60";
 
   if (item.status === "skip") {
-    // 音声設定が未設定・読まない指定の分は、連続再生の並びに
-    // 入れるためだけに項目があり、吹き出し下には何も出さない。
-    // 声・SEの実体が無い時だけ、その旨を表示する。
-    if (
-      item.reason !== "voice_missing" &&
-      item.reason !== "se_missing" &&
-      item.reason !== "no_voice"
-    ) {
+    // 音声設定が未設定・読まない指定の分と、声ファイルが無い分は、
+    // 連続再生の並びに入れるためだけに項目があり、吹き出し下には
+    // 何も出さない（声が無い発言は連続再生・自動再生で高速文字送り
+    // になる）。SEの実体が無い時と使える声が無い時だけ、その旨を
+    // 表示する。
+    if (item.reason !== "se_missing" && item.reason !== "no_voice") {
       return null;
     }
     return (
       <div className={wrapClass}>
         <span className="rounded-full px-2.5 py-0.5 text-xs" style={chipStyle(false)}>
-          {item.reason === "voice_missing"
-            ? T.voice.voiceMissing
-            : item.reason === "se_missing"
-              ? T.voice.seMissing
-              : T.voice.noVoice}
+          {item.reason === "se_missing" ? T.voice.seMissing : T.voice.noVoice}
         </span>
       </div>
     );
@@ -5366,7 +5360,7 @@ function VoiceSettingsGroup({
 /**
  * 全体設定ウィンドウ内の音声ページ。
  * 「音声読み上げを使う」の下に、音声設定（声の一覧・SEの一覧・
- * 感情付け）、再生方法（デフォルトで音声を自動生成する・新しい
+ * 感情付け）、再生方法（デフォルトの音声設定・新しい
  * 返信を自動再生する・再生確認画面を出さない・小説の再生表示）、
  * 細かい設定（自分のテキストを読み上げる・モブ・ナレーターの声）の
  * 順で枠に括って並べる。声の一覧とSEの一覧はページ内に並べず、
@@ -5465,7 +5459,7 @@ export function VoiceGlobalSettings() {
         onChange={(v) => save.mutate({ enabled: v })}
       />
       {toolMissing && (
-        <p className="py-1 text-xs" style={{ color: "var(--dim)" }}>
+        <p className="py-1 text-xs font-bold leading-relaxed" style={{ color: "var(--danger)" }} role="alert">
           {T.voice.toolRequired}
         </p>
       )}
@@ -5534,7 +5528,7 @@ export function VoiceGlobalSettings() {
           />
         )}
       </VoiceSettingsGroup>
-      {/* 再生方法: デフォルトで音声を自動生成する・新しい返信を
+      {/* 再生方法: デフォルトの音声設定・新しい返信を
           自動再生する・再生確認画面を出さない・小説の再生表示。
           ツールがなくても自動再生の解除はできるため、自動生成と
           小説の再生表示だけツールがある時に出す。 */}
@@ -5542,13 +5536,20 @@ export function VoiceGlobalSettings() {
         <VoiceSettingsGroup title={T.voice.groupPlayback}>
           {!toolMissing && (
             <>
-              <ToggleRow
-                label={T.voice.autoDefault}
-                desc={T.voice.autoDefaultDesc}
-                checked={data.auto_generate_default}
-                onChange={(v) => save.mutate({ auto_generate_default: v })}
+              <SelectRow
+                label={T.voice.defaultMode}
+                desc={T.voice.defaultModeDesc}
+                value={data.default_voice_mode}
+                options={[
+                  { value: "off", label: T.voice.modeOff },
+                  { value: "manual", label: T.voice.modeManual },
+                  { value: "auto", label: T.voice.modeAuto },
+                ]}
+                onChange={(v) =>
+                  save.mutate({ default_voice_mode: v as "off" | "manual" | "auto" })
+                }
               />
-              {data.auto_generate_default && (
+              {data.default_voice_mode === "auto" && (
                 <p className="py-1 text-xs" style={{ color: "var(--dim)" }}>
                   {T.voice.autoTiming}・{T.voice.autoTargetCount(data.auto_target_count)}
                 </p>
@@ -5696,13 +5697,17 @@ export function ChatVoiceSettingsSheet({
     );
   }
   if (!state) return null;
-  // 「全体に従う（現在: …）」の括弧内は全体設定の自動生成既定で決める。
-  // resolved_mode は現在の保存値（手動／自動）を解決した実効値なので、
-  // それで表示すると手動のチャットでは全体が自動でも「手動」と出て、
-  // 全体に従うへ切り替えた途端に自動生成が始まってしまう。
-  const inheritModeLabel = state.global_auto_default
-    ? T.voice.modeAuto
-    : T.voice.modeManual;
+  // 「全体に従う（現在: …）」の括弧内はデフォルトの音声設定
+  // （オフ／手動／自動）で決める。resolved_mode は現在の保存値を
+  // 解決した実効値なので、それで表示すると手動のチャットでは
+  // デフォルトが自動でも「手動」と出て、全体に従うへ切り替えた
+  // 途端に自動生成が始まってしまう。
+  const inheritModeLabel =
+    state.global_default_mode === "auto"
+      ? T.voice.modeAuto
+      : state.global_default_mode === "off"
+        ? T.voice.modeOff
+        : T.voice.modeManual;
   // モブ・ナレーションの全体設定は無い。「全体に従う」は声の設定に
   // 従う意味で、モブ・ナレーターの
   // 声が未設定なら読まない。
@@ -5728,7 +5733,7 @@ export function ChatVoiceSettingsSheet({
         <SheetHeader title={T.voice.chatSettingsTitle} closeAria={T.common.close} onClose={onClose} />
         {!state.tool_available &&
           !state.items.some((i) => i.kind === "se" && i.status === "ready") && (
-          <p className="mt-3 shrink-0 text-sm" style={{ color: "var(--dim)" }}>
+          <p className="mt-3 shrink-0 text-xs font-bold leading-relaxed" style={{ color: "var(--danger)" }} role="alert">
             {T.voice.toolRequired}
           </p>
         )}
@@ -6120,7 +6125,7 @@ export function CharacterVoiceSheet({
         />
         {backButton}
         {!data.tool_available && currentMode === "tts" && (
-          <p className="mt-3 shrink-0 text-sm" style={{ color: "var(--dim)" }}>
+          <p className="mt-3 shrink-0 text-xs font-bold leading-relaxed" style={{ color: "var(--danger)" }} role="alert">
             {T.voice.toolRequired}
           </p>
         )}
@@ -6829,7 +6834,7 @@ function NovelVoiceGenerateSheet({
           ))}
         </div>
         {!toolAvailable && (
-          <p className="mt-3 shrink-0 text-sm" style={{ color: "var(--dim)" }}>
+          <p className="mt-3 shrink-0 text-xs font-bold leading-relaxed" style={{ color: "var(--danger)" }} role="alert">
             {T.voice.toolRequired}
           </p>
         )}
@@ -7038,7 +7043,7 @@ export function NovelVoiceControls({
         </button>
       )}
       {!data.tool_available && (
-        <span className="text-xs" style={{ color: "var(--dim)" }}>
+        <span className="basis-full text-xs font-bold leading-relaxed" style={{ color: "var(--danger)" }} role="alert">
           {T.voice.toolRequired}
         </span>
       )}
@@ -7206,7 +7211,7 @@ export function NovelVoiceSheet({
           {novelTitle}
         </p>
         {!data.tool_available && (
-          <p className="mt-3 shrink-0 text-sm" style={{ color: "var(--dim)" }}>
+          <p className="mt-3 shrink-0 text-xs font-bold leading-relaxed" style={{ color: "var(--danger)" }} role="alert">
             {T.voice.toolRequired}
           </p>
         )}

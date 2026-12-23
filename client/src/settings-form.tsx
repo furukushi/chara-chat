@@ -341,8 +341,9 @@ function CharacterSettingsEditForm({
   initial: SettingsFormInitial;
   /** キャンセル時の戻り先。 */
   onClose: () => void;
-  /** 保存成功時の遷移先。省略時は onClose と同じ（シートを閉じる）。 */
-  onSaved?: () => void;
+  /** 保存成功時の遷移先（保存した名前を渡す）。省略時は onClose と
+   * 同じ（シートを閉じる）。 */
+  onSaved?: (name: string) => void;
   onOpenReview?: () => void;
   /** 自動作成の下書き手編集用: 保存先を呼び出し側へ委ねる。 */
   onSaveFields?: (fields: SettingsFormFields) => Promise<void>;
@@ -532,15 +533,15 @@ function CharacterSettingsEditForm({
         return;
       }
       if (character === null) {
-        await api.createCharacter({
+        const created = await api.createCharacter({
           ...fields,
           ...(image ? { image_base64: image.image_base64, image_mime: image.image_mime } : {}),
         });
-        return;
+        return created.display_name;
       }
       await api.updateCharacterSettings({ character_id: character.id, ...fields });
     },
-    onSuccess: () => {
+    onSuccess: (savedName) => {
       queryClient.invalidateQueries({ queryKey: ["home"] });
       if (character !== null) {
         queryClient.invalidateQueries({ queryKey: ["chat", character.id] });
@@ -548,7 +549,8 @@ function CharacterSettingsEditForm({
         queryClient.invalidateQueries({ queryKey: ["character-settings", character.id] });
         queryClient.invalidateQueries({ queryKey: ["character-settings-form", character.id] });
       }
-      (onSaved ?? onClose)();
+      if (onSaved) onSaved(savedName ?? name.trim());
+      else onClose();
     },
     onError: (e) => setError(errMsg(e, T.common.saveFailed)),
   });
@@ -1147,7 +1149,7 @@ export function CharacterCreateForm({
   initialInput,
   onInputChange,
 }: {
-  onSaved: () => void;
+  onSaved: (name: string) => void;
   /** 復帰した入力途中の内容（追加ページの控え）。 */
   initialInput?: ManualCreateInput | null;
   /** 入力が変わるたび現在の内容を渡す（控えの保存用）。 */
@@ -1157,7 +1159,7 @@ export function CharacterCreateForm({
     <CharacterSettingsEditForm
       character={null}
       initial={EMPTY_SETTINGS_FORM}
-      onClose={onSaved}
+      onClose={() => onSaved("")}
       onSaved={onSaved}
       initialInput={initialInput}
       onInputChange={onInputChange}

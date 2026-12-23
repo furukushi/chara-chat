@@ -1479,7 +1479,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
         {importBanners}
         <NovelCompletionNotices go={go} homeTab={homeTab} />
         <ReviewApprovalCells />
-        <CharacterCreateCells />
+        <CharacterCreateCells onContinueCreate={() => go({ kind: "character-add", mode: "auto" })} />
         {homeTab === "personal" && (
           <section aria-label={T.home.charactersSectionAria}>
             {personalControls(
@@ -1535,7 +1535,12 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
             {home.error ? loadErrorBlock : homeLoadingBlock}
           </section>
         )}
-        {homeTab === "novel" && <NovelListSection go={go} />}
+        {homeTab === "novel" && (
+          <NovelListSection
+            go={go}
+            hasCharacters={chunkLoad?.totalCharacters == null ? null : chunkLoad.totalCharacters > 0}
+          />
+        )}
         <LastReadNovelFooter go={go} />
         {sheets}
       </main>
@@ -1612,7 +1617,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       {importBanners}
       <NovelCompletionNotices go={go} homeTab={homeTab} />
       <ReviewApprovalCells />
-      <CharacterCreateCells />
+      <CharacterCreateCells onContinueCreate={() => go({ kind: "character-add", mode: "auto" })} />
       {homeTab === "personal" && (
       <section aria-label={T.home.charactersSectionAria}>
         {personalControls(false, categories, characters.length > 0)}
@@ -1623,22 +1628,24 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
               {T.home.noCharacters}
             </p>
             <div className="mt-4 flex flex-col gap-2">
+              {/* キャラが居ない時は、まず「キャラクターを追加」（行き先は
+                  見出しの「追加」と同じ）を大きく青く強調し、アバター管理
+                  からの一括取り込みは通常色でその下に置く。 */}
               <button
                 type="button"
                 onClick={() => go({ kind: "character-add" })}
-                className="rounded-full px-4 py-2.5 font-bold"
-                style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+                className="rounded-full px-4 py-4 text-lg font-bold text-white"
+                style={{ background: "var(--accent-bg)" }}
               >
-                {T.home.addByJson}
+                {T.home.addCharacterFull}
               </button>
-              {/* アバター管理からの一括取り込みは一番下に置く。 */}
               <>
               <button
                 type="button"
                 onClick={() => importKick.mutate()}
                 disabled={!settingsAvatarLink || !settingsAvatarToolAvailable || importKick.isPending || importStatus.data?.state === "running"}
-                className="rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
-                style={{ background: "var(--accent-bg)" }}
+                className="rounded-full px-4 py-2.5 font-bold disabled:opacity-50"
+                style={{ background: "var(--surface-alt)", color: "var(--text)" }}
               >
                 {settingsAvatarLink && settingsAvatarToolAvailable && importStatus.data?.state === "running" ? T.importStatus.running : T.home.bulkImport}
               </button>
@@ -1826,7 +1833,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
         </p>
       )}
 
-      {homeTab === "novel" && <NovelListSection go={go} />}
+      {homeTab === "novel" && <NovelListSection go={go} hasCharacters={characters.length > 0} />}
 
       {/* 全体設定: 項目が増えたため、ボタンから別ウィンドウ（シート）を
           開いて設定する形にした。項目群と

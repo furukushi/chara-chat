@@ -288,8 +288,11 @@ export async function clearDraft(db: Db, kind: "chat" | "group", targetId: numbe
 // ------------------------------------------------------- 失敗通知の表示済み管理
 //
 // 返信に失敗した時の通知（チャット画面の失敗バナー・一覧の「失敗」バッジ・
-// 下書きの失敗理由）は、その会話を一度開いて状態取得したら表示済みにする。
-// 利用者が何もしなくても、次に開いた時からは失敗の表示が消える。
+// 下書きの失敗理由）は、状態取得では表示済みにしない。チャット画面に
+// 居る間に失敗してもバナーが出続け、利用者が×ボタンで閉じるか、
+// 次の発言を送信した時（dismissRequestFailure）だけ表示済みにする。
+// 状態取得のたびに表示済みにすると、ポーリングの1回分だけ表示されて
+// すぐ消えてしまうため。
 // 表示済みの位置は meta の `fail_ack:<kind>:<targetId>` に、表示済みにした
 // failed リクエストのIDを保持する。新しい失敗（IDが大きい）は再び表示される。
 
@@ -298,16 +301,16 @@ async function failAckedId(db: Db, kind: "chat" | "group", targetId: number): Pr
   return Number.isFinite(v) ? v : 0;
 }
 
-async function ackFailure(db: Db, kind: "chat" | "group", targetId: number, requestId: number) {
+export async function ackRequestFailure(db: Db, kind: "chat" | "group", targetId: number, requestId: number) {
   const cur = await failAckedId(db, kind, targetId);
   if (requestId > cur) await setMeta(db, `fail_ack:${kind}:${targetId}`, String(requestId));
 }
 
 /**
  * 状態取得（1対1／グループ共通の後半処理）: リクエスト情報と戻し下書きを
- * 組み立て、失敗があれば今回の応答で返した後で表示済みに進める。次回の
- * 状態取得からは失敗バナーも下書きの失敗理由も返らない（下書きの本文＝
- * 入力欄へ戻す文章は残す）。
+ * 組み立てる。失敗の表示済み化はここでは行わず、×ボタン／送信時の
+ * dismissRequestFailure だけが行う（下書きの本文＝入力欄へ戻す文章は
+ * 表示済み後も残す）。
  */
 export async function resolveInfoAndDraft(
   db: Db,
@@ -324,7 +327,6 @@ export async function resolveInfoAndDraft(
   const draft = draftRow
     ? { body: draftRow.body, fail_reason: failedUnseen ? draftRow.fail_reason : "" }
     : null;
-  if (latest?.status === "failed") await ackFailure(db, kind, targetId, latest.id);
   return { info, draft };
 }
 

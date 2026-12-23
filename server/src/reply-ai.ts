@@ -116,10 +116,10 @@ export const COPILOT_MODEL_LABELS: Record<string, string> = {
   "gpt-5.3-codex": "GPT-5.3-Codex",
 };
 
-// Codex のモデル文字列は、導入済み Codex CLI（0.164.0-alpha.9、
+// Codex のモデル文字列は、導入済み Codex CLI（0.180.0、
 // ChatGPT アカウント認証）へ -m で実際に渡して生成できることを
 // 確認したものだけを載せる（既定モデル gpt-6.1-terra、
-// gpt-6-astra、gpt-6.1-sol。"auto" は -m 自体を付けず Codex 側の
+// gpt-6-astra、gpt-6.3-astra、gpt-6.1-sol。"auto" は -m 自体を付けず Codex 側の
 // 既定モデルに任せる）。利用可能モデルは契約プランや時期で変わるため、
 // 選べなくなったモデルは生成時にエラーになる（その場合は「自動」へ
 // 切り替える）。画面側の選択肢（display-texts.ts の
@@ -128,6 +128,7 @@ export const CODEX_MODEL_LABELS: Record<string, string> = {
   auto: "自動",
   "gpt-6.1-terra": "GPT-6.1 Terra",
   "gpt-6-astra": "GPT-6 Astra",
+  "gpt-6.3-astra": "GPT-6.3 Astra",
   "gpt-6.1-sol": "GPT-6.1 Sol",
 };
 
@@ -275,6 +276,13 @@ export function replyAiLabel(s: ReplyAiChoice): string {
 // エンジンで生成が成功した時に消す（complete 系）。Muse は対象外。
 
 const AUTH_ERROR_META_PREFIX = "auth_error_engine_";
+// ログイン設定済みの記録。認証情報ファイルの有無判定（privileged）が
+// 実行環境の制約でファイルを見つけられない場合でも、実際にログイン
+// 設定と動作確認を済ませたエンジンへ未ログイン警告を出し続けない
+// ための記録。Muse がログイン設定後に markEngineLoginVerified で
+// 記録し、そのエンジンで生成が成功した時にも記録する。ログインが
+// 切れれば auth_error の記録が優先され、再ログイン警告に切り替わる。
+const LOGIN_VERIFIED_META_PREFIX = "login_verified_engine_";
 
 /** engine 未指定時は全体設定のエンジンを使う（claude 決め打ちにしない）。 */
 async function resolveAuthEngine(db: Db, engine: string | undefined): Promise<ReplyEngine | null> {
@@ -289,11 +297,45 @@ export async function recordEngineAuthError(db: Db, engine: string | undefined):
   await setMeta(db, `${AUTH_ERROR_META_PREFIX}${e}`, "1");
 }
 
-/** そのエンジンで生成が成功したらログイン切れの記録を消す。 */
+/** そのエンジンで生成が成功したらログイン切れの記録を消す。
+ *  成功はログインが効いている証拠でもあるため、ログイン設定済みの
+ *  記録も付ける。 */
 export async function clearEngineAuthError(db: Db, engine: string | undefined): Promise<void> {
   const e = await resolveAuthEngine(db, engine);
   if (!e) return;
   await setMeta(db, `${AUTH_ERROR_META_PREFIX}${e}`, "");
+  await setMeta(db, `${LOGIN_VERIFIED_META_PREFIX}${e}`, "1");
+}
+
+/** Muse がログイン設定と動作確認を済ませたエンジンを記録する
+ *  （verified=false で記録を消す）。記録時はログイン切れの記録も消す。 */
+export async function recordEngineLoginVerified(
+  db: Db,
+  engine: string,
+  verified: boolean,
+): Promise<void> {
+  const e = await resolveAuthEngine(db, engine);
+  if (!e) return;
+  await setMeta(db, `${LOGIN_VERIFIED_META_PREFIX}${e}`, verified ? "1" : "");
+  if (verified) await setMeta(db, `${AUTH_ERROR_META_PREFIX}${e}`, "");
+}
+
+/** エンジンごとのログイン設定済み記録。 */
+export async function readEngineLoginVerified(
+  db: Db,
+): Promise<{ claude: boolean; copilot: boolean; codex: boolean; gemini: boolean }> {
+  const m = await getMetaMany(db, [
+    `${LOGIN_VERIFIED_META_PREFIX}claude`,
+    `${LOGIN_VERIFIED_META_PREFIX}copilot`,
+    `${LOGIN_VERIFIED_META_PREFIX}codex`,
+    `${LOGIN_VERIFIED_META_PREFIX}gemini`,
+  ]);
+  return {
+    claude: m.get(`${LOGIN_VERIFIED_META_PREFIX}claude`) === "1",
+    copilot: m.get(`${LOGIN_VERIFIED_META_PREFIX}copilot`) === "1",
+    codex: m.get(`${LOGIN_VERIFIED_META_PREFIX}codex`) === "1",
+    gemini: m.get(`${LOGIN_VERIFIED_META_PREFIX}gemini`) === "1",
+  };
 }
 
 /**

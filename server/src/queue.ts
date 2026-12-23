@@ -7,6 +7,7 @@ import { materializeFailedDraft } from "./requests";
 import { topicPendingStartedAt, clearTopicState, topicAuthWaitKey, topicRateWaitKey, topicClaimedKey, topicAutoKey, topicScheduleIdKey } from "./topics";
 import { rateLimitResumeAt } from "./rate-limit";
 import { VOICE_JOB_TERMINAL_SCRUB } from "./voice";
+import { setNovelFail, unfinishedWork, WORK_KIND_LABELS } from "./novel";
 
 
 // ------------------------------------------------------- 生成待ちキュー
@@ -306,7 +307,7 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
       id: d.id,
       target_kind: "character_create",
       target_label: d.name,
-      detail: d.phase === "review" ? "設定見直し" : d.feedback ? "再レビュー" : "",
+      detail: [d.targetCharacterId != null ? "一から作り直す" : "", d.phase === "review" ? "設定見直し" : d.feedback ? "再レビュー" : ""].filter(Boolean).join("・"),
       status: queueStatusOf(d.status),
       origin: "manual",
       created_at: d.createdAt.toISOString(),
@@ -365,6 +366,9 @@ export async function cancelQueueItem(
     return res.length > 0;
   }
   if (ref.kind === "novel") {
+    const rows = await db.select().from(schema.novelWorkItems).where(eq(schema.novelWorkItems.id, ref.id));
+    const work = rows[0];
+    if (!work) return false;
     const res = await db
       .update(schema.novelWorkItems)
       .set({ status: "cancelled", finishedAt: new Date() })
@@ -375,7 +379,22 @@ export async function cancelQueueItem(
         ),
       )
       .returning({ id: schema.novelWorkItems.id });
-    return res.length > 0;
+    if (!res.length) return false;
+    // キャンセルした工程から再開できるよう、他に未完了の仕事が無ければ
+    // 作品を再試行待ち（fail_reason=cancelled）にし、作品ページの
+    // 「再試行する」ボタンで同じ工程を再開できるようにする。
+    if (!(await unfinishedWork(db, work.novelId))) {
+      await setNovelFail(
+        db,
+        work.novelId,
+        work.kind,
+        WORK_KIND_LABELS[work.kind] ?? work.kind,
+        "cancelled",
+        "生成をキャンセルしました。再試行すると、この工程から再開します。",
+        false,
+      );
+    }
+    return true;
   }
   if (ref.kind === "reply") {
     const rows = await db.select().from(schema.replyRequests).where(eq(schema.replyRequests.id, ref.id));

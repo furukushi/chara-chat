@@ -378,19 +378,26 @@ export function PageNav({
   );
 }
 
-export function RequestBanner({ request, isGroup }: { request: RequestInfo; isGroup?: boolean }) {
+export function RequestBanner({ request, isGroup, onDismissFailure }: { request: RequestInfo; isGroup?: boolean; onDismissFailure?: () => void }) {
   const now = useNow(request.status === "pending" || request.status === "processing");
   const elapsed = request.requested_at
     ? elapsedSecondsSince(request.requested_at, now)
     : request.elapsed_seconds;
   if (request.status === "none") return null;
   if (request.status === "failed") {
+    // 失敗バナーは自動では消えない。×ボタンで閉じるか、次の発言を
+    // 送信した時だけ消える（呼び出し側が dismissRequestFailure を呼ぶ）。
     return (
-      <div className="mx-3 mt-2 rounded-xl px-3 py-2 text-sm" style={{ background: "var(--accent-soft)", color: "var(--danger)" }} role="status">
-        <p>{failReasonLabel(request.fail_reason)}{T.requestBanner.failedSuffix}</p>
-        {request.fail_detail ? (
-          <p className="mt-1 text-xs whitespace-pre-wrap break-words" style={{ color: "var(--dim)" }}>{T.reviewHistory.failDetailLabel(request.fail_detail)}</p>
-        ) : null}
+      <div className="mx-3 mt-2 flex items-start gap-2 rounded-xl px-3 py-2 text-sm" style={{ background: "var(--accent-soft)", color: "var(--danger)" }} role="alert">
+        <div className="min-w-0 flex-1">
+          <p>{failReasonLabel(request.fail_reason)}{T.requestBanner.failedSuffix}</p>
+          {request.fail_detail ? (
+            <p className="mt-1 text-xs whitespace-pre-wrap break-words" style={{ color: "var(--dim)" }}>{T.reviewHistory.failDetailLabel(request.fail_detail)}</p>
+          ) : null}
+        </div>
+        {onDismissFailure && (
+          <button type="button" onClick={onDismissFailure} aria-label={T.chat.closeNoticeAria} className="shrink-0 text-sm font-bold" style={{ color: "var(--dim)" }}>×</button>
+        )}
       </div>
     );
   }

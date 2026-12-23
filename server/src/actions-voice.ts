@@ -161,14 +161,14 @@ const readingEntry = z.object({
 export const voiceActions = {
   getVoiceSettings: defineAction({
     description:
-      "音声読み上げの全体設定を返します。enabled は全体ON/OFF（既定OFF。OFFの間は再生ボタン・音声設定項目を出さない）、self_voice_enabled は自分の声（自分で打ったテキストも読み上げる。なりきり発言は対象外で、なりきったキャラの音声設定で読み上げます）の全体ON/OFF（既定OFF。画面ではモブ・ナレーターの一つ上に置き、ONの時だけ各チャットの音声設定で全体に従うか個別の声へ変更するかを選べます）、モブ・ナレーションの全体ON/OFFは無く、モブ・ナレーターの声（voice_roles）が未設定なら読まず、設定されていれば読みます（グループで「読まない」を明示した場合を除く）、auto_generate_default は「デフォルトで音声を自動生成する」か（既定OFF。返信が生成されたタイミングでその返信の音声を自動生成し、既にある返信は自動生成されません）、音声が設定されていないキャラは手動・自動とも読み上げを生成しません。emotion_level は感情付け（off/weak/standard、既定weak）、retention_days は保持期間（既定14日）、quota_mb は総量上限（既定500MB）です。tool_available は音声生成ツール（irodori-cpu＋同梱アダプタ、または CHARA_CHAT_TTS_CMD のアダプタ）がこの環境で使えるかで、false の時は項目をグレーアウトし「音声生成ツールが必要です」と表示します。voices は登録済み声の一覧で、声自体に種類や性別感の設定はありません。各声の comma_pause_ms / period_pause_ms はチャット読み上げで読点（、など）／句点（。！？…など）の後に空ける間（ミリ秒、0〜2000、既定どちらも500）で、声ごとに設定し、キャラ毎には設定できません（画面では声の編集欄の「読点の間」「句点の間」スライダー。生成時は使用する声の値を使い、次回生成分から効きます。生成済み音声は作り直されません。小説側の間には効きません。updateVoice で変更できます）。id が声の識別子（表示名や設定内容を updateVoice で変えても id は変わらないため、声を指す時は表示名ではなく id で識別してください）、available は実体ファイルが声ファイルの置き場所（voice_dir）に在るか、sample_url は固定サンプル「ボイスのサンプルです」の再生URL（用意前は null。prepareVoiceSamples で用意）です。voice_roles は別枠の役割設定で、purpose=mob（モブ）/ narrator（ナレーター、1つだけ）/ self（自分の声、1つだけ。self_voice_enabled がONの時に自分で打ったテキストをこの声で読みます。なりきり発言はこの枠ではなく、なりきったキャラの音声設定で読みます）ごとに使う声 voice_id と、話し方 style・速さ speed（既定1.30）・感情付け emotion（inherit=全体設定に従う）を指定できます（画面では「細かい設定」の枠内に置き、枠ごとの編集画面で指定します）。特徴の選択肢は無く、声の説明文（caption）が特徴の正本です。モブは複数用意でき、話者に合う声の説明を持つ枠が自動で使い分けられます。役割へ声を選ぶ時やキャラへ声を割り当てる時は、声の説明文を読んで判断してください（saveVoiceRole / deleteVoiceRole で編集）。voice_dir は声ファイル（.voice.gguf）の置き場所の正式なパスで、環境変数 CHARA_CHAT_VOICE_DIR、無ければ既存の声フォルダ（在る場合）、無ければ ~/.local/share/chara-chat/voices です。unregistered_files は voice_dir に在るのに未登録の声ファイル（.voice.gguf）の一覧で、その環境で既に読み上げに使っている声などは registerVoice で任意の表示名を付けて登録するとキャラ音声設定で選べるようになります（声は環境ごとの登録で、コードには埋め込まれていません。他の環境でも、音声生成ツール（irodori-cpu＋同梱アダプタ、または CHARA_CHAT_TTS_CMD のアダプタ）を用意し、.voice.gguf を voice_dir に置いて登録すれば同じように使えます）。auto_target_count は自動生成の対象になるチャット数（生成量の見込み表示用）。autoplay はデバイス別の新しい返信の自動再生で、ONの端末では音声を自動生成するチャットの新着を、対象の音声が全部生成し終わるまでチャット内でも一覧プレビューでも表示せず、一覧ではまだ返信が出来ていないものとして新着バッジを出さず新着順でも前に移動させず（自動再生を切ればバッジと並び順は通常通りに戻ります）、古い順に自動再生しながら表示します（SE再生モード・自分のテキスト・なりきり発言も対象。声が無い発言と生成失敗時は、同じバッチの生成が終わってから高速文字送りで表示し、他の音声を再生中は自動再生せず生成完了後に高速文字送りで表示します）。autoplay_skip_confirm はデバイス別の「再生確認画面を出さない」で、既定OFF（自動再生が始まる前に「音声を再生しますか？」とはい／いいえで確認し、いいえなら自動再生せずにそのまま表示します。確認画面の「今後は確認画面を出さずに再生する」をチェックして答えるとONになります。画面では自動再生の項目の下に置き、自動再生がOFFの間はグレーアウトして変更できません）。playback_rate は再生速度です。novel_playback_unit は小説読み上げの「小説の再生表示」の単位で、scene（シーン分け、既定）はフッターの番号表示と「次へ」移動がシーン単位、chunk（塊分け）は従来通り塊単位です（生成の塊自体はどちらでもシーンの境目で分かれます）。sound_effects はSE（効果音）の一覧で、全体設定の音声ページの「音声設定」の枠内にあるSEの一覧から追加します（addSoundEffect / updateSoundEffect / deleteSoundEffect）。各SEの overlap は音声の重複再生で、true（重複あり）ならSEの間隔ごとに複数のSEを重ねて鳴らし、false（重複なし、既定）なら次のSEが始まる時に前のSEを停止して次のSEを再生します。内蔵SE「デフォルト(電子音)」（builtin=true、id は builtin_default_electronic）はどの環境でも常時先頭に在り、削除も名前の編集もできません（重複再生は変更できます）。キャラの音声設定でSE再生モード（saveCharacterVoice の mode=se）を選ぶと、読み上げの代わりに指定したSEを再生します。SE再生は音声生成ツールが無い環境でも使えます。",
+      "音声読み上げの全体設定を返します。enabled は全体ON/OFF（既定OFF。OFFの間は再生ボタン・音声設定項目を出さない）、self_voice_enabled は自分の声（自分で打ったテキストも読み上げる。なりきり発言は対象外で、なりきったキャラの音声設定で読み上げます）の全体ON/OFF（既定OFF。画面ではモブ・ナレーターの一つ上に置き、ONの時だけ各チャットの音声設定で全体に従うか個別の声へ変更するかを選べます）、モブ・ナレーションの全体ON/OFFは無く、モブ・ナレーターの声（voice_roles）が未設定なら読まず、設定されていれば読みます（グループで「読まない」を明示した場合を除く）、default_voice_mode は「デフォルトの音声設定」（off=オフ／manual=手動／auto=自動。チャット毎の音声設定が「全体に従う」の時にこの値になり、auto の時は返信が生成されたタイミングでその返信の音声を自動生成し、既にある返信は自動生成されません。旧「デフォルトで音声を自動生成する」のONは自動、OFFは手動として引き継がれます）、音声が設定されていないキャラは手動・自動とも読み上げを生成しません。emotion_level は感情付け（off/weak/standard、既定weak）、retention_days は保持期間（既定14日）、quota_mb は総量上限（既定500MB）です。tool_available は音声生成ツール（irodori-cpu＋同梱アダプタ、または CHARA_CHAT_TTS_CMD のアダプタ）がこの環境で使えるかで、false の時は項目をグレーアウトし「音声生成ツールが必要です」と表示します。voices は登録済み声の一覧で、声自体に種類や性別感の設定はありません。各声の comma_pause_ms / period_pause_ms はチャット読み上げで読点（、など）／句点（。！？…など）の後に空ける間（ミリ秒、0〜2000、既定どちらも500）で、声ごとに設定し、キャラ毎には設定できません（画面では声の編集欄の「読点の間」「句点の間」スライダー。生成時は使用する声の値を使い、次回生成分から効きます。生成済み音声は作り直されません。小説側の間には効きません。updateVoice で変更できます）。id が声の識別子（表示名や設定内容を updateVoice で変えても id は変わらないため、声を指す時は表示名ではなく id で識別してください）、available は実体ファイルが声ファイルの置き場所（voice_dir）に在るか、sample_url は固定サンプル「ボイスのサンプルです」の再生URL（用意前は null。prepareVoiceSamples で用意）です。voice_roles は別枠の役割設定で、purpose=mob（モブ）/ narrator（ナレーター、1つだけ）/ self（自分の声、1つだけ。self_voice_enabled がONの時に自分で打ったテキストをこの声で読みます。なりきり発言はこの枠ではなく、なりきったキャラの音声設定で読みます）ごとに使う声 voice_id と、話し方 style・速さ speed（既定1.30）・感情付け emotion（inherit=全体設定に従う）を指定できます（画面では「細かい設定」の枠内に置き、枠ごとの編集画面で指定します）。特徴の選択肢は無く、声の説明文（caption）が特徴の正本です。モブは複数用意でき、話者に合う声の説明を持つ枠が自動で使い分けられます。役割へ声を選ぶ時やキャラへ声を割り当てる時は、声の説明文を読んで判断してください（saveVoiceRole / deleteVoiceRole で編集）。voice_dir は声ファイル（.voice.gguf）の置き場所の正式なパスで、環境変数 CHARA_CHAT_VOICE_DIR、無ければ既存の声フォルダ（在る場合）、無ければ ~/.local/share/chara-chat/voices です。unregistered_files は voice_dir に在るのに未登録の声ファイル（.voice.gguf）の一覧で、その環境で既に読み上げに使っている声などは registerVoice で任意の表示名を付けて登録するとキャラ音声設定で選べるようになります（声は環境ごとの登録で、コードには埋め込まれていません。他の環境でも、音声生成ツール（irodori-cpu＋同梱アダプタ、または CHARA_CHAT_TTS_CMD のアダプタ）を用意し、.voice.gguf を voice_dir に置いて登録すれば同じように使えます）。auto_target_count は自動生成の対象になるチャット数（生成量の見込み表示用）。autoplay はデバイス別の新しい返信の自動再生で、ONの端末では音声を自動生成するチャットの新着を、対象の音声が全部生成し終わるまでチャット内でも一覧プレビューでも表示せず、一覧ではまだ返信が出来ていないものとして新着バッジを出さず新着順でも前に移動させず（自動再生を切ればバッジと並び順は通常通りに戻ります）、古い順に自動再生しながら表示します（SE再生モード・自分のテキスト・なりきり発言も対象。声が無い発言と生成失敗時は、同じバッチの生成が終わってから高速文字送りで表示し、他の音声を再生中は自動再生せず生成完了後に高速文字送りで表示します）。autoplay_skip_confirm はデバイス別の「再生確認画面を出さない」で、既定OFF（自動再生が始まる前に「音声を再生しますか？」とはい／いいえで確認し、いいえなら自動再生せずにそのまま表示します。確認画面の「今後は確認画面を出さずに再生する」をチェックして答えるとONになります。画面では自動再生の項目の下に置き、自動再生がOFFの間はグレーアウトして変更できません）。playback_rate は再生速度です。novel_playback_unit は小説読み上げの「小説の再生表示」の単位で、scene（シーン分け、既定）はフッターの番号表示と「次へ」移動がシーン単位、chunk（塊分け）は従来通り塊単位です（生成の塊自体はどちらでもシーンの境目で分かれます）。sound_effects はSE（効果音）の一覧で、全体設定の音声ページの「音声設定」の枠内にあるSEの一覧から追加します（addSoundEffect / updateSoundEffect / deleteSoundEffect）。各SEの overlap は音声の重複再生で、true（重複あり）ならSEの間隔ごとに複数のSEを重ねて鳴らし、false（重複なし、既定）なら次のSEが始まる時に前のSEを停止して次のSEを再生します。内蔵SE「デフォルト(電子音)」（builtin=true、id は builtin_default_electronic）はどの環境でも常時先頭に在り、削除も名前の編集もできません（重複再生は変更できます）。キャラの音声設定でSE再生モード（saveCharacterVoice の mode=se）を選ぶと、読み上げの代わりに指定したSEを再生します。SE再生は音声生成ツールが無い環境でも使えます。",
     request: z.object({ device_key: deviceKeyArg }),
     response: z.object({
       enabled: z.boolean(),
       // 自分の声: 自分で打ったテキストも読み上げるかの
       // 全体ON/OFF。声は voice_roles の purpose=self 枠で指定する。
       self_voice_enabled: z.boolean(),
-      auto_generate_default: z.boolean(),
+      default_voice_mode: z.enum(["off", "manual", "auto"]),
       emotion_level: z.enum(["off", "weak", "standard"]),
       retention_days: z.number(),
       quota_mb: z.number(),
@@ -204,7 +204,7 @@ export const voiceActions = {
       return {
         enabled: settings.enabled,
         self_voice_enabled: settings.selfEnabled,
-        auto_generate_default: settings.autoDefault,
+        default_voice_mode: settings.defaultMode,
         emotion_level: settings.emotion,
         retention_days: settings.retentionDays,
         quota_mb: settings.quotaMb,
@@ -226,11 +226,11 @@ export const voiceActions = {
 
   saveVoiceSettings: defineAction({
     description:
-      "音声読み上げの全体設定を保存します（省略した項目は現在の値を維持）。enabled を ON にすると吹き出しの再生ボタンが出ます。self_voice_enabled は自分の声（自分で打ったテキストも読み上げる）のON/OFFで、声自体は saveVoiceRole の purpose=self 枠で指定します（OFFの間は自分の発言にボタンが出ず、各チャットの個別指定も選べません。なりきり発言はこのON/OFFによらず、なりきったキャラの音声設定で生成・再生します）。音声生成ツールが無い環境では読み上げの生成はできません（「音声生成ツールが必要です」と表示）が、SE再生モードの再生はできます。autoplay（新しい返信の自動再生。ONの端末では音声を自動生成するチャットの新着を、対象の音声が全部生成し終わるまでチャット内でも一覧プレビューでも表示せず、一覧ではまだ返信が出来ていないものとして新着バッジを出さず新着順でも前に移動させず（自動再生を切ればバッジと並び順は通常通りに戻ります）、古い順に自動再生しながら表示します）/ autoplay_skip_confirm（再生確認画面を出さない。既定OFFで、OFFの間は自動再生が始まる前に「音声を再生しますか？」を確認します）/ playback_rate は device_key のデバイス用として保存されます。novel_playback_unit は小説読み上げの「小説の再生表示」の単位（scene=シーン分け、既定／chunk=塊分け）で、フッターの番号表示と「次へ」移動の単位が変わります。読点・句点の間は全体設定ではなく声ごとの設定です（updateVoice の comma_pause_ms / period_pause_ms）。",
+      "音声読み上げの全体設定を保存します（省略した項目は現在の値を維持）。enabled を ON にすると吹き出しの再生ボタンが出ます。self_voice_enabled は自分の声（自分で打ったテキストも読み上げる）のON/OFFで、声自体は saveVoiceRole の purpose=self 枠で指定します（OFFの間は自分の発言にボタンが出ず、各チャットの個別指定も選べません。なりきり発言はこのON/OFFによらず、なりきったキャラの音声設定で生成・再生します）。default_voice_mode は「デフォルトの音声設定」（off=オフ／manual=手動／auto=自動）で、チャット毎の音声設定が「全体に従う」の時にこの値になります。音声生成ツールが無い環境では読み上げの生成はできません（赤字で導入方法を表示）が、SE再生モードの再生はできます。autoplay（新しい返信の自動再生。ONの端末では音声を自動生成するチャットの新着を、対象の音声が全部生成し終わるまでチャット内でも一覧プレビューでも表示せず、一覧ではまだ返信が出来ていないものとして新着バッジを出さず新着順でも前に移動させず（自動再生を切ればバッジと並び順は通常通りに戻ります）、古い順に自動再生しながら表示します）/ autoplay_skip_confirm（再生確認画面を出さない。既定OFFで、OFFの間は自動再生が始まる前に「音声を再生しますか？」を確認します）/ playback_rate は device_key のデバイス用として保存されます。novel_playback_unit は小説読み上げの「小説の再生表示」の単位（scene=シーン分け、既定／chunk=塊分け）で、フッターの番号表示と「次へ」移動の単位が変わります。読点・句点の間は全体設定ではなく声ごとの設定です（updateVoice の comma_pause_ms / period_pause_ms）。",
     request: z.object({
       enabled: z.boolean().optional(),
       self_voice_enabled: z.boolean().optional(),
-      auto_generate_default: z.boolean().optional(),
+      default_voice_mode: z.enum(["off", "manual", "auto"]).optional(),
       emotion_level: z.enum(["off", "weak", "standard"]).optional(),
       retention_days: z.number().int().min(1).max(90).optional(),
       quota_mb: z.number().int().min(50).max(5000).optional(),
@@ -250,7 +250,7 @@ export const voiceActions = {
       };
       await setBool(VOICE_META_KEYS.enabled, args.enabled);
       await setBool(VOICE_META_KEYS.selfEnabled, args.self_voice_enabled);
-      await setBool(VOICE_META_KEYS.autoDefault, args.auto_generate_default);
+      if (args.default_voice_mode !== undefined) await setMeta(db, VOICE_META_KEYS.defaultMode, args.default_voice_mode);
       if (args.emotion_level !== undefined) await setMeta(db, VOICE_META_KEYS.emotion, args.emotion_level);
       if (args.retention_days !== undefined) await setMeta(db, VOICE_META_KEYS.retentionDays, String(args.retention_days));
       if (args.quota_mb !== undefined) await setMeta(db, VOICE_META_KEYS.quotaMb, String(args.quota_mb));
@@ -791,7 +791,7 @@ export const voiceActions = {
       tool_available: z.boolean(),
       mode: z.enum(["inherit", "off", "manual", "auto"]),
       resolved_mode: z.enum(["off", "manual", "auto"]),
-      global_auto_default: z.boolean(),
+      global_default_mode: z.enum(["off", "manual", "auto"]),
       character_voice_unset: z.boolean(),
       mob_voice: z.enum(["inherit", "read", "skip"]),
       narration_voice: z.enum(["inherit", "read", "skip"]),
@@ -858,7 +858,7 @@ export const voiceActions = {
         enabled: settings.enabled,
         mode: target.voiceMode,
         resolved_mode: resolveVoiceMode(settings, target.voiceMode),
-        global_auto_default: settings.autoDefault,
+        global_default_mode: settings.defaultMode,
         character_voice_unset:
           args.target_kind === "chat" &&
           voiceProfileState(parseVoiceProfile((target as CharacterRow).voiceProfileJson)).state ===

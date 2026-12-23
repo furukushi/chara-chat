@@ -1114,6 +1114,23 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
 
   const data: GroupState | undefined = state.data;
   const req = data?.request;
+  // 失敗バナーは×ボタンか投稿でだけ消える。閉じた直後は再取得前でも
+  // 消えたままにするため、閉じたリクエストIDを控える。
+  const [dismissedFailureId, setDismissedFailureId] = useState<number | null>(null);
+  const dismissFailure = useMutation({
+    mutationFn: async (requestId: number) =>
+      await api.dismissRequestFailure({ target_kind: "group", target_id: groupId, request_id: requestId }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["group", groupId] });
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+    },
+  });
+  const dismissCurrentFailure = () => {
+    if (req?.status === "failed" && req.request_id != null) {
+      setDismissedFailureId(req.request_id);
+      dismissFailure.mutate(req.request_id);
+    }
+  };
   const groupSegments = groupIntoSegments(data?.messages ?? []);
   // SE再生の刻み（区切り記号の後はSE間隔の3倍・文字送り表示）と読み上げ再生の文字送り（70ms間隔）用に本文を引く。
   const voiceBodies = new Map((data?.messages ?? []).map((m) => [m.id, m.body]));
@@ -1233,6 +1250,8 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
     if (waiting) { setSendError(T.group.waitingError); return; }
     if (voiceWithheld) { setSendError(T.group.voiceWaitingError); return; }
     if (!draft.trim()) { setSendError(data?.roleplay_character_id != null ? T.group.emptySpeechError : T.group.emptyTopicError); return; }
+    // 投稿したら失敗バナーは消える（×ボタンと同じ扱い）。
+    dismissCurrentFailure();
     post.mutate(draft.trim());
   };
   // 1対1と同様、開いている間に見えた発言まで既読を明示する。
@@ -1450,7 +1469,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
         </div>
       )}
 
-      {req && <RequestBanner request={req} isGroup />}
+      {req && !(req.status === "failed" && req.request_id === dismissedFailureId) && <RequestBanner request={req} isGroup onDismissFailure={dismissCurrentFailure} />}
 
       {/* 音声生成待ちで掛け合いを保留している間は、返信待ち・生成中の
           バナーと同じ上部に音声生成中であることを出す。 */}

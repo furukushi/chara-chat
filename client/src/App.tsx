@@ -209,7 +209,7 @@ export function App() {
           <GroupView key={view.groupId} groupId={view.groupId} unreadFromSeq={view.unreadFromSeq} back={goHome} />
       )}
       {view.kind === "character-add" && (
-          <CharacterAddView back={goHome} />
+          <CharacterAddView back={goHome} initialMode={view.mode} />
       )}
       {view.kind === "group-create" && (
           <GroupCreateView back={goHome} go={setView} />

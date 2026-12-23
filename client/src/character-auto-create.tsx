@@ -4,145 +4,47 @@ import { api } from "./api";
 import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
 import { FIELDS, errMsg, labelFrom } from "./shared";
+import { CharacterAutoCreateForm, RegisteredSheet } from "./character-auto-form";
 import { ConfirmSheet, SheetHeader, useBackdropClose } from "./sheets";
-import { ImageSelectField } from "./image-edit";
-import type { SelectedImage } from "./image-edit";
 import { CharacterDraftEditForm } from "./settings-form";
 import { formatDateTime } from "./review";
 import { CollapsibleFrame } from "./widgets";
 
 // キャラクター自動作成の画面部品。
-// - CharacterAutoCreateForm: 名前・説明・画像の入力（追加ページと、
-//   失敗時の入力修正で共用）
 // - CharacterCreateCells: 一覧上部の状態セルと、押した時の詳細・確認シート
+// （入力フォームと登録完了ウィンドウは character-auto-form.tsx）
 // 承認まではキャラ一覧へ出さず、下書き（character_create_drafts）だけを
 // ここで扱う。生成は仲介（Muse）が行い、その後に全体設定のAIが
 // 設定を見直してから確認待ちになる。
-
-export type AutoCreateInput = {
-  name: string;
-  description: string;
-  image: SelectedImage | null;
-};
-
-/** 入力途中の内容（送信形に、画像URL欄の打ちかけを足したもの）。
- * 入力中にアプリを離れても復帰できるよう、追加ページが控えとして
- * 保存・復元する。 */
-export type AutoCreateDraftInput = AutoCreateInput & { imageUrl: string };
-
-export function CharacterAutoCreateForm({
-  initial,
-  submitLabel,
-  submittingLabel,
-  failLabel,
-  onSubmit,
-  onInputChange,
-}: {
-  initial?: AutoCreateInput & { imageUrl?: string };
-  submitLabel: string;
-  submittingLabel: string;
-  failLabel: string;
-  onSubmit: (input: AutoCreateInput) => Promise<void>;
-  /** 入力が変わるたび現在の内容を渡す（控えの保存用。追加ページ
-   * からの時だけ渡し、失敗時の入力修正では渡さない）。 */
-  onInputChange?: (input: AutoCreateDraftInput) => void;
-}) {
-  const [name, setName] = useState(initial?.name ?? "");
-  const [description, setDescription] = useState(initial?.description ?? "");
-  const [image, setImage] = useState<SelectedImage | null>(initial?.image ?? null);
-  const [imageUrl, setImageUrl] = useState(initial?.imageUrl ?? "");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const ready = name.trim() !== "" && description.trim() !== "";
-
-  // 入力途中の控え用に、現在の内容を呼び出し側へ渡す。開いた直後にも
-  // 一度渡す（復帰した内容をそのまま控え直すだけで、呼び出し側が
-  // 前回保存分と同じなら保存は走らない）。
-  useEffect(() => {
-    onInputChange?.({ name, description, image, imageUrl });
-  }, [onInputChange, name, description, image, imageUrl]);
-
-  const submit = async () => {
-    if (!ready || busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      await onSubmit({ name: name.trim(), description: description.trim(), image });
-    } catch (e) {
-      setError(errMsg(e, failLabel));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div>
-      <label className="block text-sm font-bold" style={{ color: "var(--text)" }} htmlFor="auto-create-name">
-        {T.characterAutoCreate.nameLabel}
-      </label>
-      <input
-        id="auto-create-name"
-        type="text"
-        placeholder={T.characterAutoCreate.namePlaceholder}
-        aria-label={T.characterAutoCreate.nameLabel}
-        {...FIELDS.submitCharacterAutoCreate.name}
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-        className="mt-1 w-full rounded-xl px-3 py-2.5"
-        style={{ background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }}
-      />
-      <label className="mt-4 block text-sm font-bold" style={{ color: "var(--text)" }} htmlFor="auto-create-description">
-        {T.characterAutoCreate.descriptionLabel}
-      </label>
-      <textarea
-        id="auto-create-description"
-        rows={6}
-        placeholder={T.characterAutoCreate.descriptionPlaceholder}
-        aria-label={T.characterAutoCreate.descriptionLabel}
-        {...FIELDS.submitCharacterAutoCreate.description}
-        value={description}
-        onChange={(e) => setDescription(e.target.value)}
-        className="mt-1 w-full rounded-xl px-3 py-2.5"
-        style={{ background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }}
-      />
-      <p className="mt-4 text-sm font-bold" style={{ color: "var(--text)" }}>
-        {T.characterAutoCreate.imageHeading}
-      </p>
-      <p className="text-xs" style={{ color: "var(--dim)" }}>{T.characterAutoCreate.imageNote}</p>
-      <ImageSelectField value={image} onChange={setImage} urlInput={imageUrl} onUrlInputChange={setImageUrl} />
-      {error && <p className="mt-3 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
-      <button
-        type="button"
-        disabled={!ready || busy}
-        onClick={() => void submit()}
-        className="mt-5 w-full rounded-full px-4 py-3.5 text-base font-bold"
-        style={
-          ready && !busy
-            ? { background: "var(--accent-bg)", color: "var(--on-accent)" }
-            : { background: "var(--surface-alt)", color: "var(--dim)" }
-        }
-      >
-        {busy ? submittingLabel : submitLabel}
-      </button>
-    </div>
-  );
-}
 
 type DraftListItem = ApiResponse<typeof api, "listCharacterCreateDrafts">["drafts"][number];
 type DraftDetail = ApiResponse<typeof api, "getCharacterCreateDraft">;
 
 function cellText(d: DraftListItem): string {
-  if (d.status === "awaiting_approval") return T.characterAutoCreate.readyCell(d.name);
-  if (d.status === "failed") return T.characterAutoCreate.failedCell(d.name);
+  const rebuild = d.target_character_id != null;
+  if (d.status === "awaiting_approval") {
+    return rebuild ? T.characterAutoCreate.rebuildReadyCell(d.name) : T.characterAutoCreate.readyCell(d.name);
+  }
+  if (d.status === "failed") {
+    return rebuild ? T.characterAutoCreate.rebuildFailedCell(d.name) : T.characterAutoCreate.failedCell(d.name);
+  }
   // 生成後の設定見直し（全体設定のAI）の間は、作成中と分けて出す。
   if (d.phase === "review") {
-    if (d.status === "auth_wait") return T.characterAutoCreate.reviewingCellAuthWait(d.name);
-    if (d.status === "rate_wait") return T.characterAutoCreate.reviewingCellRateWait(d.name);
-    return T.characterAutoCreate.reviewingCell(d.name);
+    if (d.status === "auth_wait") {
+      return rebuild ? T.characterAutoCreate.rebuildReviewingCellAuthWait(d.name) : T.characterAutoCreate.reviewingCellAuthWait(d.name);
+    }
+    if (d.status === "rate_wait") {
+      return rebuild ? T.characterAutoCreate.rebuildReviewingCellRateWait(d.name) : T.characterAutoCreate.reviewingCellRateWait(d.name);
+    }
+    return rebuild ? T.characterAutoCreate.rebuildReviewingCell(d.name) : T.characterAutoCreate.reviewingCell(d.name);
   }
-  if (d.status === "auth_wait") return T.characterAutoCreate.creatingCellAuthWait(d.name);
-  if (d.status === "rate_wait") return T.characterAutoCreate.creatingCellRateWait(d.name);
-  return T.characterAutoCreate.creatingCell(d.name);
+  if (d.status === "auth_wait") {
+    return rebuild ? T.characterAutoCreate.rebuildingCellAuthWait(d.name) : T.characterAutoCreate.creatingCellAuthWait(d.name);
+  }
+  if (d.status === "rate_wait") {
+    return rebuild ? T.characterAutoCreate.rebuildingCellRateWait(d.name) : T.characterAutoCreate.creatingCellRateWait(d.name);
+  }
+  return rebuild ? T.characterAutoCreate.rebuildingCell(d.name) : T.characterAutoCreate.creatingCell(d.name);
 }
 
 /** 一覧上部の自動作成セル（作成中・確認待ち・失敗）。
@@ -150,15 +52,16 @@ function cellText(d: DraftListItem): string {
  * 上のタブ（個人／グループ／小説）や他の確認セルとくっつかないよう、
  * レビュー確認待ちセルと同じく全体に上余白（mt-3）を付け、
  * セル同士は gap-2 で離す。 */
-export function CharacterCreateCells() {
+export function CharacterCreateCells({ onContinueCreate }: { onContinueCreate?: () => void }) {
   const [openId, setOpenId] = useState<number | null>(null);
+  const [registeredName, setRegisteredName] = useState<string | null>(null);
   const q = useQuery({
     queryKey: ["characterCreateDrafts"],
     queryFn: () => api.listCharacterCreateDrafts({}),
     refetchInterval: 10000,
   });
   const drafts = q.data?.drafts ?? [];
-  if (drafts.length === 0 && openId === null) return null;
+  if (drafts.length === 0 && openId === null && registeredName === null) return null;
   return (
     <>
       {drafts.length > 0 && (
@@ -184,7 +87,7 @@ export function CharacterCreateCells() {
             </p>
             <button
               type="button"
-              aria-label={T.characterAutoCreate.cellAria(d.name)}
+              aria-label={d.target_character_id != null ? T.characterAutoCreate.rebuildCellAria(d.name) : T.characterAutoCreate.cellAria(d.name)}
               onClick={() => setOpenId(d.id)}
               className="shrink-0 rounded-full px-4 py-1.5 text-sm font-bold text-white"
               style={{ background: ready || failed ? "var(--danger)" : "var(--accent-bg)" }}
@@ -197,7 +100,24 @@ export function CharacterCreateCells() {
       </div>
       )}
       {openId !== null && (
-        <CharacterCreateDraftSheet draftId={openId} onClose={() => setOpenId(null)} />
+        <CharacterCreateDraftSheet
+          draftId={openId}
+          onClose={() => setOpenId(null)}
+          onRegistered={(name) => {
+            setOpenId(null);
+            setRegisteredName(name);
+          }}
+        />
+      )}
+      {registeredName !== null && (
+        <RegisteredSheet
+          name={registeredName}
+          onContinue={() => {
+            setRegisteredName(null);
+            onContinueCreate?.();
+          }}
+          onClose={() => setRegisteredName(null)}
+        />
       )}
     </>
   );
@@ -268,7 +188,15 @@ function DraftProfileDetail({ form }: { form: NonNullable<DraftDetail["form"]> }
   );
 }
 
-function CharacterCreateDraftSheet({ draftId, onClose }: { draftId: number; onClose: () => void }) {
+function CharacterCreateDraftSheet({
+  draftId,
+  onClose,
+  onRegistered,
+}: {
+  draftId: number;
+  onClose: () => void;
+  onRegistered: (name: string) => void;
+}) {
   const queryClient = useQueryClient();
   const backdrop = useBackdropClose(onClose);
   const [confirm, setConfirm] = useState<"discard" | "cancel" | null>(null);
@@ -308,9 +236,12 @@ function CharacterCreateDraftSheet({ draftId, onClose }: { draftId: number; onCl
 
   const approve = useMutation({
     mutationFn: () => api.approveCharacterCreateDraft({ draft_id: draftId }),
-    onSuccess: () => {
+    onSuccess: (res) => {
       invalidate();
-      onClose();
+      // 新規登録の時だけ登録完了ウィンドウを出す（作り直しの承認は
+      // 置き換えなので出さず、そのまま閉じる）。
+      if (d && d.target_character_id == null) onRegistered(res.display_name);
+      else onClose();
     },
     onError: (e) => setError(errMsg(e, T.characterAutoCreate.approveFailed)),
   });
@@ -339,6 +270,7 @@ function CharacterCreateDraftSheet({ draftId, onClose }: { draftId: number; onCl
   const ready = d?.status === "awaiting_approval";
   const failed = d?.status === "failed";
   const creating = !!d && !ready && !failed;
+  const rebuild = d?.target_character_id != null;
 
   const approveButtons = (aria: string) =>
     ready ? (
@@ -350,12 +282,12 @@ function CharacterCreateDraftSheet({ draftId, onClose }: { draftId: number; onCl
         className="w-full rounded-full px-4 py-3 font-bold text-white disabled:opacity-50"
         style={{ background: "var(--danger)" }}
       >
-        {approve.isPending ? T.characterAutoCreate.approving : T.characterAutoCreate.approveButton}
+        {approve.isPending ? T.characterAutoCreate.approving : rebuild ? T.characterAutoCreate.rebuildApproveButton : T.characterAutoCreate.approveButton}
       </button>
     ) : null;
 
   return (
-    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={d ? T.characterAutoCreate.sheetAria(d.name) : T.characterAutoCreate.title} {...backdrop}>
+    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={d ? (rebuild ? T.characterAutoCreate.rebuildSheetAria(d.name) : T.characterAutoCreate.sheetAria(d.name)) : T.characterAutoCreate.title} {...backdrop}>
       <div
         ref={panelRef}
         className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-4"
@@ -366,7 +298,7 @@ function CharacterCreateDraftSheet({ draftId, onClose }: { draftId: number; onCl
         onClick={(e) => e.stopPropagation()}
       >
         <SheetHeader
-          title={d ? T.characterAutoCreate.sheetTitle(d.name) : T.characterAutoCreate.title}
+          title={d ? (rebuild ? T.characterAutoCreate.rebuildSheetTitle(d.name) : T.characterAutoCreate.sheetTitle(d.name)) : T.characterAutoCreate.title}
           closeAria={T.characterAutoCreate.closeAria}
           onClose={onClose}
         />
@@ -424,9 +356,9 @@ function CharacterCreateDraftSheet({ draftId, onClose }: { draftId: number; onCl
             )}
             <p className="mt-3 text-sm" style={{ color: "var(--dim)" }}>
               {ready
-                ? T.characterAutoCreate.statusReady
+                ? rebuild ? T.characterAutoCreate.rebuildStatusReady : T.characterAutoCreate.statusReady
                 : failed
-                  ? T.characterAutoCreate.statusFailed
+                  ? rebuild ? T.characterAutoCreate.rebuildStatusFailed : T.characterAutoCreate.statusFailed
                   : d.status === "auth_wait"
                     ? T.characterAutoCreate.statusAuthWait
                     : d.status === "rate_wait" && d.resume_at
@@ -455,7 +387,7 @@ function CharacterCreateDraftSheet({ draftId, onClose }: { draftId: number; onCl
             )}
             {error && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
 
-            <div className="mt-3">{approveButtons(T.characterAutoCreate.approveButtonTopAria)}</div>
+            <div className="mt-3">{approveButtons(rebuild ? T.characterAutoCreate.rebuildApproveButtonTopAria : T.characterAutoCreate.approveButtonTopAria)}</div>
 
             {/* 完了後のキャラ設定がどうなっているかを見やすくするため、
                 キャラクター設定を一番上（状態・承認ボタンの直後）に出し、
@@ -579,7 +511,7 @@ function CharacterCreateDraftSheet({ draftId, onClose }: { draftId: number; onCl
               </div>
             )}
 
-            <div className="mt-5">{approveButtons(T.characterAutoCreate.approveButtonBottomAria)}</div>
+            <div className="mt-5">{approveButtons(rebuild ? T.characterAutoCreate.rebuildApproveButtonBottomAria : T.characterAutoCreate.approveButtonBottomAria)}</div>
 
             <button
               type="button"
@@ -588,15 +520,15 @@ function CharacterCreateDraftSheet({ draftId, onClose }: { draftId: number; onCl
               className="mt-3 w-full rounded-full px-4 py-2.5 font-bold disabled:opacity-50"
               style={{ background: "var(--surface-alt)", color: "var(--danger)" }}
             >
-              {creating ? T.characterAutoCreate.cancelButton : T.characterAutoCreate.discardButton}
+              {creating ? (rebuild ? T.characterAutoCreate.rebuildCancelButton : T.characterAutoCreate.cancelButton) : T.characterAutoCreate.discardButton}
             </button>
           </div>
         )}
       </div>
       {confirm && (
         <ConfirmSheet
-          title={confirm === "cancel" ? T.characterAutoCreate.cancelButton : T.characterAutoCreate.discardButton}
-          body={confirm === "cancel" ? T.characterAutoCreate.cancelConfirm : T.characterAutoCreate.discardConfirm}
+          title={confirm === "cancel" ? (rebuild ? T.characterAutoCreate.rebuildCancelButton : T.characterAutoCreate.cancelButton) : T.characterAutoCreate.discardButton}
+          body={confirm === "cancel" ? (rebuild ? T.characterAutoCreate.rebuildCancelConfirm : T.characterAutoCreate.cancelConfirm) : rebuild ? T.characterAutoCreate.rebuildDiscardConfirm : T.characterAutoCreate.discardConfirm}
           confirmLabel={confirm === "cancel" ? T.characterAutoCreate.cancelDo : T.characterAutoCreate.discardDo}
           onConfirm={() => {
             setConfirm(null);

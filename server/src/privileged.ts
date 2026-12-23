@@ -419,22 +419,32 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
 
   async checkEngineAvailability(args) {
     const paths = resolvePaths(args.slug);
-    const check = (bin: string, credentialsPath: string) => ({
+    // 認証有無は、本体のログイン情報か、生成専用フォルダへコピー済みの
+    // 認証情報のどちらかがあれば有りとする。生成は専用フォルダ側の
+    // コピーで実行され、仲介が毎回本体から上書きコピーするため、
+    // コピーが在る環境はログイン設定済みとして扱える（本体側の
+    // ファイルが見えない実行環境でも、設定済みなのに未ログインと
+    // 誤警告しないため）。中身は読まない。
+    const check = (bin: string, credentialsPaths: string[]) => ({
       binary: binaryExists(bin),
-      credentials: existsSync(credentialsPath),
+      credentials: credentialsPaths.some((p) => existsSync(p)),
     });
     return {
-      // Claude の認証有無は、credentials.json か長期トークン
-      // ファイルのどちらかがあれば有りとする。
-      // 長期トークンだけの環境（本体へログインしていない等）でも
-      // 生成できるため。どちらも中身は読まない。
-      claude: {
-        binary: binaryExists(paths.claude_bin),
-        credentials:
-          existsSync(paths.credentials_path) || existsSync(paths.claude_oauth_token_path),
-      },
-      copilot: check(paths.copilot_bin, paths.copilot_credentials_path),
-      codex: check(paths.codex_bin, paths.codex_credentials_path),
+      // Claude は長期トークンファイルだけの環境（本体へログインして
+      // いない等）でも生成できるため、それも有りとする。
+      claude: check(paths.claude_bin, [
+        paths.credentials_path,
+        paths.claude_oauth_token_path,
+        join(paths.config_dir, ".credentials.json"),
+      ]),
+      copilot: check(paths.copilot_bin, [
+        paths.copilot_credentials_path,
+        join(paths.copilot_home, "config.json"),
+      ]),
+      codex: check(paths.codex_bin, [
+        paths.codex_credentials_path,
+        join(paths.codex_home, "auth.json"),
+      ]),
       gemini: {
         binary: resolveGeminiPaths(args.slug).gemini_cmd !== "",
         credentials:

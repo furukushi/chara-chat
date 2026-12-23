@@ -650,7 +650,6 @@ function chapterRow(over: Partial<NovelChapterRow> = {}): NovelChapterRow {
 
 const MEMO = "\n〈作品メモ本文〉";
 const SETTINGS = "### 〈メインキャラ名〉（ID: 〈ID〉）\n〈メインキャラの設定本文〉";
-const INDEX = "- ID 〈ID〉: 〈登録キャラ名〉";
 
 async function novelPreview(
   db: Db,
@@ -670,7 +669,7 @@ async function novelPreview(
         db,
         novelRow(options),
         workRow("plan", on(options, "feedback") ? { feedback: "〈前回の条件変更〉" } : {}),
-        { settings: SETTINGS, index: INDEX, memo },
+        { settings: SETTINGS, memo },
       );
       break;
     case "novel-plan-chapter":
@@ -689,7 +688,7 @@ async function novelPreview(
         db,
         novelRow(options),
         workRow("plan_review", { automatic: on(options, "automatic"), feedback: on(options, "automatic") ? "〈編集者の指摘〉" : "〈ユーザーの指摘〉" }),
-        { data, settings: SETTINGS, index: INDEX, memo },
+        { data, settings: SETTINGS, memo },
       );
       break;
     case "novel-research":

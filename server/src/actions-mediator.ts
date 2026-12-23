@@ -93,7 +93,10 @@ async function finalizeReplyOutput(
   title: string | undefined,
 ): Promise<{ accepted: boolean; saved_messages: number }> {
   const failWith = async (reason: string, detail = "") => {
-    await failRequestRow(db, req, reason, detail, { logText: `理由: ${reason}`, closeOut: true });
+    await failRequestRow(db, req, reason, detail, {
+      logText: `理由: ${reason}${detail ? `\n詳細: ${detail}` : ""}`,
+      closeOut: true,
+    });
     invalidateGenerationQueries(ctx, { kind: req.targetKind, id: req.targetId });
     return { accepted: true, saved_messages: 0 };
   };
@@ -870,7 +873,7 @@ export const mediatorActions = {
   // ----------------------------------------------------- mediation API
 
   getWorkItems: defineAction({
-    description: "仲介用: pending の返信リクエストと、生成に必要な材料（システムプロンプト・ユーザープロンプト）を組み立てて返します。各 item の engine は全体設定「返信を考えるAI」（claude = 分離Claude Codeで生成し model を --model に渡す / copilot = 分離GitHub Copilot CLIで生成し、システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し model を --model に渡す / codex = 分離Codex CLIで生成し、システムプロンプトを model_instructions_file で分離して渡し model を -m に渡す / gemini = Gemini APIアダプタで生成し、システムプロンプトを systemInstruction で分離して渡し model を --model に渡す（auto は既定モデル gemini-3.8-flash） / muse = 仲介エージェント自身が材料に従って返信文を考えて completeRequest へ代入する）で、model は engine が claude の時は Claude のモデル（sonnet / opus / haiku / auto。auto の時は --model を付けず Claude Code 側の既定のモデル選択に任せる）、copilot の時は Copilot のモデル（auto / claude-sonnet-5.5 / gpt-6-luna 等。auto も --model auto と明示してよい）、codex の時は Codex のモデル（auto / gpt-6.1-terra / gpt-6-astra / gpt-6.1-sol。auto の時は -m を付けず Codex 側の既定モデルに任せる）、gemini の時は Gemini のモデル（auto / gemini-4-hydrogen / gemini-3.8-flash 等。auto も --model auto と明示してよい）です。web_search=true の item は、そのチャット／グループでWeb検索がオンになっています。生成するAIが必要に応じてWeb検索できるよう、エンジンごとの検索有効化（Claude Code は WebSearch / WebFetch だけを許可、Codex CLI は web_search=\"live\"、Gemini は --web-search、Muse は仲介自身が検索してよい。GitHub Copilot は検索ツールが無いため検索なしで生成）を仲介手順に従って行ってください。web_search=false の item では検索を有効化せず、Codex CLI では web_search=\"disabled\" を明示し、Gemini では --web-search を付けないでください。auto_title=true のグループ item では、掛け合いの要約タイトルを completeRequest の title へ渡してください。「自分も会話に入る」が有効なグループの手動生成では、プロンプトに参加者としての提示・選択肢（【選択肢】行）の指示が含まれますが、仲介側の特別な処理は不要で、生成した原文をそのまま completeRequest へ渡してください（行の切り分けと選択肢の保存はサーバ側で行います）。全体設定「生成後に推敲する」がONの時は、生成済みの原文を推敲する item（polish=true、同じ request_id）も返ります。推敲用 item の system_prompt / user_prompt は推敲用の材料（元の生成指示・会話材料・推敲対象の原文）で、engine / model は生成時と同じもの、web_search は常に false、auto_title も false です。推敲した最終文は completeRequest へ渡し、推敲自体が失敗した場合は failRequest ではなく failPolishRequest へ理由を渡してください（auth_error / rate_limited はログイン待ち・制限待ちとして保留され、それ以外は原文のまま保存されて生成は完了します）。",
+    description: "仲介用: pending の返信リクエストと、生成に必要な材料（システムプロンプト・ユーザープロンプト）を組み立てて返します。各 item の engine は全体設定「返信を考えるAI」（claude = 分離Claude Codeで生成し model を --model に渡す / copilot = 分離GitHub Copilot CLIで生成し、システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し model を --model に渡す / codex = 分離Codex CLIで生成し、システムプロンプトを model_instructions_file で分離して渡し model を -m に渡す / gemini = Gemini APIアダプタで生成し、システムプロンプトを systemInstruction で分離して渡し model を --model に渡す（auto は既定モデル gemini-3.8-flash） / muse = 仲介エージェント自身が材料に従って返信文を考えて completeRequest へ代入する）で、model は engine が claude の時は Claude のモデル（sonnet / opus / haiku / auto。auto の時は --model を付けず Claude Code 側の既定のモデル選択に任せる）、copilot の時は Copilot のモデル（auto / claude-sonnet-5.5 / gpt-6-luna 等。auto も --model auto と明示してよい）、codex の時は Codex のモデル（auto / gpt-6.1-terra / gpt-6-astra / gpt-6.3-astra / gpt-6.1-sol。auto の時は -m を付けず Codex 側の既定モデルに任せる）、gemini の時は Gemini のモデル（auto / gemini-4-hydrogen / gemini-3.8-flash 等。auto も --model auto と明示してよい）です。web_search=true の item は、そのチャット／グループでWeb検索がオンになっています。生成するAIが必要に応じてWeb検索できるよう、エンジンごとの検索有効化（Claude Code は WebSearch / WebFetch だけを許可、Codex CLI は web_search=\"live\"、Gemini は --web-search、Muse は仲介自身が検索してよい。GitHub Copilot は検索ツールが無いため検索なしで生成）を仲介手順に従って行ってください。web_search=false の item では検索を有効化せず、Codex CLI では web_search=\"disabled\" を明示し、Gemini では --web-search を付けないでください。auto_title=true のグループ item では、掛け合いの要約タイトルを completeRequest の title へ渡してください。「自分も会話に入る」が有効なグループの手動生成では、プロンプトに参加者としての提示・選択肢（【選択肢】行）の指示が含まれますが、仲介側の特別な処理は不要で、生成した原文をそのまま completeRequest へ渡してください（行の切り分けと選択肢の保存はサーバ側で行います）。全体設定「生成後に推敲する」がONの時は、生成済みの原文を推敲する item（polish=true、同じ request_id）も返ります。推敲用 item の system_prompt / user_prompt は推敲用の材料（元の生成指示・会話材料・推敲対象の原文）で、engine / model は生成時と同じもの、web_search は常に false、auto_title も false です。推敲した最終文は completeRequest へ渡し、推敲自体が失敗した場合は failRequest ではなく failPolishRequest へ理由を渡してください（auth_error / rate_limited はログイン待ち・制限待ちとして保留され、それ以外は原文のまま保存されて生成は完了します）。",
     request: z.object({}),
     response: z.object({
       items: z.array(
@@ -1377,7 +1380,10 @@ export const mediatorActions = {
             ? await holdRequestForRateLimit(db, req, (args.detail ?? "").trim(), args.engine)
             : await failRequestRow(db, req, args.reason, (args.detail ?? "").trim(), {
                 fromStatuses: ["pending", "processing"],
-                logText: `理由: ${args.reason}`,
+                // 詳細（終了コード・エラー末尾）も生成ログへ残す。
+                // 理由だけでは、モデル未対応等の実際の原因が
+                // 全体ログから追えなかったため（小説・自動作成と同形）。
+                logText: `理由: ${args.reason}${(args.detail ?? "").trim() ? `\n詳細: ${(args.detail ?? "").trim()}` : ""}`,
                 closeOut: true,
               });
       if (ok) {
@@ -1820,7 +1826,7 @@ export const mediatorActions = {
         }
         await failReviewRow(db, rev, reason, detail, {
           fromStatuses: ["processing"],
-          logResult: `結果: 見直しに失敗しました（理由: ${reason}）。設定は変更されていません。`,
+          logResult: `結果: 見直しに失敗しました（理由: ${reason}）。設定は変更されていません。${detail ? `\n詳細: ${detail}` : ""}`,
         });
         invalidateGenerationQueries(ctx, { kind: "chat", id: rev.characterId }, [["pendingReviewApprovals"], ["reviewHistory"], ["conversationReviews"]]);
         return { accepted: true, outcome: "failed" };
@@ -1960,7 +1966,7 @@ export const mediatorActions = {
             ? await holdReviewForRateLimit(db, rev, (args.detail ?? "").trim(), args.engine)
             : await failReviewRow(db, rev, args.reason, (args.detail ?? "").trim(), {
                 fromStatuses: ["pending", "processing"],
-                logResult: `結果: 見直しに失敗しました（理由: ${args.reason}）。設定は変更されていません。`,
+                logResult: `結果: 見直しに失敗しました（理由: ${args.reason}）。設定は変更されていません。${(args.detail ?? "").trim() ? `\n詳細: ${(args.detail ?? "").trim()}` : ""}`,
               });
       if (ok && args.reason === "auth_error") {
         // ログイン切れ（トークン切れ）は全体設定にかかわらず Claude へ通知する。

@@ -603,6 +603,13 @@
       "when": 1796772977235,
       "tag": "0086_drop_catchphrase_from_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "6",
+      "when": 1798005171677,
+      "tag": "0087_add_target_character_to_character_create_drafts",
+      "breakpoints": true
     }
   ]
 }

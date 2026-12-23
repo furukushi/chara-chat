@@ -7,8 +7,8 @@ import { ConfirmSheet, CreatePageShell } from "./sheets";
 import { CollapsibleFrame } from "./widgets";
 import { CharacterCreateForm } from "./settings-form";
 import type { ManualCreateInput } from "./settings-form";
-import { CharacterAutoCreateForm } from "./character-auto-create";
-import type { AutoCreateDraftInput } from "./character-auto-create";
+import { CharacterAutoCreateForm, RegisteredSheet } from "./character-auto-form";
+import type { AutoCreateDraftInput } from "./character-auto-form";
 import {
   autoCreateDraftHasContent,
   emptyCharacterInputDraft,
@@ -40,7 +40,15 @@ import type { CharacterInputDraft, CharacterInputDraftMode } from "./character-i
  * 独立させ、自動の復帰が手動の画面に出る（逆も）ことはない。 */
 type InputDraftSection = "auto" | "manual" | "importJson";
 
-export function CharacterAddView({ back }: { back: () => void }) {
+export function CharacterAddView({
+  back,
+  initialMode,
+}: {
+  back: () => void;
+  /** 登録完了ウィンドウの「続けて作成」から来た時は、その作成画面を
+   * 空の入力で直接開く。 */
+  initialMode?: "auto" | "manual";
+}) {
   const queryClient = useQueryClient();
   const [error, setError] = useState("");
   const [done, setDone] = useState("");
@@ -57,7 +65,8 @@ export function CharacterAddView({ back }: { back: () => void }) {
   const [draft, setDraft] = useState<CharacterInputDraft | null>(null);
   // 表示中の画面。控えに残っていた画面へ直接戻らず、開いた時は
   // 常に作成方法の選択画面から始める（復帰した入力は選んだ先で出す）。
-  const [mode, setMode] = useState<CharacterInputDraftMode>("menu");
+  const [mode, setMode] = useState<CharacterInputDraftMode>(initialMode ?? "menu");
+  const [registeredName, setRegisteredName] = useState<string | null>(null);
   // 読み戻した時点で内容があった入力の区分。復帰の表示は、その区分の
   // 画面を開いた時だけ出す。
   const [restoredSections, setRestoredSections] = useState({
@@ -86,10 +95,18 @@ export function CharacterAddView({ back }: { back: () => void }) {
         if (cancelled || draftRef.current) return;
         const parsed = parseCharacterInputDraft(data.draft_json);
         lastSavedRef.current = data.draft_json;
+        // 「続けて作成」から来た時は、その区分の入力を空にして開く
+        // （控えに残っていた入力は出さない）。
+        if (initialMode) {
+          const empty = emptyCharacterInputDraft();
+          if (initialMode === "auto") parsed.auto = empty.auto;
+          else parsed.manual = empty.manual;
+          parsed.mode = initialMode;
+        }
         setDraft(parsed);
         setRestoredSections({
-          auto: autoCreateDraftHasContent(parsed.auto),
-          manual: manualCreateDraftHasContent(parsed.manual),
+          auto: initialMode !== "auto" && autoCreateDraftHasContent(parsed.auto),
+          manual: initialMode !== "manual" && manualCreateDraftHasContent(parsed.manual),
           importJson: parsed.importJson.trim() !== "",
         });
         // 取り込みJSONが復帰していても、最初の画面では開かない
@@ -368,16 +385,26 @@ export function CharacterAddView({ back }: { back: () => void }) {
               key={`manual-${formResetSeq}`}
               initialInput={draft.manual}
               onInputChange={onManualInput}
-              onSaved={() => {
-                clearDraftSection({ mode: "menu", manual: emptyCharacterInputDraft().manual });
+              onSaved={(name) => {
+                clearDraftSection({ mode: "manual", manual: emptyCharacterInputDraft().manual });
                 setRestoredSections((prev) => ({ ...prev, manual: false }));
-                setMode("menu");
-                back();
+                setFormResetSeq((seq) => seq + 1);
+                setRegisteredName(name);
               }}
             />
           </section>
         </CreatePageShell>
         {discardConfirm}
+        {registeredName !== null && (
+          <RegisteredSheet
+            name={registeredName}
+            onContinue={() => setRegisteredName(null)}
+            onClose={() => {
+              setRegisteredName(null);
+              back();
+            }}
+          />
+        )}
       </>
     );
   }

@@ -197,6 +197,23 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
 
   const data: ChatState | undefined = state.data;
   const req = data?.request;
+  // 失敗バナーは×ボタンか送信でだけ消える。閉じた直後は再取得前でも
+  // 消えたままにするため、閉じたリクエストIDを控える。
+  const [dismissedFailureId, setDismissedFailureId] = useState<number | null>(null);
+  const dismissFailure = useMutation({
+    mutationFn: async (requestId: number) =>
+      await api.dismissRequestFailure({ target_kind: "chat", target_id: characterId, request_id: requestId }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["chat", characterId] });
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+    },
+  });
+  const dismissCurrentFailure = () => {
+    if (req?.status === "failed" && req.request_id != null) {
+      setDismissedFailureId(req.request_id);
+      dismissFailure.mutate(req.request_id);
+    }
+  };
   const chatSegments = groupIntoSegments(data?.messages ?? []);
   // SE再生の刻み（区切り記号の後はSE間隔の3倍・文字送り表示）と読み上げ再生の文字送り（70ms間隔）用に本文を引く。
   const voiceBodies = new Map((data?.messages ?? []).map((m) => [m.id, m.body]));
@@ -338,6 +355,8 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
     if (waiting) { setSendError(T.chat.waitingError); return; }
     if (voiceWithheld) { setSendError(T.chat.voiceWaitingError); return; }
     if (!draft.trim()) { setSendError(T.chat.emptyMessageError); return; }
+    // 送信したら失敗バナーは消える（×ボタンと同じ扱い）。
+    dismissCurrentFailure();
     post.mutate(draft.trim());
   };
 
@@ -410,7 +429,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
         </div>
       )}
 
-      {req && <RequestBanner request={req} />}
+      {req && !(req.status === "failed" && req.request_id === dismissedFailureId) && <RequestBanner request={req} onDismissFailure={dismissCurrentFailure} />}
 
       {/* 音声生成待ちで返信を保留している間は、返信待ち・生成中の
           バナーと同じ上部に音声生成中であることを出す。 */}

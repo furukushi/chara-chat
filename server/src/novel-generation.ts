@@ -27,6 +27,37 @@ export async function recordResponse(db: Db, work: NovelWorkRow, response: strin
   }).where(outstanding(work));
 }
 
+/**
+ * 試行ごとの結果と失敗理由を生成履歴へ記録する。requestJson へ
+ * result / failure_reason を足す形にし、開発向けJSONの attempts
+ * （requestJson の展開）にもそのまま含まれる。全体ログ側の記録は
+ * 呼び出し側の appendNovelWorkLog が担う。
+ */
+export async function recordAttemptResult(
+  db: Db,
+  work: NovelWorkRow,
+  result: string,
+  failureReason = "",
+) {
+  const rows = await db.select().from(history)
+    .where(and(eq(history.novelId, work.novelId), eq(history.workId, work.id)))
+    .orderBy(asc(history.id));
+  const row = rows[rows.length - 1];
+  if (!row) return;
+  let request: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(row.requestJson) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      request = parsed as Record<string, unknown>;
+    }
+  } catch { /* 壊れていれば結果だけ残す */ }
+  request.result = result;
+  if (failureReason) request.failure_reason = failureReason.slice(0, 1000);
+  await db.update(history)
+    .set({ requestJson: JSON.stringify(request) })
+    .where(eq(history.id, row.id));
+}
+
 export async function exportGeneration(db: Db, novelId: number, scenes: NovelSceneRow[]) {
   const rows = await db.select().from(history).where(eq(history.novelId, novelId)).orderBy(asc(history.id));
   const imported = rows.find(r => r.workId == null);

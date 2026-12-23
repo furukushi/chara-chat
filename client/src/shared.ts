@@ -60,7 +60,7 @@ export type View =
   | { kind: "queue" }
   // キャラクターを追加するページ（自動作成／手動作成／取り込み）。
   // 小説の新規作成画面と同じくウィンドウではなく一画面で表示する。
-  | { kind: "character-add" }
+  | { kind: "character-add"; mode?: "auto" | "manual" }
   // グループを作るページ（2ステップ）。同じく一画面で表示する。
   | { kind: "group-create" }
   // プロンプト確認ページ。入口は全体設定の「上級者向け」。
@@ -183,7 +183,10 @@ export function parseViewValue(value: unknown): View {
           }
         : { kind: "home" };
     case "character-add":
-      return { kind: "character-add" };
+      return {
+        kind: "character-add",
+        ...(v.mode === "auto" || v.mode === "manual" ? { mode: v.mode } : {}),
+      };
     case "group-create":
       return { kind: "group-create" };
     case "prompts":

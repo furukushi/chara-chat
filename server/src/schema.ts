@@ -41,8 +41,8 @@ const currentSegmentNoCol = () => integer("current_segment_no").notNull().defaul
 const webSearchEnabledCol = () => integer("web_search_enabled").notNull().default(0);
 // 音声読み上げ:
 // voice_mode はチャット／グループ毎の音声モード。inherit = 全体に従う
-// （既定。全体の「デフォルトで音声を自動生成する」が ON なら自動（返信が生成された時に生成）、
-// OFF なら手動）/ off / manual / auto。characters / groups で共用する。
+// （既定。「デフォルトの音声設定」オフ／手動／自動に従う）/ off /
+// manual / auto。characters / groups で共用する。
 const voiceModeCol = () =>
   text("voice_mode", { enum: ["inherit", "off", "manual", "auto"] })
     .notNull()
@@ -1446,6 +1446,10 @@ export const soundEffects = sqliteTable("sound_effects", {
 // レビュー履歴へ移す。
 export const characterCreateDrafts = sqliteTable("character_create_drafts", {
   id: integer("id").primaryKey({ autoIncrement: true }),
+  // 「一から作り直す」の対象キャラID。null は新規の自動作成。
+  // 非null の下書きは、承認時に新規登録ではなく対象キャラの設定を
+  // 置き換える（承認までは旧設定が有効）。
+  targetCharacterId: integer("target_character_id"),
   name: text("name").notNull(),
   description: text("description").notNull().default(""),
   imageBase64: text("image_base64").notNull().default(""),

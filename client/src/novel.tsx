@@ -772,7 +772,11 @@ export function NovelCompletionNotices({
 const NOVEL_PAGE_SIZE = 30;
 let sessionNovelPage = 0;
 
-export function NovelListSection({ go }: { go: (v: View) => void }) {
+// hasCharacters はキャラが居るか（読み込み中で不明な間は null）。
+// キャラが居ない間と不明な間は、グループタブの「追加」と同様に
+// 「新規作成」をグレーアウトする。
+export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void; hasCharacters: boolean | null }) {
+  const createDisabled = hasCharacters !== true;
   // 一覧へ戻ってきた時は、スクロール位置を引き継がず先頭から表示する。
   // 作品ページなどで下までスクロールして
   // 戻ると、共有のルート要素のスクロール位置がそのまま残って一覧の
@@ -836,10 +840,13 @@ export function NovelListSection({ go }: { go: (v: View) => void }) {
           >
             {T.novel.importButton}
           </button>
+          {/* キャラが居ない間は、グループタブの「追加」と同様に
+              「新規作成」をグレーアウトする（メインキャラを選べないため）。 */}
           <button
             type="button"
+            disabled={createDisabled}
             onClick={() => go({ kind: "novel-create" })}
-            className="rounded-full px-4 py-2 text-sm font-bold text-white"
+            className="rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
             style={{ background: "var(--accent-bg)" }}
           >
             {T.novel.createButton}
@@ -876,7 +883,9 @@ export function NovelListSection({ go }: { go: (v: View) => void }) {
         <p className="mt-4 text-sm font-bold" style={{ color: "var(--danger)" }}>{T.novel.listLoadFailed}</p>
       )}
       {novels.data && items.length === 0 && (
-        <p className="mt-6 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.empty}</p>
+        <p className="mt-6 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+          {hasCharacters === false ? T.novel.emptyNoCharacters : T.novel.empty}
+        </p>
       )}
       {/* 初回読み込み中は、他の一覧と同じ読み込み表示を中央に出す。
           見出し・ボタン・並び替えは先に操作できる。 */}
@@ -2542,10 +2551,19 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
         </div>
       )}
       {!novel.needs_attention && novel.retry_wait && (
-        <p className="mt-3 rounded-2xl px-4 py-2.5 text-sm font-bold" style={{ background: "var(--accent-soft)", color: "var(--accent)" }} role="status">
-          {T.novel.retryWait}: {novel.fail_target}
-          {novel.next_run_at ? `（${formatNextRun(novel.next_run_at)}）` : ""}
-        </p>
+        <div className="mt-3 rounded-2xl px-4 py-3" style={{ background: "var(--accent-soft)" }} role="status">
+          <p className="text-sm font-bold" style={{ color: "var(--accent)" }}>
+            {T.novel.retryWait}: {novel.fail_target}
+            {novel.next_run_at ? `（${formatNextRun(novel.next_run_at)}）` : ""}
+          </p>
+          {/* 生成をキャンセルした時は、同じ工程から再開できるよう
+              再試行ボタンを出す（間隔待ちの再試行待ちには出さない）。 */}
+          {novel.fail_reason === "cancelled" && !data.work && (
+            <button type="button" onClick={() => retryM.mutate()} disabled={retryM.isPending} className="mt-2 rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50" style={{ background: "var(--accent-bg)" }}>
+              {T.novel.retryButton}
+            </button>
+          )}
+        </div>
       )}
       {data.missing_characters.length > 0 && (
         <div className="mt-3 rounded-2xl px-4 py-3" style={{ background: "var(--danger-soft)" }} role="alert">
@@ -3874,25 +3892,47 @@ function measureVerticalLayout(
   return { key, starts, cols, totalCols: Math.max(cumulative, maxEnd) };
 }
 
+/** 縦書き表示でのみ半角記号を全角形へ置き換える対応表（本文データと
+ *  横書き表示は半角のまま）。半角記号は縦書きで横倒しになるため、
+ *  全角形にして正立させる。対象はASCII記号32文字と半角の約物・
+ *  円記号。英数字の並びの中にある記号（「3.14」「12:30」「50%」
+ *  「don't」など）は並びの一部として半角のまま正立させるため、
+ *  ここでは変換しない。 */
+const VERTICAL_FULLWIDTH_SYMBOLS: Record<string, string> = {
+  "!": "！", '"': "＂", "#": "＃", $: "＄", "%": "％", "&": "＆",
+  "'": "＇", "(": "（", ")": "）", "*": "＊", "+": "＋", ",": "，",
+  "-": "－", ".": "．", "/": "／", ":": "：", ";": "；", "<": "＜",
+  "=": "＝", ">": "＞", "?": "？", "@": "＠", "[": "［", "\\": "＼",
+  "]": "］", "^": "＾", _: "＿", "`": "｀", "{": "｛", "|": "｜",
+  "}": "｝", "~": "～",
+  "｡": "。", "｢": "「", "｣": "」", "､": "、", "･": "・", "¥": "￥",
+};
+
+function toVerticalFullwidth(text: string): string {
+  return text.replace(/[!-\/:-@\[-`{-~｡｢｣､･¥]/g, (ch) => VERTICAL_FULLWIDTH_SYMBOLS[ch] ?? ch);
+}
+
 /** 縦書き本文の1項目分の描画。半角のアルファベット・数字は、既定
  *  （text-orientation: mixed）では横倒しになるため、その並びだけを
  *  span で包んで1文字ずつ正立させる（章見出しの
  *  数字と同じく縦中横にはしない）。英数字の間にある . , : ; ' - / & と
  *  末尾の % は並びの一部として一緒に正立させ、「3.14」「12:30」
  *  「50%」のような表記で記号だけ横倒しにならないようにする。
+ *  並びの外にある半角記号は全角形へ置き換えて正立させる
+ *  （表示だけの変換で、本文データは変えない）。
  *  全角の英数字は既定でも正立するため対象にしない。本文全体へ
  *  text-orientation: upright を掛ける方法は、ーや括弧など日本語の
  *  約物の縦書き字形まで変わる恐れがあるため使わない。 */
 function renderVerticalText(text: string) {
   const parts = text.split(/([A-Za-z0-9]+(?:[.,:;'\-/&][A-Za-z0-9]+)*%?)/g);
-  if (parts.length === 1) return text;
+  if (parts.length === 1) return toVerticalFullwidth(text);
   return parts.map((part, i) =>
     i % 2 === 1 ? (
       <span key={i} style={{ textOrientation: "upright" }}>
         {part}
       </span>
     ) : (
-      part
+      toVerticalFullwidth(part)
     ),
   );
 }

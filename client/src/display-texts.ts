@@ -67,6 +67,7 @@ export const CODEX_MODEL_OPTIONS: { value: string; label: string }[] = [
   { value: "auto", label: "自動（auto）" },
   { value: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
   { value: "gpt-6-astra", label: "GPT-6 Astra" },
+  { value: "gpt-6.3-astra", label: "GPT-6.3 Astra" },
   { value: "gpt-6.1-sol", label: "GPT-6.1 Sol" },
 ];
 
@@ -813,7 +814,7 @@ export const TEXTS = {
     favoriteMarkAria: "お気に入り",
     settingsAria: (name: string) => `${name}の設定`,
     noCharacters:
-      "まだキャラクターがいません。アバター総合管理のプロファイルを取り込むか、書き出しJSONを貼って追加できます。",
+      "まだキャラクターがいません。「キャラクターを追加」から作成するか、アバター管理から一括取り込みできます。",
     bulkImport: "アバター管理から一括取り込み",
     bulkImportDesc: "アバター総合管理の現在のプロファイルをまとめて取り込みます（画像つき）",
     bulkImportLinkOff: AVATAR_LINK_OFF,
@@ -821,7 +822,8 @@ export const TEXTS = {
     importStarted:
       "取り込みを開始しました。反映まで少し時間がかかります。この画面は自動で更新されます。",
     importStartedShort: "取り込みを開始しました。反映まで少し時間がかかります。",
-    addByJson: "書き出しJSONで追加",
+    // キャラが居ない時の大きな追加ボタン。行き先は見出しの「追加」と同じ。
+    addCharacterFull: "キャラクターを追加",
     categoryFilterEmpty:
       "このカテゴリのキャラクターはいません。キャラの設定メニュー「カテゴリを設定」から分類できます。",
     groupsSectionAria: "グループチャット",
@@ -855,7 +857,7 @@ export const TEXTS = {
     pageIndicator: (page: number, count: number, total: number) =>
       `${page} / ${count} ページ（全${total}件）`,
     footerNote:
-      "発言を送るとAIが自動で返信を書きます（数分かかることがあります）。生成に渡される履歴は直近20発言までです",
+      "発言を送るとAIが自動で返信を書きます（数分かかることがあります）。",
     globalSettingsAria: "全体設定",
     globalSettingsHeading: "全体設定",
     notifyReply: "返信が届いたらMuseに通知する",
@@ -923,23 +925,27 @@ export const TEXTS = {
     customAria: "モデル名（自由入力）",
     customRequired: "モデル名を入力してください。",
     customInvalid: "使えるのは英数字と . _ - / : @ + だけです（100文字まで、先頭は英数字）。",
+    // 警告文の依頼文は、そのままMuseへ送っても誤解されない形にする。
+    // 「○○を設定して」だけだと、アプリ側でそのAIを選択する依頼と
+    // 取り違えられるため、何が足りないか（導入／ログイン／再ログイン／
+    // APIキー）と目的（キャラクターチャットの生成に使う）を明記する。
     engineNames: {
-      claude: "Claude",
-      copilot: "GitHub Copilot",
+      claude: "Claude Code",
+      copilot: "GitHub Copilot CLI",
       codex: "Codex CLI",
       gemini: "Gemini",
     } as Record<string, string>,
     notInstalled: (name: string) =>
-      `${name}は未設定です（見つかりません）。Museに「${name}を設定して」と頼んでください。`,
+      `${name}がこの環境に導入されていません。Museに「キャラクターチャットの生成に使えるよう、${name}を導入してログインまで済ませて」と頼んでください。`,
     notLoggedIn: (name: string) =>
-      `${name}は未設定です（ログインしていません）。Museに「${name}を設定して」と頼んでください。`,
+      `${name}にログインしていません。Museに「キャラクターチャットの生成に使えるよう、${name}へログインして設定して」と頼んでください。`,
     authExpired: (name: string) =>
-      `${name}のログインが切れています。Museに「${name}へ再ログインして」と頼んでください。`,
+      `${name}のログインが切れています。Museに「キャラクターチャットの生成に使えるよう、${name}へ再ログインして」と頼んでください。`,
     // Gemini はログインではなくAPIキー方式のため、警告文を分ける。
     geminiNotSet:
-      "Geminiは未設定です（APIキーがありません）。Museに「Geminiを設定して」と頼んでください。",
+      "Gemini APIキーが設定されていません。Museに「キャラクターチャットの生成に使えるよう、Gemini APIキーを設定して」と頼んでください。",
     geminiAuthExpired:
-      "GeminiのAPIキーが無効です。Museに「Geminiを設定し直して」と頼んでください。",
+      "Gemini APIキーが無効です。Museに「キャラクターチャットの生成に使えるよう、Gemini APIキーを設定し直して」と頼んでください。",
   },
 
   // ------------------------------------------------------------ スケジューリング
@@ -1039,6 +1045,8 @@ export const TEXTS = {
     sortAsc: "昇順",
     sortDesc: "降順",
     empty: "まだ作品がありません。「新規作成」から最初の作品を作れます。",
+    // キャラが居ない間は「新規作成」をグレーアウトするため、案内も差し替える。
+    emptyNoCharacters: "まだ作品がありません。先にキャラクターを追加してください。",
     listLoadFailed: "作品一覧の読み込みに失敗しました。",
     statusLabels: {
       planning: "構想中",
@@ -1690,6 +1698,34 @@ export const TEXTS = {
     editInputFailed: "再投入に失敗しました",
     failReasonLabel: (reason: string) => `理由: ${reason}`,
     loadFailed: "読み込みに失敗しました。",
+    // 登録完了ウィンドウ
+    registeredTitle: (name: string) => `「${name}」を登録しました！`,
+    registeredContinue: "続けて作成",
+    // 一から作り直す
+    rebuildButton: "一から作り直す",
+    rebuildTitle: "一から作り直す",
+    rebuildIntro:
+      "名前・説明・画像だけから設定を作り直します。今の設定は使いません。承認するまで今の設定のままで、承認すると新しい設定に置き換わります。",
+    rebuildSubmitFailed: "作り直しの登録に失敗しました",
+    rebuildingCell: (name: string) => `「${name}」を作り直し中です`,
+    rebuildingCellAuthWait: (name: string) => `「${name}」を作り直し中です（ログイン待ち）`,
+    rebuildingCellRateWait: (name: string) => `「${name}」を作り直し中です（制限待ち）`,
+    rebuildReviewingCell: (name: string) => `「${name}」の作り直した設定を見直し中です`,
+    rebuildReviewingCellAuthWait: (name: string) => `「${name}」の作り直した設定を見直し中です（ログイン待ち）`,
+    rebuildReviewingCellRateWait: (name: string) => `「${name}」の作り直した設定を見直し中です（制限待ち）`,
+    rebuildReadyCell: (name: string) => `「${name}」の作り直しが完成しました。確認待ちです`,
+    rebuildFailedCell: (name: string) => `「${name}」の作り直しに失敗しました`,
+    rebuildCellAria: (name: string) => `「${name}」の作り直しを確認する`,
+    rebuildSheetTitle: (name: string) => `「${name}」の作り直し`,
+    rebuildSheetAria: (name: string) => `「${name}」の作り直しの確認`,
+    rebuildStatusReady: "完成しました。内容を確認して承認すると、今の設定が新しい設定に置き換わります。",
+    rebuildStatusFailed: "作り直しに失敗しました。入力は残っているので、再実行するか、入力を直して再投入できます。今の設定はそのままです。",
+    rebuildApproveButton: "承認して置き換える",
+    rebuildApproveButtonTopAria: "承認して置き換える（上部）",
+    rebuildApproveButtonBottomAria: "承認して置き換える（下部）",
+    rebuildDiscardConfirm: "この下書きを破棄しますか？入力と生成結果は削除され、今の設定はそのままです。",
+    rebuildCancelButton: "作り直しをキャンセル",
+    rebuildCancelConfirm: "作り直しをキャンセルしますか？入力と画像は削除され、今の設定はそのままです。",
   },
 
   // ------------------------------------------------------------ キャラ情報の出力シート
@@ -2114,10 +2150,11 @@ export const TEXTS = {
     backToGlobalSettings: "全体設定に戻る",
     enabled: "音声読み上げを使う",
     enabledDesc: "吹き出しごとに音声を生成して読み上げます。オフの間は何も表示しません。",
-    toolRequired: "音声生成ツールが必要です",
-    autoDefault: "デフォルトで音声を自動生成する",
-    autoDefaultDesc:
-      "音声モードが有効なチャットで、返信が生成された時に音声を自動で生成します。",
+    toolRequired:
+      "音声生成ツールがこの環境に導入されていません。Museに「キャラクターチャットの音声読み上げに使えるよう、音声生成ツール（irodori-cpu）を導入して設定して」と頼んでください。",
+    defaultMode: "デフォルトの音声設定",
+    defaultModeDesc:
+      "チャット毎の音声設定が「全体に従う」の時にこの設定になります。自動では、返信が生成された時に音声を自動で生成します。",
     autoTiming: "自動生成のタイミング: 返信が生成された時",
     autoTargetCount: (n: number) => `自動生成の対象になるチャット: ${n}件`,
     emotion: "感情付け",
@@ -2198,7 +2235,6 @@ export const TEXTS = {
     stale: "設定変更あり・再生成できます",
     failed: "音声の生成に失敗しました",
     noVoice: "使える声がありません",
-    voiceMissing: "声ファイルがありません",
     seMissing: "SEがありません",
     generateAria: (name: string) => `${name}の音声を生成`,
     playAria: (name: string) => `${name}の音声を再生`,

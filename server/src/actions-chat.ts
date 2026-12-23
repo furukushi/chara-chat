@@ -14,7 +14,7 @@ import { validImageMime, sha256Hex, fetchImageBytesDetailed } from "./images-fet
 import { replaceCharacterImage, withProfileSourceImageUrl, insertCharacterFromParts } from "./import-profile";
 import { parseAvatarProfile, parseJsonRecord, buildExportProfileJson, profileToParts, uniqueDisplayName } from "./profile";
 import { regenBatchInfo, isRegenLocked } from "./regen";
-import { applyMarkRead, resolveRequestState, resolveInfoAndDraft, activeRequest, takeBackRequestMessages, guardDestructive } from "./requests";
+import { applyMarkRead, resolveRequestState, resolveInfoAndDraft, activeRequest, takeBackRequestMessages, guardDestructive, ackRequestFailure } from "./requests";
 import { applyProfileToCharacter } from "./reviews";
 import { characterSettingsFormFields, applySettingsFormToProfile, profileToSettingsForm, settingsFormResponseFields } from "./settings-form";
 import { finishPost } from "./signal";
@@ -208,6 +208,23 @@ export const chatActions = {
         voice_withheld_message_ids: voiceWithhold.withheldMessageIds,
         voice_withheld_request_ids: voiceWithhold.withheldRequestIds,
       };
+    },
+  }),
+
+  dismissRequestFailure: defineAction({
+    description:
+      "返信生成の失敗通知（チャット画面の失敗バナー・一覧の「失敗」バッジ・下書きの失敗理由）を表示済みにして消します。失敗通知は状態取得では消えず、利用者が×ボタンで閉じた時と、次の発言を送信した時にだけこのアクションで消えます。request_id には表示中の失敗リクエストのIDを渡します。",
+    request: z.object({
+      target_kind: z.enum(["chat", "group"]),
+      target_id: z.number().int().positive(),
+      request_id: z.number().int().positive(),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      await ackRequestFailure(db, args.target_kind, args.target_id, args.request_id);
+      ctx.invalidateQueries();
+      return { ok: true };
     },
   }),
 
@@ -491,7 +508,7 @@ export const chatActions = {
   }),
 
   getCharacterSettings: defineAction({
-    description: "キャラクターの設定を閲覧用に返します（表示名・元の名前・設定本文・関係と呼び方・テーマカラー・取り込み元プロファイルID・登録日時）。読み取り専用で、生成には影響しません。",
+    description: "キャラクターの設定を閲覧用に返します（表示名・元の名前・設定本文・関係と呼び方・テーマカラー・取り込み元プロファイルID・登録日時・画像URL）。読み取り専用で、生成には影響しません。",
     request: z.object({ character_id: z.number().int().positive() }),
     response: z.object({
       id: z.number(),
@@ -502,6 +519,7 @@ export const chatActions = {
       theme_color: z.string(),
       source_profile_id: z.string().nullable(),
       created_at: z.string(),
+      image_url: z.string().nullable(),
     }),
     async handler(ctx, args) {
       const db = getDb(ctx);
@@ -515,6 +533,7 @@ export const chatActions = {
         theme_color: c.themeColor,
         source_profile_id: c.sourceProfileId,
         created_at: c.createdAt.toISOString(),
+        image_url: await charImageUrl(ctx, c),
       };
     },
   }),

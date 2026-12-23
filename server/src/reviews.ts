@@ -63,7 +63,7 @@ export async function applyProfileToCharacter(
   jsonStr: string,
   opts?: {
     keepDisplayName?: boolean;
-    extraSet?: { sourceProfileId?: string };
+    extraSet?: { sourceProfileId?: string | null; sourceUpdatedAt?: string | null };
     // exactThemeColor: テーマカラーをJSONの値そのまま（未設定なら空）で
     // 反映する。「設定を編集する」で色を消した場合に、既存色の保持で
     // 消せなくならないようにするため。レビュー適用などでは付けず、
@@ -87,7 +87,10 @@ export async function applyProfileToCharacter(
       sourceJson: jsonStr,
       // 差分取り込みの記録: 適用するJSONに updated_at があれば取り込み時点の
       // 元プロファイル更新日時として更新する。無ければ既存の記録を保持する。
-      sourceUpdatedAt: parts.sourceUpdatedAt ?? existing.sourceUpdatedAt,
+      sourceUpdatedAt:
+        opts?.extraSet?.sourceUpdatedAt !== undefined
+          ? opts.extraSet.sourceUpdatedAt
+          : (parts.sourceUpdatedAt ?? existing.sourceUpdatedAt),
       themeColor: opts?.exactThemeColor ? parts.themeColor : parts.themeColor || existing.themeColor,
       ...(opts?.extraSet?.sourceProfileId !== undefined
         ? { sourceProfileId: opts.extraSet.sourceProfileId }

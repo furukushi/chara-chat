@@ -15,10 +15,10 @@ import {
   parseCreateHistory,
 } from "./character-create";
 import type { CharacterCreateDraftRow } from "./character-create";
-import { getDb, invalidateGenerationQueries, parseJsonRecord } from "./core";
+import { getCharacterOrThrow, getDb, invalidateGenerationQueries, parseJsonRecord } from "./core";
 import type { Db } from "./core";
 import { fetchImageBytesDetailed, sha256Hex, validImageMime } from "./images-fetch";
-import { insertCharacterFromParts } from "./import-profile";
+import { insertCharacterFromParts, replaceCharacterImage } from "./import-profile";
 import { buildJsonFixPrompt, parseJsonFixState } from "./json-fix";
 import { kickMediator } from "./mediator";
 import { parseAvatarProfile, profileToParts, uniqueDisplayName } from "./profile";
@@ -34,7 +34,7 @@ import { collectDiff, type DiffEntry } from "./diff";
 import { notifyAuthFailure } from "./notify";
 import { clearGlobalEngineAuthError, readReplyAiSettings, REPLY_ENGINES } from "./reply-ai";
 import { buildAutoCreateReviewPrompt, reviewJsonSpec } from "./review-prompts";
-import { INTENT_MARKER, NO_CHANGE_MARKER } from "./reviews";
+import { applyProfileToCharacter, INTENT_MARKER, NO_CHANGE_MARKER } from "./reviews";
 import { runSignalAll } from "./signal";
 
 // キャラクター自動作成（「自動で作成する」）のアクション。
@@ -82,6 +82,8 @@ async function getDraftOrThrow(db: Db, draftId: number): Promise<CharacterCreate
 
 const draftSummaryOut = z.object({
   id: z.number(),
+  // 「一から作り直す」の対象キャラID。新規の自動作成では null。
+  target_character_id: z.number().nullable(),
   name: z.string(),
   status: z.string(),
   // 工程: create = 生成、review = 生成後の設定見直し。
@@ -96,6 +98,7 @@ const draftSummaryOut = z.object({
 function draftSummary(d: CharacterCreateDraftRow) {
   return {
     id: d.id,
+    target_character_id: d.targetCharacterId,
     name: d.name,
     status: d.status,
     phase: d.phase,
@@ -151,6 +154,62 @@ export const characterCreateActions = {
     },
   }),
 
+  submitCharacterRebuild: defineAction({
+    description:
+      "既存キャラクターの設定を一から作り直す登録をします: 対象キャラ（character_id）と名前・説明（どちらも必須）と任意の画像を受けて、自動作成と同じ生成キューへ入れます。生成・見直しの材料は名前・説明・画像だけで、現在の設定は使いません。終わると確認待ちになり、承認するまで現在の設定が有効で、承認すると同じキャラクターの設定（テーマカラー含む）と画像が新しいものへ置き換わります（画像を指定しなければ画像なしになります）。作り直し中（確認待ち・失敗含む）のキャラへ重ねて登録はできません。",
+    request: z.object({
+      character_id: z.number().int().positive(),
+      name: z.string().trim().min(1, "名前を入力してください").max(200),
+      description: z.string().trim().min(1, "説明を入力してください").max(5000),
+      ...imageFields,
+    }),
+    response: z.object({ draft_id: z.number() }),
+    privileged: [privileged.resolveMediatorPaths],
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      const character = await getCharacterOrThrow(db, args.character_id);
+      const existing = await db
+        .select({ id: schema.characterCreateDrafts.id })
+        .from(schema.characterCreateDrafts)
+        .where(
+          and(
+            eq(schema.characterCreateDrafts.targetCharacterId, character.id),
+            ne(schema.characterCreateDrafts.status, "approved"),
+          ),
+        );
+      if (existing.length) {
+        throw new Error("このキャラクターは作り直し中です。終わるか、作り直しを取り消してからお試しください");
+      }
+      const imageBase64 = args.image_base64 ?? "";
+      const imageMime = imageBase64 ? (args.image_mime ?? "") : "";
+      if (imageBase64) validateImageInput(imageBase64, imageMime);
+      const ins = await db
+        .insert(schema.characterCreateDrafts)
+        .values({
+          targetCharacterId: character.id,
+          name: args.name,
+          description: args.description,
+          imageBase64,
+          imageMime,
+          status: "pending",
+          phase: "create",
+        })
+        .returning({ id: schema.characterCreateDrafts.id });
+      const draftId = ins[0]!.id;
+      await addAppLog(
+        db,
+        "settings",
+        `キャラクター作り直し: ${args.name}（登録）`,
+        `説明: ${args.description}\n結果: 名前・説明・画像だけを材料に生成キューへ登録しました（現在の設定は使いません）。承認するまで現在の設定が有効です。${imageBase64 ? "画像の指定があります。" : ""}`,
+        "character_create_draft",
+        draftId,
+      );
+      ctx.invalidateQueries();
+      await runSignalAll(ctx, db);
+      return { draft_id: draftId };
+    },
+  }),
+
   listCharacterCreateDrafts: defineAction({
     description:
       "キャラクター自動作成の下書きを古い順に返します（作成中・確認待ち・失敗の全て。承認済みは含みません）。phase は工程（create = 生成、review = 生成後の設定見直し）で、メインページ上部の「〇〇を作成中です」「〇〇の設定を見直し中です」「〇〇が完成しました。確認待ちです」セルの表示に使います。",
@@ -173,6 +232,7 @@ export const characterCreateActions = {
     request: z.object({ draft_id: draftIdField }),
     response: z.object({
       id: z.number(),
+      target_character_id: z.number().nullable(),
       name: z.string(),
       description: z.string(),
       status: z.string(),
@@ -203,6 +263,7 @@ export const characterCreateActions = {
       const profile = d.profileJson ? parseAvatarProfile(d.profileJson) : null;
       return {
         id: d.id,
+        target_character_id: d.targetCharacterId,
         name: d.name,
         description: d.description,
         status: d.status,
@@ -462,7 +523,7 @@ export const characterCreateActions = {
 
   approveCharacterCreateDraft: defineAction({
     description:
-      "完成して確認待ちのキャラクター自動作成を承認し、キャラクターとして一覧へ登録します（カテゴリは未分類。画像を指定していた場合はそのままキャラクターの画像になります）。作成・見直し・再レビューの履歴はキャラクターのレビュー履歴へ残り、下書きは削除されます。承認後のキャラクターは通常のキャラと全く同じ扱いです。",
+      "完成して確認待ちのキャラクター自動作成を承認し、キャラクターとして一覧へ登録します（カテゴリは未分類。画像を指定していた場合はそのままキャラクターの画像になります）。「一から作り直す」の下書き（target_character_id あり）の承認では、新規登録ではなく対象キャラクターの設定（テーマカラー含む）と画像を新しいものへ置き換え、作り直し前後の差分をレビュー履歴へ残して元へ戻せるようにします。作成・見直し・再レビューの履歴はキャラクターのレビュー履歴へ残り、下書きは削除されます。承認後のキャラクターは通常のキャラと全く同じ扱いです。",
     request: z.object({ draft_id: draftIdField }),
     response: z.object({ id: z.number(), display_name: z.string() }),
     async handler(ctx, args) {
@@ -487,6 +548,101 @@ export const characterCreateActions = {
         .returning({ id: schema.characterCreateDrafts.id });
       if (!claim.length) throw new Error("承認できるのは、完成して確認待ちの自動作成だけです");
       try {
+        if (d.targetCharacterId != null) {
+          // 一から作り直す: 同じキャラの設定を置き換える。旧設定は
+          // 差分・履歴として残し、レビュー履歴から戻せるようにする。
+          const target = await getCharacterOrThrow(db, d.targetCharacterId);
+          const oldProfile = parseAvatarProfile(target.sourceJson);
+          const updated = await applyProfileToCharacter(db, target, profile, d.profileJson, {
+            exactThemeColor: true,
+            extraSet: { sourceProfileId: null, sourceUpdatedAt: null },
+          });
+          if (d.imageBase64) {
+            const bytes = validateImageInput(d.imageBase64, d.imageMime);
+            const imageBlobKey = `char-image/rebuild-${d.id}-${Date.now()}`;
+            await ctx.blobs.put(imageBlobKey, bytes, { contentType: d.imageMime });
+            await replaceCharacterImage(ctx, db, target, imageBlobKey, await sha256Hex(bytes));
+          } else if (target.imageBlobKey) {
+            await db
+              .update(schema.characters)
+              .set({ imageBlobKey: null, imageSha256: null })
+              .where(eq(schema.characters.id, target.id));
+            try {
+              await ctx.blobs.delete(target.imageBlobKey);
+            } catch {
+              /* ignore */
+            }
+          }
+          const history = parseCreateHistory(d.historyJson);
+          const lastDoneIdx = history.map((h) => h.status).lastIndexOf("done");
+          let parentReviewId: number | null = null;
+          let lastReviewId: number | null = null;
+          for (let i = 0; i < history.length; i++) {
+            const h = history[i]!;
+            const ins: { id: number }[] = await db
+              .insert(schema.reviews)
+              .values({
+                characterId: target.id,
+                reviewKind: "auto_create",
+                parentReviewId,
+                targetKind: "settings",
+                targetId: target.id,
+                messageId: null,
+                messageBody: "",
+                feedback: `一から作り直し: ${h.feedback}`,
+                promptText: i === lastDoneIdx ? d.promptText : "",
+                responseText: i === lastDoneIdx ? d.responseText : "",
+                intent: h.intent,
+                status: h.status === "done" ? "done" : "failed",
+                finishedAt: h.created_at ? new Date(h.created_at) : new Date(),
+              })
+              .returning({ id: schema.reviews.id });
+            parentReviewId = ins[0]!.id;
+            lastReviewId = ins[0]!.id;
+          }
+          if (lastReviewId == null) {
+            const ins: { id: number }[] = await db
+              .insert(schema.reviews)
+              .values({
+                characterId: target.id,
+                reviewKind: "auto_create",
+                targetKind: "settings",
+                targetId: target.id,
+                messageId: null,
+                messageBody: "",
+                feedback: `一から作り直し: ${d.description}`,
+                promptText: d.promptText,
+                responseText: d.responseText,
+                intent: d.intent,
+                status: "done",
+                finishedAt: new Date(),
+              })
+              .returning({ id: schema.reviews.id });
+            lastReviewId = ins[0]!.id;
+          }
+          const diff: DiffEntry[] = [];
+          collectDiff("", oldProfile ?? {}, profile, diff);
+          await db.insert(schema.settingRevisions).values({
+            characterId: target.id,
+            reviewId: lastReviewId,
+            beforeJson: target.sourceJson,
+            afterJson: d.profileJson,
+            diff: JSON.stringify(diff),
+          });
+          await db
+            .delete(schema.characterCreateDrafts)
+            .where(eq(schema.characterCreateDrafts.id, d.id));
+          await addAppLog(
+            db,
+            "settings",
+            `キャラクター作り直し: ${updated.displayName}（承認）`,
+            `名前・説明・画像だけから作り直した設定へ置き換えました。説明: ${d.description}${d.intent ? `\n作成の意図: ${d.intent}` : ""}${d.reviewIntent ? `\n見直しの意図: ${d.reviewIntent}` : ""}\n作り直し前の設定はレビュー履歴から戻せます。`,
+            "character",
+            target.id,
+          );
+          ctx.invalidateQueries();
+          return { id: target.id, display_name: updated.displayName };
+        }
         const displayName = await uniqueDisplayName(db, parts.name);
         let imageBlobKey: string | null = null;
         let imageSha256: string | null = null;

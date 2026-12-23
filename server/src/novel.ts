@@ -1485,10 +1485,25 @@ db: Db,
 work: NovelWorkRow,
 payload: Record<string, unknown>,
 retryCount: number,
+failReason = "",
+failDetail = "",
 ): Promise<number> {
 const rest: Record<string, unknown> = { ...payload };
 delete rest.json_fix;
 rest.auto_retry = retryCount;
+// 同じ条件での再生成は2回まで。3回目以降は前回の失敗理由を材料へ
+// 伝え、構造化出力の工程では出力を短く・任意項目を空にするなど
+// 段階的に条件を変える（組み立ては novel-prompts.ts の
+// buildWorkPrompt が payload.retry_feedback を読んで行う）。
+if (retryCount >= 3) {
+rest.retry_feedback = {
+level: retryCount - 2,
+reason: failReason,
+detail: failDetail.slice(0, 500),
+};
+} else {
+delete rest.retry_feedback;
+}
 await db
 .update(schema.novelWorkItems)
 .set({
@@ -1506,7 +1521,9 @@ await appendNovelWorkLog(
 db,
 work,
 `自動再生成（${retryCount}/${NOVEL_AUTO_RETRY_MAX}回目）`,
-"失敗したため、停止せずに自動で再生成します。JSON形式の工程では、再生成の結果が形式違反だった場合に、形式だけを直す修正指示も改めて1回入ります。",
+retryCount >= 3
+? `失敗したため、停止せずに自動で再生成します。同じ条件での再生成は2回までとし、今回は前回の失敗理由（${failReason || "不明"}）を伝え、条件を変えて生成します。JSON形式の工程では、再生成の結果が形式違反だった場合に、形式だけを直す修正指示も改めて1回入ります。`
+: "失敗したため、停止せずに自動で再生成します。JSON形式の工程では、再生成の結果が形式違反だった場合に、形式だけを直す修正指示も改めて1回入ります。",
 );
 return retryCount;
 }
@@ -1538,7 +1555,7 @@ await setNovelFail(db, novel.id, failStage, target, reason, detail, true);
 return null;
 }
 await setNovelFail(db, novel.id, failStage, target, reason, detail, false);
-return requeueForAutoRetry(db, work, payload, count + 1);
+return requeueForAutoRetry(db, work, payload, count + 1, reason, detail);
 };
 switch (work.kind) {
 case "plan":
@@ -1611,7 +1628,7 @@ return null;
 }
 // 都度生成・シーン級: 停止せず、同じ仕事を即時に自動再生成へ戻す。
 await setNovelFail(db, novel.id, work.kind, target, reason, detail, false);
-return requeueForAutoRetry(db, work, payload, attempts);
+return requeueForAutoRetry(db, work, payload, attempts, reason, detail);
 }
 case "polish_overall":
 case "polish_style":

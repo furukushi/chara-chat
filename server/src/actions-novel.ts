@@ -38,7 +38,7 @@ startResearchOrAdvance,
 unfinishedWork,
 updateNovel,
 } from "./novel";
-import type { MemoItem, NovelRow } from "./novel";
+import type { MemoItem, NovelRow, NovelWorkRow } from "./novel";
 import { MODEL_NAME_MAX, MODEL_NAME_PATTERN, normalizeReplyAi, replyAiLabel, sanitizeNovelAi } from "./reply-ai";
 import { runSignalAll } from "./signal";
 import { rateLimitResumeAt } from "./rate-limit";
@@ -1039,7 +1039,7 @@ total_scenes: scenes?.total ?? 0,
 body_chars: scenes?.bodyChars ?? 0,
 next_run_at: n.nextRunAt ? n.nextRunAt.toISOString() : null,
 needs_attention: n.needsAttention === 1,
-retry_wait: n.needsAttention === 0 && n.failStage !== "",
+retry_wait: !work && n.needsAttention === 0 && n.failStage !== "",
 // 確認待ち: 構想が出来上がってレビュー中（reviewing）で、生成中の
 // 仕事が無く、要対応でもない時だけ true。生成中（未完了の仕事あり）
 // の作品には付けない。
@@ -1616,7 +1616,7 @@ getNovelDetail: defineAction({
         fail_reason: novel.failReason,
         fail_detail: novel.failDetail,
         needs_attention: novel.needsAttention === 1,
-        retry_wait: novel.needsAttention === 0 && novel.failStage !== "",
+        retry_wait: !work && novel.needsAttention === 0 && novel.failStage !== "",
         polish_stage: novel.polishStage,
         material_text: novel.materialText,
         style_sample: novel.styleSample,
@@ -2000,7 +2000,7 @@ fail_target: novel.failTarget,
 fail_reason: novel.failReason,
 fail_detail: novel.failDetail,
 needs_attention: novel.needsAttention === 1,
-retry_wait: novel.needsAttention === 0 && novel.failStage!== "",
+retry_wait: !work && novel.needsAttention === 0 && novel.failStage!== "",
 polish_stage: novel.polishStage,
 material_text: novel.materialText,
 style_sample: novel.styleSample,
@@ -2663,7 +2663,7 @@ return { ok: true};
 
 retryNovel: defineAction({
 description:
-"失敗して手動待ち（要対応）になった小説の工程を再試行します。生成の失敗は最大5回まで自動で再生成され、それでも失敗した時だけ要対応になります。試行回数と自動再生成の回数は0に戻します。確定前のキャラ削除による停止は、作品の設定からキャラを外す／差し替えることで復帰します（この再試行では直りません）。",
+"失敗して手動待ち（要対応）になった小説の工程と、生成をキャンセルして再試行待ちになった工程を再試行します（キャンセルした工程から再開します）。生成の失敗は最大5回まで自動で再生成され、それでも失敗した時だけ要対応になります。試行回数と自動再生成の回数は0に戻します。確定前のキャラ削除による停止は、作品の設定からキャラを外す／差し替えることで復帰します（この再試行では直りません）。",
 request: z.object({ novel_id: novelIdArg}),
 response: okResponse,
 // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
@@ -2676,34 +2676,48 @@ throw new Error("削除されたキャラクターが含まれています。作
 }
 if (await unfinishedWork(db, novel.id)) throw new Error("生成中です");
 const stage = novel.failStage;
-await clearNovelFail(db, novel.id);
-if (stage === "plan" || stage === "plan_chapter") {
-await updateNovel(db, novel.id, { status: "planning"});
-await enqueueNovelWork(db, novel.id, "plan", {});
-} else if (stage === "plan_critique" || stage === "style_design") {
-await enqueueNovelWork(db, novel.id, stage, {});
-} else if (stage === "plan_review") {
-const failed = await db
+// 失敗・キャンセルした仕事の材料（指摘内容・章番号・要望文など）を
+// 引き継ぐ。JSON形式の修正状態・自動再生成の回数・条件変更の指示は
+// 引き継がない（手動の再試行は新規生成から数え直す）。
+const lastPayload = async (kind: NovelWorkRow["kind"]): Promise<Record<string, unknown>> => {
+const rows = await db
 .select()
 .from(schema.novelWorkItems)
 .where(
 and(
 eq(schema.novelWorkItems.novelId, novel.id),
-eq(schema.novelWorkItems.kind, "plan_review"),
-eq(schema.novelWorkItems.status, "failed"),
+eq(schema.novelWorkItems.kind, kind),
+inArray(schema.novelWorkItems.status, ["failed", "cancelled"]),
 ),
 )
 .orderBy(asc(schema.novelWorkItems.id));
-const last = failed[failed.length - 1];
-if (last) {
-// 失敗した仕事の指摘内容は引き継ぐが、JSON形式の修正状態と自動
-// 再生成の回数は引き継がない（手動の再試行は新規生成からで、
-// 自動再生成の上限も改めて数え直す）。
+const last = rows[rows.length - 1];
+if (!last) return {};
+try {
 const payload = JSON.parse(last.payloadJson || "{}") as Record<string, unknown>;
 delete payload.json_fix;
 delete payload.auto_retry;
-await enqueueNovelWork(db, novel.id, "plan_review", payload);
+delete payload.retry_feedback;
+return payload;
+} catch {
+return {};
 }
+};
+await clearNovelFail(db, novel.id);
+if (stage === "plan") {
+await updateNovel(db, novel.id, { status: "planning"});
+await enqueueNovelWork(db, novel.id, "plan", {});
+} else if (stage === "plan_chapter") {
+// 章別シーン割りは、キャンセル／失敗した章から再開する（構想全体を
+// 作り直さない）。
+await updateNovel(db, novel.id, { status: "planning"});
+await enqueueNovelWork(db, novel.id, "plan_chapter", await lastPayload("plan_chapter"));
+} else if (stage === "research") {
+await enqueueNovelWork(db, novel.id, "research", await lastPayload("research"));
+} else if (stage === "plan_critique" || stage === "style_design") {
+await enqueueNovelWork(db, novel.id, stage, {});
+} else if (stage === "plan_review") {
+await enqueueNovelWork(db, novel.id, "plan_review", await lastPayload("plan_review"));
 } else if (stage === "continuity" || stage === "summary") {
 await kickWriting(db, await getNovelOrThrow(db, novel.id));
 } else if (stage === "scene" || stage === "material") {
@@ -2720,23 +2734,8 @@ await kickWriting(db, await getNovelOrThrow(db, novel.id));
 // 紹介文の作り直し。作品は完成（done）のまま、紹介文の仕事だけ入れ直す。
 await enqueueNovelWork(db, novel.id, "blurb", {});
 } else if (stage === "cover") {
-// 表紙の作り直し。失敗した仕事の要望文を引き継いで入れ直す。
-const failed = await db
-.select()
-.from(schema.novelWorkItems)
-.where(
-and(
-eq(schema.novelWorkItems.novelId, novel.id),
-eq(schema.novelWorkItems.kind, "cover"),
-eq(schema.novelWorkItems.status, "failed"),
-),
-)
-.orderBy(asc(schema.novelWorkItems.id));
-const last = failed[failed.length - 1];
-const payload = last? (JSON.parse(last.payloadJson || "{}") as Record<string, unknown>): {};
-delete payload.json_fix;
-delete payload.auto_retry;
-await enqueueNovelWork(db, novel.id, "cover", payload);
+// 表紙の作り直し。失敗／キャンセルした仕事の要望文を引き継いで入れ直す。
+await enqueueNovelWork(db, novel.id, "cover", await lastPayload("cover"));
 } else {
 throw new Error("再試行できる失敗がありません");
 }
