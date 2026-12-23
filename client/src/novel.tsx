@@ -3545,18 +3545,115 @@ export function NovelTocView({
 /** 本文ページの文字の向き（横書き／縦書き）。 */
 type ReaderOrientation = NovelDetail["reader_orientation"];
 
-/** 本文ページのフォント（標準／ゴシック／明朝体／丸ゴシック）。小説の
- *  本文ページだけに効く。標準はフォント指定を入れる前と同じ元々の
- *  フォント（アプリ全体の継承）で、既定はこちら。丸ゴシックは見出し用の
- *  Zen Maru Gothic を使う。 */
+/** 本文ページのフォント（しっぽり明朝／BIZ UD明朝／クレー One／ゴシック／標準）。
+ *  小説の本文ページだけに効く。しっぽり明朝・BIZ UD明朝・クレー One は
+ *  Google Fonts から選択時に遅延ロードし、初期起動時の再描画やアプリ容量の
+ *  肥大化を避ける。標準はアプリ全体の継承。 */
 type ReaderFont = NovelDetail["reader_typography"][ReaderOrientation]["font"];
 type ReaderTypography = NovelDetail["reader_typography"][ReaderOrientation];
 const READER_FONT_FAMILY: Record<ReaderFont, string> = {
+  shippori_mincho:
+    '"Shippori Mincho", "Hiragino Mincho ProN", "YuMincho", "Yu Mincho", "BIZ UDMincho", "Noto Serif JP", serif',
+  biz_ud_mincho:
+    '"BIZ UDMincho", "BIZ UDPMincho", "Hiragino Mincho ProN", "YuMincho", "Yu Mincho", "Noto Serif JP", serif',
+  klee_one:
+    '"Klee One", "Klee", "UD Digi Kyokasho N-R", "Hiragino Maru Gothic ProN", "YuMincho", serif',
+  gothic:
+    '"Hiragino Sans", "Hiragino Kaku Gothic ProN", "BIZ UDPGothic", "Yu Gothic", "Noto Sans JP", sans-serif',
   default: "inherit",
-  gothic: '"Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic", "Noto Sans JP", sans-serif',
-  mincho: '"Hiragino Mincho ProN", "YuMincho", "Yu Mincho", "Noto Serif JP", serif',
-  maru: '"Zen Maru Gothic", "Hiragino Maru Gothic ProN", sans-serif',
 };
+
+type ReaderWebFontSpec = {
+  cssFamily: string;
+  href: string;
+};
+
+const READER_WEB_FONT_SPECS: Partial<Record<ReaderFont, ReaderWebFontSpec>> = {
+  shippori_mincho: {
+    cssFamily: "Shippori Mincho",
+    href: "https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@400;700&display=swap",
+  },
+  biz_ud_mincho: {
+    cssFamily: "BIZ UDMincho",
+    href: "https://fonts.googleapis.com/css2?family=BIZ+UDMincho:wght@400;700&display=swap",
+  },
+  klee_one: {
+    cssFamily: "Klee One",
+    href: "https://fonts.googleapis.com/css2?family=Klee+One:wght@400;600&display=swap",
+  },
+};
+
+const readerFontLoadPromises = new Map<ReaderFont, Promise<boolean>>();
+
+function ensureGoogleFontsPreconnect() {
+  if (typeof document === "undefined" || !document.head) return;
+  if (!document.head.querySelector('link[data-reader-font-preconnect="googleapis"]')) {
+    const link = document.createElement("link");
+    link.rel = "preconnect";
+    link.href = "https://fonts.googleapis.com";
+    link.dataset.readerFontPreconnect = "googleapis";
+    document.head.appendChild(link);
+  }
+  if (!document.head.querySelector('link[data-reader-font-preconnect="gstatic"]')) {
+    const link = document.createElement("link");
+    link.rel = "preconnect";
+    link.href = "https://fonts.gstatic.com";
+    link.crossOrigin = "";
+    link.dataset.readerFontPreconnect = "gstatic";
+    document.head.appendChild(link);
+  }
+}
+
+/** 選択された小説本文用Webフォントを遅延ロードする。読み込み完了で true を返す。 */
+function ensureReaderWebFontLoaded(font: ReaderFont): Promise<boolean> {
+  const spec = READER_WEB_FONT_SPECS[font];
+  if (!spec || typeof document === "undefined" || !document.head) {
+    return Promise.resolve(false);
+  }
+  const existing = readerFontLoadPromises.get(font);
+  if (existing) return existing;
+
+  const promise = new Promise<boolean>((resolve) => {
+    ensureGoogleFontsPreconnect();
+    const finish = () => {
+      if (!document.fonts?.load) {
+        resolve(true);
+        return;
+      }
+      document.fonts
+        .load(`400 16px "${spec.cssFamily}"`)
+        .then(() => resolve(true))
+        .catch(() => resolve(false));
+    };
+
+    const existingLink = document.head.querySelector<HTMLLinkElement>(
+      `link[data-reader-font="${font}"]`,
+    );
+    if (existingLink) {
+      finish();
+      return;
+    }
+
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = spec.href;
+    link.dataset.readerFont = font;
+    link.addEventListener("load", finish, { once: true });
+    link.addEventListener(
+      "error",
+      () => {
+        readerFontLoadPromises.delete(font);
+        link.remove();
+        resolve(false);
+      },
+      { once: true },
+    );
+    document.head.appendChild(link);
+  });
+
+  readerFontLoadPromises.set(font, promise);
+  return promise;
+}
 
 /** 読み込み中表示（ドット＋文言）。配置は呼び出し側の className / style で決める。
  *  登場・退出とも100msのフェード（LoadingIndicator と同じ）。 */
@@ -4250,6 +4347,7 @@ function VerticalReader({
   nextItems,
   fontSize,
   fontFamily,
+  fontEpoch: externalFontEpoch = 0,
   lineHeight,
   startAtLast,
   initialAnchor,
@@ -4273,6 +4371,7 @@ function VerticalReader({
   nextItems: VerticalItem[] | null;
   fontSize: number;
   fontFamily: string;
+  fontEpoch?: number;
   lineHeight: number;
   startAtLast: boolean;
   /** 開いた時に表示する読み位置の目印（横書きからの切り替え・
@@ -4339,18 +4438,18 @@ function VerticalReader({
   // ドラッグで引ける上限もこの距離になる。
   const pageStep = pageWidth + pitch * VERTICAL_PAGE_GAP_COLS;
 
-  // Webフォント（丸ゴシック等）の読み込み完了後に列数が変わる事がある
-  // ため、完了したら測り直す。
-  const [fontEpoch, setFontEpoch] = useState(0);
+  // Webフォントの読み込み完了後に列数が変わる事があるため、完了したら測り直す。
+  const [localFontEpoch, setLocalFontEpoch] = useState(0);
   useEffect(() => {
     let cancelled = false;
     document.fonts?.ready.then(() => {
-      if (!cancelled) setFontEpoch(1);
+      if (!cancelled) setLocalFontEpoch(1);
     });
     return () => {
       cancelled = true;
     };
   }, []);
+  const fontEpoch = localFontEpoch + externalFontEpoch;
 
   // 列配置の実測。枠の高さ・文字サイズ・行間・フォント・本文が変わったら
   // 測り直す（枠の幅だけの変化では列配置は変わらないため測り直さず、
@@ -5451,7 +5550,7 @@ export function NovelReaderView({
   const displayMode: ReaderDisplayMode =
     displayOverride ?? data?.reader_display_mode ?? "normal";
   const orientation: ReaderOrientation =
-    orientationOverride ?? data?.reader_orientation ?? "horizontal";
+    orientationOverride ?? data?.reader_orientation ?? "vertical";
   const setTypographyField = (
     orientation: ReaderOrientation,
     patch: Partial<ReaderTypography>,
@@ -5790,18 +5889,33 @@ export function NovelReaderView({
     },
     [],
   );
-  // Webフォントの読み込み完了で組版が変わり得るため、完了したら
-  // 全章の数え直し対象にする（VerticalReader 側の測り直しと合わせる）。
+  // Webフォントの遅延ロードと読み込み完了監視。完了・追加サブセット到着で
+  // 組版が変わり得るため、全章の数え直しと VerticalReader の測り直しを走らせる。
+  const activeReaderFont: ReaderFont | undefined =
+    typographyOverride[orientation]?.font ?? data?.reader_typography[orientation]?.font;
   const [readerFontEpoch, setReaderFontEpoch] = useState(0);
   useEffect(() => {
     let cancelled = false;
-    document.fonts?.ready.then(() => {
-      if (!cancelled) setReaderFontEpoch(1);
+    const bump = () => {
+      if (!cancelled) setReaderFontEpoch((n) => n + 1);
+    };
+    document.fonts?.ready.then(bump);
+    document.fonts?.addEventListener?.("loadingdone", bump);
+    return () => {
+      cancelled = true;
+      document.fonts?.removeEventListener?.("loadingdone", bump);
+    };
+  }, []);
+  useEffect(() => {
+    if (!activeReaderFont) return;
+    let cancelled = false;
+    void ensureReaderWebFontLoaded(activeReaderFont).then((loaded) => {
+      if (!cancelled && loaded) setReaderFontEpoch((n) => n + 1);
     });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [activeReaderFont]);
   const jumpToPageRef = useRef<((target: number) => void) | null>(null);
   const jumpToAnchorRef = useRef<((anchor: ReaderAnchor) => void) | null>(null);
   // ページ移動スライダーを押している間だけ、スライダーの上に今の
@@ -6559,10 +6673,11 @@ export function NovelReaderView({
           disabled={setFontM.isPending}
           onChange={(v) => changeFont(v as ReaderFont)}
         >
-          <option value="default">{T.novel.readerFontStandard}</option>
+          <option value="shippori_mincho">{T.novel.readerFontShipporiMincho}</option>
+          <option value="biz_ud_mincho">{T.novel.readerFontBizUdMincho}</option>
+          <option value="klee_one">{T.novel.readerFontKleeOne}</option>
           <option value="gothic">{T.novel.readerFontGothic}</option>
-          <option value="mincho">{T.novel.readerFontMincho}</option>
-          <option value="maru">{T.novel.readerFontMaru}</option>
+          <option value="default">{T.novel.readerFontStandard}</option>
         </ReaderSettingSelect>
         <ReaderSettingSlider
           id="novel-reader-font-size"
@@ -6863,6 +6978,7 @@ export function NovelReaderView({
             nextItems={nextVerticalItems}
             fontSize={readerFontSize}
             fontFamily={READER_FONT_FAMILY[readerFont]}
+            fontEpoch={readerFontEpoch}
             lineHeight={readerLineHeight}
             startAtLast={entryAtLast}
             initialAnchor={entryAnchor?.anchor ?? resumeAnchor}

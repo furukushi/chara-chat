@@ -93,11 +93,29 @@ const READER_TYPOGRAPHY_META_KEYS = [
 // フォールバック判定もここを参照する。
 const READER_DISPLAY_MODES = ["normal", "detail", "json"] as const;
 const READER_ORIENTATIONS = ["horizontal", "vertical"] as const;
-const READER_FONTS = ["default", "gothic", "mincho", "maru"] as const;
+const READER_FONTS = [
+  "shippori_mincho",
+  "biz_ud_mincho",
+  "klee_one",
+  "gothic",
+  "default",
+] as const;
 type ReaderDisplayMode = (typeof READER_DISPLAY_MODES)[number];
 type ReaderOrientation = (typeof READER_ORIENTATIONS)[number];
 type ReaderFont = (typeof READER_FONTS)[number];
 type ReaderTypography = { font: ReaderFont; font_size: number; line_height: number };
+const DEFAULT_READER_FONT: ReaderFont = "shippori_mincho";
+const LEGACY_READER_FONT_MAP: Record<string, ReaderFont> = {
+  mincho: "shippori_mincho",
+  maru: "klee_one",
+};
+
+function resolveReaderFont(savedFont: string): ReaderFont {
+  if ((READER_FONTS as readonly string[]).includes(savedFont)) {
+    return savedFont as ReaderFont;
+  }
+  return LEGACY_READER_FONT_MAP[savedFont] ?? DEFAULT_READER_FONT;
+}
 const readerOrientationArg = z.enum(READER_ORIENTATIONS).optional();
 const readerTypographyOutSchema = z.object({
   font: z.enum(READER_FONTS),
@@ -147,7 +165,7 @@ function pickReaderMeta(values: Map<string, string>, keys: string[]): string {
   return "";
 }
 
-/** 指定した向きのフォント・文字サイズ・行間（未設定は標準・16px・2.0）。 */
+/** 指定した向きのフォント・文字サイズ・行間（未設定はしっぽり明朝・16px・2.0）。 */
 function readerTypographyFromMeta(
   values: Map<string, string>,
   orientation: ReaderOrientation,
@@ -159,9 +177,7 @@ function readerTypographyFromMeta(
   const savedSize = Number(saved(READER_FONT_SIZE_META_KEY));
   const savedLineHeight = Number(saved(READER_LINE_HEIGHT_META_KEY));
   return {
-    font: (READER_FONTS as readonly string[]).includes(savedFont)
-      ? (savedFont as ReaderFont)
-      : "default",
+    font: resolveReaderFont(savedFont),
     font_size:
       Number.isInteger(savedSize) && savedSize >= 12 && savedSize <= 24 ? savedSize : 16,
     line_height:
@@ -202,7 +218,7 @@ async function getReaderSettings(
   );
   return {
     displayMode: savedDisplay === "detail" || savedDisplay === "json" ? savedDisplay : "normal",
-    orientation: savedOrientation === "vertical" ? "vertical" : "horizontal",
+    orientation: savedOrientation === "horizontal" ? "horizontal" : "vertical",
     typography: {
       horizontal: readerTypographyFromMeta(values, "horizontal", deviceKey),
       vertical: readerTypographyFromMeta(values, "vertical", deviceKey),
@@ -2387,7 +2403,7 @@ return { ok: true};
 }),
 
 setNovelReaderFont: defineAction({
-description: "小説の本文ページのフォント（default=標準（元々のフォント）／gothic=ゴシック／mincho=明朝体／maru=丸ゴシック）の選択を、device_key で指定されたデバイス・orientation で指定された文字の向き（horizontal=横書き／vertical=縦書き）用としてサーバ側に保存し、そのデバイスで次に本文ページを開いた時も同じ向きでは同じフォントにします（他のデバイス・もう一方の向きには影響しません。orientation を省略すると両向きに同じ値を保存します）。小説の本文ページだけに効く設定です。",
+description: "小説の本文ページのフォント（shippori_mincho=しっぽり明朝／biz_ud_mincho=BIZ UD明朝／klee_one=クレー One／gothic=ゴシック／default=標準）の選択を、device_key で指定されたデバイス・orientation で指定された文字の向き（horizontal=横書き／vertical=縦書き）用としてサーバ側に保存し、そのデバイスで次に本文ページを開いた時も同じ向きでは同じフォントにします（他のデバイス・もう一方の向きには影響しません。orientation を省略すると両向きに同じ値を保存します）。小説の本文ページだけに効く設定です。",
 request: z.object({ font: z.enum(READER_FONTS), orientation: readerOrientationArg, device_key: deviceKeyArg}),
 response: okResponse,
 async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
