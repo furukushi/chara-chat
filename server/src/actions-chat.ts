@@ -13,6 +13,7 @@ import { parseFlavors } from "./flavor-history";
 import { validImageMime, sha256Hex, fetchImageBytesDetailed } from "./images-fetch";
 import { replaceCharacterImage, withProfileSourceImageUrl, insertCharacterFromParts } from "./import-profile";
 import { parseAvatarProfile, parseJsonRecord, buildExportProfileJson, profileToParts, uniqueDisplayName } from "./profile";
+import { formatAllCharacterRelationsPreview } from "./character-relations";
 import { regenBatchInfo, isRegenLocked } from "./regen";
 import { applyMarkRead, resolveRequestState, resolveInfoAndDraft, activeRequest, takeBackRequestMessages, guardDestructive, ackRequestFailure } from "./requests";
 import { applyProfileToCharacter } from "./reviews";
@@ -524,11 +525,12 @@ export const chatActions = {
     async handler(ctx, args) {
       const db = getDb(ctx);
       const c = await getCharacterOrThrow(db, args.character_id);
+      const relPreview = formatAllCharacterRelationsPreview(c.sourceJson);
       return {
         id: c.id,
         name: c.name,
         display_name: c.displayName,
-        settings_text: c.settingsText,
+        settings_text: relPreview ? `${c.settingsText}\n\n${relPreview}` : c.settingsText,
         theme_color: c.themeColor,
         source_profile_id: c.sourceProfileId,
         created_at: c.createdAt.toISOString(),

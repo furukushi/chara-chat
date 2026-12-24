@@ -15,6 +15,8 @@ export function removeCatchphrase(profile: Record<string, unknown>): boolean {
   return Reflect.deleteProperty(fields, "catchphrase");
 }
 
+import { stripRelationTargetIds } from "./character-relations";
+
 export function reviewProfileJson(raw: string): string {
   const profile = JSON.parse(raw);
   if (!profile || typeof profile !== "object" || Array.isArray(profile)) {
@@ -25,5 +27,6 @@ export function reviewProfileJson(raw: string): string {
   if (profile.background && typeof profile.background === "object") {
     delete profile.background.user_relationship;
   }
+  stripRelationTargetIds(profile);
   return JSON.stringify(profile, null, 2);
 }

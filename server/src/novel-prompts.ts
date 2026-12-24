@@ -1,5 +1,6 @@
 import { continuityCandidates, designEchoes, volume } from "./novel-quality";
 import { SPEECH_PRIORITY_RULE, SPEECH_RULE } from "./speech";
+import { settingsTextWithRelations } from "./character-relations";
 import { inspectionContext, sameTimeline, CONTINUITY_SYSTEM, writingMemory } from "./novel-continuity";
 import { asc, eq } from "drizzle-orm";
 import * as schema from "./schema";
@@ -191,10 +192,24 @@ const mains = await novelMainCharacters(db, novel.id);
 const parts: string[] = [];
 const ids = new Set<number>(mains.map((m) => m.characterId));
 for (const c of plan?.characters ?? []) if (c.character_id != null) ids.add(c.character_id);
+const loaded: NonNullable<Awaited<ReturnType<typeof findCharacter>>>[] = [];
 for (const id of ids) {
 const c = await findCharacter(db, id);
-if (!c) continue;
-parts.push(`### ${c.displayName}（ID: ${c.id}）\n${c.settingsText}`);
+if (c) loaded.push(c);
+}
+// 小説内の登場人物一覧（登録キャラ＋構想で追加された新規人物名）。
+// 各キャラごとに自分以外の登場人物を同席相手として関係性を判定する。
+const extraNames = (plan?.characters ?? [])
+  .filter((pc) => pc.character_id == null && pc.name.trim())
+  .map((pc) => ({ id: null as number | null, name: pc.name, displayName: pc.name }));
+for (const c of loaded) {
+const presentMembers = [
+  ...loaded
+    .filter((other) => other.id !== c.id)
+    .map((other) => ({ id: other.id, name: other.name, displayName: other.displayName })),
+  ...extraNames,
+];
+parts.push(`### ${c.displayName}（ID: ${c.id}）\n${settingsTextWithRelations(c, presentMembers)}`);
 }
 return parts.join("\n\n");
 }

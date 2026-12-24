@@ -17,6 +17,7 @@ import { parseFlavors } from "./flavor-history";
 import { maybeNotifyReply, notifyAuthFailure, readNotifyOutbox, NOTIFY_OUTBOX_KEY } from "./notify";
 import { looksLikeRefusal, splitGroupOutput } from "./output-split";
 import { parseJsonRecord, preserveRelationFields, profileToParts } from "./profile";
+import { restoreRelationTargetIds, settingsTextWithRelations } from "./character-relations";
 import { saveContextSnapshot, recordOriginalRegeneration, snapshotPromptsForRequest } from "./regen";
 import { isPolishAfterGenerationEnabled } from "./global-prefs";
 import { buildPolishPrompts } from "./polish";
@@ -1033,8 +1034,9 @@ export const mediatorActions = {
           // ルールを返答のルールへ加え、item の web_search で仲介へ
           // 検索の有効化を伝える。オフのチャットのプロンプトは従来と同一。
           const chatWebSearch = c.webSearchEnabled === 1;
+          const chatSettingsText = settingsTextWithRelations(c, []);
           const { systemPrompt, userPrompt } = buildChatPrompt({
-            settingsText: c.settingsText,
+            settingsText: chatSettingsText,
             flavors: parseFlavors(c.flavors),
             webSearch: chatWebSearch,
             historyLines: history.map((m) => `${m.speaker === "user" ? "相手" : "あなた"}: ${m.body}`),
@@ -1057,7 +1059,7 @@ export const mediatorActions = {
             v: 1,
             system_prompt: systemPrompt,
             user_prompt: userPrompt,
-            blocks: [{ character_id: c.id, display_name: c.displayName, settings_text: c.settingsText, relation_text: "" }],
+            blocks: [{ character_id: c.id, display_name: c.displayName, settings_text: chatSettingsText, relation_text: "" }],
             history: history.map((m) => ({ id: m.id, body: m.body })),
             target: target.map((m) => ({ id: m.id, body: m.body })),
             flavors: parseFlavors(c.flavors),
@@ -1160,8 +1162,19 @@ export const mediatorActions = {
             displayName: m.character!.displayName,
             effective: effectiveTone(toneOverrideByMemberId.get(m.characterId) ?? null, g.toneLevel),
           }));
+          const memberSettingsBlocks = presentShuffled.map((m) => {
+            const ch = m.character!;
+            const otherMembers = present
+              .filter((o) => o.characterId !== ch.id && o.character)
+              .map((o) => ({ id: o.character!.id, name: o.character!.name, displayName: o.character!.displayName }));
+            return {
+              characterId: m.characterId,
+              displayName: ch.displayName,
+              settingsText: settingsTextWithRelations(ch, otherMembers),
+            };
+          });
           const { systemPrompt, userPrompt } = buildGroupPrompt({
-            members: presentShuffled.map((m) => ({ displayName: m.character!.displayName, settingsText: m.character!.settingsText })),
+            members: memberSettingsBlocks.map((m) => ({ displayName: m.displayName, settingsText: m.settingsText })),
             roleplayName: rpChar ? rpChar.displayName : null,
             aiAlsoActs,
             selfJoinActive,
@@ -1192,10 +1205,10 @@ export const mediatorActions = {
             v: 1,
             system_prompt: systemPrompt,
             user_prompt: userPrompt,
-            blocks: presentShuffled.map((m) => ({
+            blocks: memberSettingsBlocks.map((m) => ({
               character_id: m.characterId,
-              display_name: m.character!.displayName,
-              settings_text: m.character!.settingsText,
+              display_name: m.displayName,
+              settings_text: m.settingsText,
               relation_text: "",
             })),
             history: history.map((m) => ({ id: m.id, body: m.body })),
@@ -1962,6 +1975,9 @@ export const mediatorActions = {
       // 関係・呼び方はアバター管理互換の保持項目で、レビューでは
       // 変更・削除させない（既存値をそのまま戻して差分にも出さない）。
       preserveRelationFields(parsed, beforeParsed);
+      // 他キャラとの関係（character_relations）はAIへIDを渡さないため、
+      // 同じ相手名に紐付いていた target_character_id を元JSONから復元する。
+      restoreRelationTargetIds(parsed, beforeParsed);
       const diff: DiffEntry[] = [];
       collectDiff("", beforeParsed, parsed, diff);
       // 従来形式（設定JSON全文が返ったが差分が無い）も「変更なし」として記録する。

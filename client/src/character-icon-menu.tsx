@@ -23,11 +23,14 @@ export function CharacterIconMenu({
   character,
   anchor,
   anchorId,
+  groupMembers,
   onClose,
 }: {
   character: { id: number; display_name: string; image_url: string | null };
   anchor: PopoverAnchor;
   anchorId: string;
+  /** グループチャットから開いた時の同席メンバー一覧（関係性のすぐ追加用）。 */
+  groupMembers?: { id: number; display_name: string }[];
   onClose: () => void;
 }) {
   const [popoverOpen, setPopoverOpen] = useState(true);
@@ -65,7 +68,7 @@ export function CharacterIconMenu({
         />
       )}
       {sheet === "settings" && (
-        <CharacterSettingsEditSheet character={target} onClose={onClose} />
+        <CharacterSettingsEditSheet character={target} groupMembers={groupMembers} onClose={onClose} />
       )}
       {sheet === "image" && fullCharacter && (
         <ImageEditSheet

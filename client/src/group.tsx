@@ -1927,6 +1927,9 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
           character={iconMenu.character}
           anchor={iconMenu.anchor}
           anchorId={iconMenu.anchorId}
+          groupMembers={(data?.members ?? [])
+            .filter((m) => m.character_id != null && m.character_id !== iconMenu.character.id)
+            .map((m) => ({ id: m.character_id!, display_name: m.display_name }))}
           onClose={() => setIconMenu(null)}
         />
       )}

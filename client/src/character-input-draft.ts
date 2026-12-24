@@ -1,5 +1,5 @@
 import type { AutoCreateDraftInput } from "./character-auto-form";
-import type { ManualCreateInput, TraitDraft } from "./settings-form";
+import type { ManualCreateInput, RelationDraft, TraitDraft } from "./settings-form";
 import type { SelectedImage } from "./image-edit";
 
 // キャラクターを追加ページの入力途中の控え。
@@ -51,13 +51,14 @@ export const EMPTY_MANUAL_INPUT: ManualCreateInput = {
   elements: [],
   flavorLevel: 3,
   traits: [],
+  relations: [],
 };
 
 export function emptyCharacterInputDraft(): CharacterInputDraft {
   return {
     mode: "menu",
     auto: { ...EMPTY_AUTO_INPUT },
-    manual: { ...EMPTY_MANUAL_INPUT, elements: [], traits: [] },
+    manual: { ...EMPTY_MANUAL_INPUT, elements: [], traits: [], relations: [] },
     importJson: "",
   };
 }
@@ -95,7 +96,8 @@ export function manualCreateDraftHasContent(manual: ManualCreateInput): boolean 
     texts.some((t) => t.trim() !== "") ||
     manual.elements.some((el) => el.key.trim() !== "" || el.value.trim() !== "") ||
     manual.flavorLevel !== 3 ||
-    manual.traits.length > 0
+    manual.traits.length > 0 ||
+    manual.relations.some((r) => r.target_name.trim() !== "" || r.attitude.trim() !== "")
   );
 }
 
@@ -176,6 +178,22 @@ function parseTrait(v: unknown): TraitDraft {
   };
 }
 
+function parseRelation(v: unknown): RelationDraft {
+  const r = asRecord(v);
+  const targetId =
+    typeof r.target_character_id === "number" &&
+    Number.isInteger(r.target_character_id) &&
+    r.target_character_id > 0
+      ? r.target_character_id
+      : null;
+  return {
+    target_name: asString(r.target_name),
+    target_character_id: targetId,
+    attitude: asString(r.attitude),
+    always_include: r.always_include === true,
+  };
+}
+
 function parseManual(v: unknown): ManualCreateInput {
   const r = asRecord(v);
   const flavorLevel =
@@ -208,6 +226,7 @@ function parseManual(v: unknown): ManualCreateInput {
       : [],
     flavorLevel,
     traits: Array.isArray(r.traits) ? r.traits.map(parseTrait) : [],
+    relations: Array.isArray(r.relations) ? r.relations.map(parseRelation) : [],
   };
 }
 

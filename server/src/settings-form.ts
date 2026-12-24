@@ -1,6 +1,7 @@
 import { flavorLevelOf, traitFrequencyOf } from "./trait-frequency";
 import { z } from "@hatch/space-sdk";
 import { objRec, strVal } from "./core";
+import { parseCharacterRelations } from "./character-relations";
 
 
 // ------------------------------------------------------- キャラ設定フォーム（編集・新規作成で共用）
@@ -54,6 +55,21 @@ export const characterSettingsFormFields = {
       }),
     )
     .max(50),
+  // 他キャラとの関係: 相手名（必須）＋接し方（必須）＋不在時常時含有フラグ。
+  // target_character_id は同アプリ内キャラ選択時の補助ヒントで、相手削除後も
+  // target_name で照合を継続するため任意。
+  character_relations: z
+    .array(
+      z.object({
+        target_name: z.string().max(200),
+        target_character_id: z.number().int().positive().nullable().optional(),
+        attitude: z.string().max(2000),
+        always_include: z.boolean(),
+      }),
+    )
+    .max(50)
+    .optional()
+    .default([]),
 };
 
 export const characterSettingsFormSchema = z.object(characterSettingsFormFields);
@@ -163,6 +179,30 @@ export function applySettingsFormToProfile(
       return next;
     });
   profile["flavor"] = flavor;
+
+  const cleanedRelations = (args.character_relations ?? [])
+    .map((r) => ({
+      target_name: r.target_name.trim(),
+      target_character_id:
+        typeof r.target_character_id === "number" &&
+        Number.isInteger(r.target_character_id) &&
+        r.target_character_id > 0
+          ? r.target_character_id
+          : null,
+      attitude: r.attitude.trim(),
+      always_include: r.always_include === true,
+    }))
+    .filter((r) => r.target_name !== "" && r.attitude !== "")
+    .map((r) =>
+      r.target_character_id != null
+        ? r
+        : {
+            target_name: r.target_name,
+            attitude: r.attitude,
+            always_include: r.always_include,
+          },
+    );
+  profile["character_relations"] = cleanedRelations;
   return profile;
 }
 
@@ -193,6 +233,14 @@ export const settingsFormResponseFields = {
       enabled: z.boolean(),
       frequency: z.number().nullable(),
       scenes: z.array(z.string()),
+    }),
+  ),
+  character_relations: z.array(
+    z.object({
+      target_name: z.string(),
+      target_character_id: z.number().nullable(),
+      attitude: z.string(),
+      always_include: z.boolean(),
     }),
   ),
 };
@@ -231,6 +279,12 @@ export function profileToSettingsForm(
       enabled: boolean;
       frequency: number | null;
       scenes: string[];
+    }[],
+    character_relations: [] as {
+      target_name: string;
+      target_character_id: number | null;
+      attitude: string;
+      always_include: boolean;
     }[],
   };
   if (!profile) return base;
@@ -278,5 +332,6 @@ export function profileToSettingsForm(
         scenes: strArray(to["scenes"]).filter((x) => x.trim() !== ""),
       };
     }),
+    character_relations: parseCharacterRelations(profile),
   };
 }

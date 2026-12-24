@@ -10,6 +10,7 @@ import { groupMemberRows } from "./state-builders";
 import { rateLimitResumeAt } from "./rate-limit";
 import { elapsedContext, formatFailureLog } from "./failure-detail";
 import { RELATION_APPLICATION_LINES, RELATION_BLOCK_HEADING, RELATION_BLOCK_OLD_HEADING } from "./profile";
+import { settingsTextWithRelations } from "./character-relations";
 
 
 // ------------------------------------------------------- 再生成
@@ -557,10 +558,21 @@ export async function renderRegenSystemPrompt(
   type Span = { start: number; end: number; text: string };
   const spans: Span[] = [];
   const entries: RegenSettingsEntry[] = [];
+  const blockChars = await Promise.all(frozen.blocks.map((b) => findCharacter(db, b.character_id)));
   let searchFrom = 0;
-  for (const block of frozen.blocks) {
-    const c = await findCharacter(db, block.character_id);
-    const usedSettings = c ? c.settingsText : block.settings_text;
+  for (let i = 0; i < frozen.blocks.length; i++) {
+    const block = frozen.blocks[i]!;
+    const c = blockChars[i] ?? null;
+    const otherMembers = frozen.blocks
+      .map((other, idx) => {
+        if (idx === i) return null;
+        const oc = blockChars[idx];
+        return oc
+          ? { id: oc.id, name: oc.name, displayName: oc.displayName }
+          : { id: other.character_id, name: other.display_name, displayName: other.display_name };
+      })
+      .filter((m): m is { id: number; name: string; displayName: string } => m != null);
+    const usedSettings = c ? settingsTextWithRelations(c, otherMembers) : block.settings_text;
     const usedRelation = c ? "" : block.relation_text;
     const si = frozen.system_prompt.indexOf(block.settings_text, searchFrom);
     if (si < 0) return null;

@@ -6,7 +6,7 @@ import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
 import { CharacterReviewSheet } from "./character-menu";
 import { CollapsibleFrame } from "./widgets";
-import { FIELDS, errMsg } from "./shared";
+import { FIELDS, deviceKey, errMsg } from "./shared";
 import type { CharacterSettingsTarget } from "./shared";
 import { ConfirmSheet, SheetHeader, useBackdropClose } from "./sheets";
 import { ImageSelectField } from "./image-edit";
@@ -16,6 +16,13 @@ import type { SelectedImage } from "./image-edit";
 type SettingsFormData = ApiResponse<typeof api, "getCharacterSettingsForm">;
 /** フォーム初期値（id・表示名・編集可否はフォーム本体では使わない）。 */
 export type SettingsFormInitial = Omit<SettingsFormData, "id" | "display_name" | "editable">;
+/** 他キャラとの関係の入力1件分（2欄: 相手名＋接し方、および不在時常時含有フラグ）。 */
+export type RelationDraft = {
+  target_name: string;
+  target_character_id: number | null;
+  attitude: string;
+  always_include: boolean;
+};
 /** 保存で送る値（設定フォームの項目一式）。 */
 export type SettingsFormFields = {
   name: string;
@@ -43,6 +50,7 @@ export type SettingsFormFields = {
     frequency: number | null;
     scenes: string[];
   }[];
+  character_relations: RelationDraft[];
 };
 
 /** 新規作成フォームの初期値（全項目空）。名前だけ入力すれば作成できる。 */
@@ -68,6 +76,7 @@ const EMPTY_SETTINGS_FORM: SettingsFormData = {
   elements: [],
   flavor_level: 3,
   traits: [],
+  character_relations: [],
 };
 
 /** 特性の「出る場面」のプリセット（アバター管理と共通の値）。プリセット外の
@@ -331,6 +340,7 @@ export type ManualCreateInput = {
   elements: ElementDraft[];
   flavorLevel: number;
   traits: TraitDraft[];
+  relations: RelationDraft[];
 };
 
 /** 設定の編集フォーム本体。初期値は取得済みのフォームデータから作る。
@@ -339,7 +349,8 @@ export type ManualCreateInput = {
  * 項目の並びは目的別: 基本情報（名前・人物概要）／人物設定
  * （演じる時期・状況・人物設定・過去の出来事・思い出・外見の特徴の
  * 折りたたみ）／話し方（一人称・一般的な二人称・話し方・
- * 話し方の補足規則・挨拶の例）／
+ * 話し方の補足規則・挨拶の例）／他キャラとの関係（折りたたみ。
+ * グループチャットから開いた時は自動展開し、同席相手を即追加できる）／
  * 反応・振る舞い（折りたたみ。特徴の出やすさ・反応・振る舞いの特徴・
  * 行動・態度の補足）／表示・参考資料（折りたたみ。テーマカラー・
  * 参考リンク・参考リンクのまとめ・参考動画URL）。
@@ -362,6 +373,7 @@ function CharacterSettingsEditForm({
   initialInput,
   onInputChange,
   onDirtyChange,
+  groupMembers,
 }: {
   character: CharacterSettingsTarget | null;
   initial: SettingsFormInitial;
@@ -381,6 +393,8 @@ function CharacterSettingsEditForm({
   onInputChange?: (input: ManualCreateInput) => void;
   /** 未保存の変更があるかどうかを親シートへ伝える。 */
   onDirtyChange?: (dirty: boolean) => void;
+  /** グループチャットから開いた時の同席メンバー一覧（関係性のすぐ追加用）。 */
+  groupMembers?: { id: number; display_name: string }[];
 }) {
   const queryClient = useQueryClient();
   const isDraftEdit = !!onSaveFields;
@@ -425,6 +439,41 @@ function CharacterSettingsEditForm({
       };
     }),
   );
+  const [relations, setRelations] = useState<RelationDraft[]>(() =>
+    initialInput
+      ? initialInput.relations.map((r) => ({ ...r }))
+      : (initial.character_relations ?? []).map((r) => ({ ...r })),
+  );
+  // グループチャットから開いた時は同席相手をすぐ追加できるよう、最初から展開する。
+  const [openRelations, setOpenRelations] = useState(() => Boolean(groupMembers?.length));
+  // 登録キャラ一覧（他キャラとの関係の選択肢用。キャッシュ済みなら即時利用）。
+  const homeCharsQuery = useQuery({
+    queryKey: ["home"],
+    queryFn: () => api.listHome({ device_key: deviceKey() }),
+    refetchOnWindowFocus: false,
+  });
+  const allRegisteredChars = (homeCharsQuery.data?.characters ?? [])
+    .filter((c) => character == null || c.id !== character.id)
+    .map((c) => ({ id: c.id, display_name: c.display_name }));
+  const groupMemberIds = new Set((groupMembers ?? []).map((m) => m.id));
+  const otherRegisteredChars = allRegisteredChars.filter((c) => !groupMemberIds.has(c.id));
+  const registeredCharById = new Map<number, { id: number; display_name: string }>([
+    ...allRegisteredChars.map((c) => [c.id, c] as const),
+    ...(groupMembers ?? []).map((m) => [m.id, m] as const),
+  ]);
+  const updateRelation = (idx: number, patch: Partial<RelationDraft>) =>
+    setRelations((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+  const addGroupMemberRelation = (member: { id: number; display_name: string }) => {
+    setRelations((prev) => [
+      ...prev,
+      {
+        target_name: member.display_name,
+        target_character_id: member.id,
+        attitude: "",
+        always_include: false,
+      },
+    ]);
+  };
   const [error, setError] = useState("");
   // 「表示・参考資料」の折りたたみだけ開閉をここで持つ。テーマカラーの形式
   // エラー時に、閉じたままだと直す欄が見えないため自動で開く。
@@ -455,6 +504,7 @@ function CharacterSettingsEditForm({
       elements,
       flavorLevel,
       traits,
+      relations,
     });
   }, [
     onInputChange,
@@ -478,7 +528,18 @@ function CharacterSettingsEditForm({
     elements,
     flavorLevel,
     traits,
+    relations,
   ]);
+
+  const normalizeRelations = (list: RelationDraft[]) =>
+    list
+      .map((r) => ({
+        target_name: r.target_name.trim(),
+        target_character_id: r.target_character_id ?? null,
+        attitude: r.attitude.trim(),
+        always_include: r.always_include === true,
+      }))
+      .filter((r) => r.target_name !== "" && r.attitude !== "");
 
   // 保存で送る値そのもの。変更検知（保存ボタンの下の注記を出すかどうか）
   // にも使うため、送信時ではなくここで組み立てる。
@@ -508,6 +569,7 @@ function CharacterSettingsEditForm({
       frequency: t.frequency,
       scenes: t.scenes,
     })),
+    character_relations: normalizeRelations(relations),
   };
   // 開いた時点の値を、保存で送る形にそろえて控える（名前・テーマカラーの
   // 正規化、1行1件の欄の分割、特性の場面の重複除去は送信側と同じ規則）。
@@ -540,6 +602,7 @@ function CharacterSettingsEditForm({
         frequency: t.frequency,
         scenes: [...new Set(t.scenes.map((s) => s.trim()).filter(Boolean))],
       })),
+      character_relations: normalizeRelations(initial.character_relations ?? []),
     }),
   );
   const isDirty = JSON.stringify(fields) !== initialFieldsJson;
@@ -725,6 +788,179 @@ function CharacterSettingsEditForm({
         )}
         <EditAreaField label={T.settingsEdit.labelGreeting} fieldProps={F.greeting} value={greeting} onChange={setGreeting} rows={3} placeholder={T.settingsEdit.placeholderGreeting} />
       </EditSection>
+
+      <CollapsibleFrame
+        title={T.settingsEdit.sectionRelations}
+        open={openRelations}
+        onOpenChange={setOpenRelations}
+        summary={
+          relations.length > 0 ? (
+            <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>
+              {T.settingsEdit.foldCount(relations.length)}
+            </span>
+          ) : undefined
+        }
+      >
+        <div className="flex flex-col gap-3">
+          <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+            {T.settingsEdit.relationsNote}
+          </p>
+          {groupMembers && groupMembers.length > 0 && (
+            <div className="rounded-2xl p-3" style={{ background: "var(--surface-alt)" }}>
+              <p className="text-xs font-bold" style={{ color: "var(--dim)" }}>
+                {T.settingsEdit.relationsGroupQuickLabel}
+              </p>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {groupMembers.map((m) => {
+                  const alreadyAdded = relations.some(
+                    (r) =>
+                      r.target_character_id === m.id ||
+                      r.target_name.trim().toLowerCase() === m.display_name.trim().toLowerCase(),
+                  );
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      disabled={alreadyAdded}
+                      onClick={() => addGroupMemberRelation(m)}
+                      className="rounded-full px-3 py-1.5 text-xs font-bold disabled:opacity-50"
+                      style={{
+                        background: alreadyAdded ? "var(--surface)" : "var(--accent-soft)",
+                        color: alreadyAdded ? "var(--dim)" : "var(--accent)",
+                        border: "1px solid var(--border)",
+                      }}
+                    >
+                      {alreadyAdded ? `✓ ${m.display_name}` : `+ ${m.display_name}`}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+          <div className="flex flex-col gap-3">
+            {relations.map((r, i) => {
+              const selectValue =
+                r.target_character_id != null && registeredCharById.has(r.target_character_id)
+                  ? String(r.target_character_id)
+                  : "";
+              const targetDeleted =
+                r.target_character_id != null &&
+                homeCharsQuery.data != null &&
+                !registeredCharById.has(r.target_character_id);
+              return (
+                <div key={i} className="rounded-2xl p-3" style={{ background: "var(--surface-alt)" }}>
+                  <div className="flex items-center gap-2">
+                    <select
+                      aria-label={T.settingsEdit.relationsSelectAria(i)}
+                      value={selectValue}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (!val) {
+                          updateRelation(i, { target_character_id: null });
+                          return;
+                        }
+                        const id = Number(val);
+                        const found = registeredCharById.get(id);
+                        if (found) {
+                          updateRelation(i, {
+                            target_character_id: found.id,
+                            target_name: found.display_name,
+                          });
+                        }
+                      }}
+                      className="min-w-0 flex-1 rounded-xl px-3 py-2 text-sm"
+                      style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+                    >
+                      <option value="">{T.settingsEdit.relationsSelectPlaceholder}</option>
+                      {groupMembers && groupMembers.length > 0 && (
+                        <optgroup label={T.settingsEdit.relationsGroupOptgroup}>
+                          {groupMembers.map((m) => (
+                            <option key={`g-${m.id}`} value={String(m.id)}>
+                              {m.display_name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {otherRegisteredChars.length > 0 && (
+                        <optgroup label={T.settingsEdit.relationsOtherOptgroup}>
+                          {otherRegisteredChars.map((c) => (
+                            <option key={`c-${c.id}`} value={String(c.id)}>
+                              {c.display_name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+                    <button
+                      type="button"
+                      aria-label={T.settingsEdit.relationsDeleteAria(i)}
+                      onClick={() => setRelations((prev) => prev.filter((_, j) => j !== i))}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-base"
+                      style={{ background: "var(--surface)", color: "var(--danger)" }}
+                    >
+                      ×
+                    </button>
+                  </div>
+                  <input
+                    aria-label={T.settingsEdit.relationsTargetNameAria(i)}
+                    value={r.target_name}
+                    onChange={(e) => {
+                      const nextName = e.target.value;
+                      const linked = r.target_character_id != null ? registeredCharById.get(r.target_character_id) : null;
+                      const keepId = linked && linked.display_name === nextName ? r.target_character_id : null;
+                      updateRelation(i, { target_name: nextName, target_character_id: keepId });
+                    }}
+                    placeholder={T.settingsEdit.relationsTargetNamePlaceholder}
+                    className="mt-2 w-full rounded-xl px-3 py-2 text-sm font-bold"
+                    style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+                  />
+                  {targetDeleted && (
+                    <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>
+                      {T.settingsEdit.relationsUnlinkedNote}
+                    </p>
+                  )}
+                  <textarea
+                    aria-label={T.settingsEdit.relationsAttitudeAria(i)}
+                    value={r.attitude}
+                    onChange={(e) => updateRelation(i, { attitude: e.target.value })}
+                    rows={2}
+                    placeholder={T.settingsEdit.relationsAttitudePlaceholder}
+                    className="mt-2 w-full rounded-xl px-3 py-2 text-sm"
+                    style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+                  />
+                  <label className="mt-2 flex items-start gap-2 text-xs" style={{ color: "var(--text)" }}>
+                    <input
+                      type="checkbox"
+                      checked={r.always_include}
+                      onChange={(e) => updateRelation(i, { always_include: e.target.checked })}
+                      className="mt-0.5 shrink-0"
+                    />
+                    <span>
+                      <span className="font-bold">{T.settingsEdit.relationsAlwaysInclude}</span>
+                      <span className="block text-[11px]" style={{ color: "var(--dim)" }}>
+                        {T.settingsEdit.relationsAlwaysIncludeNote}
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() =>
+                setRelations((prev) => [
+                  ...prev,
+                  { target_name: "", target_character_id: null, attitude: "", always_include: false },
+                ])
+              }
+              className="self-start rounded-full px-4 py-2 text-sm font-bold"
+              style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+            >
+              {T.settingsEdit.addRelation}
+            </button>
+          </div>
+        </div>
+      </CollapsibleFrame>
 
       <CollapsibleFrame
         title={T.settingsEdit.sectionFlavor}
@@ -1054,7 +1290,15 @@ function CharacterSettingsEditForm({
  * ウィンドウの外（背景）を押しても閉じる（×と同じく未保存の入力は破棄される。閉じる判定は useBackdropClose）。
  * レビュー画面を開いている間はレビュー側の背景が上に重なるため、
  * 外側を押してもこのシートは閉じない。 */
-export function CharacterSettingsEditSheet({ character, onClose }: { character: CharacterSettingsTarget; onClose: () => void }) {
+export function CharacterSettingsEditSheet({
+  character,
+  groupMembers,
+  onClose,
+}: {
+  character: CharacterSettingsTarget;
+  groupMembers?: { id: number; display_name: string }[];
+  onClose: () => void;
+}) {
   const [formDirty, setFormDirty] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
   const requestClose = () => {
@@ -1158,6 +1402,7 @@ export function CharacterSettingsEditSheet({ character, onClose }: { character: 
             <CharacterSettingsEditForm
               character={character}
               initial={q.data}
+              groupMembers={groupMembers}
               onClose={requestClose}
               onSaved={() => onClose()}
               onOpenReview={() => setShowReview(true)}
