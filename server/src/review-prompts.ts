@@ -40,7 +40,7 @@ export function buildTidyReviewPrompt(input: {
     "- 目的は、キャラクターの再現精度を保ったまま、会話生成に不要な情報を取り除くことである。不要な情報は削って短くしつつ、再現に必要な情報はしっかり押さえて残す。",
     "- 新しい事実を足さない。整理は削除・移動・圧縮・一般化だけを行い、設定に無い内容を推測で補わない。判断に迷うものは残し、その旨を改訂の意図に書く。",
     "- 反応・振る舞いの特徴の頻度が文章で書かれている場合は、数値（frequency / level など、その項目に実在する数値）に直す。",
-    "- 利用者固有の関係・呼び方は生成に使わないため、他の欄にある記述は消す。ただし、キャラの性質そのものである関係傾向は、利用者を特定しない形に一般化して flavor.traits 等に残す。background.user_relationship と call_user_as 自体はアバター管理互換の保持項目であり、変更・削除しないこと。",
+    "- 利用者固有の関係・呼び方は生成に使わないため、他の欄にある記述は消す。ただし、キャラの性質そのものである関係傾向は、利用者を特定しない形に一般化して flavor.traits 等に残す。互換用の background.user_relationship と call_user_as はアプリが別途保持するため出力不要。",
     "- 過去のレビューで適用済みの修正は維持する（取り消されたものは除く）。ただし、その修正自体が指示書に反して冗長である場合は、整理の一環として削ってよい。",
     REVIEW_LINE_NO_RECENCY,
     "",
@@ -56,7 +56,7 @@ export function buildTidyReviewPrompt(input: {
     "- キー構造・値の形式は元のまま保持する。空になった欄は、元の形式のまま空文字・null・空配列で残す。",
     "- background.portrayal_focus（演じる時期・状況）の本文は指示書に沿って整えてよいが、background.portrayal_focus_status は書き換えないこと。",
     "- background.video_notes（行動・態度の補足）は整理の対象である。他欄に反映済みの内容や重複は削り、未反映の観察所見だけを残す。",
-    "- 会話生成に渡らない欄（background.links、background.video_urls、background.user_relationship、call_user_as、theme_color、speech.tuning）は整理の対象外であり、変更しないこと。ただし、それらと同じ内容が生成に渡る欄に書かれている場合は、生成側の重複を削ること。外見の特徴欄（image_base.elements）は生成に渡る外見の正本であり整理の対象である。要点だけを残し、人物設定（background.text）冒頭の外見要点文など他の欄にある外見の記述は、外見の特徴欄へ移して一元化し、元の欄からは削ること（外見の特徴欄に既に同じ内容があれば重ねて足さない。材料が無ければ推測で足さない）。",
+    "- 会話生成に渡らない欄（background.links、background.video_urls、theme_color、speech.tuning）は整理の対象外であり、変更しないこと。ただし、それらと同じ内容が生成に渡る欄に書かれている場合は、生成側の重複を削ること。外見の特徴欄（image_base.elements）は生成に渡る外見の正本であり整理の対象である。要点だけを残し、人物設定（background.text）冒頭の外見要点文など他の欄にある外見の記述は、外見の特徴欄へ移して一元化し、元の欄からは削ること（外見の特徴欄に既に同じ内容があれば重ねて足さない。材料が無ければ推測で足さない）。",
   ].join("\n");
   const tidyUserPrompt = [
     "--- 対象キャラクターの現在の設定JSON ---",
@@ -106,7 +106,7 @@ export function buildRereviewPrompt(input: {
     "- 設定に無い事実を新たに捏造しない。追記は要望を満たし再現精度を高めるために必要な範囲に留め、否定文や追加情報で設定を膨らませない。",
     "- background.portrayal_focus は「演じる時期・状況」の指定（このキャラクターを演じる前提の時期・状況）である。ただし background.portrayal_focus_status が \"failed\" の場合は、資料に当たる部分が無いと判定済みであり、その指定は無効として扱う。要望と無関係に portrayal_focus や portrayal_focus_status を書き換えないこと。",
     "- background.video_notes は行動・態度の補足であり、要望と無関係に書き換えない。ただし、前回の変更に関係する範囲で、指示書に反する重複の整理は行ってよい。",
-    "- speech.tuning（話し方チューニング）と background.user_relationship／call_user_as（アバター管理の関係・呼び方）はこのアプリでは使わないため変更しないこと。丁寧さ・明るさ・長さの問題も話し方の記述で直すこと。theme_color は表示専用の色であり、要望と無関係に書き換えないこと。",
+    "- speech.tuning は保持する。互換用の background.user_relationship と call_user_as はアプリが別途保持するため出力不要。丁寧さ・明るさ・長さの問題も話し方の記述で直すこと。theme_color は表示専用の色であり、要望と無関係に書き換えないこと。",
   ].join("\n");
   const rereviewUserPrompt = [
     "--- 対象キャラクターの現在の設定JSON ---",
@@ -169,7 +169,7 @@ export function buildManualReviewPrompt(input: {
     "- 設定に無い事実を新たに捏造しない。追記は指摘を満たし再現精度を高めるために必要な範囲に留め、否定文や追加情報で設定を膨らませない。",
     "- background.portrayal_focus は「演じる時期・状況」の指定（このキャラクターを演じる前提の時期・状況）である。ただし background.portrayal_focus_status が \"failed\" の場合は、資料に当たる部分が無いと判定済みであり、その指定は無効として扱う。指摘と無関係に portrayal_focus や portrayal_focus_status を書き換えないこと。",
     "- background.video_notes は行動・態度の補足であり、指摘と無関係に書き換えない。ただし、指示書に反する重複の整理は全体見直しの一環として行ってよい。",
-    "- speech.tuning（話し方チューニング）と background.user_relationship／call_user_as（アバター管理の関係・呼び方）はこのアプリでは使わないため変更しないこと。丁寧さ・明るさ・長さの問題も話し方の記述で直すこと。theme_color は表示専用の色であり、指摘と無関係に書き換えないこと。",
+    "- speech.tuning は保持する。互換用の background.user_relationship と call_user_as はアプリが別途保持するため出力不要。丁寧さ・明るさ・長さの問題も話し方の記述で直すこと。theme_color は表示専用の色であり、指摘と無関係に書き換えないこと。",
   ].join("\n");
   const userPrompt = [
     "--- 対象キャラクターの現在の設定JSON ---",

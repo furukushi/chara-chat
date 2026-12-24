@@ -648,6 +648,7 @@ async function applyPolishFixResult(db: Db, novel: NovelRow, work: NovelWorkRow,
       await db.update(schema.novelChapters).set({ summary: "" }).where(eq(schema.novelChapters.id, scene.chapterId));
     }
     if (body !== scene.body || summary !== scene.summary) {
+      data.changed_from = Math.min(data.changed_from || scene.sceneNo, scene.sceneNo);
       await db.update(schema.novelScenes).set({ continuityJson: "" }).where(and(
         eq(schema.novelScenes.novelId, novel.id), gte(schema.novelScenes.sceneNo, scene.sceneNo)));
     }

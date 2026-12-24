@@ -1307,7 +1307,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
   // 入力が変わったら少し待ってから保存する（打鍵のたびに送らない）。
   useEffect(() => {
     if (!draftLoaded || submittedRef.current || submittingRef.current) return;
-    if (draftJson === lastSavedRef.current) return;
+    if (queuedDraftJsonRef.current === null && draftJson === lastSavedRef.current) return;
     const timer = window.setTimeout(() => {
       if (!submittedRef.current && !submittingRef.current) saveNow(draftJsonRef.current);
     }, 500);

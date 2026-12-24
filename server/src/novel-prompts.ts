@@ -1,3 +1,4 @@
+import { continuityCandidates, designEchoes, volume } from "./novel-quality";
 import { SPEECH_PRIORITY_RULE, SPEECH_RULE } from "./speech";
 import { inspectionContext, sameTimeline, CONTINUITY_SYSTEM, writingMemory } from "./novel-continuity";
 import { asc, eq } from "drizzle-orm";
@@ -563,7 +564,7 @@ batch.length === 1
 "人物の行動と心理にも個性を表す。",
 styleInstruction(novel),
 "今回の時間軸・日時と採用資料に合わせる。別の時間軸の記憶は設計で明示された範囲に限る。",
-"人物ごとの経験や望みによって、同じ出来事でも目に留まるものや受け取り方が変わる。言葉と本心の隔たりは、返事の間、言い直し、行動など、その人物に自然な形で表す。場面の設計は描写に生かし、心理の説明を逐一挟まず余白を残す。",
+"人物ごとの経験や望みによって、同じ出来事でも目に留まるものや受け取り方が変わる。言葉と本心の隔たりは、返事の間、言い直し、行動など、その人物に自然な形で表す。設計や採用資料は執筆の手がかりとし、語り手自身の言葉や目の前の出来事に置き換える。行動や会話から読み取れる心理には余白を残す。",
 SPEECH_RULE,
 SPEECH_PRIORITY_RULE,
 "台詞は人物固有の口調を優先する。認識の確かさに応じて、知覚した事実と推測や迷いを書き分ける。",
@@ -737,6 +738,7 @@ async function polishContext(db: Db, novel: NovelRow, data: PlanData | null, sce
   return [
     `視点: ${viewpointText(vp.name, vp.person)}`,
     `文体: ${styleInstruction(novel)}`,
+    SPEECH_RULE, SPEECH_PRIORITY_RULE,
     ...genreNotes(novel),
     ...styleGuide(novel),
     ...(novel.styleSample.trim() ? ["## 文体の手本（内容を除き、リズムと語り口のみ参照）", novel.styleSample.slice(0,1200)] : []),
@@ -782,7 +784,7 @@ const system = [
 ]
 : []),
 "検査対象の本文を通読し、シーンの接続、人物の認識、伏線を構想や他章の要約と照合する。後で明かす情報や意図的な省略は尊重する。",
-"指摘は検査対象のシーン番号に限定し、issue に短い原文引用と具体的な理由を含める。機械計測は参考であり、特定語や反復だけを理由に修正しない。",
+"指摘は検査対象のシーン番号に限定し、issue に短い原文引用と具体的な理由を含める。矛盾候補は原文と照合し、時間経過や意図的な変化を区別する。分量の推移を参考に、重要な判断の描写不足や重複した説明を点検する。",
 "問題が無ければ problems は空にしてください。推測で問題を作らないこと。",
 "調査が必要な箇所は problems に対象シーンと不足内容を記し、research_topics に調べる事柄を列挙する。",
 RESEARCH_SCOPE_RULE,
@@ -799,8 +801,9 @@ data? planSummaryText(data): "",
 "",
 ...await polishContext(db, novel, data, targetScenes, preview),
 ...manuscripts(scenes, targetScenes),
-"## 機械計測の結果",
-measureTextStats(targetScenes.map((s) => s.body).join("\n")),
+"## 作品全体の分量（参考）",
+...scenes.map(s => volume(s)?.label).filter(Boolean),
+...targetScenes.flatMap(s => continuityCandidates(s).map(p => `シーン${p.scene_no} ${p.issue}`)),
 ...(memo? ["", "## 作品メモ（執筆の前提）", memo]: []),
 ].join("\n");
 return { system, user};
@@ -830,7 +833,7 @@ const plan = preview ? null : await getPlanById(db, novel.confirmedPlanId ?? nov
 const data = preview?.data ?? (plan ? await planDataFromRow(db, plan) : null);
 const system = [
   "検査対象の全文を読み、指定の文体・視点・人物の話し方からの逸脱を対象シーン番号ごとに指摘する。原文から根拠を短く正確に引用し、理由と修正方針を記す。",
-  "場面による緩急や意図的な反復、台詞の個性を尊重する。問題がなければ problems は空配列にする。",
+  "設計上の説明や執筆指示が地の文に混じった箇所も確認する。機械計測は参考とし、場面による緩急や意図的な反復、台詞の個性を尊重する。問題がなければ problems は空配列にする。",
   ...(instruction ? ["利用者の指示に関わる語り口も点検する。"] : []),
   POLISH_STYLE_JSON_SPEC,
 ].join("\n");
@@ -838,6 +841,9 @@ const user = [
   ...(instruction ? ["## 利用者からの指示", instruction] : []),
   ...await polishContext(db, novel, data, scenes, preview),
   ...manuscripts(allScenes, scenes),
+  "## 機械計測（検査対象）",
+  measureTextStats(scenes.map(s => s.body).join("\n")),
+  ...scenes.flatMap(designEchoes),
 ].join("\n\n");
 return { system, user };
 }
@@ -881,6 +887,7 @@ const system = [
 : []),
 // 場面転換の直し方: 全体チェックの場面転換の
 // 検出項目と対で、修正段では空行の挿入と繋ぎの一文の追加で直すよう指示する。
+"矛盾候補は引用と場面の前提を照合し、時間経過や認識の違いで説明できる変化は保つ。設計情報は人物の言葉や振る舞いに置き換える。",
 "対象時点の人物の認識・話し方・視点を保つ。後続の情報は接続の確認に限る。場面転換は必要な場合だけ補い、意図的な省略や反復を生かす。",
 light
 ? "これは短い作品のため、全体を通して読み、整合性・伏線・文体の問題があれば直してください。問題が無ければ「===修正なし===」とだけ返してください。"

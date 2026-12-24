@@ -1506,6 +1506,7 @@ export const characterCreateDrafts = sqliteTable("character_create_drafts", {
   // 同じ工程を1度だけ自動で再試行するために数える。工程が進む時
   // （生成→見直し）と、手動の再実行・再レビュー・入力の直し・
   // 見直しの再実行では0へ戻す。ログイン待ち・制限待ちは数えない。
+  attemptId: text("attempt_id").notNull().default(""),
   autoRetryCount: integer("auto_retry_count").notNull().default(0),
   failReason: failReasonCol(),
   failDetail: failDetailCol(),

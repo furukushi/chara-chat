@@ -155,7 +155,10 @@ async function extractImageAppearance(
       await db
         .update(schema.characterCreateDrafts)
         .set({ imageAppearance: appearance })
-        .where(eq(schema.characterCreateDrafts.id, draft.id));
+        .where(and(
+          eq(schema.characterCreateDrafts.id, draft.id),
+          eq(schema.characterCreateDrafts.attemptId, draft.attemptId),
+        ));
       return appearance;
     } catch (e) {
       lastError = e instanceof Error ? e.message : String(e);
@@ -293,6 +296,7 @@ export const characterCreateActions = {
           description: args.description,
           imageBase64,
           imageMime,
+          attemptId: crypto.randomUUID(),
           status: "pending",
           phase: "create",
         })
@@ -349,6 +353,7 @@ export const characterCreateActions = {
           description: args.description,
           imageBase64,
           imageMime,
+          attemptId: crypto.randomUUID(),
           status: "pending",
           phase: "create",
         })
@@ -466,6 +471,7 @@ export const characterCreateActions = {
           imageBase64: args.image_base64,
           imageMime: args.image_base64 ? args.image_mime : "",
           imageAppearance: "",
+          attemptId: crypto.randomUUID(),
           status: "pending",
           phase: "create",
           feedback: "",
@@ -515,6 +521,7 @@ export const characterCreateActions = {
       const res = await db
         .update(schema.characterCreateDrafts)
         .set({
+          attemptId: crypto.randomUUID(),
           status: "pending",
           promptText:
             d.phase === "review" ? stripCharacterCreateReviewPrompt(d.promptText) : d.promptText,
@@ -567,6 +574,7 @@ export const characterCreateActions = {
       const res = await db
         .update(schema.characterCreateDrafts)
         .set({
+          attemptId: crypto.randomUUID(),
           status: "pending",
           phase: "review",
           // 古い見直しプロンプトの節を落とし、今回の材料（手編集後の
@@ -656,6 +664,7 @@ export const characterCreateActions = {
       const res = await db
         .update(schema.characterCreateDrafts)
         .set({
+          attemptId: crypto.randomUUID(),
           status: "pending",
           phase: "create",
           reviewIntent: "",
@@ -990,6 +999,7 @@ export const characterCreateActions = {
       items: z.array(
         z.object({
           draft_id: z.number(),
+          attempt_id: z.string(),
           name: z.string(),
           phase: z.string(),
           engine: z.string(),
@@ -1045,12 +1055,14 @@ export const characterCreateActions = {
               .where(
                 and(
                   eq(schema.characterCreateDrafts.id, d.id),
+                  eq(schema.characterCreateDrafts.attemptId, d.attemptId),
                   eq(schema.characterCreateDrafts.status, "pending"),
                 ),
               );
           }
           items.push({
             draft_id: d.id,
+            attempt_id: d.attemptId,
             name: d.name,
             phase: d.phase,
             engine,
@@ -1081,12 +1093,14 @@ export const characterCreateActions = {
               .where(
                 and(
                   eq(schema.characterCreateDrafts.id, d.id),
+                  eq(schema.characterCreateDrafts.attemptId, d.attemptId),
                   eq(schema.characterCreateDrafts.status, "pending"),
                 ),
               );
           }
           items.push({
             draft_id: d.id,
+            attempt_id: d.attemptId,
             name: d.name,
             phase: d.phase,
             engine,
@@ -1123,12 +1137,14 @@ export const characterCreateActions = {
             .where(
               and(
                 eq(schema.characterCreateDrafts.id, d.id),
+                eq(schema.characterCreateDrafts.attemptId, d.attemptId),
                 eq(schema.characterCreateDrafts.status, "pending"),
               ),
             );
         }
         items.push({
           draft_id: d.id,
+          attempt_id: d.attemptId,
           name: d.name,
           phase: d.phase,
           engine,
@@ -1146,7 +1162,7 @@ export const characterCreateActions = {
   beginCharacterCreate: defineAction({
     description:
       "仲介用: キャラクター自動作成を pending から processing へ遷移させます（状態を条件にした原子的遷移）。",
-    request: z.object({ draft_id: draftIdField }),
+    request: z.object({ attempt_id: z.string().min(1), draft_id: draftIdField }),
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
       const db = getDb(ctx);
@@ -1156,6 +1172,7 @@ export const characterCreateActions = {
         .where(
           and(
             eq(schema.characterCreateDrafts.id, args.draft_id),
+            eq(schema.characterCreateDrafts.attemptId, args.attempt_id),
             eq(schema.characterCreateDrafts.status, "pending"),
           ),
         )
@@ -1167,7 +1184,7 @@ export const characterCreateActions = {
   completeCharacterCreate: defineAction({
     description:
       "仲介用: キャラクター自動作成の結果を書き戻します。工程（phase）で出力の形が変わります。phase=create（生成）は「設定JSON全文＋「===作成の意図===」以降の作成の意図」で、JSONが avatar-profile 形式で名前が入力と一致し、テーマカラー（theme_color、#rrggbb形式。画像の特徴的な色、または設定・人物像から判別した色）が指定されている場合のみ有効とし（欠けている場合は現在の下書きの色・画像のテーマカラー候補で補い、それも無ければ形式違反として扱います。見直し工程では生成時に決めたテーマカラーを保ちます）、確認待ちにはせず生成後の設定見直し（phase=review、全体設定のAI）へ進めます（outcome は review_pending。getCharacterCreateWorkItems を取得し直して見直しも処理してください）。phase=review（見直し）は既存のレビューと同じ形で、変更がある場合は「修正後設定JSON全文＋「===改訂の意図===」以降の改訂の意図」、変更が無い場合は「===変更なし===」の行＋「===改訂の意図===」以降の理由を受け付け、見直し後の設定で完成・確認待ち（awaiting_approval）として記録します（キャラ一覧への登録は利用者の承認後）。どちらの工程も processing の下書きにだけ受理されます。形式違反の場合は失敗として確定せず、その出力を材料に形式だけを直す修正指示（json_fix=true の item）を自動で1回だけ追加実行し、outcome は json_fix_pending を返します。修正後も形式違反なら、失敗として確定する前に同じ工程そのものを1度だけ自動で再試行し（outcome は auto_retry_pending。getCharacterCreateWorkItems を取得し直して再試行の item も処理してください。再試行で形式違反が再び出れば形式修正も改めて1回入ります）、再試行でも形式違反なら、生成工程は失敗として記録して入力が残り、見直し工程は生成直後の設定のまま確認待ちにして理由を残します（outcome は review_failed_awaiting_approval。確認画面から見直しだけ再実行できます）。",
-    request: z.object({ draft_id: draftIdField, output: z.string().max(200_000) }),
+    request: z.object({ attempt_id: z.string().min(1), draft_id: draftIdField, output: z.string().max(200_000) }),
     response: z.object({ accepted: z.boolean(), outcome: z.string() }),
     privileged: [privileged.resolveMediatorPaths],
     async handler(ctx, args) {
@@ -1177,7 +1194,7 @@ export const characterCreateActions = {
         .from(schema.characterCreateDrafts)
         .where(eq(schema.characterCreateDrafts.id, args.draft_id));
       const draft = rows[0];
-      if (!draft || draft.status !== "processing") return { accepted: false, outcome: "" };
+      if (!draft || draft.attemptId !== args.attempt_id || draft.status !== "processing") return { accepted: false, outcome: "" };
       const isReview = draft.phase === "review";
       // 見直しの結果が返ってきた＝そのエンジンのログインは生きている
       // ため、赤色表示用のログイン切れ記録を消す（completeReview と同じ）。
@@ -1191,13 +1208,17 @@ export const characterCreateActions = {
             ? `${draft.responseText}${draft.responseText ? "\n\n" : ""}--- 生成後の設定見直しのレスポンス ---\n${args.output}`
             : args.output,
         })
-        .where(eq(schema.characterCreateDrafts.id, draft.id));
+        .where(and(
+          eq(schema.characterCreateDrafts.id, draft.id),
+          eq(schema.characterCreateDrafts.attemptId, draft.attemptId),
+        ));
       const failWith = async (reason: string, detail = "") => {
         const jsonFormatReasons = ["invalid_json", "invalid_format", "name_mismatch", "invalid_profile"];
         if (jsonFormatReasons.includes(reason) && !parseJsonFixState(draft.jsonFixJson)) {
           const res = await db
             .update(schema.characterCreateDrafts)
             .set({
+              attemptId: crypto.randomUUID(),
               status: "pending",
               jsonFixJson: JSON.stringify({ output: args.output, error: detail || reason }),
               failReason: "",
@@ -1210,6 +1231,7 @@ export const characterCreateActions = {
             .where(
               and(
                 eq(schema.characterCreateDrafts.id, draft.id),
+                eq(schema.characterCreateDrafts.attemptId, draft.attemptId),
                 eq(schema.characterCreateDrafts.status, "processing"),
               ),
             )
@@ -1249,11 +1271,11 @@ export const characterCreateActions = {
           invalidateGenerationQueries(ctx, undefined, [["characterCreateDrafts"]]);
           return { accepted: ok, outcome: ok ? "review_failed_awaiting_approval" : "" };
         }
-        await failCharacterCreateDraft(db, draft, reason, detail, {
+        const ok = await failCharacterCreateDraft(db, draft, reason, detail, {
           fromStatuses: ["processing"],
         });
         invalidateGenerationQueries(ctx, undefined, [["characterCreateDrafts"]]);
-        return { accepted: true, outcome: "failed" };
+        return { accepted: ok, outcome: ok ? "failed" : "" };
       };
       // 意図の分離: 生成は「===作成の意図===」、見直しは
       // 「===改訂の意図===」の行を挟んで意図の文章が続く形式。
@@ -1293,6 +1315,7 @@ export const characterCreateActions = {
           .where(
             and(
               eq(schema.characterCreateDrafts.id, draft.id),
+              eq(schema.characterCreateDrafts.attemptId, draft.attemptId),
               eq(schema.characterCreateDrafts.status, "processing"),
               eq(schema.characterCreateDrafts.phase, "review"),
             ),
@@ -1403,6 +1426,7 @@ export const characterCreateActions = {
       const upd = await db
         .update(schema.characterCreateDrafts)
         .set({
+          attemptId: crypto.randomUUID(),
           status: "pending",
           phase: "review",
           profileJson,
@@ -1420,6 +1444,7 @@ export const characterCreateActions = {
         .where(
           and(
             eq(schema.characterCreateDrafts.id, draft.id),
+            eq(schema.characterCreateDrafts.attemptId, draft.attemptId),
             eq(schema.characterCreateDrafts.status, "processing"),
             eq(schema.characterCreateDrafts.phase, "create"),
           ),
@@ -1454,7 +1479,7 @@ export const characterCreateActions = {
     description:
       "仲介用: キャラクター自動作成の失敗を記録します（理由: timeout / generation_error など）。detail には失敗の詳細を原文で渡してください。engine にはその item の engine を渡してください（通知・ログにエンジン名を出すため）。pending・processing の下書きにだけ受理され、入力（名前・説明・画像）と前回の生成結果は残ります。理由が auth_error の場合は失敗として確定せずログイン待ちとしてキューに残り、rate_limited の場合は制限待ちとしてキューに残ります（どちらの工程でも同じで、再開後は同じ工程から続け、自動再試行の回数には数えません）。その他の失敗（timeout / generation_error など）は、失敗として確定する前に同じ工程を1度だけ自動で再試行します（形式修正の実行中の失敗も同じで、再試行は工程そのもののやり直しです。getCharacterCreateWorkItems を取得し直して再試行の item も処理してください）。再試行でも失敗したら、生成工程（phase=create）は失敗として記録し、見直し工程（phase=review）は生成直後の設定のまま確認待ちにして理由を残します（確認画面から見直しだけ再実行できます）。",
     request: z.object({
-      draft_id: draftIdField,
+      attempt_id: z.string().min(1), draft_id: draftIdField,
       reason: z.string().trim().min(1).max(100),
       detail: z.string().max(2000).optional(),
       engine: z.enum(REPLY_ENGINES).optional(),
@@ -1468,7 +1493,7 @@ export const characterCreateActions = {
         .from(schema.characterCreateDrafts)
         .where(eq(schema.characterCreateDrafts.id, args.draft_id));
       const draft = rows[0];
-      if (!draft || (draft.status !== "pending" && draft.status !== "processing")) {
+      if (!draft || draft.attemptId !== args.attempt_id || (draft.status !== "pending" && draft.status !== "processing")) {
         return { ok: false };
       }
       const detail = (args.detail ?? "").trim();

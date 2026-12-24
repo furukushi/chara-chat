@@ -16,11 +16,14 @@ export function removeCatchphrase(profile: Record<string, unknown>): boolean {
 }
 
 export function reviewProfileJson(raw: string): string {
-  if (!raw.includes("catchphrase")) return raw;
-  try {
-    const profile = JSON.parse(raw);
-    return removeCatchphrase(profile) ? JSON.stringify(profile, null, 2) : raw;
-  } catch {
-    return raw;
+  const profile = JSON.parse(raw);
+  if (!profile || typeof profile !== "object" || Array.isArray(profile)) {
+    throw new Error("レビュー対象の設定JSONが不正です");
   }
+  removeCatchphrase(profile);
+  delete profile.call_user_as;
+  if (profile.background && typeof profile.background === "object") {
+    delete profile.background.user_relationship;
+  }
+  return JSON.stringify(profile, null, 2);
 }

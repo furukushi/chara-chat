@@ -1,3 +1,4 @@
+import { followupChecks, qualityChecks } from "./novel-quality";
 import { sameTimeline } from "./novel-continuity";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import * as schema from "./schema";
@@ -1172,6 +1173,8 @@ research_topics: string[];
 overall_until: number;
 style_until: number;
 fix_queue: number[];
+rechecked: boolean;
+changed_from: number;
 research_done: boolean;
 // 再推敲（完成後の推敲のやり直し）の時に利用者が入力した指示。初回の
 // 推敲では空文字列。各段のプロンプトへ渡し、指示に関わる問題点の
@@ -1194,6 +1197,8 @@ problems: Array.isArray(o.problems)
 overall_until: typeof o.overall_until === "number" ? o.overall_until : 0,
 style_until: typeof o.style_until === "number" ? o.style_until : 0,
 research_topics: Array.isArray(o.research_topics) ? o.research_topics.filter((v): v is string => typeof v === "string") : [],
+rechecked: o.rechecked === true,
+changed_from: typeof o.changed_from === "number" ? o.changed_from : 0,
 fix_queue: Array.isArray(o.fix_queue)? (o.fix_queue as number[]).filter((x) => typeof x === "number"): [],
 research_done: o.research_done === true,
 user_instruction: typeof o.user_instruction === "string"? o.user_instruction: "",
@@ -1340,7 +1345,8 @@ if (targetChapter) fixQueue = scenes.filter((s) => s.chapterId === targetChapter
 }
 await updateNovel(db, novel.id, {
 polishStage: stage,
-polishData: JSON.stringify({...data, fix_queue: fixQueue}),
+polishData: JSON.stringify({...data, fix_queue: fixQueue,
+  problems: stage === "fix" ? [...data.problems, ...qualityChecks(scenes.filter(s => fixQueue.includes(s.id)))] : data.problems }),
 });
 novel = await getNovelOrThrow(db, novel.id);
 }
@@ -1373,8 +1379,9 @@ if (stage === "overall" || stage === "style") {
     });
     return;
   }
-  const fix_queue = scope.filter((s) => data.problems.some((p) => p.scene_no === s.sceneNo)).map((s) => s.id);
-  await updateNovel(db, novel.id, { polishStage: "fix", polishData: JSON.stringify({ ...data, fix_queue }) });
+  const problems = [...data.problems, ...qualityChecks(scope)];
+  const fix_queue = scope.filter((s) => problems.some((p) => p.scene_no === s.sceneNo)).map((s) => s.id);
+  await updateNovel(db, novel.id, { polishStage: "fix", polishData: JSON.stringify({ ...data, problems, fix_queue }) });
   novel = await getNovelOrThrow(db, novel.id);
   stage = "fix";
 }
@@ -1382,6 +1389,13 @@ if (stage === "fix") {
 const fresh = polishDataOf(novel);
 const nextSceneId = fresh.fix_queue[0];
 if (nextSceneId == null) {
+  // 本文変更後に再検査した候補だけをもう一巡。章指定を保ち、古い指摘は再適用しない。
+  const problems = followupChecks(scenes, fresh, chapters);
+  if (problems.length) {
+    const fix_queue = scenes.filter(s => problems.some(p => p.scene_no === s.sceneNo)).map(s => s.id);
+    await updateNovel(db, novel.id, { polishData: JSON.stringify({ ...fresh, problems, fix_queue, rechecked: true }) });
+    return kickWriting(db, await getNovelOrThrow(db, novel.id));
+  }
 // 推敲の完了時には、修正段で保存し直されなかったシーンも含め、
 // 全シーンの本文から字下げを機械的に除去してから完成にする
 // （stripAllSceneIndents のコメント参照）。

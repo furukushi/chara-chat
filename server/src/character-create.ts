@@ -124,6 +124,7 @@ export async function retryCharacterCreateDraftOnce(
   const res = await db
     .update(schema.characterCreateDrafts)
     .set({
+      attemptId: crypto.randomUUID(),
       status: "pending",
       // 見直しの再試行では古い見直しプロンプトの節を落として、
       // 今回の材料で記録し直させる（生成工程は取得時に上書きされる）。
@@ -143,6 +144,7 @@ export async function retryCharacterCreateDraftOnce(
     .where(
       and(
         eq(schema.characterCreateDrafts.id, draft.id),
+        eq(schema.characterCreateDrafts.attemptId, draft.attemptId),
         eq(schema.characterCreateDrafts.phase, draft.phase),
         inArray(schema.characterCreateDrafts.status, opts.fromStatuses ?? ["pending", "processing"]),
         lt(schema.characterCreateDrafts.autoRetryCount, CHARACTER_CREATE_AUTO_RETRY_MAX),
@@ -187,9 +189,10 @@ export async function failCharacterCreateDraft(
   const where = opts.fromStatuses?.length
     ? and(
         eq(schema.characterCreateDrafts.id, draft.id),
+        eq(schema.characterCreateDrafts.attemptId, draft.attemptId),
         inArray(schema.characterCreateDrafts.status, opts.fromStatuses),
       )
-    : eq(schema.characterCreateDrafts.id, draft.id);
+    : and(eq(schema.characterCreateDrafts.id, draft.id), eq(schema.characterCreateDrafts.attemptId, draft.attemptId));
   const res = await db
     .update(schema.characterCreateDrafts)
     .set({ status: "failed", failReason: reason, failDetail: safeDetail, finishedAt: new Date() })
@@ -247,6 +250,7 @@ export async function finishCharacterCreateReviewFallback(
     .where(
       and(
         eq(schema.characterCreateDrafts.id, draft.id),
+        eq(schema.characterCreateDrafts.attemptId, draft.attemptId),
         eq(schema.characterCreateDrafts.phase, "review"),
         inArray(schema.characterCreateDrafts.status, ["pending", "processing"]),
       ),
@@ -297,6 +301,7 @@ export async function holdCharacterCreateForAuth(
     .where(
       and(
         eq(schema.characterCreateDrafts.id, draft.id),
+        eq(schema.characterCreateDrafts.attemptId, draft.attemptId),
         inArray(schema.characterCreateDrafts.status, ["pending", "processing"]),
       ),
     )
@@ -342,6 +347,7 @@ export async function holdCharacterCreateForRateLimit(
     .where(
       and(
         eq(schema.characterCreateDrafts.id, draft.id),
+        eq(schema.characterCreateDrafts.attemptId, draft.attemptId),
         inArray(schema.characterCreateDrafts.status, ["pending", "processing"]),
       ),
     )
@@ -430,6 +436,7 @@ export async function sweepCharacterCreateDrafts(ctx: Ctx, db: Db): Promise<numb
         .where(
           and(
             eq(schema.characterCreateDrafts.id, d.id),
+            eq(schema.characterCreateDrafts.attemptId, d.attemptId),
             eq(schema.characterCreateDrafts.status, "pending"),
           ),
         )
@@ -468,10 +475,11 @@ export async function sweepCharacterCreateDrafts(ctx: Ctx, db: Db): Promise<numb
   for (const d of heldAuth) {
     const res = await db
       .update(schema.characterCreateDrafts)
-      .set({ status: "pending", startedAt: null, finishedAt: null, kickCount: 0, lastKickAt: new Date(now) })
+      .set({ attemptId: crypto.randomUUID(), status: "pending", startedAt: null, finishedAt: null, kickCount: 0, lastKickAt: new Date(now) })
       .where(
         and(
           eq(schema.characterCreateDrafts.id, d.id),
+          eq(schema.characterCreateDrafts.attemptId, d.attemptId),
           eq(schema.characterCreateDrafts.status, "auth_wait"),
         ),
       )
@@ -487,10 +495,11 @@ export async function sweepCharacterCreateDrafts(ctx: Ctx, db: Db): Promise<numb
     if (now < rateLimitResumeAt(d.failDetail, heldAt)) continue;
     const res = await db
       .update(schema.characterCreateDrafts)
-      .set({ status: "pending", startedAt: null, finishedAt: null, kickCount: 0, lastKickAt: new Date(now) })
+      .set({ attemptId: crypto.randomUUID(), status: "pending", startedAt: null, finishedAt: null, kickCount: 0, lastKickAt: new Date(now) })
       .where(
         and(
           eq(schema.characterCreateDrafts.id, d.id),
+          eq(schema.characterCreateDrafts.attemptId, d.attemptId),
           eq(schema.characterCreateDrafts.status, "rate_wait"),
         ),
       )
