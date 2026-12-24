@@ -5,7 +5,7 @@ import * as schema from "./schema";
 import { addAppLog } from "./app-log";
 import { findCharacter, JST_OFFSET_MS, jstParts, pad2, strVal, parseJsonArray, parseJsonRecord } from "./core";
 import type { Db } from "./core";
-import { notifyNovelCompleted, notifyNovelPlanReady } from "./notify";
+import { notifyErrorStopped, notifyNovelCompleted, notifyNovelPlanReady } from "./notify";
 import { isReplyEngine, isValidModelName, normalizeReplyAi, readReplyAiSettings, replyAiLabel } from "./reply-ai";
 import type { ReplyAiChoice, ReplyAiSettings } from "./reply-ai";
 import { rateLimitResumeAt } from "./rate-limit";
@@ -773,6 +773,13 @@ reason: string,
 detail: string,
 needsAttention: boolean,
 ) {
+// 要対応（needsAttention）への遷移は、自動再生成・JSON形式の自動修正を
+// 使い切って止まった状態。遷移した時だけ全体設定「エラーが出た時に
+// Museに通知する」（既定 ON）に従って通知する。再試行待ち
+// （needsAttention=false）や、既に要対応のままの再記録では通知しない。
+const before = needsAttention
+? (await db.select().from(schema.novels).where(eq(schema.novels.id, novelId)))[0]
+: undefined;
 await db
 .update(schema.novels)
 .set({
@@ -784,6 +791,20 @@ needsAttention: needsAttention? 1: 0,
 updatedAt: new Date(),
 })
 .where(eq(schema.novels.id, novelId));
+if (before && before.needsAttention !== 1) {
+const stageLabel = WORK_KIND_LABELS[stage];
+const what =
+stage === "character_deleted"
+? `小説「${before.title || "（タイトル未定）"}」の構想確定（削除されたキャラ: ${target}）`
+: `小説「${before.title || "（タイトル未定）"}」の${stageLabel ?? target}${stageLabel && target && target !== stageLabel ? `（${target}）` : ""}`;
+await notifyErrorStopped(db, {
+key: `novel-attention:${novelId}:${stage}:${reason}:${before.updatedAt.getTime()}`,
+what,
+reason,
+detail,
+hint: "要対応の状態で止まっています。アプリの作品ページから再試行できます。",
+});
+}
 }
 
 export async function clearNovelFail(db: Db, novelId: number) {

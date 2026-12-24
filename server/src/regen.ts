@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray } from "drizzle-orm";
 import * as schema from "./schema";
-import { findGenerationLog, appendRegenerationLog } from "./app-log";
+import { findGenerationLog, appendRegenerationLog, targetLabel } from "./app-log";
+import { notifyErrorStopped } from "./notify";
 import { findCharacter, getMeta, setMeta, TEN_MIN_MS, stripLoudMarker, stripDialogueQuoteWrap } from "./core";
 import type { Db, RequestRow, CharacterRow } from "./core";
 import { sha256Hex } from "./images-fetch";
@@ -913,6 +914,29 @@ export function regenFailureContext(r: RegenRow): string[] {
   ];
 }
 
+/**
+ * 再生成の段が失敗確定したことの通知（全体設定「エラーが出た時にMuseに
+ * 通知する」、既定 ON）。同じバッチの複数段が同じ理由で失敗しても
+ * 30分に1件までに抑える。ログイン切れ・制限待ちは保留になるため対象外。
+ */
+export async function notifyRegenerationFailed(
+  db: Db,
+  r: RegenRow,
+  reason: string,
+  detail: string,
+): Promise<void> {
+  if (reason === "auth_error" || reason === "rate_limited" || reason === "cancelled") return;
+  const name = await targetLabel(db, r.targetKind, r.targetId, "request");
+  await notifyErrorStopped(db, {
+    key: `regeneration:${r.requestId}:${reason}`,
+    what: `${name}の再生成`,
+    reason,
+    detail,
+    hint: "失敗した段は再生成履歴に残っています。",
+    dedupeWindowMs: 30 * 60 * 1000,
+  });
+}
+
 /** 再生成の見張り: processing のまま10分を超えた段を failed(timeout) に確定する。 */
 export async function sweepRegenTimeouts(db: Db) {
   const cutoff = Date.now() - TEN_MIN_MS;
@@ -938,6 +962,7 @@ export async function sweepRegenTimeouts(db: Db) {
           context: regenFailureContext(r),
         }),
       );
+      await notifyRegenerationFailed(db, r, "timeout", "処理開始から10分を超えたため、失敗として確定しました。");
     }
   }
 }

@@ -853,6 +853,8 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     },
   });
   const settingsNotify = globalSettings.data?.notify_reply ?? false;
+  // エラー通知は既定 ON（未取得の間も ON として表示する）。
+  const settingsNotifyError = globalSettings.data?.notify_error ?? true;
   const settingsEngine = globalSettings.data?.reply_engine ?? "muse";
   const settingsModel = globalSettings.data?.claude_model ?? "sonnet";
   const settingsCopilotModel = globalSettings.data?.copilot_model ?? "auto";
@@ -1642,8 +1644,30 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           </span>
         </label>
 
+        {/* エラーが出た時にMuseに通知する: 既定 ON。
+            位置は「返信が届いたらMuseに通知する」の直下。
+            ログイン切れ・形式エラーなどで自動再試行・自動修正を
+            使い切って処理が止まった時だけ通知する。 */}
+        <label className="mt-5 flex items-start gap-3">
+          <input
+            type="checkbox"
+            checked={settingsNotifyError}
+            disabled={globalSettings.isPending || saveGlobalSettings.isPending}
+            onChange={(e) => saveSettings({ notify_error: e.target.checked })}
+            aria-label={T.home.notifyError}
+            className="mt-0.5 h-5 w-5 shrink-0"
+            style={{ accentColor: "var(--accent)" }}
+          />
+          <span>
+            <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>{T.home.notifyError}</span>
+            <span className="mt-1 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+              {T.home.notifyErrorDesc}
+            </span>
+          </span>
+        </label>
+
         {/* 生成後に推敲する: 既定 OFF。
-            位置は「返信が届いたらMuseに通知する」の一個下。
+            位置は「エラーが出た時にMuseに通知する」の一個下。
             ON の時は返信生成後に同じ生成エンジンで推敲して補正した
             最終文を保存するため、生成に時間がかかる旨を説明文に書く。 */}
         <label className="mt-5 flex items-start gap-3">
@@ -1885,7 +1909,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
         <button
           type="button"
           onClick={() => go({ kind: "logs" })}
-          className="px-3 py-1.5 text-xs"
+          className="plain-link-btn px-3 py-1.5 text-xs"
           style={{ color: "var(--dim)", opacity: 0.7 }}
         >
           {T.home.logsLink}

@@ -4,6 +4,7 @@ import { requestTargetName } from "./app-log";
 import { getMeta, setMeta } from "./core";
 import type { Db, RequestRow } from "./core";
 import { engineLabel, readReplyAiSettings, recordEngineAuthError } from "./reply-ai";
+import { redactFailureDetail } from "./failure-detail";
 
 
 // ------------------------------------------------------- Claude への通知
@@ -11,11 +12,14 @@ import { engineLabel, readReplyAiSettings, recordEngineAuthError } from "./reply
 // 返信が届いた時（生成の成功時）に、Muse 側（メインのチャット）へ通知
 // メッセージを送る。全体設定「返信が届いたらClaudeに通知する」（meta の
 // pref_notify_reply、既定は OFF）が ON の時だけ送る。
-// ただし、生成AI（Antigravity CLI / Claude / GitHub Copilot / Codex CLI / Gemini）のログイン切れ
-// （トークン切れ＝auth_error）による生成失敗は、設定にかかわらず必ず
-// 通知する（再ログインしないと全ての生成が失敗し続けるため）。
-// 認証失敗の通知は、失敗が連続しても煩くならないようエンジンごとに
-// 30分に1回まで。
+// エラーで処理が止まった時（自動再試行・自動修正を使い切って失敗確定／
+// 要対応／確認待ちになった時と、生成AIのログイン切れで保留になった時）は、
+// 全体設定「エラーが出た時にMuseに通知する」（meta の pref_notify_error、
+// 既定は ON。未保存でも ON として扱う）が ON の時だけ通知する。
+// 再試行・修正・制限待ちの自動再開が残っている間は通知しない（止まった
+// 時だけ送る）。認証失敗の通知は、失敗が連続しても煩くならないよう
+// エンジンごとに30分に1回まで。その他のエラー停止も、同じ停止状態で
+// 重複しないよう送信済み記録（error_notify_sent）で抑える。
 //
 // での経路変更（実発生を受けた修復）: は
 // completeRequest / failRequest の処理中から ctx.agent.spawnTask で通知専用
@@ -85,6 +89,106 @@ export async function enqueueNotification(db: Db, id: string, text: string) {
   await setMeta(db, NOTIFY_OUTBOX_KEY, JSON.stringify(items.slice(-NOTIFY_OUTBOX_LIMIT)));
 }
 
+/** 全体設定「エラーが出た時にMuseに通知する」の保存キー（既定 ON）。 */
+export const NOTIFY_ERROR_KEY = "pref_notify_error";
+const ERROR_NOTIFY_SENT_KEY = "error_notify_sent";
+/** 送信済み記録の保持期間。これを過ぎた記録は捨てる。 */
+const ERROR_NOTIFY_SENT_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** エラー通知が有効か。未保存（既定）でも ON、"0" の時だけ OFF。 */
+export async function notifyErrorEnabled(db: Db): Promise<boolean> {
+  return (await getMeta(db, NOTIFY_ERROR_KEY)) !== "0";
+}
+
+/** 失敗理由コードの表示名（通知文用）。未知のコードはそのまま出す。 */
+export function errorReasonLabel(reason: string): string {
+  const labels: Record<string, string> = {
+    timeout: "タイムアウト",
+    pending_timeout: "生成が開始されないまま停止",
+    generation_error: "生成エラー",
+    auth_error: "ログイン切れ",
+    rate_limited: "使用量上限",
+    transfer_error: "生成結果の転送エラー",
+    character_deleted: "登場キャラクターの削除",
+    no_source_json: "設定JSONが無いため実行不可",
+    garbled: "文字化け",
+    no_response: "応答なし",
+    aborted: "生成を断念",
+    no_source: "材料が見つからない",
+    post_error: "投稿エラー",
+    tool_missing: "音声生成ツールが無い",
+    voice_missing: "声ファイルが無い",
+    synth_error: "音声合成エラー",
+    failed: "失敗",
+  };
+  return labels[reason] ?? reason;
+}
+
+/** 通知文に入れる詳細の抜粋（伏せ字処理の上で1行に畳み、長ければ切る）。 */
+export function errorDetailExcerpt(detail: string): string {
+  const flat = redactFailureDetail(detail.trim()).replace(/\s+/g, " ").trim();
+  if (!flat) return "";
+  return flat.length > 200 ? `${flat.slice(0, 200)}…` : flat;
+}
+
+export type ErrorStoppedNotice = {
+  /** 重複防止キー。仕事IDなど、その停止1回分を指すものにする。 */
+  key: string;
+  /** 何が止まったか（例: 小説「題名」の構想生成、〇〇への返信生成）。 */
+  what: string;
+  /** 失敗理由コード。 */
+  reason: string;
+  /** 失敗の詳細（原文でよい。伏せ字と抜粋はここで行う）。 */
+  detail?: string;
+  /** 復帰方法の案内（任意。例: アプリで再試行できます）。 */
+  hint?: string;
+  /**
+   * 同じキーの再通知を抑える期間。既定は送信済み記録の保持期間いっぱい
+   * （仕事ID単位のキーでは実質1回だけ）。対象＋理由単位のキー（音声・
+   * 議題・再生成の段など、同じ対象で繰り返し起き得るもの）は短くする。
+   */
+  dedupeWindowMs?: number;
+};
+
+/**
+ * エラーで処理が止まったことの通知。全体設定「エラーが出た時にMuseに
+ * 通知する」が ON の時だけ、未送信キューへ積む。自動再試行・自動修正・
+ * 自動再開が残っている段階では呼ばないこと（止まった確定時にだけ呼ぶ）。
+ * 同じ key の通知は dedupeWindowMs の間は重複させない。実際に積んだ時
+ * だけ true を返す。
+ */
+export async function notifyErrorStopped(db: Db, notice: ErrorStoppedNotice): Promise<boolean> {
+  if (!(await notifyErrorEnabled(db))) return false;
+  const now = Date.now();
+  const window = notice.dedupeWindowMs ?? ERROR_NOTIFY_SENT_KEEP_MS;
+  let sent: Record<string, number> = {};
+  try {
+    const parsed: unknown = JSON.parse((await getMeta(db, ERROR_NOTIFY_SENT_KEY)) || "{}");
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof v === "number" && now - v < ERROR_NOTIFY_SENT_KEEP_MS) sent[k] = v;
+      }
+    }
+  } catch {
+    sent = {};
+  }
+  const last = sent[notice.key];
+  if (last !== undefined && now - last < window) return false;
+  sent[notice.key] = now;
+  await setMeta(db, ERROR_NOTIFY_SENT_KEY, JSON.stringify(sent));
+  const excerpt = errorDetailExcerpt(notice.detail ?? "");
+  const reasonText =
+    errorReasonLabel(notice.reason) === notice.reason
+      ? notice.reason
+      : `${errorReasonLabel(notice.reason)}（${notice.reason}）`;
+  await enqueueNotification(
+    db,
+    `error:${notice.key}`,
+    `【キャラクターチャット】${notice.what}がエラーで止まっています。理由: ${reasonText}${excerpt ? `。詳細: ${excerpt}` : ""}。アプリを開いて確認してください。${notice.hint ?? ""}`,
+  );
+  return true;
+}
+
 /** 返信到着の通知（全体設定が ON の時だけ）。completeRequest の成功時に呼ぶ。 */
 export async function maybeNotifyReply(db: Db, req: RequestRow) {
   if ((await getMeta(db, "pref_notify_reply")) !== "1") return;
@@ -118,16 +222,18 @@ export async function notifyNovelCompleted(db: Db, novelId: number, title: strin
 }
 
 /**
- * 生成AIのログイン切れ（auth_error）による失敗の通知。全体設定に
- * かかわらず送る（エンジンごとに30分に1回まで）。engine は失敗した
+ * 生成AIのログイン切れ（auth_error）による失敗の通知。全体設定
+ * 「エラーが出た時にMuseに通知する」（既定 ON）が ON の時だけ送る
+ * （エンジンごとに30分に1回まで）。engine は失敗した
  * 生成のエンジン（"claude" / "copilot" / "codex" 等）で、通知文にエンジン名を
  * 出す。省略時は全体設定のエンジンとして扱う。
  */
 export async function notifyAuthFailure(db: Db, where: string, engineArg?: string) {
   const engine = engineArg ?? (await readReplyAiSettings(db)).engine;
   // 設定画面の赤色表示用に、ログイン切れが起きたエンジンを記録する。
-  // 通知のクールダウン中でも記録は毎回行う。
+  // 通知が OFF・クールダウン中でも記録は毎回行う。
   await recordEngineAuthError(db, engine);
+  if (!(await notifyErrorEnabled(db))) return;
   const name = engineLabel(engine);
   const cooldownKey = `last_auth_notify_at:${engine}`;
   const last = Number((await getMeta(db, cooldownKey)) || "0");

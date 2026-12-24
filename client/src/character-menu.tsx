@@ -8,7 +8,7 @@ import { TEXTS as T } from "./display-texts";
 import { ReviewHistorySheet, ReviewStatusBadge, ReviewOutcome, DiffList, ReviewPromptResponse } from "./review";
 import { errMsg, FIELDS } from "./shared";
 import type { CharacterSettingsTarget } from "./shared";
-import { SheetHeader, useBackdropClose } from "./sheets";
+import { SendingOverlay, SheetHeader, useBackdropClose } from "./sheets";
 import { useVoiceSettings } from "./voice";
 import { CharacterAutoCreateForm } from "./character-auto-form";
 import type { AutoCreateInput } from "./character-auto-form";
@@ -521,15 +521,25 @@ export function CharacterCellMenuPopover({
 /** 設定全体へのレビューのフォーム（「設定を編集する」画面のレビュー画面に置く）。
  * 特定の発言ではなく設定全体への指摘を送ると、通常のレビューと同じ流れで
  * 見直され、差分があれば承認待ちになって承認後に適用される。結果は
- * レビュー履歴に残る。 */
-function SettingsReviewSection({ characterId, characterName }: { characterId: number; characterName: string }) {
+ * レビュー履歴に残る。
+ * 「レビューを送る」「整理を実行する」の送信中はキャラ作成時と同じ
+ * 送信中表示（画面を覆って操作を受け付けない）を出し、送信が終わったら
+ * レビューウィンドウを閉じる（onSubmitted）。送信に失敗した場合は閉じず、
+ * 入力を残したままエラーを出す。 */
+function SettingsReviewSection({
+  characterId,
+  characterName,
+  onSubmitted,
+}: {
+  characterId: number;
+  characterName: string;
+  onSubmitted: () => void;
+}) {
   const queryClient = useQueryClient();
   const [reviewText, setReviewText] = useState("");
   const [reviewError, setReviewError] = useState("");
-  const [reviewDone, setReviewDone] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [tidyError, setTidyError] = useState("");
-  const [tidyDone, setTidyDone] = useState(false);
   const [showRebuild, setShowRebuild] = useState(false);
   // 指示書の本文表示: 「指示書に沿って整理」欄で
   // 指示書そのものを読めるようにする。正本はサーバ側（settings-guide.ts）
@@ -557,13 +567,12 @@ function SettingsReviewSection({ characterId, characterName }: { characterId: nu
     mutationFn: async () => await api.submitTidyReview({ character_id: characterId }),
     onSuccess: () => {
       setTidyError("");
-      setTidyDone(true);
       queryClient.invalidateQueries({ queryKey: ["reviewHistory", characterId] });
       // 一覧上部の進行中セル（整理中）へすぐ反映する。
       queryClient.invalidateQueries({ queryKey: ["pendingReviewApprovals"] });
+      onSubmitted();
     },
     onError: (e) => {
-      setTidyDone(false);
       setTidyError(errMsg(e, T.characterSettings.tidyFailed));
     },
   });
@@ -572,16 +581,16 @@ function SettingsReviewSection({ characterId, characterName }: { characterId: nu
     onSuccess: () => {
       setReviewText("");
       setReviewError("");
-      setReviewDone(true);
       queryClient.invalidateQueries({ queryKey: ["reviewHistory", characterId] });
       // 一覧上部の進行中セル（レビュー中）へすぐ反映する。
       queryClient.invalidateQueries({ queryKey: ["pendingReviewApprovals"] });
+      onSubmitted();
     },
     onError: (e) => {
-      setReviewDone(false);
       setReviewError(errMsg(e, T.characterSettings.reviewFailed));
     },
   });
+  const sending = submitSettingsReview.isPending || submitTidyReview.isPending;
   return (
     <>
       <div className="rounded-2xl p-3" style={{ background: "var(--surface-alt)" }}>
@@ -596,20 +605,17 @@ function SettingsReviewSection({ characterId, characterName }: { characterId: nu
           id="settings-review-feedback"
           {...FIELDS.submitSettingsReview.feedback}
           value={reviewText}
-          onChange={(e) => { setReviewText(e.target.value); setReviewError(""); setReviewDone(false); }}
+          onChange={(e) => { setReviewText(e.target.value); setReviewError(""); }}
           rows={3}
           placeholder={T.characterSettings.reviewPlaceholder}
           className="mt-1 w-full rounded-2xl p-3 text-sm"
           style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
         />
         {reviewError && <p className="mt-1 text-sm" style={{ color: "var(--danger)" }}>{reviewError}</p>}
-        {reviewDone && (
-          <p className="mt-1 text-sm" style={{ color: "var(--text)" }} role="status">{T.characterSettings.reviewRegistered}</p>
-        )}
         <div className="mt-3 flex items-center gap-2">
           <button
             type="button"
-            disabled={submitSettingsReview.isPending}
+            disabled={sending}
             onClick={() => {
               if (!reviewText.trim()) { setReviewError(T.characterSettings.reviewRequired); return; }
               submitSettingsReview.mutate(reviewText.trim());
@@ -676,13 +682,10 @@ function SettingsReviewSection({ characterId, characterName }: { characterId: nu
           </p>
         )}
         {tidyError && <p className="mt-1 text-sm" style={{ color: "var(--danger)" }}>{tidyError}</p>}
-        {tidyDone && !awaiting && (
-          <p className="mt-1 text-sm" style={{ color: "var(--text)" }} role="status">{T.characterSettings.tidyRegistered}</p>
-        )}
         <div className="mt-3 flex items-center gap-2">
           <button
             type="button"
-            disabled={submitTidyReview.isPending}
+            disabled={sending}
             onClick={() => submitTidyReview.mutate()}
             className="rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
             style={{ background: "var(--accent-bg)" }}
@@ -714,6 +717,11 @@ function SettingsReviewSection({ characterId, characterName }: { characterId: nu
       )}
       {showRebuild && (
         <CharacterRebuildSheet characterId={characterId} onClose={() => setShowRebuild(false)} />
+      )}
+      {sending && (
+        <SendingOverlay
+          label={submitTidyReview.isPending ? T.characterSettings.tidySending : T.characterSettings.reviewSending}
+        />
       )}
     </>
   );
@@ -843,7 +851,7 @@ export function CharacterReviewSheet({
           {T.settingsEdit.reviewIntro}
         </p>
         <div className="mt-4">
-          <SettingsReviewSection characterId={character.id} characterName={character.display_name} />
+          <SettingsReviewSection characterId={character.id} characterName={character.display_name} onSubmitted={onBack} />
         </div>
         <button
           type="button"

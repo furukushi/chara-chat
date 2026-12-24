@@ -1,7 +1,8 @@
 import type { Ctx } from "@hatch/space-sdk";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "./schema";
-import { appendGenerationLog, addAppLog } from "./app-log";
+import { appendGenerationLog, addAppLog, requestTargetName } from "./app-log";
+import { notifyErrorStopped } from "./notify";
 import { TEN_MIN_MS, PENDING_STALE_MS, PENDING_MAX_KICKS, findCharacter, invalidateGenerationQueries } from "./core";
 import type { Db, RequestRow, ReviewRow } from "./core";
 import { kickMediator } from "./mediator";
@@ -245,6 +246,18 @@ export async function failRequestRow(
     }),
   );
   if (opts.closeOut) await closeOutAutoRequest(db, req, false, reason);
+  // 失敗確定＝自動再試行は残っていない停止状態なので、全体設定
+  // 「エラーが出た時にMuseに通知する」（既定 ON）に従って通知する。
+  // ログイン切れ・制限待ちはここへ来ず保留になる（通知は保留側の扱い）。
+  if (reason !== "auth_error" && reason !== "rate_limited" && reason !== "cancelled") {
+    const name = await requestTargetName(db, req);
+    await notifyErrorStopped(db, {
+      key: `reply-request:${req.id}`,
+      what: `${name}への返信生成${req.origin === "auto" ? "（自動生成）" : ""}`,
+      reason,
+      detail: safeDetail,
+    });
+  }
   return true;
 }
 
@@ -294,6 +307,28 @@ export async function failReviewRow(
       note: opts.note ?? "結果: 見直しに失敗しました。設定は変更されていません。",
     }),
   );
+  // 失敗確定＝JSON形式の自動修正などを使い切った停止状態なので通知する
+  // （failRequestRow と同じ扱い。ログイン切れ・制限待ちは保留側）。
+  if (reason !== "auth_error" && reason !== "rate_limited" && reason !== "cancelled") {
+    const c = await findCharacter(db, rev.characterId);
+    const kindLabel =
+      rev.reviewKind === "tidy"
+        ? "設定の整理"
+        : rev.reviewKind === "rereview"
+          ? "再レビュー"
+          : rev.targetKind === "novel"
+            ? "小説レビューでの設定見直し"
+            : rev.targetKind === "settings"
+              ? "設定全体のレビュー"
+              : "レビューでの設定見直し";
+    await notifyErrorStopped(db, {
+      key: `review:${rev.id}`,
+      what: `${c?.displayName ?? "（削除済みのキャラクター）"}の${kindLabel}`,
+      reason,
+      detail: safeDetail,
+      hint: "設定は変更されていません。",
+    });
+  }
   return true;
 }
 

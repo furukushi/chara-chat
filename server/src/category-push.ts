@@ -1,9 +1,10 @@
 import type { Ctx } from "@hatch/space-sdk";
-import { setMeta, getMetaMany } from "./core";
+import { setMeta, getMeta, getMetaMany } from "./core";
 import type { Db } from "./core";
 import { IMPORT_TIMEOUT_MS } from "./import-status";
 import type { ImportStatusData } from "./import-status";
 import { buildSlugMessage } from "./mediator";
+import { notifyErrorStopped } from "./notify";
 
 
 // ------------------------------------------------------- カテゴリのアバター管理への反映
@@ -42,6 +43,18 @@ export async function writeCategoryPushStatus(
   if (opts?.startedAt !== undefined) await setMeta(db, "catpush_started_at", String(opts.startedAt));
   await setMeta(db, "catpush_finished_at", opts?.clearFinished ? "" : String(Date.now()));
   await setMeta(db, "catpush_note", note);
+  if (state === "failed") {
+    // カテゴリ反映が止まった状態なので通知する（全体設定「エラーが出た
+    // 時にMuseに通知する」、既定 ON）。同じ実行（開始時刻）の結果報告が
+    // 重なっても1件だけにする。
+    const startedRaw = (await getMeta(db, "catpush_started_at")) || note;
+    await notifyErrorStopped(db, {
+      key: `category-push:${startedRaw}`,
+      what: "カテゴリのアバター管理への反映",
+      reason: "failed",
+      detail: note,
+    });
+  }
 }
 
 export async function readCategoryPushStatus(db: Db): Promise<CategoryPushStatusData> {

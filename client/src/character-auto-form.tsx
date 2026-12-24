@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { TEXTS as T } from "./display-texts";
-import { FIELDS, errMsg, formatElapsed, useNow } from "./shared";
-import { SheetHeader, useBackdropClose } from "./sheets";
+import { FIELDS, errMsg } from "./shared";
+import { SendingOverlay, SheetHeader, useBackdropClose } from "./sheets";
 import { ImageSelectField } from "./image-edit";
 import type { SelectedImage } from "./image-edit";
 
@@ -39,7 +39,7 @@ function AutoCreateTipsSheet({ onClose }: { onClose: () => void }) {
       >
         <SheetHeader title={C.tipsTitle} closeAria={C.tipsCloseAria} onClose={onClose} />
         <div className="mt-3 min-h-0 flex-1 space-y-3 overflow-y-auto pr-0.5 text-sm leading-relaxed">
-          <p style={{ color: "var(--dim)" }}>{C.tipsIntro}</p>
+          <p className="whitespace-pre-wrap" style={{ color: "var(--dim)" }}>{C.tipsIntro}</p>
           <div className="space-y-3">
             {C.tipsItems.map((item) => (
               <div key={item.heading}>
@@ -105,19 +105,6 @@ export function CharacterAutoCreateForm({
   const [busy, setBusy] = useState(false);
   const [tipsOpen, setTipsOpen] = useState(false);
   const ready = name.trim() !== "" && description.trim() !== "";
-  // 送信中の経過時間（送信中表示に添える。長く待っても進んでいる
-  // ことが分かるようにする）。
-  const [submitStartedAt, setSubmitStartedAt] = useState(0);
-  const now = useNow(busy);
-  const submitElapsedSec = busy
-    ? Math.max(0, Math.floor((now - submitStartedAt) / 1000))
-    : 0;
-  const submittingRef = useRef<HTMLDivElement>(null);
-  // 送信が始まったらフォーカスを送信中表示へ移し、入力欄の
-  // キーボードを閉じる（表示の裏で入力が続かないようにする）。
-  useEffect(() => {
-    if (busy) submittingRef.current?.focus();
-  }, [busy]);
 
   // 入力途中の控え用に、現在の内容を呼び出し側へ渡す。開いた直後にも
   // 一度渡す（復帰した内容をそのまま控え直すだけで、呼び出し側が
@@ -129,7 +116,6 @@ export function CharacterAutoCreateForm({
   const submit = async () => {
     if (!ready || busy) return;
     setBusy(true);
-    setSubmitStartedAt(Date.now());
     onSubmittingChange?.(true);
     setError("");
     try {
@@ -208,40 +194,7 @@ export function CharacterAutoCreateForm({
       </button>
       </fieldset>
       {tipsOpen && <AutoCreateTipsSheet onClose={() => setTipsOpen(false)} />}
-      {busy && (
-        <div
-          ref={submittingRef}
-          tabIndex={-1}
-          role="alertdialog"
-          aria-modal="true"
-          aria-label={submittingLabel}
-          aria-busy="true"
-          className="loading-fade fixed inset-0 z-[70] flex touch-none items-center justify-center px-4 outline-none"
-          style={{ background: "rgba(0, 0, 0, 0.55)" }}
-          onClick={(e) => e.stopPropagation()}
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          <div
-            className="flex w-full max-w-xs flex-col items-center gap-3 rounded-3xl px-5 py-6 text-center"
-            style={{ background: "var(--surface)", color: "var(--text)" }}
-          >
-            <span className="loading-dots" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-            </span>
-            <p className="text-base font-bold" role="status">
-              {submittingLabel}
-              <span className="ml-2 text-sm tabular-nums" style={{ color: "var(--dim)" }}>
-                {formatElapsed(submitElapsedSec)}
-              </span>
-            </p>
-            <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
-              {T.characterAutoCreate.submittingNote}
-            </p>
-          </div>
-        </div>
-      )}
+      {busy && <SendingOverlay label={submittingLabel} />}
     </div>
   );
 }

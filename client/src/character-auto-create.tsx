@@ -5,7 +5,7 @@ import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
 import { FIELDS, errMsg, labelFrom } from "./shared";
 import { CharacterAutoCreateForm } from "./character-auto-form";
-import { ConfirmSheet, SheetHeader, useBackdropClose } from "./sheets";
+import { ConfirmSheet, SendingOverlay, SheetHeader, useBackdropClose } from "./sheets";
 import { CharacterDraftEditForm } from "./settings-form";
 import { formatDateTime } from "./review";
 import { CollapsibleFrame } from "./widgets";
@@ -616,6 +616,7 @@ function CharacterCreateDraftSheet({
           onCancel={() => setConfirm(null)}
         />
       )}
+      {rereview.isPending && <SendingOverlay label={T.characterAutoCreate.rereviewSending} />}
     </div>
   );
 }

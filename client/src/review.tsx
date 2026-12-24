@@ -5,7 +5,7 @@ import { api } from "./api";
 import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
 import { labelFrom, FIELDS, errMsg, useTopScrollRef } from "./shared";
-import { SheetHeader } from "./sheets";
+import { SendingOverlay, SheetHeader } from "./sheets";
 import { CollapsibleFrame } from "./widgets";
 import { splitPromptResponseLog } from "./log-split";
 import type { SplitLogBody } from "./log-split";
@@ -195,6 +195,7 @@ export function ReviewPanel({
           {T.review.goodNote}
         </p>
       )}
+      {busy && <SendingOverlay label={T.review.sending} />}
     </div>
   );
 }
@@ -260,7 +261,7 @@ function DiffValuePair({ before, after }: { before: string; after: string }) {
         {renderSpan(spans.after, "var(--accent-soft)", T.reviewHistory.diffDeleted)}
       </p>
       <details className="mt-1.5">
-        <summary className="cursor-pointer text-xs font-bold" style={{ color: "var(--dim)" }}>{T.reviewHistory.diffFullSummary}</summary>
+        <summary className="collapsible-header cursor-pointer text-xs font-bold" style={{ color: "var(--dim)" }}>{T.reviewHistory.diffFullSummary}</summary>
         <p className="mt-1 max-h-40 overflow-y-auto text-xs whitespace-pre-wrap break-words" style={{ color: "var(--dim)" }}>
           <span className="font-bold">{T.reviewHistory.diffBefore}</span>{before}
         </p>
@@ -443,11 +444,11 @@ export function RevisionJsonDetails({
   return (
     <>
       <details className="mt-3">
-        <summary className="cursor-pointer text-xs font-bold" style={{ color: "var(--dim)" }}>{T.reviewHistory.beforeJsonSummary}</summary>
+        <summary className="collapsible-header cursor-pointer text-xs font-bold" style={{ color: "var(--dim)" }}>{T.reviewHistory.beforeJsonSummary}</summary>
         <pre className="mt-2 max-h-64 overflow-auto rounded-xl p-3 text-xs whitespace-pre-wrap break-all" style={{ background: "var(--surface)", color: "var(--text)" }}>{beforeJson}</pre>
       </details>
       <details className="mt-3">
-        <summary className="cursor-pointer text-xs font-bold" style={{ color: "var(--dim)" }}>{T.reviewHistory.fullJsonSummary}</summary>
+        <summary className="collapsible-header cursor-pointer text-xs font-bold" style={{ color: "var(--dim)" }}>{T.reviewHistory.fullJsonSummary}</summary>
         <pre className="mt-2 max-h-64 overflow-auto rounded-xl p-3 text-xs whitespace-pre-wrap break-all" style={{ background: "var(--surface)", color: "var(--text)" }}>{afterJson}</pre>
         {children}
       </details>
@@ -497,8 +498,20 @@ function invalidateReviewQueries(queryClient: ReturnType<typeof useQueryClient>)
  * 欄内には「変更前に戻す」ボタンも置き、そのレビューの改訂が未取り消しなら
  * レビュー前の設定へ戻せる（確認つき）。レビュー履歴の各エントリと、
  * 全体ログのレビューエントリで共用する（動作・材料は同一で、材料の
- * 組み立てはサーバ側の submitReReview / getReviewWorkItems が担う）。 */
-export function RereviewPanel({ reviewId, revision }: { reviewId: number; revision: { id: number; reverted_at: string | null } | null }) {
+ * 組み立てはサーバ側の submitReReview / getReviewWorkItems が担う）。
+ * 送信中はキャラ作成時と同じ送信中表示を出す。送信が終わったら
+ * onSubmitted（レビュー履歴ウィンドウを閉じる等）を呼び、渡されていない
+ * 場合は欄内に登録済みの文言を出す。送信に失敗した場合は閉じず、
+ * 入力を残したままエラーを出す。 */
+export function RereviewPanel({
+  reviewId,
+  revision,
+  onSubmitted,
+}: {
+  reviewId: number;
+  revision: { id: number; reverted_at: string | null } | null;
+  onSubmitted?: () => void;
+}) {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
@@ -520,8 +533,9 @@ export function RereviewPanel({ reviewId, revision }: { reviewId: number; revisi
     onSuccess: () => {
       setText("");
       setError("");
-      setDone(true);
       invalidateReviewQueries(queryClient);
+      if (onSubmitted) onSubmitted();
+      else setDone(true);
     },
     onError: (e) => {
       setDone(false);
@@ -606,6 +620,7 @@ export function RereviewPanel({ reviewId, revision }: { reviewId: number; revisi
               </div>
             </div>
           )}
+          {submit.isPending && <SendingOverlay label={T.reviewHistory.rereviewSending} />}
         </div>
       )}
     </div>
@@ -615,7 +630,15 @@ export function RereviewPanel({ reviewId, revision }: { reviewId: number; revisi
 /** レビュー履歴の1件分。状態・対象・指摘・結果・差分・取り消しに加えて、
  * 終了したレビューには再レビュー欄（要望の送信と「変更前に戻す」）を持つ。
  * キャラ別履歴シートと会話別履歴シートで共用する。 */
-function ReviewHistoryEntry({ r, showCharacterName = false }: { r: ReviewHistoryEntryData; showCharacterName?: boolean }) {
+function ReviewHistoryEntry({
+  r,
+  showCharacterName = false,
+  onRereviewSubmitted,
+}: {
+  r: ReviewHistoryEntryData;
+  showCharacterName?: boolean;
+  onRereviewSubmitted?: () => void;
+}) {
   const queryClient = useQueryClient();
   const [confirmRevert, setConfirmRevert] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -846,7 +869,7 @@ function ReviewHistoryEntry({ r, showCharacterName = false }: { r: ReviewHistory
           )}
         </>
       )}
-      {finished && <RereviewPanel reviewId={r.id} revision={r.revision} />}
+      {finished && <RereviewPanel reviewId={r.id} revision={r.revision} onSubmitted={onRereviewSubmitted} />}
     </article>
   );
 }
@@ -876,7 +899,7 @@ export function ReviewHistorySheet({ characterId, characterName, onClose }: { ch
         )}
         <div className="mt-4 flex flex-col gap-4">
           {reviews.map((r) => (
-            <ReviewHistoryEntry key={r.id} r={r} />
+            <ReviewHistoryEntry key={r.id} r={r} onRereviewSubmitted={onClose} />
           ))}
         </div>
       </div>
@@ -913,7 +936,7 @@ export function ConversationReviewHistorySheet({ targetKind, targetId, messageId
         )}
         <div className="mt-4 flex flex-col gap-4">
           {reviews.map((r) => (
-            <ReviewHistoryEntry key={r.id} r={r} showCharacterName />
+            <ReviewHistoryEntry key={r.id} r={r} showCharacterName onRereviewSubmitted={onClose} />
           ))}
         </div>
       </div>

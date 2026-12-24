@@ -10,9 +10,11 @@
 // 同じ再生キューへ無音の高速文字送り（60fpsで1フレームに1文字）
 // として入れ、その順番で出す。次が声の無い発言でも再生中セルに
 // 「次へ」が出て、押すとその発言へ進める。
-// 既に他の音声を再生中の場合は自動再生を行わず、音声生成が終わってから
-// 高速文字送りで出す（再生中の音声を優先する）。自動再生が自然に終われば
-// 次の新着へ進み、停止・失敗・別の再生への切り替えで終われば、
+// 音声生成が終わった時点で他の音声を再生中なら自動再生を行わず、
+// 高速文字送りで出す（再生中の音声を優先する）。生成を待つ間に他の
+// 音声を再生して止めた場合は、生成完了時に通常通り自動再生する。
+// 自動再生が自然に終われば次の新着へ進み、停止・失敗・別の再生への
+// 切り替えで終われば、
 // 生成済みの未表示分を全部出す。まだ音声生成中の後続バッチは伏せたままにし、
 // 生成が終わってから高速文字送りで出す。
 // 保留対象かどうかはサーバ側でも判定し（voice_withheld_*）、未読でなくても
@@ -210,7 +212,11 @@ interface RevealStep {
   requestId: number | null;
   /** 既に表示済みで、声だけ再生する分（自分の発言）。 */
   alreadyShown: boolean;
-  /** 自動再生の対象か。false なら高速文字送りで出す。 */
+  /**
+   * 自動再生の対象か。false なら高速文字送りで出す。生成完了・順番が
+   * 来た時点で他の音声が再生中なら、その時点で false へ切り替わる
+   * （生成待ちの間に他の音声を再生して止めただけでは切り替えない）。
+   */
   autoplay: boolean;
   /**
    * 自動再生はしないが、音声自動生成が終わるまでは表示もしないか。
@@ -472,10 +478,19 @@ export function useMessageReveal(args: {
     if (active?.kind === "confirm" && confirmPendingRef.current) return;
     activeRef.current = null;
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    // 既に他の音声を再生中なら自動再生を行わず、残りを高速文字送りに
-    // 切り替える（再生中の音声を優先する）。ただし音声自動生成が
-    // 終わるまでは本文も出さない。
+    // 対象の音声が全部生成し終わるまでは、生成済みの分も再生・表示
+    // しない。先に再生を始めると、再生中セルの番号（m/n）が全体の
+    // 数にならず、生成中の分へスキップもできないため。声が無い発言・
+    // 生成に失敗した発言は待つ対象にしない（順番が来たら文字送り）。
+    const waitingSteps = queueRef.current.filter((step) => classify(step) === "waiting");
+    // 他の音声を再生中なら自動再生を行わず、残りを高速文字送りに
+    // 切り替える（再生中の音声を優先する）。ただし切り替えは生成が
+    // 終わって順番が来た時点の再生状態で決める。生成待ちの間に他の
+    // 音声を再生して止めただけでは自動再生の対象から外さず、生成
+    // 完了時に通常通り自動再生する。生成完了時点でまだ再生中なら
+    // 割り込まず、ここで文字送りへ切り替える。
     if (
+      !waitingSteps.length &&
       playerRef.current.currentKey !== null &&
       !sessionRef.current &&
       queueRef.current.some((step) => step.autoplay)
@@ -488,11 +503,6 @@ export function useMessageReveal(args: {
       }
       autoplayPlayedCountRef.current = 0;
     }
-    // 対象の音声が全部生成し終わるまでは、生成済みの分も再生・表示
-    // しない。先に再生を始めると、再生中セルの番号（m/n）が全体の
-    // 数にならず、生成中の分へスキップもできないため。声が無い発言・
-    // 生成に失敗した発言は待つ対象にしない（順番が来たら文字送り）。
-    const waitingSteps = queueRef.current.filter((step) => classify(step) === "waiting");
     if (waitingSteps.length) {
       activeRef.current = { kind: "waiting" };
       setWaiting(
@@ -707,30 +717,10 @@ export function useMessageReveal(args: {
     }
   }, [player.playbackEnd, revealAllRemaining, tryAdvance]);
 
-  // 保留中に他の音声の再生が始まったら、保留分は自動再生の対象から
-  // 外す（再生中の音声を優先し、終わった後に自動再生もしない）。
-  // ただし音声自動生成が終わるまでは本文も出さず、完了後に文字送りする。
-  useEffect(() => {
-    if (!player.currentKey || sessionRef.current) return;
-    let changed = false;
-    for (const step of queueRef.current) {
-      if (step.autoplay) {
-        step.autoplay = false;
-        step.waitForVoice = eligibleRef.current;
-        changed = true;
-      }
-    }
-    if (changed) {
-      autoplayPlayedCountRef.current = 0;
-      confirmApprovedRef.current = false;
-      confirmPendingRef.current = false;
-      setConfirmPending(false);
-      if (activeRef.current?.kind === "waiting" || activeRef.current?.kind === "confirm") {
-        activeRef.current = null;
-        tryAdvance();
-      }
-    }
-  }, [player.currentKey, tryAdvance]);
+  // 保留中に他の音声の再生が始まっても、保留分は自動再生の対象から
+  // 外さない。生成完了前に止めれば生成完了時に通常通り自動再生し、
+  // 生成完了時点でまだ再生中なら tryAdvance がその時点で文字送りへ
+  // 切り替えて割り込まない（判定は tryAdvance 側に一本化する）。
 
   // 音声状態・サーバ側の保留情報が更新されたら、生成待ちの続きを判定し直す。
   useEffect(() => {
@@ -893,9 +883,12 @@ export function useMessageReveal(args: {
     const generated = fresh.filter((m) => !m.selfTyped && !m.topic);
     if (!generated.length) return;
     const eligibleNow = eligibleRef.current;
-    const autoplay =
-      eligibleNow && !(playerRef.current.currentKey !== null && !sessionRef.current);
-    queueRef.current.push(...revealSteps(messages, generated, autoplay, eligibleNow, Date.now()));
+    // 他の音声を再生中でも、ここでは自動再生の対象から外さない。
+    // 生成完了前に止めれば自動再生し、完了時点でまだ再生中なら
+    // tryAdvance が文字送りへ切り替える。
+    queueRef.current.push(
+      ...revealSteps(messages, generated, eligibleNow, eligibleNow, Date.now()),
+    );
     setHiddenIds((prev) => {
       const next = new Set(prev);
       for (const m of generated) next.add(m.id);
@@ -935,9 +928,10 @@ export function useMessageReveal(args: {
         !sessionIds.has(m.id),
     );
     if (!candidates.length) return;
-    const autoplay = !(playerRef.current.currentKey !== null && !sessionRef.current);
+    // 他の音声を再生中でも自動再生の対象として入れ、生成完了時点の
+    // 再生状態で tryAdvance が判定する（滞在中に届いた分と同じ）。
     queueRef.current.push(...revealSteps(
-      messages, candidates, autoplay, true, Date.now(), new Set([...queuedIds, ...sessionIds]),
+      messages, candidates, true, true, Date.now(), new Set([...queuedIds, ...sessionIds]),
     ));
     setHiddenIds((prev) => {
       const next = new Set(prev);

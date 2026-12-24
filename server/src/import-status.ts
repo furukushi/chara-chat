@@ -1,7 +1,8 @@
 import type { Ctx } from "@hatch/space-sdk";
-import { setMeta, getMetaMany } from "./core";
+import { setMeta, getMeta, getMetaMany } from "./core";
 import type { Db } from "./core";
 import { IMPORT_MESSAGE, buildSlugMessage } from "./mediator";
+import { notifyErrorStopped } from "./notify";
 
 
 // ------------------------------------------------------- 一括取り込みのステータス
@@ -40,6 +41,18 @@ export async function writeImportStatus(
     opts?.clearFinished ? "" : String(opts?.finishedAt ?? Date.now()),
   );
   await setMeta(db, "import_note", note);
+  if (state === "failed") {
+    // 取り込みが止まった状態なので通知する（全体設定「エラーが出た時に
+    // Museに通知する」、既定 ON）。同じ実行（開始時刻）の結果報告が
+    // 重なっても1件だけにする。
+    const startedRaw = (await getMeta(db, "import_started_at")) || note;
+    await notifyErrorStopped(db, {
+      key: `bulk-import:${startedRaw}`,
+      what: "アバター管理からの一括取り込み",
+      reason: "failed",
+      detail: note,
+    });
+  }
 }
 
 export async function readImportStatus(

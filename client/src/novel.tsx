@@ -19,7 +19,7 @@ import {
 import type { NovelInputDraft } from "./novel-input-draft";
 import { EngineWarning, ModelPicker, isValidModelName } from "./engine-picker";
 import { formatDateTime } from "./review";
-import { ConfirmSheet, SheetHeader, TopActionBar, useBackdropClose } from "./sheets";
+import { ConfirmSheet, SendingOverlay, SheetHeader, TopActionBar, useBackdropClose } from "./sheets";
 import { charMatchesFilter, CategoryFilterSelect } from "./categories";
 import type { CategoryFilter } from "./categories";
 import { deviceKey as readerDeviceKey, errMsg, FIELDS, saveFile, scrollToPageTop, sortCharactersBy, useScrollToTopOnMount, type View } from "./shared";
@@ -1832,7 +1832,7 @@ function PlanSubSection({
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-label={T.novel.sectionToggleAria(title, open)}
-        className="flex w-full items-center justify-between gap-2 py-0.5 text-left"
+        className="collapsible-header flex w-full items-center justify-between gap-2 py-0.5 text-left"
       >
         <span className="font-display text-base font-black" style={{ color: "var(--text)" }}>{title}</span>
         <span
@@ -2061,7 +2061,7 @@ function CollapsibleSection({
         }}
         aria-expanded={open}
         aria-label={T.novel.sectionToggleAria(title, open)}
-        className="flex w-full items-center justify-between gap-2 rounded-2xl px-1 py-1 text-left"
+        className="collapsible-header flex w-full items-center justify-between gap-2 rounded-2xl px-1 py-1 text-left"
       >
         <span className="font-display text-lg font-black" style={{ color: "var(--text)" }}>{title}</span>
         <span
@@ -2259,6 +2259,7 @@ function NovelWorkReviewSection({
             {submitM.isPending ? T.novel.workReviewSubmitting : T.novel.workReviewSubmit}
           </button>
         )}
+        {submitM.isPending && <SendingOverlay label={T.novel.workReviewSubmitting} />}
       </div>
       <h4 className="mt-4 text-sm font-bold" style={{ color: "var(--text)" }}>{T.novel.workReviewHistoryHeading}</h4>
       {reviews.length === 0 ? (

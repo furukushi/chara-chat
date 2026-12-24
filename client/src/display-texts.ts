@@ -31,6 +31,8 @@ const REVIEW_FAILED = "レビューの送信に失敗しました";
 const REVIEW_REQUIRED = "指摘を入力してください。";
 const REVIEW_SUBMIT = "レビューを送る";
 const REVIEW_SENDING = "送信中…";
+// 送信中表示（画面を覆う表示）の注記。キャラ作成・レビュー送信などで共通。
+const SENDING_NOTE = "完了するまでこの画面を離れないでください。";
 const REVIEW_GOOD_REGISTERED =
   "グッドとして記録しました。設定の見直しは行いません。";
 const REVIEW_NO_CHANGE_NOTE = "見直しの結果、設定の変更はありませんでした。";
@@ -160,6 +162,8 @@ export const TEXTS = {
     stepOutput: "出力の設定",
     // 開閉できる枠（CollapsibleFrame）の見出しボタンの読み上げ名。
     sectionToggleAria: (title: string, open: boolean) => `「${title}」を${open ? "閉じる" : "開く"}`,
+    // 送信中表示の注記（SendingOverlay）。
+    sendingNote: SENDING_NOTE,
   },
 
   // ------------------------------------------------------------ 失敗通知（setFailureNoticeText）
@@ -306,7 +310,6 @@ export const TEXTS = {
     reviewRequired: REVIEW_REQUIRED,
     reviewSubmit: REVIEW_SUBMIT,
     reviewSending: REVIEW_SENDING,
-    reviewRegistered: REVIEW_REGISTERED,
     reviewFailed: REVIEW_FAILED,
     reviewOpenHistory: "レビュー履歴を見る",
     // 指示書に沿って整理: 結果は他のレビューと同じく承認待ちにする。
@@ -317,7 +320,6 @@ export const TEXTS = {
     tidyGuideHide: "指示書を閉じる",
     tidyButton: "整理を実行する",
     tidySending: "登録中…",
-    tidyRegistered: "整理を登録しました。終わるとメインページに確認待ちが表示されます。",
     tidyFailed: "整理の登録に失敗しました",
     awaitingNote: "承認待ちのレビュー結果があります。メインページの確認待ちセルかレビュー履歴で差分を確認してください。",
     tidyOpenHistory: "レビュー履歴で確認する",
@@ -419,8 +421,6 @@ export const TEXTS = {
     sectionRelations: "他キャラとの関係",
     relationsNote: "特定の相手に対する関係性・呼び方・接し方を設定します。既定では同席するグループチャットや小説でのみ反映されます。",
     relationsGroupQuickLabel: "このグループの相手からすぐ追加",
-    relationsGroupOptgroup: "このグループの参加者",
-    relationsOtherOptgroup: "その他の登録キャラ",
     relationsSelectPlaceholder: "登録キャラから選ぶ（または下で自由入力）",
     relationsTargetNamePlaceholder: "相手の名前（自由入力も可）",
     relationsTargetNameAria: (i: number) => `他キャラとの関係${i + 1}の相手名`,
@@ -926,7 +926,10 @@ export const TEXTS = {
     globalSettingsHeading: "全体設定",
     notifyReply: "返信が届いたらMuseに通知する",
     notifyReplyDesc:
-      "ONにするとキャラからの返信が届いた時に、Museからメッセージが送られます。なおログイン切れで生成に失敗した場合はOFFでも通知されます。",
+      "ONにするとキャラからの返信が届いた時に、Museからメッセージが送られます。",
+    notifyError: "エラーが出た時にMuseに通知する",
+    notifyErrorDesc:
+      "ONにすると、ログイン切れや形式エラーなどで処理が止まり、確認が必要になった時に、Museからメッセージが送られます。自動で再試行・修正している間は送られません。",
     advanced: "上級者向け",
     promptsButton: "プロンプトを見る",
     replyEngine: "返信を考えるAI",
@@ -1757,26 +1760,22 @@ export const TEXTS = {
     tipsTitle: "入力のコツ",
     tipsCloseAria: "入力のコツを閉じる",
     tipsIntro:
-      "名前と説明を手掛かりに、性格・話し方・特徴などの細かい設定を組み立てます。作品名だけでも、調べて補います。作り込みたい時は次のポイントを参考にしてください。",
+      "細かい設定が決まっていない場合は概要だけ書き、残りの設定はおまかせと書くと補完してくれます。\nまた作成後に内容をレビューして直してもらう事も出来ます。",
     tipsItems: [
       {
         heading: "1. 箇条書き・メモ書きでOK",
-        body: "きれいな文章に整える必要はありません。思いついた要素を箇条書きで並べるだけで良いです",
+        body: "きれいな文章に整える必要はありません。思いついた要素を箇条書きで並べるだけで良いです。",
       },
       {
         heading: "2. 口調・セリフ例があると精度が上がる",
         body: "一人称や喋り方(敬語・タメ語など)に加えて、具体的なセリフ例を入れると話し方がぶれにくくなります。性格は「優しい」だけでなく「困っている人を見ると放っておけない」のように行動で書くと特徴が活きます。",
       },
       {
-        heading: "3. 足りない設定はAIが補う",
-        body: "作品名など手掛かりがあれば調べて補い、オリジナルでも方向性に沿って不足を考えます。決めてほしい部分や変えてほしくない部分は明記してください。\nまた作成後に内容をレビューして直してもらう事も出来ます。",
-      },
-      {
-        heading: "4. 設定資料や参考URLがあれば貼る",
+        heading: "3. 設定資料や参考URLがあれば貼る",
         body: "手元に設定メモやプロフィール資料、参考になるページのURLなどがある場合は、そのまま貼り付けると具体的な情報を拾いやすくなります。",
       },
       {
-        heading: "5. 画像を入れる",
+        heading: "4. 画像を入れる",
         body: "画像を指定すると、髪型や服装など見た目の特徴も読み取って設定へ反映されます。",
       },
     ],
@@ -1799,7 +1798,7 @@ export const TEXTS = {
     imageNote: "入れると、見た目のヒントとして作成に使われ、承認後はキャラクターの画像になります。",
     submit: "後はMuseに任せる",
     submitting: "登録中…",
-    submittingNote: "完了するまでこの画面を離れないでください。",
+    submittingNote: SENDING_NOTE,
     submitFailed: "登録に失敗しました",
     // 一覧上部の状態セル
     creatingCell: (name: string) => `「${name}」を作成中です`,
@@ -2302,7 +2301,7 @@ export const TEXTS = {
     voiceWaitingPlaceholder: "音声生成中です（表示されるまで投稿できません）",
     roleplayPlaceholder: (name: string) => `${name}として発言する`,
     selfJoinPlaceholder: "参加者として発言する",
-    inputPlaceholder: "話題や指示を書く（例: 初めて会った時の話をして）",
+    inputPlaceholder: "話題や指示を書く",
     post: "投稿",
     speak: "発言",
     waitingError: "掛け合いが来るまで投稿できません。",

@@ -7,6 +7,7 @@ import type { Db } from "./core";
 import { kickMediator } from "./mediator";
 import { formatResumeAt, rateLimitResumeAt } from "./rate-limit";
 import { elapsedContext, formatFailureLog, redactFailureDetail } from "./failure-detail";
+import { notifyErrorStopped } from "./notify";
 
 // ------------------------------------------------------- キャラクター自動作成
 //
@@ -218,6 +219,17 @@ export async function failCharacterCreateDraft(
       note: opts.note ?? "結果: 生成に失敗しました。入力は残っています。",
     }),
   );
+  // 自動再試行を使い切った失敗確定なので通知する（全体設定
+  // 「エラーが出た時にMuseに通知する」、既定 ON）。
+  if (reason !== "auth_error" && reason !== "rate_limited" && reason !== "cancelled") {
+    await notifyErrorStopped(db, {
+      key: `character-create:${draft.id}:${draft.attemptId}:failed`,
+      what: `キャラクター自動作成「${draft.name}」の${draft.phase === "review" ? "設定見直し" : "生成"}`,
+      reason,
+      detail: safeDetail,
+      hint: "入力は残っています。アプリから作り直せます。",
+    });
+  }
   return true;
 }
 
@@ -279,6 +291,15 @@ export async function finishCharacterCreateReviewFallback(
     "character_create_draft",
     draft.id,
   );
+  // 見直し失敗のまま確認待ち＝利用者が見に行かないと進まない停止状態
+  // なので通知する（通常の完成・確認待ちでは通知しない）。
+  await notifyErrorStopped(db, {
+    key: `character-create:${draft.id}:${draft.attemptId}:review-fallback`,
+    what: `キャラクター自動作成「${draft.name}」の生成後の設定見直し`,
+    reason,
+    detail: safeDetail,
+    hint: "生成直後の設定のまま確認待ちになっています。確認画面から見直しだけ再実行できます。",
+  });
   return true;
 }
 

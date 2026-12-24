@@ -16,7 +16,7 @@ import { sweepTimeouts } from "./failures";
 import { dedupeBucketKey, kickMediator } from "./mediator";
 import { notifyAuthFailure } from "./notify";
 import { looksLikeRefusal } from "./output-split";
-import { sweepRegenTimeouts, regenFailureContext, isRegenLocked, resolveFrozenContext, renderRegenSystemPrompt, ensureOriginalRegeneration, parseRegenOutput, parseSettingsEntries, parseParsedLines, regenBatchInfo, setRegenLock, clearRegenLock, stripLegacyGuestInstructions } from "./regen";
+import { sweepRegenTimeouts, regenFailureContext, isRegenLocked, resolveFrozenContext, renderRegenSystemPrompt, ensureOriginalRegeneration, parseRegenOutput, parseSettingsEntries, parseParsedLines, regenBatchInfo, setRegenLock, clearRegenLock, stripLegacyGuestInstructions, notifyRegenerationFailed } from "./regen";
 import { REPLY_ENGINES, MODEL_NAME_MAX, MODEL_NAME_PATTERN, normalizeReplyAi, engineLabel, replyAiLabel, clearEngineAuthError } from "./reply-ai";
 import { rateLimitResumeAt, formatResumeAt } from "./rate-limit";
 import { formatFailureLog, redactFailureDetail } from "./failure-detail";
@@ -125,6 +125,7 @@ async function sanitizePendingRegeneration(
         context: regenFailureContext(regen),
       }),
     );
+    await notifyRegenerationFailed(db, regen, "generation_error", detail);
     return null;
   }
   if (stripped !== regen.systemPrompt) {
@@ -410,6 +411,7 @@ export const regenActions = {
             note: "生成結果の検証で失敗として確定しました。",
           }),
         );
+        await notifyRegenerationFailed(db, regen, reason, safeDetail);
         invalidateGenerationQueries(ctx, undefined, [["regenHistory"]]);
         return { accepted: true, saved_messages: 0 };
       };
@@ -518,6 +520,8 @@ export const regenActions = {
       if (args.reason === "auth_error") {
         const name = await targetLabel(db, regen.targetKind, regen.targetId, "request");
         await notifyAuthFailure(db, `${name}の再生成`, args.engine ?? regen.engine);
+      } else if (args.reason !== "rate_limited") {
+        await notifyRegenerationFailed(db, regen, args.reason, detail);
       }
       invalidateGenerationQueries(ctx, undefined, [["regenHistory"]]);
       return { ok: true };

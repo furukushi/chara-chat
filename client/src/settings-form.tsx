@@ -9,6 +9,7 @@ import { CollapsibleFrame } from "./widgets";
 import { FIELDS, deviceKey, errMsg } from "./shared";
 import type { CharacterSettingsTarget } from "./shared";
 import { ConfirmSheet, SheetHeader, useBackdropClose } from "./sheets";
+import { categoryOptionLabel, categoryTreeEntries } from "./categories";
 import { ImageSelectField } from "./image-edit";
 import type { SelectedImage } from "./image-edit";
 
@@ -462,9 +463,70 @@ function CharacterSettingsEditForm({
   });
   const allRegisteredChars = (homeCharsQuery.data?.characters ?? [])
     .filter((c) => character == null || c.id !== character.id)
-    .map((c) => ({ id: c.id, display_name: c.display_name }));
-  const groupMemberIds = new Set((groupMembers ?? []).map((m) => m.id));
-  const otherRegisteredChars = allRegisteredChars.filter((c) => !groupMemberIds.has(c.id));
+    .map((c) => ({ id: c.id, display_name: c.display_name, category_ids: c.category_ids }));
+  // 相手キャラの選択肢はカテゴリ名を見出し（optgroup）にして並べる。
+  // 並びは常に五十音順で、編集中キャラと同じカテゴリの区画を優先して
+  // 上に出す（区画同士の並びは一覧のカテゴリ順と同じ木順）。
+  // 複数カテゴリのキャラは一覧のカテゴリ順と同じく各カテゴリの区画に
+  // 現れ、カテゴリが無いキャラは「未分類」区画へ入る（未分類は最後。
+  // ただし編集中キャラ自身が未分類の時は、同じカテゴリとして先頭）。
+  // グループ参加者もカテゴリ区画の中に含める（クイック追加のチップは
+  // 別に残る）。一覧に居ない参加者は未分類として残す。
+  const relationCharGroups = (() => {
+    const categories = homeCharsQuery.data?.categories ?? [];
+    const categoryIds = new Set(categories.map((c) => c.id));
+    const candidates = [
+      ...allRegisteredChars,
+      ...(groupMembers ?? [])
+        .filter((m) => !allRegisteredChars.some((c) => c.id === m.id))
+        .map((m) => ({ id: m.id, display_name: m.display_name, category_ids: [] as number[] })),
+    ];
+    const byCategory = new Map<number, typeof candidates>();
+    const unclassified: typeof candidates = [];
+    for (const c of candidates) {
+      const assigned = [...new Set(c.category_ids)].filter((id) => categoryIds.has(id));
+      if (assigned.length === 0) {
+        unclassified.push(c);
+      } else {
+        for (const id of assigned) {
+          const arr = byCategory.get(id) ?? [];
+          arr.push(c);
+          byCategory.set(id, arr);
+        }
+      }
+    }
+    const byGojuon = (a: (typeof candidates)[number], b: (typeof candidates)[number]) => {
+      const byName = a.display_name.localeCompare(b.display_name, "ja");
+      return byName !== 0 ? byName : a.id - b.id;
+    };
+    const editingChar = character
+      ? (homeCharsQuery.data?.characters ?? []).find((c) => c.id === character.id)
+      : undefined;
+    const editingCategoryIds = new Set(editingChar?.category_ids ?? []);
+    const sections = categoryTreeEntries(categories)
+      .filter(({ cat }) => (byCategory.get(cat.id)?.length ?? 0) > 0)
+      .map(({ cat, depth }) => ({
+        key: `cat-${cat.id}`,
+        label: categoryOptionLabel(cat, depth),
+        sameCategory: editingCategoryIds.has(cat.id),
+        chars: [...(byCategory.get(cat.id) ?? [])].sort(byGojuon),
+      }));
+    const ordered = [
+      ...sections.filter((sec) => sec.sameCategory),
+      ...sections.filter((sec) => !sec.sameCategory),
+    ];
+    if (unclassified.length > 0) {
+      const section = {
+        key: "cat-none",
+        label: T.common.uncategorized,
+        sameCategory: !!editingChar && editingChar.category_ids.length === 0,
+        chars: [...unclassified].sort(byGojuon),
+      };
+      if (section.sameCategory) ordered.unshift(section);
+      else ordered.push(section);
+    }
+    return ordered;
+  })();
   const registeredCharById = new Map<number, { id: number; display_name: string }>([
     ...allRegisteredChars.map((c) => [c.id, c] as const),
     ...(groupMembers ?? []).map((m) => [m.id, m] as const),
@@ -852,7 +914,12 @@ function CharacterSettingsEditForm({
                 {T.settingsEdit.relationsGroupQuickLabel}
               </p>
               <div className="mt-2 flex flex-wrap gap-1.5">
-                {groupMembers.map((m) => {
+                {[...groupMembers]
+                  .sort((a, b) => {
+                    const byName = a.display_name.localeCompare(b.display_name, "ja");
+                    return byName !== 0 ? byName : a.id - b.id;
+                  })
+                  .map((m) => {
                   const alreadyAdded = relations.some(
                     (r) =>
                       r.target_character_id === m.id ||
@@ -913,24 +980,15 @@ function CharacterSettingsEditForm({
                       style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
                     >
                       <option value="">{T.settingsEdit.relationsSelectPlaceholder}</option>
-                      {groupMembers && groupMembers.length > 0 && (
-                        <optgroup label={T.settingsEdit.relationsGroupOptgroup}>
-                          {groupMembers.map((m) => (
-                            <option key={`g-${m.id}`} value={String(m.id)}>
-                              {m.display_name}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                      {otherRegisteredChars.length > 0 && (
-                        <optgroup label={T.settingsEdit.relationsOtherOptgroup}>
-                          {otherRegisteredChars.map((c) => (
-                            <option key={`c-${c.id}`} value={String(c.id)}>
+                      {relationCharGroups.map((group) => (
+                        <optgroup key={group.key} label={group.label}>
+                          {group.chars.map((c) => (
+                            <option key={`${group.key}-${c.id}`} value={String(c.id)}>
                               {c.display_name}
                             </option>
                           ))}
                         </optgroup>
-                      )}
+                      ))}
                     </select>
                     <button
                       type="button"

@@ -57,6 +57,7 @@ import { getDeviceMeta, getMetaMany, objRec, parseJsonRecord, strVal } from "./c
 import type { CharacterRow, Db, GroupRow } from "./core";
 import { addAppLog } from "./app-log";
 import { sha256Hex } from "./images-fetch";
+import { notifyErrorStopped } from "./notify";
 
 export const VOICE_TOOL_REQUIRED_MESSAGE =
   "音声生成ツールがこの環境に導入されていません。Museに「キャラクターチャットの音声読み上げに使えるよう、音声生成ツール（irodori-cpu）を導入して設定して」と頼んでください。";
@@ -2678,6 +2679,38 @@ export async function cancelPendingVoiceJobsForCharacter(
 const VOICE_CLAIM_TIMEOUT_MS = 10 * 60 * 1000;
 const VOICE_MAX_ATTEMPTS = 3;
 
+/**
+ * 音声仕事が失敗確定したことの通知（全体設定「エラーが出た時にMuseに
+ * 通知する」、既定 ON）。同じ対象・同じ理由の繰り返し（小説の塊ごと等）は
+ * 30分に1件までに抑える。自動再試行が残っている段階では呼ばない。
+ */
+export async function notifyVoiceJobFailed(
+  db: Db,
+  job: { targetType: string; targetId: number },
+  errorKind: string,
+  detail: string,
+): Promise<void> {
+  let what = "音声生成";
+  if (job.targetType === "dm") {
+    const rows = await db.select().from(schema.characters).where(eq(schema.characters.id, job.targetId));
+    what = `${rows[0]?.displayName ?? "（削除済みのキャラクター）"}（1対1）の音声生成`;
+  } else if (job.targetType === "group") {
+    const rows = await db.select().from(schema.groups).where(eq(schema.groups.id, job.targetId));
+    what = `グループ「${rows[0]?.name ?? "（削除済みのグループ）"}」の音声生成`;
+  } else if (job.targetType === "novel") {
+    const rows = await db.select().from(schema.novels).where(eq(schema.novels.id, job.targetId));
+    what = `小説「${rows[0]?.title || "（タイトル未定）"}」の音声生成`;
+  }
+  await notifyErrorStopped(db, {
+    key: `voice:${job.targetType}:${job.targetId}:${errorKind}`,
+    what,
+    reason: errorKind,
+    detail,
+    hint: "画面の再試行ボタンからやり直せます。",
+    dedupeWindowMs: 30 * 60 * 1000,
+  });
+}
+
 /** 取得期限を過ぎた running を pending へ戻す（試行上限で failed）。 */
 export async function reclaimStaleVoiceJobs(db: Db): Promise<void> {
   const stale = await db
@@ -2691,10 +2724,14 @@ export async function reclaimStaleVoiceJobs(db: Db): Promise<void> {
     );
   for (const job of stale) {
     if (job.attempts >= VOICE_MAX_ATTEMPTS) {
-      await db
+      const failed = await db
         .update(schema.voiceJobs)
         .set({ ...VOICE_JOB_TERMINAL_SCRUB, status: "failed", errorKind: "timeout", errorDetail: "音声生成が時間内に完了しませんでした", finishedAt: new Date() })
-        .where(and(eq(schema.voiceJobs.id, job.id), eq(schema.voiceJobs.status, "running")));
+        .where(and(eq(schema.voiceJobs.id, job.id), eq(schema.voiceJobs.status, "running")))
+        .returning({ id: schema.voiceJobs.id });
+      if (failed.length) {
+        await notifyVoiceJobFailed(db, job, "timeout", "音声生成が時間内に完了しませんでした");
+      }
     } else {
       await db
         .update(schema.voiceJobs)

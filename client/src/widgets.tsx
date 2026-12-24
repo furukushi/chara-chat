@@ -487,7 +487,7 @@ export function CollapsibleFrame({
         onClick={toggle}
         aria-expanded={open}
         aria-label={T.common.sectionToggleAria(title, open)}
-        className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left"
+        className="collapsible-header flex w-full items-center justify-between gap-2 px-4 py-3 text-left"
       >
         <span className="flex min-w-0 items-center gap-2">
           <span className="text-sm font-bold" style={{ color: "var(--text)" }}>{title}</span>

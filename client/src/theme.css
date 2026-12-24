@@ -367,9 +367,12 @@ body:has([data-theme-color="dark2"]),
   padding-bottom: calc(1rem + var(--host-footer-bottom, 0px));
 }
 
-/* シートの入場: 背景（オーバーレイ全体の
-   不透明度）とパネル（直下の子。scale(0.97)→1＋不透明度）を200msで
-   フェードインさせる。退場は即時アンマウントのため付けない。
+/* シートの入場: パネル（直下の子。scale(0.97)→1＋不透明度）だけを
+   200msでフェードインさせる。黒背景（オーバーレイ自身）はアニメーション
+   させない。シートから別のシートへ移る時（設定メニュー→テーマカラー等。
+   戻る時も同じ）に、移り先の背景フェードが最初から走って黒背景が一瞬
+   消えたように見えるちらつきを無くし、背景を維持したままウィンドウ
+   だけを切り替えるため。退場は即時アンマウントのため付けない。
    transform / opacity のみを動かす。動きを減らす設定ではパネルの
    拡大を外し、不透明度だけにする。 */
 @keyframes sheet-fade-in {
@@ -382,9 +385,6 @@ body:has([data-theme-color="dark2"]),
     opacity: 0;
     transform: scale(0.97);
   }
-}
-.sheet-overlay {
-  animation: sheet-fade-in 200ms var(--ease-out);
 }
 .sheet-overlay > * {
   animation: sheet-panel-in 200ms var(--ease-out);
@@ -492,6 +492,27 @@ label[data-hatch-focus-visible="1"],
 .novel-list-cell:hover,
 .novel-list-cell:active,
 .novel-list-cell:focus {
+  background-color: transparent;
+  background-image: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* 折りたたみの見出し（レビュー承認ウィンドウの「指摘」「改訂の意図」
+   などの CollapsibleFrame、同じ形の開閉見出し、details の summary）と、
+   一覧の下の「履歴（全体ログ）」のような文字だけのボタン
+   （.plain-link-btn）。
+   マウスオーバー・押下・フォーカスで背景色を変えない。土台の
+   button:hover / :active の背景は Tailwind の hover:bg-transparent
+   では打ち消せないため、レイヤー外の専用クラスで上書きする
+   （章タイトル等と同じ理由）。開閉自体と押下の縮小は従来通り。 */
+.collapsible-header,
+.collapsible-header:hover,
+.collapsible-header:active,
+.collapsible-header:focus,
+.plain-link-btn,
+.plain-link-btn:hover,
+.plain-link-btn:active,
+.plain-link-btn:focus {
   background-color: transparent;
   background-image: none;
   -webkit-tap-highlight-color: transparent;

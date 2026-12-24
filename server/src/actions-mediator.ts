@@ -6,7 +6,7 @@ import { and, asc, eq, gt, inArray, lte, ne, or } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import { okResponse, beginTopicResponse } from "./action-shared";
-import { ensureGenerationPromptLog, findGenerationLog, requestTargetName, addAppLog, appendGenerationLog, addPolishLog } from "./app-log";
+import { ensureGenerationPromptLog, findGenerationLog, requestTargetName, targetLabel, addAppLog, appendGenerationLog, addPolishLog } from "./app-log";
 import { getDb, getTargetOrThrow, getMeta, findCharacter, getMetaMany, stripLoudMarker, stripDialogueQuoteWrap, setMeta, invalidateGenerationQueries } from "./core";
 import type { Db, RequestRow } from "./core";
 import { briefDiff, parseRevisionDiff, collectDiff } from "./diff";
@@ -23,7 +23,7 @@ import { isPolishAfterGenerationEnabled } from "./global-prefs";
 import { buildPolishPrompts } from "./polish";
 import { buildChatPrompt, buildGroupPrompt } from "./chat-prompts";
 import { buildManualReviewPrompt, buildRereviewPrompt, buildTidyReviewPrompt, reviewJsonSpec } from "./review-prompts";
-import { readReplyAiSettings, REPLY_ENGINES, recordEngineAuthError, clearEngineAuthError, clearGlobalEngineAuthError, normalizeReplyAi } from "./reply-ai";
+import { readReplyAiSettings, REPLY_ENGINES, clearEngineAuthError, clearGlobalEngineAuthError, normalizeReplyAi } from "./reply-ai";
 import { activeRequest, closeOutAutoRequest } from "./requests";
 import { sweepReviewTimeouts, INTENT_MARKER, NO_CHANGE_MARKER, reviewKindLabelPrefix } from "./reviews";
 import { runSignalAll, finishPost } from "./signal";
@@ -878,9 +878,11 @@ export const mediatorActions = {
         const detail = args.detail?.trim();
         if (reason === "auth_error") {
           // 議題生成は仲介（Claude）固定のため、Claude のログイン切れとして
-          // 赤色表示用に記録する。
-          await recordEngineAuthError(db, "claude");
+          // 記録し、他の生成と同じく通知する（全体設定「エラーが出た時に
+          // Museに通知する」、既定 ON。記録は notifyAuthFailure が行う）。
           await holdTopicPending(db, args.target_kind, args.target_id, detail ?? "");
+          const name = await targetLabel(db, args.target_kind, args.target_id, "topic");
+          await notifyAuthFailure(db, `${name}の議題生成`, "claude");
         } else if (reason === "rate_limited") {
           await holdTopicForRateLimit(db, args.target_kind, args.target_id, detail ?? "");
         } else {
@@ -1429,7 +1431,7 @@ export const mediatorActions = {
                 closeOut: true,
               });
       if (ok) {
-        // ログイン切れ（トークン切れ）は全体設定にかかわらず Claude へ通知する。
+        // ログイン切れ（トークン切れ）は全体設定「エラーが出た時にMuseに通知する」（既定 ON）に従って通知する。
         if (args.reason === "auth_error") {
           const name = await requestTargetName(db, req);
           await notifyAuthFailure(db, `${name}への返信`, args.engine);
@@ -2080,7 +2082,7 @@ export const mediatorActions = {
                 engine: args.engine,
               });
       if (ok && args.reason === "auth_error") {
-        // ログイン切れ（トークン切れ）は全体設定にかかわらず Claude へ通知する。
+        // ログイン切れ（トークン切れ）は全体設定「エラーが出た時にMuseに通知する」（既定 ON）に従って通知する。
         const c = await findCharacter(db, rev.characterId);
         await notifyAuthFailure(db, `${c?.displayName ?? "キャラクター"}の設定見直し`, args.engine);
       }
@@ -2092,7 +2094,7 @@ export const mediatorActions = {
   // ----------------------------------------------------- 通知の受け渡し（配送cron用・v2.3）
 
   getPendingNotifications: defineAction({
-    description: "通知配送用: 未送信のClaude向け通知（返信到着・ログイン切れ）の一覧を返します。配送cron（chara-chat-notify-delivery）が読み取り、ackNotifications で受け渡し済みにした上で、各 text を原文のまま最終報告としてユーザーのチャットへ配送します。",
+    description: "通知配送用: 未送信のClaude向け通知（返信到着・ログイン切れ・エラー停止）の一覧を返します。配送cron（chara-chat-notify-delivery）が読み取り、ackNotifications で受け渡し済みにした上で、各 text を原文のまま最終報告としてユーザーのチャットへ配送します。",
     request: z.object({}),
     response: z.object({ items: z.array(z.object({ id: z.string(), text: z.string() })) }),
     async handler(ctx) {

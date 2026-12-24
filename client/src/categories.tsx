@@ -137,8 +137,9 @@ export function CategoryFilterSelect({
   );
 }
 
-/** セレクトの選択肢表示用の階段式ラベル（深さぶん全角スペースで字下げする）。 */
-function categoryOptionLabel(cat: CategoryItem, depth: number): string {
+/** セレクトの選択肢表示用の階段式ラベル（深さぶん全角スペースで字下げする）。
+ * 他キャラとの関係の相手選択のカテゴリ見出し（optgroup）でも使う。 */
+export function categoryOptionLabel(cat: CategoryItem, depth: number): string {
   return depth > 0 ? `${"　".repeat(depth)}└ ${cat.name}` : cat.name;
 }
 

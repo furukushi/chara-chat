@@ -8,6 +8,7 @@ import { activeRequest, latestRequest } from "./requests";
 import { rateLimitResumeAt, formatResumeAt } from "./rate-limit";
 import { applyMediatorSlugs } from "./mediator";
 import { formatFailureLog, redactFailureDetail } from "./failure-detail";
+import { notifyErrorStopped } from "./notify";
 
 
 // ------------------------------------------------------- 自動（旧称: 自動議題）
@@ -269,6 +270,16 @@ export async function failTopicPending(
     kind === "chat" ? "character" : "group",
     targetId,
   );
+  // 失敗確定＝この議題は投稿されず止まった状態なので通知する（全体設定
+  // 「エラーが出た時にMuseに通知する」、既定 ON）。同じ対象・理由の
+  // 繰り返しは自動投下のクールダウンと同じ30分に1件までに抑える。
+  await notifyErrorStopped(db, {
+    key: `topic:${kind}:${targetId}:${reason}`,
+    what: `${name}の議題生成`,
+    reason,
+    detail,
+    dedupeWindowMs: 30 * 60 * 1000,
+  });
 }
 
 /**

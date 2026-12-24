@@ -11,6 +11,7 @@ import { collectDiff, parseRevisionDiff, type DiffEntry } from "./diff";
 import { SETTINGS_GUIDE, TIDY_REVIEW_FEEDBACK } from "./settings-guide";
 import { runSignalAll } from "./signal";
 import { countGarbleInValue, garbleDetail, garbleRepairNote, isSmallGarble, repairGarbledValue } from "./json-fix";
+import { notifyErrorStopped } from "./notify";
 export const reviewActions = {
 
   submitReview: defineAction({
@@ -619,6 +620,13 @@ export const reviewActions = {
             "review",
             rev.id,
           );
+          await notifyErrorStopped(db, {
+            key: `review:${rev.id}`,
+            what: `${name}のレビューでの設定見直し`,
+            reason: "garbled",
+            detail: garbleDetail(g),
+            hint: "設定は変更されていません。もう一度レビューを実行してください。",
+          });
           failed += 1;
         }
       }
@@ -663,6 +671,13 @@ export const reviewActions = {
             "character_create_draft",
             d.id,
           );
+          await notifyErrorStopped(db, {
+            key: `character-create:${d.id}:${d.attemptId}:failed`,
+            what: `キャラクター自動作成「${d.name}」の生成`,
+            reason: "garbled",
+            detail: garbleDetail(g),
+            hint: "入力は残っています。作り直してください。",
+          });
           failed += 1;
         }
       }

@@ -255,7 +255,7 @@ export function LogsView({ back, openQueue }: { back: () => void; openQueue: () 
                 onClick={() => setOpenId(open ? null : l.id)}
                 aria-expanded={open}
                 aria-label={T.logs.toggleAria(l.title, open)}
-                className="flex w-full items-center gap-2 text-left"
+                className="collapsible-header flex w-full items-center gap-2 text-left"
               >
                 <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--surface)", color: "var(--dim)" }}>
                   {T.logs.kindLabels[l.kind] ?? l.kind}
