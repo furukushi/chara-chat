@@ -28,8 +28,11 @@
 /* テーマカラーの選択（個人タブ「その他」。保存値はデバイスごとに
    サーバの meta で、App が外枠 div の data-theme-color へ反映する）。
    default = デフォルト（システムのライト／ダークに合わせる。ダーク側は
-   dark と同じ #22242A 系）。light = 常にライト。light2 = 常にライト2
-   （本の紙に近い薄クリーム色）。dark = 常にダーク。dark2 = 常にダーク2
+   dark と同じ #22242A 系）。light = 常にライト（ライト1。白寄りだが
+   明るさをほんの少し落とし、ごく薄い藤色がかった灰色を加えて
+   和らげた配色で、和紙調の light2 とは見分けが付く範囲に留める。
+   デフォルトのライト側も同じ配色）。
+   light2 = 常にライト2（本の紙に近い薄クリーム色）。dark = 常にダーク。dark2 = 常にダーク2
    （以前デフォルトのダーク側だった紫系）。
 
    変数の定義先はルート（:root）と外枠で分ける。:root にはデフォルト配色（ライト／システムダーク
@@ -69,12 +72,12 @@
      自動設定が有効な行とスケジュール対象の行に付ける青で、
      自動の方が明るく、両方ある行は自動の色を優先する。
      --good はレビューのグッドボタン用の緑（バッドは --danger 系）。 */
-  --bg: #f4efe7;
-  --surface: #fffdf8;
-  --surface-alt: #efe7da;
+  --bg: #f2f1f4;
+  --surface: #faf9fb;
+  --surface-alt: #e9e7ee;
   --text: #2b2135;
   --dim: #7d7189;
-  --border: #e2d7c8;
+  --border: #dbd8e1;
   --accent: #2a6baa;
   /* 青を背景に使う時（白文字が載るボタン・吹き出し等）はこちら。
      --accent そのままでは、特にダーク系で明るすぎて白文字が
@@ -152,12 +155,12 @@
 
 [data-theme-color="light"] {
   color-scheme: light;
-  --bg: #f4efe7;
-  --surface: #fffdf8;
-  --surface-alt: #efe7da;
+  --bg: #f2f1f4;
+  --surface: #faf9fb;
+  --surface-alt: #e9e7ee;
   --text: #2b2135;
   --dim: #7d7189;
-  --border: #e2d7c8;
+  --border: #dbd8e1;
   --accent: #2a6baa;
   --accent-bg: #245e97;
   --on-accent: #ffffff;

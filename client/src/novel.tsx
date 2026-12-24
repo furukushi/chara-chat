@@ -400,10 +400,10 @@ export function LastReadNovelFooter({ go }: { go: (v: View) => void }) {
           className="now-playing-cell now-playing-press-scale pointer-events-auto mx-auto flex w-full max-w-2xl items-center gap-3 rounded-[1.75rem] py-2 pr-2 pl-3"
           style={{
             // すりガラス調の半透明にして、背面の一覧が透けつつ文字の
-            // 可読性を保つ。
-            background: "color-mix(in srgb, var(--surface) 90%, transparent)",
-            backdropFilter: "blur(16px)",
-            WebkitBackdropFilter: "blur(16px)",
+            // 可読性を保つ。面の不透明度は40%、ぼかしは6px。
+            background: "color-mix(in srgb, var(--surface) 40%, transparent)",
+            backdropFilter: "blur(6px)",
+            WebkitBackdropFilter: "blur(6px)",
             border: "1px solid color-mix(in srgb, var(--border) 60%, var(--dim))",
             boxShadow: "0 8px 24px rgba(0, 0, 0, 0.24)",
             transformOrigin: "center",
