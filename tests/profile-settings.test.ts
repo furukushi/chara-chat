@@ -231,7 +231,7 @@ test("指示書と自動作成プロンプトは関係・呼び方を書かせ�
     feedback: "",
   });
   assert.doesNotMatch(systemPrompt, /"user_relationship":|"call_user_as":/);
-  assert.match(systemPrompt, /background\.user_relationship と call_user_as は出力しない/);
+  assert.match(systemPrompt, /background\.user_relationship と call_user_as は出力対象外/);
 });
 
 test("自動作成プロンプトは情報収集と補完を担当範囲とし、競合条文を含まない", () => {
@@ -243,41 +243,43 @@ test("自動作成プロンプトは情報収集と補完を担当範囲とし�
     feedback: "",
   });
   // 冒頭置換: 短い説明の想定と、見直し工程へ委ねないこと
-  assert.match(systemPrompt, /全設定を網羅した資料とは限りません/);
-  assert.match(systemPrompt, /後続の見直し工程に補完を委ねることを前提にせず/);
-  // 対象の特定と情報収集は原則の直後・欄の役割より前
+  assert.match(systemPrompt, /全設定を網羅した資料とは限らず/);
+  assert.match(systemPrompt, /この工程で完結させ/);
+  // 情報の補足と検索は原則の直後・欄の役割より前
   const principlesAt = systemPrompt.indexOf("【原則】");
-  const searchAt = systemPrompt.indexOf("【対象の特定と情報収集】");
+  const searchAt = systemPrompt.indexOf("【情報の補足と検索】");
   const fieldsAt = systemPrompt.indexOf("【欄ごとの役割】");
   assert.ok(principlesAt >= 0 && principlesAt < searchAt && searchAt < fieldsAt);
-  assert.match(systemPrompt, /説明が登場作品名を示すだけの短い内容である場合は、必ずWeb検索を試みる/);
-  assert.match(systemPrompt, /公式サイト・公式SNS・制作元／出版社の紹介を最優先/);
-  assert.match(systemPrompt, /物語終盤の重大なネタバレ/);
+  assert.match(systemPrompt, /Web検索で一致する公開情報を確認できる場合は/);
+  assert.match(systemPrompt, /信頼性の高い一次情報や紹介ページを優先/);
+  assert.match(systemPrompt, /物語の終盤にあたる重大な展開/);
   // 補完の扱いと主要5欄
   assert.match(systemPrompt, /【補完の扱い】/);
-  assert.match(systemPrompt, /入力に書かれていなくても積極的に反映する/);
+  assert.match(systemPrompt, /積極的に反映する/);
   assert.match(systemPrompt, /原則埋める欄: summary \/ background\.text \/ speech\.style \/ greeting \/ flavor\.traits/);
   assert.match(systemPrompt, /background\.link_summary（常に空）/);
   // 生成時の注意・出力前確認
-  assert.match(systemPrompt, /必要な情報収集と許可された補完を行っても記載できる内容がない欄は空文字/);
-  assert.match(systemPrompt, /主要5欄.*の複数が空の場合は、検索や補完を省略していないか再確認/);
+  assert.match(systemPrompt, /情報確認と許可された補完を行っても記載できる内容がない欄は空文字/);
+  assert.match(systemPrompt, /主要5欄.*の複数が空の場合は、検索や補完を十分に行えたか見直してから出力/);
   // 画像失敗時の代替と意図への出典記載
   assert.match(systemPrompt, /材料の「画像から読み取った外見要点」を外見の特徴欄へ反映し、要点にテーマカラー候補がある場合は theme_color に原則その色を使う/);
-  assert.match(systemPrompt, /読み取り失敗の注記がある場合は処理を止めずに続行し/);
+  assert.match(systemPrompt, /読み取り失敗の注記がある場合は処理を続行し/);
   assert.match(userPrompt, /画像から読み取った外見要点（指定画像の読み取り結果）:\n赤い帽子、青い服。/);
   assert.doesNotMatch(userPrompt, /画像URL/);
-  assert.match(systemPrompt, /独自の外見・衣装指定を一般的な公式外見に置き換えない/);
-  assert.match(systemPrompt, /画像の失敗を、他欄を空にする理由にしてはならない/);
+  assert.match(systemPrompt, /説明文の独自指定はそのまま活かし/);
+  assert.match(systemPrompt, /他の欄は通常どおり作成する/);
   assert.match(systemPrompt, /参照した主な情報源（資料名・URL、主要1〜3件）と基準にした時期/);
-  assert.match(systemPrompt, /link_summaryは検索資料の記録先にしない/);
-  // 競合する旧条文は残っていない
+  assert.match(systemPrompt, /link_summaryは空のままにする/);
+  // 競合する旧条文・直接的な用語は残っていない
   assert.doesNotMatch(systemPrompt, /不明な欄は空文字にする（traitsは空配列）。推測で埋めない/);
   assert.doesNotMatch(systemPrompt, /知っている範囲で確かなものだけを書くこと/);
   assert.doesNotMatch(systemPrompt, /お任せ.*創作・補完を求めている部分については/);
+  assert.doesNotMatch(systemPrompt, /作品名|公式|声優|原作/);
+  assert.doesNotMatch(userPrompt, /作品名|公式|声優|原作/);
   // ユーザープロンプトへの実行内容の再掲
   assert.match(userPrompt, /--- 作成の実行内容 ---/);
-  assert.match(userPrompt, /説明が短い・作品名だけの場合は、対象を特定してWeb検索で確認し/);
-  assert.match(userPrompt, /説明に直接書かれていないことだけを理由に主要欄を空にしないでください/);
+  assert.match(userPrompt, /合致する公開情報がWeb検索で見つかる場合はそれも反映して/);
+  assert.match(userPrompt, /主要欄（人物概要・人物設定・話し方・挨拶の例・反応・振る舞いの特徴）を会話に使える状態まで仕上げてください/);
 });
 
 test("生成後見直しは監査役で、具体化した設定を説明に無い理由で削らせない", () => {
