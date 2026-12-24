@@ -572,6 +572,22 @@ export function ImageSelectField({
     return () => URL.revokeObjectURL(src);
   }, [img]);
 
+  // ピッカーを閉じた後やアンマウント後に完了したURL取得の結果を無視するための世代番号。
+  const pickerSessionRef = useRef(0);
+  const pickerOpenRef = useRef(false);
+  pickerOpenRef.current = pickerOpen;
+  useEffect(() => {
+    if (!pickerOpen) {
+      pickerSessionRef.current += 1;
+    }
+  }, [pickerOpen]);
+  useEffect(
+    () => () => {
+      pickerSessionRef.current += 1;
+    },
+    [],
+  );
+
   // 指定ウィンドウは Escape でも閉じる（背景タップは useBackdropClose）。
   useEffect(() => {
     if (!pickerOpen) return;
@@ -582,9 +598,15 @@ export function ImageSelectField({
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [pickerOpen]);
 
-  const applyFetchedImage = (data: { image_base64: string; image_mime: string }, name: string) => {
+  const applyFetchedImage = (
+    data: { image_base64: string; image_mime: string },
+    name: string,
+    session: number,
+  ) => {
+    if (session !== pickerSessionRef.current || !pickerOpenRef.current) return;
     const image = new Image();
     image.onload = () => {
+      if (session !== pickerSessionRef.current || !pickerOpenRef.current) return;
       setImg(image);
       setImgName(name);
       setError("");
@@ -592,14 +614,24 @@ export function ImageSelectField({
       // 取得できたらURLの文字は役目を終える（控えには画像自体が残る）。
       setUrlInput("");
     };
-    image.onerror = () => setError(T.imageEdit.loadImageFailed);
+    image.onerror = () => {
+      if (session !== pickerSessionRef.current || !pickerOpenRef.current) return;
+      setError(T.imageEdit.loadImageFailed);
+    };
     image.src = `data:${data.image_mime};base64,${data.image_base64}`;
   };
 
   const fetchFromUrl = useMutation({
-    mutationFn: async (url: string) => await api.fetchCreateImageFromUrl({ url }),
-    onSuccess: (data) => applyFetchedImage(data, T.imageEdit.fetchedFromUrlName),
-    onError: (e) => setError(errMsg(e, T.imageEdit.fetchFromUrlFailed)),
+    mutationFn: async (args: { url: string; session: number }) => ({
+      data: await api.fetchCreateImageFromUrl({ url: args.url }),
+      session: args.session,
+    }),
+    onSuccess: ({ data, session }) =>
+      applyFetchedImage(data, T.imageEdit.fetchedFromUrlName, session),
+    onError: (e, args) => {
+      if (args.session !== pickerSessionRef.current || !pickerOpenRef.current) return;
+      setError(errMsg(e, T.imageEdit.fetchFromUrlFailed));
+    },
   });
 
   const doFetchFromUrl = () => {
@@ -609,7 +641,7 @@ export function ImageSelectField({
       return;
     }
     setError("");
-    fetchFromUrl.mutate(url);
+    fetchFromUrl.mutate({ url, session: pickerSessionRef.current });
   };
 
   const onFile = (file: File | undefined) => {

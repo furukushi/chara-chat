@@ -444,12 +444,20 @@ function CharacterSettingsEditForm({
       ? initialInput.relations.map((r) => ({ ...r }))
       : (initial.character_relations ?? []).map((r) => ({ ...r })),
   );
+  // 並べ替え・削除でフォーカスやDOM状態がずれないよう、行ごとに安定したキーを持つ。
+  const nextRelKeyRef = useRef(0);
+  const [relationKeys, setRelationKeys] = useState<number[]>(() =>
+    (initialInput ? initialInput.relations : (initial.character_relations ?? [])).map(
+      () => nextRelKeyRef.current++,
+    ),
+  );
   // グループチャットから開いた時は同席相手をすぐ追加できるよう、最初から展開する。
   const [openRelations, setOpenRelations] = useState(() => Boolean(groupMembers?.length));
   // 登録キャラ一覧（他キャラとの関係の選択肢用。キャッシュ済みなら即時利用）。
   const homeCharsQuery = useQuery({
     queryKey: ["home"],
     queryFn: () => api.listHome({ device_key: deviceKey() }),
+    staleTime: 60000,
     refetchOnWindowFocus: false,
   });
   const allRegisteredChars = (homeCharsQuery.data?.characters ?? [])
@@ -465,9 +473,10 @@ function CharacterSettingsEditForm({
     setRelations((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
   // 関係欄の並び替え（↑↓）。配列の順序がそのまま保存・生成への
   // 反映順になるため、隣と入れ替えるだけでよい。
-  const moveRelation = (idx: number, direction: -1 | 1) =>
+  const moveRelation = (idx: number, direction: -1 | 1) => {
+    const target = idx + direction;
+    if (target < 0 || target >= relations.length) return;
     setRelations((prev) => {
-      const target = idx + direction;
       if (target < 0 || target >= prev.length) return prev;
       const next = [...prev];
       const [moved] = next.splice(idx, 1);
@@ -475,6 +484,15 @@ function CharacterSettingsEditForm({
       next.splice(target, 0, moved);
       return next;
     });
+    setRelationKeys((prev) => {
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(idx, 1);
+      if (moved === undefined) return prev;
+      next.splice(target, 0, moved);
+      return next;
+    });
+  };
   const addGroupMemberRelation = (member: { id: number; display_name: string }) => {
     setRelations((prev) => [
       ...prev,
@@ -485,6 +503,7 @@ function CharacterSettingsEditForm({
         always_include: false,
       },
     ]);
+    setRelationKeys((prev) => [...prev, nextRelKeyRef.current++]);
   };
   const [error, setError] = useState("");
   // 「表示・参考資料」の折りたたみだけ開閉をここで持つ。テーマカラーの形式
@@ -617,7 +636,12 @@ function CharacterSettingsEditForm({
       character_relations: normalizeRelations(initial.character_relations ?? []),
     }),
   );
-  const isDirty = JSON.stringify(fields) !== initialFieldsJson;
+  const hasIncompleteRelation = relations.some((r) => {
+    const hasName = r.target_name.trim() !== "";
+    const hasAttitude = r.attitude.trim() !== "";
+    return (hasName && !hasAttitude) || (!hasName && hasAttitude);
+  });
+  const isDirty = JSON.stringify(fields) !== initialFieldsJson || hasIncompleteRelation;
   useEffect(() => {
     onDirtyChange?.(isDirty);
   }, [isDirty, onDirtyChange]);
@@ -654,6 +678,11 @@ function CharacterSettingsEditForm({
   const submit = () => {
     if (!name.trim()) {
       setError(T.settingsEdit.nameRequired);
+      return;
+    }
+    if (hasIncompleteRelation) {
+      setOpenRelations(true);
+      setError("他キャラとの関係は、相手の名前と接し方の両方を入力してください。不要な行は削除してください。");
       return;
     }
     if (themeColor.trim() && !THEME_COLOR_RE.test(themeColor.trim())) {
@@ -860,7 +889,7 @@ function CharacterSettingsEditForm({
                 homeCharsQuery.data != null &&
                 !registeredCharById.has(r.target_character_id);
               return (
-                <div key={i} className="rounded-2xl p-3" style={{ background: "var(--surface-alt)" }}>
+                <div key={relationKeys[i] ?? i} className="rounded-2xl p-3" style={{ background: "var(--surface-alt)" }}>
                   <div className="flex items-center gap-2">
                     <select
                       aria-label={T.settingsEdit.relationsSelectAria(i)}
@@ -926,7 +955,10 @@ function CharacterSettingsEditForm({
                     <button
                       type="button"
                       aria-label={T.settingsEdit.relationsDeleteAria(i)}
-                      onClick={() => setRelations((prev) => prev.filter((_, j) => j !== i))}
+                      onClick={() => {
+                        setRelations((prev) => prev.filter((_, j) => j !== i));
+                        setRelationKeys((prev) => prev.filter((_, j) => j !== i));
+                      }}
                       className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-base"
                       style={{ background: "var(--surface)", color: "var(--danger)" }}
                     >
@@ -979,12 +1011,13 @@ function CharacterSettingsEditForm({
             })}
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
                 setRelations((prev) => [
                   ...prev,
                   { target_name: "", target_character_id: null, attitude: "", always_include: false },
-                ])
-              }
+                ]);
+                setRelationKeys((prev) => [...prev, nextRelKeyRef.current++]);
+              }}
               className="self-start rounded-full px-4 py-2 text-sm font-bold"
               style={{ background: "var(--surface-alt)", color: "var(--text)" }}
             >

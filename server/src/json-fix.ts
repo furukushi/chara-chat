@@ -151,6 +151,17 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function matchesGarbledPattern(text: string, candidate: string): boolean {
+  const segments = text.split(GARBLE_RUN);
+  // 全体が化けている場合や極端に短い一致で別語へ誤復元しないよう、
+  // 化けていない文字が2文字以上ある時だけ照合する。
+  if (segments.join("").length < 2) return false;
+  // 先頭・末尾の化けは空セグメントになる。化けた箇所には元の文字が
+  // 1文字以上あったはずなので、各化け箇所に .+? を要求する。
+  const pattern = new RegExp(`^${segments.map(escapeRegExp).join(".+?")}$`, "su");
+  return pattern.test(candidate);
+}
+
 /**
  * 化けた文字列が、元の文字列の「化けた箇所だけが欠けた形」なら
  * 元の文字列を返す（復元）。そうでなければ化けた箇所を除去した
@@ -159,11 +170,7 @@ function escapeRegExp(s: string): string {
 export function repairGarbledText(text: string, before: unknown): string {
   if (!countGarbleInText(text).chars) return text;
   if (typeof before === "string" && before && !countGarbleInText(before).chars) {
-    const segments = text.split(GARBLE_RUN);
-    // 先頭・末尾の化けは空セグメントになる。化けた箇所には元の文字が
-    // 1文字以上あったはずなので、各化け箇所に .+? を要求する。
-    const pattern = new RegExp(`^${segments.map(escapeRegExp).join(".+?")}$`, "su");
-    if (pattern.test(before)) return before;
+    if (matchesGarbledPattern(text, before)) return before;
   }
   return stripGarble(text);
 }
@@ -184,9 +191,16 @@ export function repairGarbledValue<T>(value: T, before: unknown): T {
       before && typeof before === "object" && !Array.isArray(before)
         ? (before as Record<string, unknown>)
         : {};
+    const beforeKeys = Object.keys(beforeObj);
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      const key = stripGarble(k);
+      let key = k;
+      if (countGarbleInText(k).chars) {
+        const matches = beforeKeys.filter(
+          (bk) => !countGarbleInText(bk).chars && matchesGarbledPattern(k, bk),
+        );
+        key = matches.length === 1 ? matches[0]! : stripGarble(k);
+      }
       out[key] = repairGarbledValue(v, beforeObj[key] ?? beforeObj[k]);
     }
     return out as T;

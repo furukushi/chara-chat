@@ -578,10 +578,17 @@ export const reviewActions = {
           const fixed = repairGarbledValue(after, before);
           const diff: DiffEntry[] = [];
           collectDiff("", before, fixed, diff);
-          await db
+          const stillPending = await db
+            .select({ id: schema.reviews.id })
+            .from(schema.reviews)
+            .where(and(eq(schema.reviews.id, rev.id), eq(schema.reviews.status, "awaiting_approval")));
+          if (!stillPending.length) continue;
+          const revUpd = await db
             .update(schema.settingRevisions)
             .set({ afterJson: JSON.stringify(fixed, null, 2), diff: JSON.stringify(diff) })
-            .where(eq(schema.settingRevisions.id, revision.id));
+            .where(eq(schema.settingRevisions.id, revision.id))
+            .returning({ id: schema.settingRevisions.id });
+          if (!revUpd.length) continue;
           if (!diff.length) {
             await db
               .update(schema.reviews)
@@ -626,10 +633,12 @@ export const reviewActions = {
         if (!g.chars) continue;
         if (isSmallGarble(g)) {
           const fixed = repairGarbledValue(profile, {});
-          await db
+          const upd = await db
             .update(schema.characterCreateDrafts)
             .set({ profileJson: JSON.stringify(fixed, null, 2) })
-            .where(and(eq(schema.characterCreateDrafts.id, d.id), eq(schema.characterCreateDrafts.status, "awaiting_approval")));
+            .where(and(eq(schema.characterCreateDrafts.id, d.id), eq(schema.characterCreateDrafts.status, "awaiting_approval")))
+            .returning({ id: schema.characterCreateDrafts.id });
+          if (!upd.length) continue;
           await addAppLog(
             db,
             "settings",

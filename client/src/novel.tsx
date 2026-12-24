@@ -5171,7 +5171,18 @@ function VerticalReader({
   };
   const goNext = () => goPage(1);
   const goPrev = () => goPage(-1);
-  if (pageNavRef) pageNavRef.current = { next: goNext, prev: goPrev };
+  const pageNavLatestRef = useRef({ next: goNext, prev: goPrev });
+  pageNavLatestRef.current = { next: goNext, prev: goPrev };
+  useEffect(() => {
+    if (!pageNavRef) return;
+    pageNavRef.current = {
+      next: () => pageNavLatestRef.current.next(),
+      prev: () => pageNavLatestRef.current.prev(),
+    };
+    return () => {
+      pageNavRef.current = null;
+    };
+  }, [pageNavRef]);
   // ページ移動スライダーで一気に移動する（スライド中でも打ち切って
   // 指定ページへ即座に移る）。組版が終わる前に跳んだ場合は、ページ数が
   // 分かってから最後のページに丸めるため、ここでは下限だけ付ける。
