@@ -766,6 +766,8 @@ export const characterCreateActions = {
         )
         .returning({ id: schema.characterCreateDrafts.id });
       if (!claim.length) throw new Error("承認できるのは、完成して確認待ちの自動作成だけです");
+      let characterMutated = false;
+      let uploadedBlobKey: string | null = null;
       try {
         if (d.targetCharacterId != null) {
           // 一から作り直す: 同じキャラの設定を置き換える。旧設定は
@@ -788,10 +790,13 @@ export const characterCreateActions = {
             exactThemeColor: true,
             extraSet: { sourceProfileId: null, sourceUpdatedAt: null },
           });
+          characterMutated = true;
           if (imageBytes) {
             const imageBlobKey = `char-image/rebuild-${d.id}-${Date.now()}`;
             await ctx.blobs.put(imageBlobKey, imageBytes, { contentType: d.imageMime });
+            uploadedBlobKey = imageBlobKey;
             await replaceCharacterImage(ctx, db, target, imageBlobKey, await sha256Hex(imageBytes));
+            uploadedBlobKey = null;
           } else if (target.imageBlobKey) {
             await db
               .update(schema.characters)
@@ -884,6 +889,7 @@ export const characterCreateActions = {
           const bytes = validateImageInput(d.imageBase64, d.imageMime);
           imageBlobKey = `char-image/auto-create-${d.id}-${Date.now()}`;
           await ctx.blobs.put(imageBlobKey, bytes, { contentType: d.imageMime });
+          uploadedBlobKey = imageBlobKey;
           imageSha256 = await sha256Hex(bytes);
         }
         const row = await insertCharacterFromParts(db, parts, d.profileJson, {
@@ -891,6 +897,8 @@ export const characterCreateActions = {
           imageBlobKey,
           imageSha256,
         });
+        characterMutated = true;
+        uploadedBlobKey = null;
         // 作成・再レビューの履歴をキャラ側のレビュー履歴へ残す
         // （review_kind = "auto_create"。生記録は最後の完了分へ付ける）。
         const history = parseCreateHistory(d.historyJson);
@@ -932,16 +940,22 @@ export const characterCreateActions = {
         ctx.invalidateQueries();
         return { id: row.id, display_name: displayName };
       } catch (e) {
-        // 登録に失敗したら確認待ちへ戻し、再試行・破棄できるようにする。
-        await db
-          .update(schema.characterCreateDrafts)
-          .set({ status: "awaiting_approval" })
-          .where(
-            and(
-              eq(schema.characterCreateDrafts.id, d.id),
-              eq(schema.characterCreateDrafts.status, "approved"),
-            ),
-          );
+        if (uploadedBlobKey) {
+          await ctx.blobs.delete(uploadedBlobKey).catch(() => {});
+        }
+        // キャラ本体への反映前に失敗した場合だけ確認待ちへ戻す（反映後に
+        // 戻すと再承認で重複登録や再上書きが起きるため）。
+        if (!characterMutated) {
+          await db
+            .update(schema.characterCreateDrafts)
+            .set({ status: "awaiting_approval" })
+            .where(
+              and(
+                eq(schema.characterCreateDrafts.id, d.id),
+                eq(schema.characterCreateDrafts.status, "approved"),
+              ),
+            );
+        }
         throw e;
       }
     },
@@ -1211,6 +1225,7 @@ export const characterCreateActions = {
         .where(and(
           eq(schema.characterCreateDrafts.id, draft.id),
           eq(schema.characterCreateDrafts.attemptId, draft.attemptId),
+          eq(schema.characterCreateDrafts.status, "processing"),
         ));
       const failWith = async (reason: string, detail = "") => {
         const jsonFormatReasons = ["invalid_json", "invalid_format", "name_mismatch", "invalid_profile"];

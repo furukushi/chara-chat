@@ -13,6 +13,9 @@
 // 変えずに返すよう指示し、文体の書き換え・内容の追加削除・再生成は
 // させない（推敲で別の返信に化けるのを防ぐため）。
 
+import { LOUD_MARKER } from "./core";
+import { CHOICE_MARKER, NARRATION_MARKER } from "./output-split";
+
 /** 推敲パスの材料。originalSystem / originalUser は生成時に使ったプロンプト全文。 */
 export type PolishPromptInput = {
   targetKind: "chat" | "group";
@@ -31,8 +34,8 @@ export function buildPolishPrompts(input: PolishPromptInput): {
   userPrompt: string;
 } {
   const formatRule = input.targetKind === "group"
-    ? "全行を点検する。台詞は「表示名：セリフ」。元の指示で許可された場合だけ「【ナレーション】本文」と末尾の「【選択肢】候補文」も使える。話者名の表記ゆれ、地の文や壊れたマーカーを正しい形式に直す。"
-    : "本人のセリフ本文だけを返し、吹き出しを区切る空行を保つ。段落先頭の空の括弧や壊れたマーカーを除く。";
+    ? `全行を点検する。台詞は「表示名：セリフ」（強調する短い叫びの先頭に付いた${LOUD_MARKER}は維持してよい）。元の指示で許可された場合だけ「${NARRATION_MARKER}本文」と末尾の「${CHOICE_MARKER}候補文」も使える。話者名の表記ゆれ、地の文や壊れたマーカーを正しい形式に直す。`
+    : `本人のセリフ本文だけを返し、吹き出しを区切る空行を保つ。強調する短い叫びの先頭に付いた${LOUD_MARKER}は維持してよい。段落先頭の空の括弧や壊れたマーカーを除く。`;
   const systemPrompt = [
     "生成済みの原文を推敲し、最終文だけを返す。問題のない部分は一字も変えない。",
     "",

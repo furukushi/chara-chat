@@ -8,7 +8,7 @@ import { CharacterReviewSheet } from "./character-menu";
 import { CollapsibleFrame } from "./widgets";
 import { FIELDS, errMsg } from "./shared";
 import type { CharacterSettingsTarget } from "./shared";
-import { SheetHeader, useBackdropClose } from "./sheets";
+import { ConfirmSheet, SheetHeader, useBackdropClose } from "./sheets";
 import { ImageSelectField } from "./image-edit";
 import type { SelectedImage } from "./image-edit";
 
@@ -361,6 +361,7 @@ function CharacterSettingsEditForm({
   submitLabel,
   initialInput,
   onInputChange,
+  onDirtyChange,
 }: {
   character: CharacterSettingsTarget | null;
   initial: SettingsFormInitial;
@@ -378,6 +379,8 @@ function CharacterSettingsEditForm({
   /** 手動作成用: 入力が変わるたび現在の内容を渡す（控えの保存用）。
    * 既存キャラの編集・下書き手編集では渡さない。 */
   onInputChange?: (input: ManualCreateInput) => void;
+  /** 未保存の変更があるかどうかを親シートへ伝える。 */
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const queryClient = useQueryClient();
   const isDraftEdit = !!onSaveFields;
@@ -540,6 +543,9 @@ function CharacterSettingsEditForm({
     }),
   );
   const isDirty = JSON.stringify(fields) !== initialFieldsJson;
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
 
   const save = useMutation({
     mutationFn: async () => {
@@ -1049,7 +1055,13 @@ function CharacterSettingsEditForm({
  * レビュー画面を開いている間はレビュー側の背景が上に重なるため、
  * 外側を押してもこのシートは閉じない。 */
 export function CharacterSettingsEditSheet({ character, onClose }: { character: CharacterSettingsTarget; onClose: () => void }) {
-  const backdropClose = useBackdropClose(onClose);
+  const [formDirty, setFormDirty] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(false);
+  const requestClose = () => {
+    if (formDirty) setConfirmClose(true);
+    else onClose();
+  };
+  const backdropClose = useBackdropClose(requestClose);
   const [showOutput, setShowOutput] = useState(false);
   const [showReview, setShowReview] = useState(false);
   const q = useQuery({
@@ -1070,7 +1082,7 @@ export function CharacterSettingsEditSheet({ character, onClose }: { character: 
       {...backdropClose}
     >
       <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-        <SheetHeader title={T.settingsEdit.title} closeAria={T.common.close} onClose={onClose} />
+        <SheetHeader title={T.settingsEdit.title} closeAria={T.common.close} onClose={requestClose} />
         {o && (
           <div className="mt-3 flex flex-col gap-4">
             <h3 className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.settingsEdit.sectionOverview}</h3>
@@ -1143,7 +1155,14 @@ export function CharacterSettingsEditSheet({ character, onClose }: { character: 
         )}
         {q.data && q.data.editable && (
           <div className="mt-3">
-            <CharacterSettingsEditForm character={character} initial={q.data} onClose={onClose} onOpenReview={() => setShowReview(true)} />
+            <CharacterSettingsEditForm
+              character={character}
+              initial={q.data}
+              onClose={requestClose}
+              onSaved={() => onClose()}
+              onOpenReview={() => setShowReview(true)}
+              onDirtyChange={setFormDirty}
+            />
           </div>
         )}
       </div>
@@ -1151,6 +1170,18 @@ export function CharacterSettingsEditSheet({ character, onClose }: { character: 
         <CharacterReviewSheet
           character={character}
           onBack={() => setShowReview(false)}
+        />
+      )}
+      {confirmClose && (
+        <ConfirmSheet
+          title="未保存の変更があります"
+          body="編集した内容は保存されていません。このまま閉じて破棄しますか？"
+          confirmLabel="破棄して閉じる"
+          onConfirm={() => {
+            setConfirmClose(false);
+            onClose();
+          }}
+          onCancel={() => setConfirmClose(false)}
         />
       )}
     </div>

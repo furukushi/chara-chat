@@ -15,8 +15,9 @@ export function shellPath(path: string) {
 
 export function novelCommand(command: string, outputPath: string = NOVEL_OUTPUT_PATH) {
   const path = shellPath(outputPath);
-  // pipefail はこの生成だけに適用。呼び出し元の errexit に関係なく結果を報告する。
-  return `(s=0; n=0; (set -o pipefail; ${command}) > ${path} || s=$?; if [ "$s" = 0 ]; then n=$(wc -c < ${path}) || s=$?; fi; echo "novel_exit=$s novel_bytes=$((n+0))")`;
+  // pipefail はこの生成だけに適用（POSIX /bin/sh のように非対応のシェルでは安全にスキップ）。
+  // 呼び出し元の errexit に関係なく結果を報告する。
+  return `(s=0; n=0; (if (set -o pipefail) 2>/dev/null; then set -o pipefail; fi; ${command}) > ${path} || s=$?; if [ "$s" = 0 ]; then n=$(wc -c < ${path}) || s=$?; fi; echo "novel_exit=$s novel_bytes=$((n+0))")`;
 }
 
 /** output_file_base64（output.txt の実バイト列）から生成本文を復元する。 */

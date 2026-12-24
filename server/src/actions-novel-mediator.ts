@@ -139,8 +139,7 @@ function jsonFixStateOf(work: NovelWorkRow): JsonFixState | null {
 /** 文章を「===見出し===」区切りで分割する（推敲の修正・シーン要約の取り出し用）。 */
 function splitSections(text: string): Map<string, string> {
   const out = new Map<string, string>();
-  const re = /^===(.+?)===\s*$/gm;
-  let last: { name: string; index: number } | null = null;
+  const re = /^===\s*(意図|修正理由|本文|要約|シーン\d+|要約\d+)\s*===\s*$/gm;
   let m: RegExpExecArray | null;
   const marks: { name: string; start: number; bodyStart: number }[] = [];
   while ((m = re.exec(text)) !== null) {
@@ -152,7 +151,6 @@ function splitSections(text: string): Map<string, string> {
     out.set(cur.name, text.slice(cur.bodyStart, end).trim());
   }
   if (!marks.length) out.set("", text.trim());
-  void last;
   return out;
 }
 
@@ -612,7 +610,7 @@ async function applyPolishFixResult(db: Db, novel: NovelRow, work: NovelWorkRow,
       .where(eq(schema.novelChapters.novelId, novel.id));
     sceneChapterNo = chapters.find((c) => c.id === scene.chapterId)?.chapterNo ?? null;
   }
-  if (output.includes("===修正なし===")) {
+  if (output.trim() === "===修正なし===" || (/^===修正なし===\s*$/m.test(output) && !/^===本文===\s*$/m.test(output))) {
     await db.insert(schema.novelPolishRecords).values({
       novelId: novel.id,
       stage: "fix",
@@ -631,7 +629,7 @@ async function applyPolishFixResult(db: Db, novel: NovelRow, work: NovelWorkRow,
     // 保存する本文からは段落頭の字下げ（全角スペース）を機械的に除去する。
     // 推敲履歴の rawResponse には元の出力がそのまま残る。
     const body = stripParagraphIndents(sections.get("本文") ?? "");
-    const summary = sections.get("要約") ?? "";
+    const summary = sections.get("要約")?.trim() || scene.summary;
     if (!body) throw new Error("推敲の修正本文が空です");
     await db.insert(schema.novelPolishRecords).values({
       novelId: novel.id,
@@ -678,7 +676,7 @@ async function applyWorkResult(db: Db, novel: NovelRow, work: NovelWorkRow, outp
   if (garbledCount > 0) {
     if (JSON_WORK_KINDS.has(work.kind)) {
       throw new JsonFormatError(
-        `生成結果に文字化け（�）が${garbledCount}箇所あります。内容は変えず、文字化けした箇所だけを文脈から復元して直してください。復元できない箇所はそのまま残してください。`,
+        `生成結果に文字化け（\uFFFD）が${garbledCount}箇所あります。内容は変えず、文字化けした箇所だけを文脈から復元して直してください。復元できない箇所はその文字を取り除いてください。`,
       );
     } else {
       throw new Error(`生成結果に文字化けが${garbledCount}箇所あります。再生成します`);
@@ -753,6 +751,11 @@ export const novelMediatorActions = {
         .from(schema.replyRequests)
         .where(inArray(schema.replyRequests.status, ["pending", "processing"]))
         .limit(1);
+      const busyCreates = await db
+        .select({ id: schema.characterCreateDrafts.id })
+        .from(schema.characterCreateDrafts)
+        .where(inArray(schema.characterCreateDrafts.status, ["pending", "processing"]))
+        .limit(1);
       const busyReviews = await db
         .select({ id: schema.reviews.id })
         .from(schema.reviews)
@@ -763,13 +766,14 @@ export const novelMediatorActions = {
         .from(schema.regenerations)
         .where(inArray(schema.regenerations.status, ["pending", "processing"]))
         .limit(1);
-      if (busyReplies.length || busyReviews.length || busyRegens.length) return { items: [] };
+      if (busyReplies.length || busyCreates.length || busyReviews.length || busyRegens.length) return { items: [] };
+      // 一時停止中・完成済み作品に pending が溜まっても後続の有効な作品が
+      // 飢餓にならないよう、全件から順に有効な1件を探す。
       const pendings = await db
         .select()
         .from(schema.novelWorkItems)
         .where(eq(schema.novelWorkItems.status, "pending"))
-        .orderBy(asc(schema.novelWorkItems.id))
-        .limit(5);
+        .orderBy(asc(schema.novelWorkItems.id));
       for (const work of pendings) {
         const novel = await getPlanNovel(db, work.novelId);
         if (!novel) continue;

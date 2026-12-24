@@ -1455,7 +1455,7 @@ export const voiceActions = {
           await db
             .update(schema.voiceJobs)
             .set({ ...VOICE_JOB_TERMINAL_SCRUB, status: "cancelled", errorKind: "voice_unset", errorDetail: "音声設定が未設定のため破棄しました", finishedAt: new Date() })
-            .where(eq(schema.voiceJobs.id, job.id));
+            .where(and(eq(schema.voiceJobs.id, job.id), eq(schema.voiceJobs.status, "running"), eq(schema.voiceJobs.claimToken, args.claim_token)));
           return { ok: false, discarded: true };
         }
       }
@@ -1463,7 +1463,7 @@ export const voiceActions = {
         await db
           .update(schema.voiceJobs)
           .set({ ...VOICE_JOB_TERMINAL_SCRUB, status: "cancelled", errorKind: "stale", errorDetail: "対象が削除または変更されたため破棄しました", finishedAt: new Date() })
-          .where(eq(schema.voiceJobs.id, job.id));
+          .where(and(eq(schema.voiceJobs.id, job.id), eq(schema.voiceJobs.status, "running"), eq(schema.voiceJobs.claimToken, args.claim_token)));
         return { ok: false, discarded: true };
       }
       const bytes = new Uint8Array(Buffer.from(args.audio_base64, "base64"));
@@ -1478,12 +1478,24 @@ export const voiceActions = {
       const settings = await readVoiceSettings(db);
       const ext = isMp3 ? "mp3" : "wav";
       const blobKey = `voice/${job.targetType}/${job.messageId}/${payload.cache_hash}.${ext}`;
-      await ctx.blobs.put(blobKey, bytes, { contentType: isMp3 ? "audio/mpeg" : "audio/wav" });
       const existing = await db
-        .select()
+        .select({ id: schema.voiceAssets.id, blobKey: schema.voiceAssets.blobKey })
         .from(schema.voiceAssets)
         .where(and(eq(schema.voiceAssets.targetType, job.targetType), eq(schema.voiceAssets.messageId, job.messageId)));
+      await ctx.blobs.put(blobKey, bytes, { contentType: isMp3 ? "audio/mpeg" : "audio/wav" });
       const now = new Date();
+      // 取消・再確保との競合を防ぐため、まず claim_token 一致を条件に succeeded へ遷移させる。
+      const finished = await db
+        .update(schema.voiceJobs)
+        .set({ ...VOICE_JOB_TERMINAL_SCRUB, status: "succeeded", errorKind: "", errorDetail: "", finishedAt: now })
+        .where(and(eq(schema.voiceJobs.id, job.id), eq(schema.voiceJobs.status, "running"), eq(schema.voiceJobs.claimToken, args.claim_token)))
+        .returning({ id: schema.voiceJobs.id });
+      if (!finished.length) {
+        if (existing[0]?.blobKey !== blobKey) {
+          await ctx.blobs.delete(blobKey).catch(() => {});
+        }
+        return { ok: false, discarded: true };
+      }
       const values = {
         targetType: job.targetType,
         targetId: job.targetId,
@@ -1508,23 +1520,22 @@ export const voiceActions = {
             ? new Date(now.getTime() + 100 * 365 * 24 * 60 * 60 * 1000)
             : new Date(now.getTime() + settings.retentionDays * 24 * 60 * 60 * 1000),
       };
-      if (existing[0]) {
-        if (existing[0].blobKey !== blobKey) {
-          await ctx.blobs.delete(existing[0].blobKey).catch(() => {});
-        }
-        await db.update(schema.voiceAssets).set(values).where(eq(schema.voiceAssets.id, existing[0].id));
-      } else {
-        await db.insert(schema.voiceAssets).values(values);
+      if (existing[0] && existing[0].blobKey !== blobKey) {
+        await ctx.blobs.delete(existing[0].blobKey).catch(() => {});
       }
       await db
-        .update(schema.voiceJobs)
-        .set({ ...VOICE_JOB_TERMINAL_SCRUB, status: "succeeded", errorKind: "", errorDetail: "", finishedAt: now })
-        .where(eq(schema.voiceJobs.id, job.id));
+        .insert(schema.voiceAssets)
+        .values(values)
+        .onConflictDoUpdate({
+          target: [schema.voiceAssets.targetType, schema.voiceAssets.messageId],
+          set: values,
+        });
       invalidateScopedQueries(ctx, [
         job.targetType === "novel"
           ? ["novel-voice", job.targetId]
           : ["voice-state", job.targetType === "dm" ? "chat" : "group", job.targetId],
         ["queue"],
+        ["home"],
       ]);
       return { ok: true, discarded: false };
     },
@@ -1550,19 +1561,22 @@ export const voiceActions = {
       }
       const safeDetail = redactFailureDetail((args.detail ?? "").trim());
       if (args.retryable && job.attempts < 2) {
-        await db
+        const retriedRows = await db
           .update(schema.voiceJobs)
           .set({ status: "pending", claimToken: "", claimedAt: null, errorKind: args.error_kind, errorDetail: safeDetail })
-          .where(eq(schema.voiceJobs.id, job.id));
+          .where(and(eq(schema.voiceJobs.id, job.id), eq(schema.voiceJobs.status, "running"), eq(schema.voiceJobs.claimToken, args.claim_token)))
+          .returning({ id: schema.voiceJobs.id });
+        if (!retriedRows.length) return { ok: false, retried: false };
         invalidateScopedQueries(ctx, [
           job.targetType === "novel"
             ? ["novel-voice", job.targetId]
             : ["voice-state", job.targetType === "dm" ? "chat" : "group", job.targetId],
           ["queue"],
+          ["home"],
         ]);
         return { ok: true, retried: true };
       }
-      await db
+      const failedRows = await db
         .update(schema.voiceJobs)
         .set({
           ...VOICE_JOB_TERMINAL_SCRUB,
@@ -1571,7 +1585,9 @@ export const voiceActions = {
           errorDetail: safeDetail,
           finishedAt: new Date(),
         })
-        .where(eq(schema.voiceJobs.id, job.id));
+        .where(and(eq(schema.voiceJobs.id, job.id), eq(schema.voiceJobs.status, "running"), eq(schema.voiceJobs.claimToken, args.claim_token)))
+        .returning({ id: schema.voiceJobs.id });
+      if (!failedRows.length) return { ok: false, retried: false };
       await addAppLog(
         db,
         "generation",
@@ -1594,6 +1610,7 @@ export const voiceActions = {
           ? ["novel-voice", job.targetId]
           : ["voice-state", job.targetType === "dm" ? "chat" : "group", job.targetId],
         ["queue"],
+        ["home"],
       ]);
       return { ok: true, retried: false };
     },
@@ -1632,7 +1649,7 @@ export const voiceActions = {
           .set({ voiceAutoPending: 0 })
           .where(inArray(schema.replyRequests.id, requestIds));
       }
-      if (res.length) invalidateScopedQueries(ctx, [["voice-state"], ["novel-voice"], ["queue"]]);
+      if (res.length) invalidateScopedQueries(ctx, [["voice-state"], ["novel-voice"], ["queue"], ["home"]]);
       return { cancelled: res.length };
     },
   }),

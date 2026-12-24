@@ -908,6 +908,7 @@ export async function buildPromptPreview(
         targetKind: target,
         contextLines,
         feedback: "〈今回の指摘〉",
+        preview: true,
       });
       return sysUser(built.systemPrompt, built.userPrompt);
     }
@@ -916,6 +917,7 @@ export async function buildPromptPreview(
         sourceJson: SOURCE_JSON,
         pastLines: on(options, "past") ? PAST_LINES : [],
         feedback: TIDY_REVIEW_FEEDBACK,
+        preview: true,
       });
       return sysUser(built.systemPrompt, built.userPrompt);
     }
@@ -950,6 +952,7 @@ export async function buildPromptPreview(
           ? [{ path: "〈変更項目〉", before: "〈変更前〉", after: "〈変更後〉" }]
           : [],
         feedback: "〈今回の再レビューの要望〉",
+        preview: true,
       });
       return sysUser(built.systemPrompt, built.userPrompt);
     }
@@ -988,6 +991,7 @@ export async function buildPromptPreview(
           feedback: on(options, "rereview") ? "〈修正指示〉" : "",
           intent: "〈作成の意図〉",
           sourceJson: "〈生成直後の下書き設定JSON〉",
+          preview: true,
         });
         return sysUser(built.systemPrompt, built.userPrompt);
       }

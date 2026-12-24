@@ -1116,16 +1116,19 @@ const ins = await db
 .returning({ id: schema.novelChapters.id});
 chapterIdByNo.set(i + 1, ins[0]!.id);
 }
-for (let i = 0; i < data.scenes.length; i++) {
-const s = data.scenes[i]!;
-await db.insert(schema.novelScenes).values({
+if (data.scenes.length > 0) {
+const sceneStmts = data.scenes.map((s, i) =>
+db.insert(schema.novelScenes).values({
 novelId: novel.id,
 planId: plan.id,
 sceneNo: i + 1,
 chapterId: s.chapter!= null? (chapterIdByNo.get(s.chapter)?? null): null,
 designJson: JSON.stringify(s),
 status: "pending",
-});
+}),
+);
+const [firstSceneStmt, ...restSceneStmts] = sceneStmts;
+if (firstSceneStmt) await db.batch([firstSceneStmt, ...restSceneStmts]);
 }
 // 作品メモの確定前／確定後分離: この時点の最新メモを
 // 確定前メモとして凍結し（版番号を frozen_memo_version に記録。以後その
@@ -1379,7 +1382,8 @@ if (stage === "overall" || stage === "style") {
     });
     return;
   }
-  const problems = [...data.problems, ...qualityChecks(scope)];
+  // continuityCandidates は polish_overall で照合・選別済みのため、ここでは分量チェックのみ合流させる。
+  const problems = [...data.problems, ...qualityChecks(scope, false, { includeContinuity: false })];
   const fix_queue = scope.filter((s) => problems.some((p) => p.scene_no === s.sceneNo)).map((s) => s.id);
   await updateNovel(db, novel.id, { polishStage: "fix", polishData: JSON.stringify({ ...data, problems, fix_queue }) });
   novel = await getNovelOrThrow(db, novel.id);

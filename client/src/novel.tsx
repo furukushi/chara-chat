@@ -3639,7 +3639,11 @@ function useNovelReaderDetail(novelId: number) {
   return useQuery({
     queryKey: ["novel", novelId],
     queryFn: () => api.getNovel({ novel_id: novelId, device_key: readerDeviceKey() }),
-    refetchInterval: (q) => (q.state.data?.work ? 5000 : 15000),
+    refetchInterval: (q) => {
+      if (q.state.data?.work) return 5000;
+      if (q.state.data?.novel.status === "done") return false;
+      return 15000;
+    },
   });
 }
 

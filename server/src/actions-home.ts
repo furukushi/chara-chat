@@ -1,7 +1,7 @@
 import { defineAction, z } from "@hatch/space-sdk";
 import type { Ctx } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
-import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lt, or, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { categoryDescendantIds, pruneAncestorCategoryIds } from "./category-tree";
 import { normalizeKanaForSearch, sortCharacterLike, sortCharacterOccurrencesByCategory } from "./character-list";
@@ -156,18 +156,52 @@ async function withheldListAdjustments(
   const chatIds = [...withheld.chat.keys()];
   const groupIds = [...withheld.group.keys()];
   if (!chatIds.length && !groupIds.length) return { chat, group };
-  const [charRows, chatMsgs, groupRows, groupMsgs] = await Promise.all([
+
+  const [charRows, groupRows] = await Promise.all([
     chatIds.length
       ? db
           .select({ id: schema.characters.id, lastReadSeq: schema.characters.lastReadSeq })
           .from(schema.characters)
           .where(inArray(schema.characters.id, chatIds))
       : Promise.resolve([] as { id: number; lastReadSeq: number }[]),
-    chatIds.length
+    groupIds.length
       ? db
+          .select({ id: schema.groups.id, lastReadSeq: schema.groups.lastReadSeq })
+          .from(schema.groups)
+          .where(inArray(schema.groups.id, groupIds))
+      : Promise.resolve([] as { id: number; lastReadSeq: number }[]),
+  ]);
+
+  const isWithheld = (
+    entry: VoiceWithheldBatches,
+    m: { id: number; requestId: number | null },
+    generated: boolean,
+  ) =>
+    generated &&
+    (entry.messageIds.has(m.id) || (m.requestId != null && entry.batchIds.has(m.requestId)));
+
+  const RECENT_WINDOW = 50;
+  const chatReadSeq = new Map(charRows.map((c) => [c.id, c.lastReadSeq]));
+  const groupReadSeq = new Map(groupRows.map((g) => [g.id, g.lastReadSeq]));
+
+  await Promise.all([
+    ...chatIds.map(async (chatId) => {
+      const entry = withheld.chat.get(chatId);
+      if (!entry) return;
+      const lastRead = chatReadSeq.get(chatId) ?? 0;
+      const [unreadRows, recentRows] = await Promise.all([
+        db
           .select({
             id: schema.messages.id,
-            characterId: schema.messages.characterId,
+            speaker: schema.messages.speaker,
+            requestId: schema.messages.requestId,
+            isTopic: schema.messages.isTopic,
+          })
+          .from(schema.messages)
+          .where(and(eq(schema.messages.characterId, chatId), gt(schema.messages.seq, lastRead))),
+        db
+          .select({
+            id: schema.messages.id,
             seq: schema.messages.seq,
             speaker: schema.messages.speaker,
             requestId: schema.messages.requestId,
@@ -175,29 +209,63 @@ async function withheldListAdjustments(
             createdAt: schema.messages.createdAt,
           })
           .from(schema.messages)
-          .where(inArray(schema.messages.characterId, chatIds))
-      : Promise.resolve(
-          [] as {
-            id: number;
-            characterId: number;
-            seq: number;
-            speaker: "user" | "character";
-            requestId: number | null;
-            isTopic: number;
-            createdAt: Date;
-          }[],
-        ),
-    groupIds.length
-      ? db
-          .select({ id: schema.groups.id, lastReadSeq: schema.groups.lastReadSeq })
-          .from(schema.groups)
-          .where(inArray(schema.groups.id, groupIds))
-      : Promise.resolve([] as { id: number; lastReadSeq: number }[]),
-    groupIds.length
-      ? db
+          .where(eq(schema.messages.characterId, chatId))
+          .orderBy(desc(schema.messages.seq))
+          .limit(RECENT_WINDOW),
+      ]);
+      let unreadCount = 0;
+      for (const m of unreadRows) {
+        if (m.speaker !== "character") continue;
+        if (isWithheld(entry, m, m.isTopic !== 1)) continue;
+        unreadCount++;
+      }
+      let lastActivityAt: string | null = null;
+      for (const m of recentRows) {
+        if (isWithheld(entry, m, m.speaker === "character" && m.isTopic !== 1)) continue;
+        lastActivityAt = m.createdAt.toISOString();
+        break;
+      }
+      // 直近50件がすべて保留だった場合のみ、それ以前を遡って探す。
+      if (lastActivityAt === null && recentRows.length === RECENT_WINDOW) {
+        const minSeq = recentRows[recentRows.length - 1]!.seq;
+        const older = await db
+          .select({
+            id: schema.messages.id,
+            speaker: schema.messages.speaker,
+            requestId: schema.messages.requestId,
+            isTopic: schema.messages.isTopic,
+            createdAt: schema.messages.createdAt,
+          })
+          .from(schema.messages)
+          .where(and(eq(schema.messages.characterId, chatId), lt(schema.messages.seq, minSeq)))
+          .orderBy(desc(schema.messages.seq));
+        for (const m of older) {
+          if (isWithheld(entry, m, m.speaker === "character" && m.isTopic !== 1)) continue;
+          lastActivityAt = m.createdAt.toISOString();
+          break;
+        }
+      }
+      chat.set(chatId, { unreadCount, lastActivityAt });
+    }),
+    ...groupIds.map(async (groupId) => {
+      const entry = withheld.group.get(groupId);
+      if (!entry) return;
+      const lastRead = groupReadSeq.get(groupId) ?? 0;
+      const [unreadRows, recentRows] = await Promise.all([
+        db
           .select({
             id: schema.groupMessages.id,
-            groupId: schema.groupMessages.groupId,
+            kind: schema.groupMessages.kind,
+            requestId: schema.groupMessages.requestId,
+            isTopic: schema.groupMessages.isTopic,
+            userAuthored: schema.groupMessages.userAuthored,
+            aiAuthored: schema.groupMessages.aiAuthored,
+          })
+          .from(schema.groupMessages)
+          .where(and(eq(schema.groupMessages.groupId, groupId), gt(schema.groupMessages.seq, lastRead))),
+        db
+          .select({
+            id: schema.groupMessages.id,
             seq: schema.groupMessages.seq,
             kind: schema.groupMessages.kind,
             requestId: schema.groupMessages.requestId,
@@ -207,76 +275,55 @@ async function withheldListAdjustments(
             createdAt: schema.groupMessages.createdAt,
           })
           .from(schema.groupMessages)
-          .where(inArray(schema.groupMessages.groupId, groupIds))
-      : Promise.resolve(
-          [] as {
-            id: number;
-            groupId: number;
-            seq: number;
-            kind: "user" | "character" | "raw" | "narration";
-            requestId: number | null;
-            isTopic: number;
-            userAuthored: number;
-            aiAuthored: number;
-            createdAt: Date;
-          }[],
-        ),
+          .where(eq(schema.groupMessages.groupId, groupId))
+          .orderBy(desc(schema.groupMessages.seq))
+          .limit(RECENT_WINDOW),
+      ]);
+      const isGenerated = (m: {
+        kind: "user" | "character" | "raw" | "narration";
+        isTopic: number;
+        userAuthored: number;
+        aiAuthored: number;
+      }) =>
+        m.isTopic !== 1 &&
+        m.userAuthored !== 1 &&
+        (m.kind === "character" || m.kind === "narration" || m.aiAuthored === 1);
+      let unreadCount = 0;
+      for (const m of unreadRows) {
+        if (m.kind !== "character" && m.kind !== "narration") continue;
+        if (isWithheld(entry, m, isGenerated(m))) continue;
+        unreadCount++;
+      }
+      let lastActivityAt: string | null = null;
+      for (const m of recentRows) {
+        if (isWithheld(entry, m, isGenerated(m))) continue;
+        lastActivityAt = m.createdAt.toISOString();
+        break;
+      }
+      if (lastActivityAt === null && recentRows.length === RECENT_WINDOW) {
+        const minSeq = recentRows[recentRows.length - 1]!.seq;
+        const older = await db
+          .select({
+            id: schema.groupMessages.id,
+            kind: schema.groupMessages.kind,
+            requestId: schema.groupMessages.requestId,
+            isTopic: schema.groupMessages.isTopic,
+            userAuthored: schema.groupMessages.userAuthored,
+            aiAuthored: schema.groupMessages.aiAuthored,
+            createdAt: schema.groupMessages.createdAt,
+          })
+          .from(schema.groupMessages)
+          .where(and(eq(schema.groupMessages.groupId, groupId), lt(schema.groupMessages.seq, minSeq)))
+          .orderBy(desc(schema.groupMessages.seq));
+        for (const m of older) {
+          if (isWithheld(entry, m, isGenerated(m))) continue;
+          lastActivityAt = m.createdAt.toISOString();
+          break;
+        }
+      }
+      group.set(groupId, { unreadCount, lastActivityAt });
+    }),
   ]);
-  const isWithheld = (
-    entry: VoiceWithheldBatches,
-    m: { id: number; requestId: number | null },
-    generated: boolean,
-  ) =>
-    generated &&
-    (entry.messageIds.has(m.id) || (m.requestId != null && entry.batchIds.has(m.requestId)));
-  const note = (
-    map: Map<number, WithheldListAdjustment>,
-    targetId: number,
-    createdAt: Date,
-    unread: boolean,
-  ) => {
-    let adj = map.get(targetId);
-    if (!adj) {
-      adj = { unreadCount: 0, lastActivityAt: null };
-      map.set(targetId, adj);
-    }
-    const iso = createdAt.toISOString();
-    if (adj.lastActivityAt === null || iso > adj.lastActivityAt) adj.lastActivityAt = iso;
-    if (unread) adj.unreadCount++;
-  };
-  // 発言が保留分しか無い対象でも補正値（未読0・最終活動なし）を返す。
-  for (const id of chatIds) chat.set(id, { unreadCount: 0, lastActivityAt: null });
-  for (const id of groupIds) group.set(id, { unreadCount: 0, lastActivityAt: null });
-  const chatReadSeq = new Map(charRows.map((c) => [c.id, c.lastReadSeq]));
-  for (const m of chatMsgs) {
-    const entry = withheld.chat.get(m.characterId);
-    if (!entry) continue;
-    // 生成発言の判定はチャット画面の保留判定（voiceAutoplayWithholdForTarget）と同じ。
-    if (isWithheld(entry, m, m.speaker === "character" && m.isTopic !== 1)) continue;
-    note(
-      chat,
-      m.characterId,
-      m.createdAt,
-      m.speaker === "character" && m.seq > (chatReadSeq.get(m.characterId) ?? 0),
-    );
-  }
-  const groupReadSeq = new Map(groupRows.map((g) => [g.id, g.lastReadSeq]));
-  for (const m of groupMsgs) {
-    const entry = withheld.group.get(m.groupId);
-    if (!entry) continue;
-    const generated =
-      m.isTopic !== 1 &&
-      m.userAuthored !== 1 &&
-      (m.kind === "character" || m.kind === "narration" || m.aiAuthored === 1);
-    if (isWithheld(entry, m, generated)) continue;
-    note(
-      group,
-      m.groupId,
-      m.createdAt,
-      (m.kind === "character" || m.kind === "narration") &&
-        m.seq > (groupReadSeq.get(m.groupId) ?? 0),
-    );
-  }
   return { chat, group };
 }
 
@@ -649,6 +696,8 @@ export const homeActions = {
       const sort = args.sort ?? prefs;
       // 最近話した順の時だけ、最終発言時刻の集計を読む。
       let lastActivityById = new Map<number, string | null>();
+      let cachedWithheld: VoiceAutoplayWithheld | null = null;
+      let cachedWithheldAdj: Awaited<ReturnType<typeof withheldListAdjustments>> | null = null;
       if (sort === "recent") {
         const rows = await db
           .select({
@@ -663,13 +712,13 @@ export const homeActions = {
         // 音声自動生成中の返信は未着扱い: その時刻では新着順の前に
         // 移動しないよう、保留分を除いた最終活動時刻へ差し替える
         // （並び順の確定前に全キャラ分で判定する）。
-        const withheldAll = await voiceAutoplayWithheldBatches(ctx, db, {
+        cachedWithheld = await voiceAutoplayWithheldBatches(ctx, db, {
           deviceKey: args.device_key,
           chats: orderRows.map((c) => ({ id: c.id, voiceMode: c.voiceMode })),
           groups: [],
         });
-        const adjAll = await withheldListAdjustments(db, withheldAll);
-        for (const [id, adj] of adjAll.chat) lastActivityById.set(id, adj.lastActivityAt);
+        cachedWithheldAdj = await withheldListAdjustments(db, cachedWithheld);
+        for (const [id, adj] of cachedWithheldAdj.chat) lastActivityById.set(id, adj.lastActivityAt);
       }
       const needle = normalizeKanaForSearch((args.search ?? "").trim());
       const filter = args.category_filter ?? "all";
@@ -720,12 +769,14 @@ export const homeActions = {
         const slicePairs = slice
           .map((o) => ({ row: byId.get(o.item.id), sectionId: o.sectionId }))
           .filter((p): p is { row: CharacterLightRow; sectionId: number | null } => p.row != null);
-        const withheld = await voiceAutoplayWithheldBatches(ctx, db, {
-          deviceKey: args.device_key,
-          chats: slicePairs.map((p) => ({ id: p.row.id, voiceMode: p.row.voiceMode })),
-          groups: [],
-        });
-        const withheldAdj = await withheldListAdjustments(db, withheld);
+        const withheld =
+          cachedWithheld ??
+          (await voiceAutoplayWithheldBatches(ctx, db, {
+            deviceKey: args.device_key,
+            chats: slicePairs.map((p) => ({ id: p.row.id, voiceMode: p.row.voiceMode })),
+            groups: [],
+          }));
+        const withheldAdj = cachedWithheldAdj ?? (await withheldListAdjustments(db, withheld));
         characters = await buildCharacterItems(
           ctx,
           slicePairs.map((p) => p.row),

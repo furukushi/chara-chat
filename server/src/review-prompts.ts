@@ -32,6 +32,7 @@ export function buildTidyReviewPrompt(input: {
   sourceJson: string;
   pastLines: string[];
   feedback: string;
+  preview?: boolean;
 }): { systemPrompt: string; userPrompt: string } {
   const tidySystemPrompt = [
     "あなたは、キャラクター設定JSONの見直し担当です。これは「指示書に沿って整理」です。特定の指摘への対応ではなく、以下の指示書に沿って設定の全欄を整理（削除・移動・圧縮・重複排除）します。整理の結果は自動では適用されず、利用者が差分と改訂の意図を確認して承認した時に初めて適用されます。",
@@ -39,7 +40,7 @@ export function buildTidyReviewPrompt(input: {
     "--- 見直しの方針（厳守） ---",
     "- 目的は、キャラクターの再現精度を保ったまま、会話生成に不要な情報を取り除くことである。不要な情報は削って短くしつつ、再現に必要な情報はしっかり押さえて残す。",
     "- 新しい事実を足さない。整理は削除・移動・圧縮・一般化だけを行い、設定に無い内容を推測で補わない。判断に迷うものは残し、その旨を改訂の意図に書く。",
-    "- 反応・振る舞いの特徴の頻度が文章で書かれている場合は、数値（frequency / level など、その項目に実在する数値）に直す。",
+    "- 反応・振る舞いの特徴の頻度が文章で書かれている場合は、数値（frequency / level など、その項目に実在する数値）に直し、変更対象の特性から派生値 effective_frequency と frequency_is_custom を取り除く。",
     "- 利用者固有の関係・呼び方は生成に使わないため、他の欄にある記述は消す。ただし、キャラの性質そのものである関係傾向は、利用者を特定しない形に一般化して flavor.traits 等に残す。互換用の background.user_relationship と call_user_as はアプリが別途保持するため出力不要。",
     "- 過去のレビューで適用済みの修正は維持する（取り消されたものは除く）。ただし、その修正自体が指示書に反して冗長である場合は、整理の一環として削ってよい。",
     REVIEW_LINE_NO_RECENCY,
@@ -56,11 +57,11 @@ export function buildTidyReviewPrompt(input: {
     "- キー構造・値の形式は元のまま保持する。空になった欄は、元の形式のまま空文字・null・空配列で残す。",
     "- background.portrayal_focus（演じる時期・状況）の本文は指示書に沿って整えてよいが、background.portrayal_focus_status は書き換えないこと。",
     "- background.video_notes（行動・態度の補足）は整理の対象である。他欄に反映済みの内容や重複は削り、未反映の観察所見だけを残す。",
-    "- 会話生成に渡らない欄（background.links、background.video_urls、theme_color、speech.tuning）は整理の対象外であり、変更しないこと。ただし、それらと同じ内容が生成に渡る欄に書かれている場合は、生成側の重複を削ること。外見の特徴欄（image_base.elements）は生成に渡る外見の正本であり整理の対象である。要点だけを残し、人物設定（background.text）冒頭の外見要点文など他の欄にある外見の記述は、外見の特徴欄へ移して一元化し、元の欄からは削ること（外見の特徴欄に既に同じ内容があれば重ねて足さない。材料が無ければ推測で足さない）。",
+    "- 会話生成に渡らない欄（background.links、background.link_summary、background.video_urls、theme_color、speech.tuning）は整理の対象外であり、変更しないこと。ただし、それらと同じ内容が生成に渡る欄に書かれている場合は、生成側の重複を削ること。外見の特徴欄（image_base.elements）は生成に渡る外見の正本であり整理の対象である。要点だけを残し、人物設定（background.text）冒頭の外見要点文など他の欄にある外見の記述は、外見の特徴欄へ移して一元化し、元の欄からは削ること（外見の特徴欄に既に同じ内容があれば重ねて足さない。材料が無ければ推測で足さない）。",
   ].join("\n");
   const tidyUserPrompt = [
     "--- 対象キャラクターの現在の設定JSON ---",
-    reviewProfileJson(input.sourceJson),
+    input.preview ? input.sourceJson : reviewProfileJson(input.sourceJson),
     "",
     "--- このキャラクターの過去のレビュー（指摘と見直し結果の要約） ---",
     ...(input.pastLines.length ? input.pastLines : ["（過去のレビューはありません）"]),
@@ -81,6 +82,7 @@ export function buildRereviewPrompt(input: {
   parentIntent: string;
   parentDiff: { path: string; before: string; after: string }[];
   feedback: string;
+  preview?: boolean;
 }): { systemPrompt: string; userPrompt: string } {
   const rereviewSystemPrompt = [
     "あなたは、キャラクター設定JSONの見直し担当です。これは「再レビュー」です。前回のレビューの見直し結果が、利用者の意図通りではありませんでした。前回のレビューで得たレスポンス・改訂の意図・変更内容と、対象の発言（あれば）だけを材料に、今回の要望に沿って設定を再度見直します。その他のチャット履歴は材料にしません。",
@@ -110,7 +112,7 @@ export function buildRereviewPrompt(input: {
   ].join("\n");
   const rereviewUserPrompt = [
     "--- 対象キャラクターの現在の設定JSON ---",
-    reviewProfileJson(input.sourceJson),
+    input.preview ? input.sourceJson : reviewProfileJson(input.sourceJson),
     "",
     "--- 前回のレビューの対象 ---",
     ...input.parentTargetLines,
@@ -143,6 +145,7 @@ export function buildManualReviewPrompt(input: {
   targetKind: string;
   contextLines: string[];
   feedback: string;
+  preview?: boolean;
 }): { systemPrompt: string; userPrompt: string } {
   const systemPrompt = [
     "あなたは、キャラクター設定JSONの見直し担当です。利用者からの指摘を受けて、キャラクター設定を修正します。",
@@ -173,7 +176,7 @@ export function buildManualReviewPrompt(input: {
   ].join("\n");
   const userPrompt = [
     "--- 対象キャラクターの現在の設定JSON ---",
-    reviewProfileJson(input.sourceJson),
+    input.preview ? input.sourceJson : reviewProfileJson(input.sourceJson),
     "",
     "--- このキャラクターの過去のレビュー（指摘と見直し結果の要約） ---",
     ...(input.pastLines.length ? input.pastLines : ["（過去のレビューはありません）"]),
@@ -200,12 +203,10 @@ export const AUTO_CREATE_REVIEW_FEEDBACK =
   "利用者の説明と食い違う箇所を修正し、人物設定・話し方・挨拶・反応の特徴が一貫しているか確認してください。生成済み設定はWeb検索で確認した情報や人物像から具体化した表現を含む場合があります。利用者の説明に直接書かれていないという理由だけで妥当な設定を削除せず、挨拶・発話例・反応は資料に同一表現が無いことだけを理由に削除しないでください。不足は確認できた事実や人物像から自然に具体化できる範囲で補い、未確認の事実・他作品や別時期の設定の混入・過剰な創作・重複・メタ表現があれば修正してください。Web検索が利用できない場合は、作成の意図で確認不能とされた事実を推測で埋めないでください。すでに十分で妥当な内容は維持してください。theme_color は生成時に決めたアバターの枠色であり、原則そのまま保ってください。欠けている・#rrggbb形式でない場合だけ、外見の特徴や人物像から特徴的な色を判別して補ってください。";
 
 /**
- * キャラクター自動作成の生成後見直し。既存の設定全体レビュー
- * （buildManualReviewPrompt）と同じ方針・出力形式で、材料は生成直後の
- * 下書き設定JSONと、元の入力（名前・説明・修正指示）と作成の意図。
- * 実行するAIは全体設定「返信を考えるAI」（呼び出し側が engine / model
- * を付ける）。結果は下書きへ反映してから確認待ちにするため、ここでは
- * 承認待ちの改訂行は作らない（completeCharacterCreate が受理する）。
+ * キャラクター自動作成の生成後見直し。
+ * 生成直後の下書き設定JSON（id なし）を対象に、元の入力（名前・説明・
+ * 修正指示）と作成の意図と照らし合わせて整合性・冗長さを監査する専用
+ * プロンプト。実行するAIは全体設定「返信を考えるAI」。
  */
 export function buildAutoCreateReviewPrompt(input: {
   name: string;
@@ -213,26 +214,52 @@ export function buildAutoCreateReviewPrompt(input: {
   feedback: string;
   intent: string;
   sourceJson: string;
+  preview?: boolean;
 }): { systemPrompt: string; userPrompt: string } {
-  const contextLines = [
-    "（このレビューは、キャラクター自動作成で生成されたばかりの設定に対する見直しです。対象の発言はありません。生成の元になった入力は次の通りです。作成の意図に出典・空欄理由・具体化／補完した箇所が書かれている場合は、それも材料として扱ってください）",
+  const systemPrompt = [
+    "あなたは、キャラクター自動作成で生成されたばかりの設定JSON（avatar-profile形式）を見直す監査担当です。元の入力（名前・説明・修正指示）と作成の意図と照合し、食い違い・重複・メタ表現・不自然な創作があれば最小限に整えます。すでに十分で妥当な設定なら変更なしで返してください。",
     "",
+    "--- 見直しの方針（厳守） ---",
+    "- 目的は、キャラクターの再現精度と一貫性を高めることである。否定文（「〜しない」「〜ではない」など）や冗長な説明を足して膨らませてはならない。",
+    "- 生成済み設定はWeb検索で確認した情報や、説明の雰囲気から自然に具体化した表現を含む場合がある。説明に直接書かれていないという理由だけで妥当な設定・挨拶・発話例・反応を削除しない。",
+    "- 説明や修正指示で利用者が「お任せ」「補ってほしい」等の創作・補完を求めている部分について、作成時に補われた設定は方向性に矛盾しない限り削らず尊重する。",
+    "- Web検索が利用できない場合は、作成の意図で確認不能とされた事実を推測で埋めない。",
+    "- 反応・振る舞いの特徴の頻度は frequency（全体に従う場合は null）または全体の flavor.level を数値で調整し、派生値 effective_frequency と frequency_is_custom を入れない。",
+    "- 互換用の background.user_relationship と call_user_as は出力不要。利用者固有の関係・呼び方は他の欄にも書かない。",
+    "- theme_color は生成時に決めたアバターの枠色であり、妥当な #rrggbb 形式ならそのまま保つ。欠けている・形式不正な場合のみ、外見の特徴や人物像から特徴的な色を #rrggbb 形式で補う。",
+    "",
+    "--- キャラ設定の指示書（欄の役割と書かない情報） ---",
+    SETTINGS_GUIDE,
+    "",
+    REVIEW_MATERIAL_NOTE,
+    "--- 出力のルール（厳守） ---",
+    `- 設定を変更する場合は、修正後の設定JSON全文（format は "avatar-profile"、name は元の名前そのまま）を返し、その直後に改行を挟んで「${INTENT_MARKER}」という行を1行だけ置き、その後に改訂の意図を書く。前置き・コードフェンス（\`\`\`）・マークダウンは一切付けない。`,
+    `- 設定を変更しない（変更なし）と判断した場合は、設定JSONを一切出力しない。1行目に「${NO_CHANGE_MARKER}」とだけ書き、続けて「${INTENT_MARKER}」の行を1行だけ置き、その後に変更しなかった理由を書く。`,
+    "- 改訂の意図には、どこをどう整えたか（変更なしの場合は妥当と判断した理由）を簡潔に書く。意図の文章は設定JSONに含めない。",
+    "- キー構造・値の形式は元の下書きJSONに揃える（id・updated_at・background.links・background.video_urls は新たに足さない）。",
+  ].join("\n");
+  const userLines = [
+    "--- 生成直後の下書き設定JSON ---",
+    input.preview ? input.sourceJson : reviewProfileJson(input.sourceJson),
+    "",
+    "--- 元の入力 ---",
     `名前: ${input.name}`,
     "",
     "説明:",
     input.description,
   ];
   if (input.feedback.trim()) {
-    contextLines.push("", "修正指示（再レビュー）:", input.feedback);
+    userLines.push("", "--- 利用者からの修正指示（再レビュー） ---", input.feedback);
   }
   if (input.intent.trim()) {
-    contextLines.push("", "作成の意図:", input.intent);
+    userLines.push("", "--- 作成の意図 ---", input.intent);
   }
-  return buildManualReviewPrompt({
-    sourceJson: input.sourceJson,
-    pastLines: [],
-    targetKind: "settings",
-    contextLines,
-    feedback: AUTO_CREATE_REVIEW_FEEDBACK,
-  });
+  userLines.push(
+    "",
+    "--- 見直しの観点 ---",
+    AUTO_CREATE_REVIEW_FEEDBACK,
+    "",
+    `上記を踏まえて下書き設定を見直し、修正が必要な場合は修正後の設定JSON全文と「${INTENT_MARKER}」以降の改訂の意図を、修正不要な場合は1行目に「${NO_CHANGE_MARKER}」と「${INTENT_MARKER}」以降の理由だけを出力してください。`,
+  );
+  return { systemPrompt, userPrompt: userLines.join("\n") };
 }

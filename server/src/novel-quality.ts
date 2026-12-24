@@ -23,17 +23,18 @@ export function continuityCandidates(s: Scene): Problem[] {
   const issues = record(s.continuityJson).issues;
   if (!Array.isArray(issues)) return [];
   return issues.flatMap(i => {
-    if (!i?.quote || !i.prior_quote || !s.body.includes(i.quote)) return [];
+    if (!i || typeof i.quote !== "string" || !i.quote || typeof i.prior_quote !== "string" || !i.prior_quote || !s.body.includes(i.quote)) return [];
     const from = i.prior_scene === 0 ? "場面の前提" : `シーン${i.prior_scene}`;
     return [{ scene_no: s.sceneNo, issue:
-      `矛盾候補（要照合） ${from}「${i.prior_quote}」と本文「${i.quote}」。${i.reason ?? ""}` }];
+      `矛盾候補（要照合） ${from}「${i.prior_quote}」と本文「${i.quote}」。${typeof i.reason === "string" ? i.reason : ""}` }];
   });
 }
 
 // 修正で後続シーンの検査記録が無効になる前に、根拠をキューと一緒に保存する。
-export function qualityChecks(scenes: Scene[], recheck = false): Problem[] {
+export function qualityChecks(scenes: Scene[], recheck = false, opts?: { includeContinuity?: boolean }): Problem[] {
+  const includeContinuity = opts?.includeContinuity ?? true;
   return scenes.flatMap(s => {
-    const checks = continuityCandidates(s);
+    const checks = includeContinuity ? continuityCandidates(s) : [];
     const size = volume(s);
     if (!recheck && size && (size.ratio < 0.6 || size.ratio > 1.6)) {
       const focus = size.ratio < 1
@@ -53,9 +54,9 @@ export function designEchoes(s: Scene): string[] {
   for (const key of ["source_facts", "relationship_shift", "character_drive", "narrator_belief", "pace", "turning_point"]) {
     const value = design[key];
     if (typeof value !== "string") continue;
-    const source = value.replace(/[\s、。]/g, "");
-    for (let i = 0; i + 18 <= source.length; i++) {
-      const sample = source.slice(i, i + 18);
+    const chars = Array.from(value.replace(/[\s、。]/g, ""));
+    for (let i = 0; i + 18 <= chars.length; i++) {
+      const sample = chars.slice(i, i + 18).join("");
       if (body.includes(sample)) {
         matches.push(`シーン${s.sceneNo} 設計文との一致候補「${sample}…」`);
         break;

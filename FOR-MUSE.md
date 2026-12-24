@@ -12,10 +12,10 @@
 
 ## セットアップ手順
 
-1. このリポジトリの内容で、fullstack の Muse Space を作成する（slug は環境に合わせてよい。仲介手順文の自アプリ slug は実行時に差し替えられる）。
+1. このリポジトリの内容で、fullstack の Muse Space を作成する（slug は環境に合わせてよい。別の slug を使う場合は `space.json` の `slug`、`package.json` の `name`、`client/index.html` の `data-space-slug` をその環境の slug へ揃える。仲介手順文の自アプリ slug は実行時に差し替えられる）。
 2. 生成駆動の定期実行を設定する：5分間隔で `signalAll` アクションを呼ぶ cron。生成の仕事がキューへ入った時点でもアプリ側から仲介が起動されるため、この巡回は予備で、時刻到来分（スケジュール発火・自動議題）・保留解除・取りこぼしの回収を担う。返信生成・レビュー・再生成・議題作成・小説の各工程・キャラ自動作成が対象。
 3. 返信通知をチャットへ配送する場合は、5分間隔で `getPendingNotifications` を確認し、items があれば `ackNotifications` してから本文をそのまま配送する定期実行も設定する（通知設定が OFF でも、ログイン切れの通知だけは届く）。
-4. 生成エンジンは全体設定「返信を考えるAI」で選ぶ。既定は Muse（仲介自身）で、この場合は生成用AI CLIのインストールもログインも不要である。他のエンジンは選んだ場合だけ、その依存を用意する（下の依存表を参照）。選択中のエンジンが未導入・未ログインの時だけ設定画面で赤色警告が出る。警告文に従って対象AIを導入・ログイン（GeminiはAPIキー設定）し動作確認まで済ませたら、`markEngineLoginVerified` アクションで設定完了を記録すること（認証情報ファイルの有無判定が実行環境の制約でファイルを見つけられない場合でも、警告が正しく消える）。ログインが切れると生成は「ログイン待ち」、使用量上限・クレジット枯渇は「制限待ち」としてキューに保持され、解消後の `signalAll` で自動再開する。「自動」議題・小説の表紙生成はエンジンによらず仲介固定。小説のリサーチ（構想前の事前リサーチと構想後の不足情報リサーチ）と構想系の生成は、Web検索が可能なエンジン（Muse／Antigravity CLI／Claude／Codex CLI／Gemini）では検索を有効化して実行し、GitHub Copilot の時だけリサーチを仲介へ振り替える（構想系は検索なし）。チャット／グループごとのWeb検索ON/OFF（既定OFF）があり、Antigravity CLI・Claude Code・Codex CLI では生成側が検索できる（Copilot CLI にはWeb検索ツールが無く検索なし生成）。
+4. 生成エンジンは全体設定「返信を考えるAI」で選ぶ。既定は Muse（仲介自身）で、この場合は生成用AI CLIのインストールもログインも不要である。他のエンジンは選んだ場合だけ、その依存を用意する（下の依存表を参照）。選択中のエンジンが未導入・未ログインの時だけ設定画面で赤色警告が出る。警告文に従って対象AIを導入・ログイン（GeminiはAPIキー設定）し動作確認まで済ませたら、`markEngineLoginVerified` アクションで設定完了を記録すること（認証情報ファイルの有無判定が実行環境の制約でファイルを見つけられない場合でも、警告が正しく消える）。ログインが切れると生成は「ログイン待ち」、使用量上限・クレジット枯渇は「制限待ち」としてキューに保持され、解消後の `signalAll` で自動再開する。「自動」議題・小説の表紙生成はエンジンによらず仲介固定。小説のリサーチ（構想前の事前リサーチと構想後の不足情報リサーチ）と構想系の生成は、Web検索が可能なエンジン（Muse／Antigravity CLI／Claude／Codex CLI／Gemini）では検索を有効化して実行し、GitHub Copilot の時だけリサーチを仲介へ振り替える（構想系は検索なし）。チャット／グループごとのWeb検索ON/OFF（既定OFF）があり、Muse・Antigravity CLI・Claude Code・Codex CLI・Gemini（直接API経路）では生成側が検索できる（Copilot CLI および Gemini 接続ヘルパー経路にはWeb検索ツールが無く検索なし生成）。
 
    | 機能 | 必要なもの |
    | --- | --- |
@@ -57,7 +57,7 @@
    irodori-cpu pull irodori-tts-v5-mf
    ```
 
-   モデル名は環境変数 `CHARA_CHAT_IRODORI_MODEL` で変えられる（同梱アダプタだけが環境から直接読む。irodori-cpu が受け付けるモデル名を指定し、そのモデルを取得しておくこと）。
+   モデル名は環境変数 `CHARA_CHAT_IRODORI_MODEL` で変えられる（privileged 側のサンプル合成および同梱アダプタの実行時探索が環境から直接読む。irodori-cpu が受け付けるモデル名または `.gguf` 実体パスを指定すること）。
 3. 同梱アダプタの実行には python3 が要る。ffmpeg があると成果物は MP3（24kHzモノラル、ビットレートは全体設定の値。既定32kbps）になり、無い場合は WAV のまま返る。
 4. 声ファイルを作る。1人が話している参照音声（WAVE、数秒から数十秒程度。複数ファイルも渡せる）から作る。
 
@@ -152,7 +152,7 @@
 
 Muse 以外の生成エンジン・音声・アバター連携は任意機能である。既に導入・ログイン済みの対象は必要な設定で使えるようにし、新規導入・ログイン・キー登録は勝手に進めず提案に留める（キー登録が必要な場合は、利用者に安全な登録方法で対応を依頼し、値をチャットやコードへ書かせない）。
 
-設定は、その環境が提供するSpace／プロセス向けの仕組みで保持し、環境固有の値を公開リポジトリへ戻さない（コミット・PRに含めない）。その仕組みが無い場合、アバター管理 slug だけは `server/src/env-defaults.ts` の `DEFAULT_AVATAR_MANAGER_SLUG` へ書いてよいが、環境内だけに保持して公開差分から確実に除外できる場合に限る。他のパス類はコードへ直書きせず、既定で不足する場合は提案に回す。
+設定は、その環境が提供するSpace／プロセス向けの仕組みで保持し、環境固有の値を公開リポジトリへ戻さない（コミット・PRに含めない）。その仕組みが無い場合や privileged 側のサンドボックスからホーム配下が見えない環境では、`server/src/env-defaults.ts` の各宣言既定値（`DEFAULT_AVATAR_MANAGER_SLUG`、`DEFAULT_ANTIGRAVITY_BIN`、`DEFAULT_GEMINI_HELPER_PATH`、`DEFAULT_VOICE_DIR`、`DEFAULT_IRODORI_BIN`、`DEFAULT_IRODORI_MODEL`、`DEFAULT_DECLARED_VOICES`）へ実在・動作確認済みの値を書いてよいが、環境内だけに保持して公開差分から確実に除外できる場合に限る。それ以外のパス類はコードへ直書きせず、既定で不足する場合は提案に回す。
 
 設定後は、アプリ自身の利用可否判定（エンジンの導入・ログイン状態、アバター管理ツールの有無、音声生成ツールの有無）で実際に有効になったか確認する。無効のままなら設定済みとは報告せず、理由と必要な対応を提案に含める。完了報告は「設定した項目／既定で足りた項目（既存設定を維持したものを含む）／提案した項目／該当なし」に分ける。対象も利用希望も無い項目は「該当なし」、確認できなかった項目は理由を添えて「提案した項目」とする。
 
@@ -184,15 +184,17 @@ Muse 以外の生成エンジン・音声・アバター連携は任意機能で
 | `CHARA_CHAT_GEMINI_HELPER_PATH` | Gemini接続ヘルパーのパス | 空（未指定時は `server/src/env-defaults.ts` の宣言既定値、それも無ければ直接API経路） |
 | `CHARA_CHAT_GEMINI_ADAPTER_PATH` | Gemini生成アダプタのパス（明示指定時のみ。実在しなければ未導入で、同梱へ切り替えない） | 空（未指定時は privileged が自Space同梱 `tools/gemini-generate.py` の実在を確認し、無ければ空＝未導入） |
 | `CHARA_CHAT_GEMINI_API_KEY_PATH` | Gemini APIキーファイルのパス（値は読まず、パスのみ仲介手順へ渡す） | `~/.config/chara-chat/gemini-api-key` |
-| `CHARA_CHAT_ANTIGRAVITY_BIN` | Antigravity CLI（agy）バイナリのパス | `~/.local/bin/agy`、無ければ PATH から探す |
+| `CHARA_CHAT_GEMINI_DEFAULT_MODEL` | Gemini アダプタでモデルが `"auto"` の時に使う既定モデル名 | `gemini-3.8-flash` |
+| `CHARA_CHAT_ANTIGRAVITY_BIN` | Antigravity CLI（agy）バイナリのパス | `server/src/env-defaults.ts` の `DEFAULT_ANTIGRAVITY_BIN`、未設定時は `~/.local/bin/agy`、無ければ PATH から探す |
 | `CHARA_CHAT_ANTIGRAVITY_ADAPTER_PATH` | Antigravity生成アダプタのパス（明示指定時のみ。実在しなければ未導入で、同梱へ切り替えない） | 空（未指定時は privileged が自Space同梱 `tools/antigravity-generate.py` の実在を確認し、無ければ空＝未導入） |
+| `CHARA_CHAT_ANTIGRAVITY_LOGIN_STATE_DIR` | `tools/antigravity-login.py` がログイン補助の状態ファイルを置くフォルダ | `~/.cache/chara-chat/antigravity-login` |
 | `CHARA_CHAT_VOICE_DIR` | 声ファイルの置き場所 | 既存フォルダがあればそれ、無ければ `~/.local/share/chara-chat/voices` |
 | `CHARA_CHAT_IRODORI_BIN` | irodori-cpu バイナリのパス（仲介手順文へは渡らず、privileged 側の利用可否判定と同梱アダプタの実行時探索が環境から直接読む） | `~/.local/bin/irodori-cpu`、無ければ PATH |
-| `CHARA_CHAT_IRODORI_MODEL` | 同梱アダプタが使う irodori-cpu のモデル名（同梱アダプタだけが環境から直接読む） | `irodori-tts-v5-mf` |
+| `CHARA_CHAT_IRODORI_MODEL` | 同梱アダプタおよび privileged 側サンプル合成が使う irodori-cpu のモデル名または `.gguf` パス | `irodori-tts-v5-mf` |
 | `CHARA_CHAT_TTS_CMD` | 音声生成アダプタのコマンド（自作アダプタへの差し替え。実行できなければ未導入で、同梱へ切り替えない） | 空（未指定時は privileged が自Space同梱 `tools/tts-adapter-irodori.py` と python3 の実在を確認し、無ければ空＝未導入） |
 | `CHARA_CHAT_AVATAR_MANAGER_SLUG` | アバター管理ツールの slug | 空（未指定の間は連携不可） |
 | `CHARA_CHAT_RUNTIME_DIR` | 仕事ごとの作業フォルダ（system.txt / user.txt の置き場）の親フォルダ | `~/.local/share/chara-chat/<space-slug>/runtime` |
-| `CHARA_CHAT_WORK_DIR` | Claude Code を実行する時のカレントフォルダ | `~/.local/share/chara-chat/<space-slug>/workdir` |
+| `CHARA_CHAT_WORK_DIR` | 外部生成エンジン（Antigravity CLI / Claude Code / Codex CLI / GitHub Copilot / Gemini）を実行する時のカレントフォルダ | `~/.local/share/chara-chat/<space-slug>/workdir` |
 
 作業フォルダはSpaceごとに分離される。環境変数で親フォルダを指定した場合も、その配下へ `<space-slug>/runtime`（作業用カレントは `<space-slug>/workdir`）を足した場所を使う。指定したフォルダ名自体が slug、または `slug-runtime` / `slug-workdir` で終わる場合は二重に足さず、そのフォルダをそのまま使う。
 

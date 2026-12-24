@@ -53,18 +53,14 @@ export const DEFAULT_GEMINI_HELPER_PATH = "";
 // （CHARA_CHAT_VOICE_DIR / CHARA_CHAT_IRODORI_BIN）と実在確認で
 // 判定する。環境変数を設定する仕組みが無い環境では、ここへ書いて
 // よい（環境内だけに保持し、公開リポジトリへは戻さない）。
-// この環境では、privileged 側からも見える自Space内へ実体を置いた
-// （声ファイルは voices/、バイナリは tools/irodori-cpu。どちらも
-// .gitignore 対象で公開リポジトリへは戻さない）。元の声ファイルは
-// ~/workspace/irodori-voice、バイナリ本体は ~/.local/bin/irodori-cpu
-// （0.2.1）で、こちらはそのコピー。声を追加・更新したら voices/ へ
-// コピーし直し、宣言へも足すこと。
+// privileged 側からホーム配下が見えない環境でサンプル合成まで通す
+// 場合は、自Space内の .gitignore 対象フォルダ（voices/、tools/irodori-cpu、
+// models/ 等）へ実体を配置し、そのパスを宣言する。
 export const DEFAULT_VOICE_DIR = "";
 export const DEFAULT_IRODORI_BIN = "";
-// モデル実体（.gguf）も自Space内へ置いた（models/、.gitignore 対象）。
-// privileged 側のサンプル合成はモデルキャッシュ（~/.cache）を見られず、
-// モデル名指定だと取得待ちで実行予算（30秒）を超えるため、実体パスを
-// 宣言してアダプタへ渡す。仲介のシェル側は従来通りモデル名＋キャッシュ。
+// privileged 側のサンプル合成はモデルキャッシュ（~/.cache）を見られない
+// ことがあるため、モデル名指定で取得待ちタイムアウトになる環境では
+// モデル実体（.gguf）のパスをここへ宣言してアダプタへ渡す。
 export const DEFAULT_IRODORI_MODEL = "";
 
 // この環境で既に用意されている声の宣言。setupDeclaredVoices

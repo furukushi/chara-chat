@@ -94,6 +94,21 @@ def is_our_supervisor_pid(pid: int) -> bool:
                 return False
         except OSError:
             return False
+        return True
+    # /proc が無い環境（macOS 等）では ps でコマンドラインを照合し、
+    # PID 再利用による誤判定を防ぐ。
+    try:
+        res = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "command="],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        if res.returncode == 0:
+            cmdline = res.stdout.strip()
+            return "_supervise" in cmdline and "antigravity-login" in cmdline
+    except (OSError, subprocess.SubprocessError):
+        pass
     return True
 
 

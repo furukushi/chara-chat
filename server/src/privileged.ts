@@ -826,10 +826,7 @@ function resolveVoicePaths(slug?: string) {
     };
   }
 
-  const adapter =
-    slug && /^[a-z0-9][a-z0-9-]*$/.test(slug)
-      ? join(home, "workspace", "ts-spaces", slug, "tools", "tts-adapter-irodori.py")
-      : "";
+  const adapter = resolveBundledToolPath("tts-adapter-irodori.py", slug, home);
   const adapter_available = adapter !== "" && existsSync(adapter) && binaryExists("python3");
   return {
     tts_cmd: adapter_available ? `python3 ${adapter}` : "",
@@ -843,9 +840,32 @@ function resolveVoicePaths(slug?: string) {
   };
 }
 
+// 自アプリ同梱のツール（tools/<name>）の場所を解決する。
+// まず自 Space のルート相対（import.meta.dirname の2階層上・process.cwd()）を探し、
+// バンドル等で相対位置が変わる環境では従来の ~/workspace/ts-spaces/<slug>/tools へ倒す。
+function resolveBundledToolPath(toolName: string, slug: string | undefined, home: string): string {
+  const candidates: string[] = [];
+  if (typeof import.meta.dirname === "string" && import.meta.dirname) {
+    candidates.push(resolve(import.meta.dirname, "..", "..", "tools", toolName));
+  }
+  try {
+    const cwd = process.cwd();
+    if (cwd) candidates.push(resolve(cwd, "tools", toolName));
+  } catch {
+    /* ignore */
+  }
+  if (slug && /^[a-z0-9][a-z0-9-]*$/.test(slug)) {
+    candidates.push(join(home, "workspace", "ts-spaces", slug, "tools", toolName));
+  }
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
+  }
+  return "";
+}
+
 // Gemini 生成アダプタの解決。使うのは、環境変数
 // CHARA_CHAT_GEMINI_ADAPTER_PATH で明示指定されたパスと、自アプリ
-// 同梱アダプタ（自 slug の tools/gemini-generate.py）だけ。他の
+// 同梱アダプタ（自 Space の tools/gemini-generate.py）だけ。他の
 // Space のフォルダを走査したり、旧配置（workspace/your_files/
 // chara-chat/tools）や汎用フォルダ（.local/share/chara-chat/tools）
 // の同名スクリプトを採用したりはしない（別アプリや旧版のアダプタへ
@@ -865,16 +885,13 @@ function resolveGeminiPaths(slug?: string) {
     const adapter = expandHome(explicit);
     return { gemini_cmd: existsSync(adapter) ? `python3 ${adapter}` : "" };
   }
-  const adapter =
-    slug && /^[a-z0-9][a-z0-9-]*$/.test(slug)
-      ? join(home, "workspace", "ts-spaces", slug, "tools", "gemini-generate.py")
-      : "";
-  return { gemini_cmd: adapter && existsSync(adapter) ? `python3 ${adapter}` : "" };
+  const adapter = resolveBundledToolPath("gemini-generate.py", slug, home);
+  return { gemini_cmd: adapter ? `python3 ${adapter}` : "" };
 }
 
 // Antigravity CLI 生成アダプタと agy バイナリの解決。アダプタは
 // Gemini と同じく、環境変数 CHARA_CHAT_ANTIGRAVITY_ADAPTER_PATH で
-// 明示指定されたパスと、自アプリ同梱アダプタ（自 slug の
+// 明示指定されたパスと、自アプリ同梱アダプタ（自 Space の
 // tools/antigravity-generate.py）だけを使う。agy バイナリは環境変数
 // CHARA_CHAT_ANTIGRAVITY_BIN → 宣言既定値（env-defaults.ts。
 // 取り込む Muse が導入確認済みの環境でだけ書かれる）→
@@ -895,11 +912,8 @@ function resolveAntigravityPaths(slug?: string) {
       const adapter = expandHome(explicitAdapter);
       return existsSync(adapter) ? `python3 ${adapter}` : "";
     }
-    const adapter =
-      slug && /^[a-z0-9][a-z0-9-]*$/.test(slug)
-        ? join(home, "workspace", "ts-spaces", slug, "tools", "antigravity-generate.py")
-        : "";
-    return adapter && existsSync(adapter) ? `python3 ${adapter}` : "";
+    const adapter = resolveBundledToolPath("antigravity-generate.py", slug, home);
+    return adapter ? `python3 ${adapter}` : "";
   })();
   const binEnv = process.env.CHARA_CHAT_ANTIGRAVITY_BIN?.trim();
   const declaredBin = DEFAULT_ANTIGRAVITY_BIN.trim();

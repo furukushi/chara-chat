@@ -932,6 +932,109 @@ function GroupMembersSheet({
   );
 }
 
+/** グループチャットの入力欄。文字入力のたびに発言一覧全体が再描画されないよう
+ *  draft 状態をここへ閉じ込める。 */
+function GroupComposer({
+  serverDraft,
+  clearSignal,
+  restoredDraft,
+  waiting,
+  voiceWithheld,
+  topicPending,
+  topicBusy,
+  postBusy,
+  roleplayName,
+  selfJoin,
+  onTopic,
+  onSubmit,
+  onError,
+}: {
+  serverDraft: string | undefined;
+  clearSignal: number;
+  restoredDraft: { seq: number; text: string } | null;
+  waiting: boolean;
+  voiceWithheld: boolean;
+  topicPending: boolean;
+  topicBusy: boolean;
+  postBusy: boolean;
+  roleplayName: string | null;
+  selfJoin: boolean;
+  onTopic: () => void;
+  onSubmit: (body: string) => void;
+  onError: (msg: string) => void;
+}) {
+  const [draft, setDraft] = useState("");
+  useDraftRestore(serverDraft, setDraft);
+  useEffect(() => {
+    if (clearSignal > 0) setDraft("");
+  }, [clearSignal]);
+  useEffect(() => {
+    if (restoredDraft) {
+      setDraft((prev) => (prev.trim() ? `${restoredDraft.text}\n${prev}` : restoredDraft.text));
+    }
+  }, [restoredDraft]);
+  const submitDraft = () => {
+    if (postBusy) return;
+    if (waiting) { onError(T.group.waitingError); return; }
+    if (voiceWithheld) { onError(T.group.voiceWaitingError); return; }
+    if (!draft.trim()) { onError(roleplayName != null ? T.group.emptySpeechError : T.group.emptyTopicError); return; }
+    onSubmit(draft.trim());
+  };
+  return (
+    <div className="flex items-end gap-2 pb-2">
+      <button
+        type="button"
+        disabled={waiting || voiceWithheld || topicPending || topicBusy}
+        onClick={onTopic}
+        aria-label={T.autoTopic.buttonAria}
+        className="shrink-0 rounded-full px-3 py-2.5 text-sm font-bold disabled:opacity-50"
+        style={{ background: "var(--surface)", color: "var(--accent)", border: "1.5px solid var(--accent)" }}
+      >
+        {T.autoTopic.buttonLabel}
+      </button>
+      <label className="sr-only" htmlFor="group-input">{T.group.inputLabel}</label>
+      <textarea
+        id="group-input"
+        {...FIELDS.postGroupPrompt.body}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          // PC では Enter で投稿、Shift+Enter で改行。スマホでは Enter は
+          // 改行（既定動作）にし、投稿は投稿ボタンで行う。日本語入力の
+          // 変換確定 Enter では投稿しない。
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !isTouchPrimary()) {
+            e.preventDefault();
+            submitDraft();
+          }
+        }}
+        rows={2}
+        placeholder={
+          waiting
+            ? T.group.waitingPlaceholder
+            : voiceWithheld
+              ? T.group.voiceWaitingPlaceholder
+              : roleplayName
+                ? T.group.roleplayPlaceholder(roleplayName)
+                : selfJoin
+                  ? T.group.selfJoinPlaceholder
+                  : T.group.inputPlaceholder
+        }
+        className="min-w-0 flex-1 rounded-3xl px-4 py-2.5 text-base"
+        style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+      />
+      <button
+        type="button"
+        disabled={postBusy || waiting || voiceWithheld}
+        onClick={submitDraft}
+        className="shrink-0 rounded-full px-5 py-2.5 font-bold text-white disabled:opacity-50"
+        style={{ background: "var(--accent-bg)" }}
+      >
+        {roleplayName ? T.group.speak : T.group.post}
+      </button>
+    </div>
+  );
+}
+
 export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; unreadFromSeq: number | null; back: () => void }) {
   const queryClient = useQueryClient();
   useLockBodyScroll();
@@ -951,7 +1054,8 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
     refetchOnMount: "always",
     refetchOnWindowFocus: false,
   });
-  const [draft, setDraft] = useState("");
+  const [clearSignal, setClearSignal] = useState(0);
+  const [restoredDraft, setRestoredDraft] = useState<{ seq: number; text: string } | null>(null);
   const [sendError, setSendError] = useState("");
   const [topicError, setTopicError] = useState("");
   const [cancelNotice, setCancelNotice] = useState("");
@@ -997,7 +1101,6 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   const dividerRef = useRef<HTMLDivElement | null>(null);
   const initialScrollDoneRef = useRef(false);
   const prevMsgCountRef = useRef(0);
-  useDraftRestore(state.data?.draft, setDraft);
 
   // レビューモードはグループごとにサーバへ保持される（1対1と同じ仕組み）。
   // 初回の状態取得で保持値を取り込み、切り替えのたびに setReviewMode で保存する。
@@ -1027,7 +1130,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   const post = useMutation({
     mutationFn: async (body: string) => await api.postGroupPrompt({ group_id: groupId, body }),
     onSuccess: () => {
-      setDraft("");
+      setClearSignal((n) => n + 1);
       setSendError("");
       setCancelNotice("");
       queryClient.invalidateQueries({ queryKey: ["group", groupId] });
@@ -1050,7 +1153,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
     onSuccess: (res) => {
       if (res.cancelled) {
         // 取り消した文章を入力欄へ戻す。入力途中の文章があれば、その前に連結する。
-        setDraft((prev) => (prev.trim() ? `${res.restored_text}\n${prev}` : res.restored_text));
+        setRestoredDraft((prev) => ({ seq: (prev?.seq ?? 0) + 1, text: res.restored_text }));
         setSendError("");
         setCancelNotice(T.chat.cancelDoneNotice);
       } else {
@@ -1252,16 +1355,10 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
     requestProcessing: req?.status === "processing",
   });
   const { hiddenIds, enteringIds, showTyping, voiceGenerating, voiceWithheld, visibleCount, visibleUptoSeq } = reveal;
-  // 投稿ボタンと Enter キーで共用する投稿処理。音声自動生成を
-  // 待って全文を伏せている間も、次の発言は投稿できない。
-  const submitDraft = () => {
-    if (post.isPending) return;
-    if (waiting) { setSendError(T.group.waitingError); return; }
-    if (voiceWithheld) { setSendError(T.group.voiceWaitingError); return; }
-    if (!draft.trim()) { setSendError(data?.roleplay_character_id != null ? T.group.emptySpeechError : T.group.emptyTopicError); return; }
+  const handleSubmitPrompt = (body: string) => {
     // 投稿したら失敗バナーは消える（×ボタンと同じ扱い）。
     dismissCurrentFailure();
-    post.mutate(draft.trim());
+    post.mutate(body);
   };
   // 1対1と同様、開いている間に見えた発言まで既読を明示する。
   // 音声自動生成中で伏せている返信は既読にしない。
@@ -1805,57 +1902,21 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
           )}
           <DismissibleNotice text={cancelNotice} onDismiss={() => setCancelNotice("")} />
           <WebSearchInputNote enabled={data?.web_search_enabled ?? false} />
-          <div className="flex items-end gap-2 pb-2">
-            <button
-              type="button"
-              disabled={waiting || voiceWithheld || !!data?.topic_pending || topic.isPending}
-              onClick={() => topic.mutate()}
-              aria-label={T.autoTopic.buttonAria}
-              className="shrink-0 rounded-full px-3 py-2.5 text-sm font-bold disabled:opacity-50"
-              style={{ background: "var(--surface)", color: "var(--accent)", border: "1.5px solid var(--accent)" }}
-            >
-              {T.autoTopic.buttonLabel}
-            </button>
-            <label className="sr-only" htmlFor="group-input">{T.group.inputLabel}</label>
-            <textarea
-              id="group-input"
-              {...FIELDS.postGroupPrompt.body}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                // PC では Enter で投稿、Shift+Enter で改行。スマホでは Enter は
-                // 改行（既定動作）にし、投稿は投稿ボタンで行う。日本語入力の
-                // 変換確定 Enter では投稿しない。
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !isTouchPrimary()) {
-                  e.preventDefault();
-                  submitDraft();
-                }
-              }}
-              rows={2}
-              placeholder={
-                waiting
-                  ? T.group.waitingPlaceholder
-                  : voiceWithheld
-                    ? T.group.voiceWaitingPlaceholder
-                    : roleplayMember
-                      ? T.group.roleplayPlaceholder(roleplayMember.display_name)
-                      : data?.self_join
-                        ? T.group.selfJoinPlaceholder
-                        : T.group.inputPlaceholder
-              }
-              className="min-w-0 flex-1 rounded-3xl px-4 py-2.5 text-base"
-              style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
-            />
-            <button
-              type="button"
-              disabled={post.isPending || waiting || voiceWithheld}
-              onClick={submitDraft}
-              className="shrink-0 rounded-full px-5 py-2.5 font-bold text-white disabled:opacity-50"
-              style={{ background: "var(--accent-bg)" }}
-            >
-              {roleplayMember ? T.group.speak : T.group.post}
-            </button>
-          </div>
+          <GroupComposer
+            serverDraft={state.data?.draft}
+            clearSignal={clearSignal}
+            restoredDraft={restoredDraft}
+            waiting={waiting}
+            voiceWithheld={voiceWithheld}
+            topicPending={!!data?.topic_pending}
+            topicBusy={topic.isPending}
+            postBusy={post.isPending}
+            roleplayName={roleplayMember?.display_name ?? null}
+            selfJoin={!!data?.self_join}
+            onTopic={() => topic.mutate()}
+            onSubmit={handleSubmitPrompt}
+            onError={setSendError}
+          />
           {sendError && <p className="pb-2 text-sm" style={{ color: "var(--danger)" }}>{sendError}</p>}
           {topicError && <p className="pb-2 text-sm" style={{ color: "var(--danger)" }}>{topicError}</p>}
         </div>

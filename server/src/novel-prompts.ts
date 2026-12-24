@@ -239,7 +239,7 @@ function memoText(db: Db, novel: NovelRow): Promise<string> {
 return getLatestMemo(db, novel.id).then((memo) => {
 const items = memoItemsOf(memo);
 if (!items.length) return "";
-return items.map((i) => `\n${i.body}`).join("\n\n");
+return items.map((i) => (i.heading ? `### ${i.heading}\n${i.body}` : i.body)).join("\n\n");
 });
 }
 
@@ -347,7 +347,9 @@ SCENE_DESIGN_RULE,
 REASONING_RULE,
 RESEARCH_SCOPE_RULE,
 "回想が必要な場合は、場面の重みや文体に応じて再現と要約を使い分ける。",
-"全章のシーン割りを章順に含め、各章に最低1シーンを割り当てる。章のない作品は chapter を null にする。シーン級は1場面だけとする。",
+novel.lengthTier === "long"
+? "長編では、既にシーン割りがある章（構想直後は第1章のみ）のシーン割りだけを章順に出力する。未設計の後半章のシーンは増やさず、各設計済み章には最低1シーンを割り当てる。"
+: "全章のシーン割りを章順に含め、各章に最低1シーンを割り当てる。章のない作品は chapter を null にする。シーン級は1場面だけとする。",
 PLAN_REVIEW_JSON_SPEC,
 ].join("\n");
 const user = [
@@ -671,10 +673,11 @@ return text.split(needle).length - 1;
 }
 
 function splitSentences(text: string): string[] {
-return text
-.split(/[。！？]/)
-.map((s) => s.trim())
-.filter((s) => s.length > 0);
+  const matches = text.match(/[^。！？\n]+[。！？]*[」』）"'）]*/g);
+  if (!matches) return [];
+  return matches
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && !/^[」』）"'）]+$/.test(s));
 }
 
 function measureTextStats(text: string): string {
@@ -727,7 +730,15 @@ function polishScenes(scenes: NovelSceneRow[], work: NovelWorkRow) {
   return Array.isArray(ids) ? scenes.filter((s) => ids.includes(s.sceneNo)) : scenes;
 }
 
-async function polishContext(db: Db, novel: NovelRow, data: PlanData | null, scenes: NovelSceneRow[], preview?: NovelPromptPreview) {
+async function polishContext(
+  db: Db,
+  novel: NovelRow,
+  data: PlanData | null,
+  scenes: NovelSceneRow[],
+  preview?: NovelPromptPreview,
+  opts?: { includeStyle?: boolean },
+) {
+  const includeStyle = opts?.includeStyle ?? true;
   const settings = preview ? preview.settingsByName ?? new Map<string, string>() : await snapshotSettingsByName(db, novel);
   const vp = data?.viewpoint ?? {name: novel.viewpointName, person: novel.viewpointPerson};
   const names = new Set<string>([vp.name]);
@@ -737,11 +748,16 @@ async function polishContext(db: Db, novel: NovelRow, data: PlanData | null, sce
   }
   return [
     `視点: ${viewpointText(vp.name, vp.person)}`,
-    `文体: ${styleInstruction(novel)}`,
-    SPEECH_RULE, SPEECH_PRIORITY_RULE,
-    ...genreNotes(novel),
-    ...styleGuide(novel),
-    ...(novel.styleSample.trim() ? ["## 文体の手本（内容を除き、リズムと語り口のみ参照）", novel.styleSample.slice(0,1200)] : []),
+    ...(includeStyle
+      ? [
+          `文体: ${styleInstruction(novel)}`,
+          SPEECH_RULE,
+          SPEECH_PRIORITY_RULE,
+          ...genreNotes(novel),
+          ...styleGuide(novel),
+          ...(novel.styleSample.trim() ? ["## 文体の手本（内容を除き、リズムと語り口のみ参照）", novel.styleSample.slice(0,1200)] : []),
+        ]
+      : []),
     ...Array.from(names).filter(Boolean).map((name) =>
       `### ${name}\n${settings.get(name) || data?.characters.find((c) => c.name === name)?.profile || ""}`),
   ];
@@ -773,6 +789,7 @@ const targetScenes = polishScenes(chapterNo != null
   ? scenes.filter((s) => s.chapterId === chapters.find((c) => c.chapterNo === chapterNo)?.id) : scenes, work);
 const memo = preview?.memo?? await memoText(db, novel);
 const instruction = polishDataOf(novel).user_instruction;
+const continuityLines = targetScenes.flatMap(s => continuityCandidates(s).map(p => `シーン${p.scene_no} ${p.issue}`));
 const system = [
 "あなたは小説の推敲担当です。構想と要約から作品全体を見て、整合性（設定・時系列・登場キャラの状態）と伏線の回収漏れの問題点を、シーン単位で洗い出してください。文体のばらつきはこの段の対象にしません。",
 ...(chapterNo!= null
@@ -799,11 +816,11 @@ data? planSummaryText(data): "",
 ...chapters.map((c) => `第${c.chapterNo}章「${c.title}」の要約: ${c.summary || "（なし）"}`),
 ...scenes.map((s) => `シーン${s.sceneNo}の要約: ${s.summary || "（なし）"}`),
 "",
-...await polishContext(db, novel, data, targetScenes, preview),
+...await polishContext(db, novel, data, targetScenes, preview, { includeStyle: false }),
 ...manuscripts(scenes, targetScenes),
 "## 作品全体の分量（参考）",
 ...scenes.map(s => volume(s)?.label).filter(Boolean),
-...targetScenes.flatMap(s => continuityCandidates(s).map(p => `シーン${p.scene_no} ${p.issue}`)),
+...(continuityLines.length ? ["", "## 整合性検査の矛盾候補（参考）", ...continuityLines] : []),
 ...(memo? ["", "## 作品メモ（執筆の前提）", memo]: []),
 ].join("\n");
 return { system, user};
@@ -831,6 +848,7 @@ if (targetChapter) scenes = allScenes.filter((s) => s.chapterId === targetChapte
 scenes = polishScenes(scenes, work);
 const plan = preview ? null : await getPlanById(db, novel.confirmedPlanId ?? novel.currentPlanId);
 const data = preview?.data ?? (plan ? await planDataFromRow(db, plan) : null);
+const echoLines = scenes.flatMap(designEchoes);
 const system = [
   "検査対象の全文を読み、指定の文体・視点・人物の話し方からの逸脱を対象シーン番号ごとに指摘する。原文から根拠を短く正確に引用し、理由と修正方針を記す。",
   "設計上の説明や執筆指示が地の文に混じった箇所も確認する。機械計測は参考とし、場面による緩急や意図的な反復、台詞の個性を尊重する。問題がなければ problems は空配列にする。",
@@ -843,7 +861,7 @@ const user = [
   ...manuscripts(allScenes, scenes),
   "## 機械計測（検査対象）",
   measureTextStats(scenes.map(s => s.body).join("\n")),
-  ...scenes.flatMap(designEchoes),
+  ...(echoLines.length ? ["## 設計文との一致候補（参考）\n" + echoLines.join("\n")] : []),
 ].join("\n\n");
 return { system, user };
 }
@@ -880,6 +898,14 @@ const problems = polishDataOf(novel).problems.filter((p) => p.scene_no === scene
 const instruction = polishDataOf(novel).user_instruction;
 const prev = scenes.filter((s) => s.sceneNo < scene.sceneNo).pop();
 const next = scenes.find((s) => s.sceneNo > scene.sceneNo);
+const viewpointName = data?.viewpoint.name || novel.viewpointName;
+const sceneCharNames: string[] = viewpointName ? [viewpointName] : [];
+const sceneDesignChars = parseJsonObjectSafe(scene.designJson).characters;
+if (Array.isArray(sceneDesignChars)) {
+  for (const name of sceneDesignChars) {
+    if (typeof name === "string" && !sceneCharNames.includes(name)) sceneCharNames.push(name);
+  }
+}
 const system = [
 "あなたは小説の推敲担当です。指定されたシーンを、問題点に沿って修正してください。物語の内容や出来事そのものは変えず、問題のある箇所だけを直してください。",
 ...(instruction
@@ -905,6 +931,7 @@ light
 const user = [
 ...await polishContext(db, novel, data, [scene], preview),
 ...sceneFacts(scene),
+...writingMemory(scenes, scene.sceneNo, sceneCharNames, viewpointName, [scene]),
 ...(novel.materialText? ["", "## 執筆用資料", novel.materialText]: []),
 ...await researchContext(db, novel, preview),
 ...(instruction? ["", "## 利用者からの指示（再推敲）", instruction]: []),

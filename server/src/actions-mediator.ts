@@ -1606,11 +1606,24 @@ export const mediatorActions = {
         // 通常レビューと同じ出力形式（修正後JSON全文＋改訂の意図／変更なし）
         // で返させる。プロンプト全文は再レビューと同じく生記録へ保存する。
         if (rev.reviewKind === "tidy") {
-          const { systemPrompt: tidySystemPrompt, userPrompt: tidyUserPrompt } = buildTidyReviewPrompt({
-            sourceJson: c.sourceJson,
-            pastLines,
-            feedback: rev.feedback,
-          });
+          let tidySystemPrompt: string;
+          let tidyUserPrompt: string;
+          try {
+            ({ systemPrompt: tidySystemPrompt, userPrompt: tidyUserPrompt } = buildTidyReviewPrompt({
+              sourceJson: c.sourceJson,
+              pastLines,
+              feedback: rev.feedback,
+            }));
+          } catch (err) {
+            await failReviewRow(
+              db,
+              rev,
+              "generation_error",
+              `設定JSONの読み取りに失敗しました: ${err instanceof Error ? err.message : String(err)}`,
+              { fromStatuses: ["pending"] },
+            );
+            continue;
+          }
           const promptText = `--- システムプロンプト ---\n${tidySystemPrompt}\n\n--- ユーザープロンプト ---\n${tidyUserPrompt}`;
           if (promptText !== rev.promptText) {
             await db
@@ -1676,15 +1689,28 @@ export const mediatorActions = {
                   ? parent.batchText.split("\n")
                   : ["（対象のメッセージがありません）"]
                 : [`${c.displayName}: ${parent.messageBody}`];
-          const { systemPrompt: rereviewSystemPrompt, userPrompt: rereviewUserPrompt } = buildRereviewPrompt({
-            sourceJson: c.sourceJson,
-            parentTargetLines,
-            parentFeedback: parent.feedback,
-            parentResponse,
-            parentIntent: parent.intent,
-            parentDiff,
-            feedback: rev.feedback,
-          });
+          let rereviewSystemPrompt: string;
+          let rereviewUserPrompt: string;
+          try {
+            ({ systemPrompt: rereviewSystemPrompt, userPrompt: rereviewUserPrompt } = buildRereviewPrompt({
+              sourceJson: c.sourceJson,
+              parentTargetLines,
+              parentFeedback: parent.feedback,
+              parentResponse,
+              parentIntent: parent.intent,
+              parentDiff,
+              feedback: rev.feedback,
+            }));
+          } catch (err) {
+            await failReviewRow(
+              db,
+              rev,
+              "generation_error",
+              `設定JSONの読み取りに失敗しました: ${err instanceof Error ? err.message : String(err)}`,
+              { fromStatuses: ["pending"] },
+            );
+            continue;
+          }
           // 再レビューの生記録（送った内容）:
           // 組み立てたプロンプト全文をこのレビューの記録へ保存する。
           const promptText = `--- システムプロンプト ---\n${rereviewSystemPrompt}\n\n--- ユーザープロンプト ---\n${rereviewUserPrompt}`;
@@ -1746,13 +1772,26 @@ export const mediatorActions = {
           );
         }
         if (!contextLines.length) contextLines = [`★対象 ${c.displayName}: ${rev.messageBody}`];
-        const { systemPrompt, userPrompt } = buildManualReviewPrompt({
-          sourceJson: c.sourceJson,
-          pastLines,
-          targetKind: rev.targetKind,
-          contextLines,
-          feedback: rev.feedback,
-        });
+        let systemPrompt: string;
+        let userPrompt: string;
+        try {
+          ({ systemPrompt, userPrompt } = buildManualReviewPrompt({
+            sourceJson: c.sourceJson,
+            pastLines,
+            targetKind: rev.targetKind,
+            contextLines,
+            feedback: rev.feedback,
+          }));
+        } catch (err) {
+          await failReviewRow(
+            db,
+            rev,
+            "generation_error",
+            `設定JSONの読み取りに失敗しました: ${err instanceof Error ? err.message : String(err)}`,
+            { fromStatuses: ["pending"] },
+          );
+          continue;
+        }
         items.push({
           review_id: rev.id,
           character_id: c.id,

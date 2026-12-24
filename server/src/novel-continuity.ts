@@ -112,7 +112,15 @@ export function activeState(scenes: NovelSceneRow[], before: number, people?: Pe
   const target = scenes.find(s => s.sceneNo === before);
   for (const s of scenes) {
     if (s.sceneNo >= before || !s.continuityJson || (target && !sameTimeline(target, s))) continue;
-    const { changes = [], issues = [] }: { changes?: Change[]; issues?: { quote: string; prior_scene: number; prior_quote: string }[] } = JSON.parse(s.continuityJson);
+    let parsed: { changes?: Change[]; issues?: { quote: string; prior_scene: number; prior_quote: string }[] };
+    try {
+      const raw = JSON.parse(s.continuityJson);
+      if (!raw || typeof raw !== "object") continue;
+      parsed = raw as typeof parsed;
+    } catch {
+      continue;
+    }
+    const { changes = [], issues = [] } = parsed;
     for (const c of changes) {
       // 矛盾として指摘された記述は履歴に残し、確定済みの状態には反映しない。
       if (issues.some(i => i.quote && (c.quote.includes(i.quote) || i.quote.includes(c.quote)))) continue;

@@ -19,6 +19,95 @@ import { ChatVoiceSettingsSheet, VoiceAllPlayBar, VoiceBatchBar, VoiceBubbleButt
 import { AutoplayConfirmDialog, RevealBodyText, TypingIndicator, VoiceGeneratingBanner, useMessageReveal } from "./reveal";
 
 
+/** 1対1チャットの入力欄。文字入力のたびに発言一覧全体が再描画されないよう
+ *  draft 状態をここへ閉じ込める。 */
+function ChatComposer({
+  serverDraft,
+  clearSignal,
+  restoredDraft,
+  waiting,
+  voiceWithheld,
+  topicPending,
+  topicBusy,
+  postBusy,
+  onTopic,
+  onSubmit,
+  onError,
+}: {
+  serverDraft: string | undefined;
+  clearSignal: number;
+  restoredDraft: { seq: number; text: string } | null;
+  waiting: boolean;
+  voiceWithheld: boolean;
+  topicPending: boolean;
+  topicBusy: boolean;
+  postBusy: boolean;
+  onTopic: () => void;
+  onSubmit: (body: string) => void;
+  onError: (msg: string) => void;
+}) {
+  const [draft, setDraft] = useState("");
+  useDraftRestore(serverDraft, setDraft);
+  useEffect(() => {
+    if (clearSignal > 0) setDraft("");
+  }, [clearSignal]);
+  useEffect(() => {
+    if (restoredDraft) {
+      setDraft((prev) => (prev.trim() ? `${restoredDraft.text}\n${prev}` : restoredDraft.text));
+    }
+  }, [restoredDraft]);
+  const submitDraft = () => {
+    if (postBusy) return;
+    if (waiting) { onError(T.chat.waitingError); return; }
+    if (voiceWithheld) { onError(T.chat.voiceWaitingError); return; }
+    if (!draft.trim()) { onError(T.chat.emptyMessageError); return; }
+    onSubmit(draft.trim());
+  };
+  return (
+    <div className="flex items-end gap-2 pb-2">
+      <button
+        type="button"
+        disabled={waiting || voiceWithheld || topicPending || topicBusy}
+        onClick={onTopic}
+        aria-label={T.autoTopic.buttonAria}
+        className="shrink-0 rounded-full px-3 py-2.5 text-sm font-bold disabled:opacity-50"
+        style={{ background: "var(--surface)", color: "var(--accent)", border: "1.5px solid var(--accent)" }}
+      >
+        {T.autoTopic.buttonLabel}
+      </button>
+      <label className="sr-only" htmlFor="chat-input">{T.chat.inputLabel}</label>
+      <textarea
+        id="chat-input"
+        {...FIELDS.postMessage.body}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          // PC では Enter で送信、Shift+Enter で改行。スマホでは Enter は
+          // 改行（既定動作）にし、送信は送信ボタンで行う。日本語入力の
+          // 変換確定 Enter では送信しない。
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !isTouchPrimary()) {
+            e.preventDefault();
+            submitDraft();
+          }
+        }}
+        rows={2}
+        placeholder={waiting ? T.chat.waitingPlaceholder : voiceWithheld ? T.chat.voiceWaitingPlaceholder : T.chat.inputPlaceholder}
+        className="min-w-0 flex-1 rounded-3xl px-4 py-2.5 text-base"
+        style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+      />
+      <button
+        type="button"
+        disabled={postBusy || waiting || voiceWithheld}
+        onClick={submitDraft}
+        className="shrink-0 rounded-full px-5 py-2.5 font-bold text-white disabled:opacity-50"
+        style={{ background: "var(--accent-bg)" }}
+      >
+        {T.chat.send}
+      </button>
+    </div>
+  );
+}
+
 export function ChatView({ characterId, unreadFromSeq, back }: { characterId: number; unreadFromSeq: number | null; back: () => void }) {
   const queryClient = useQueryClient();
   useLockBodyScroll();
@@ -38,7 +127,8 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
     refetchOnMount: "always",
     refetchOnWindowFocus: false,
   });
-  const [draft, setDraft] = useState("");
+  const [clearSignal, setClearSignal] = useState(0);
+  const [restoredDraft, setRestoredDraft] = useState<{ seq: number; text: string } | null>(null);
   const [sendError, setSendError] = useState("");
   const [topicError, setTopicError] = useState("");
   const [cancelNotice, setCancelNotice] = useState("");
@@ -71,7 +161,6 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   const dividerRef = useRef<HTMLDivElement | null>(null);
   const initialScrollDoneRef = useRef(false);
   const prevMsgCountRef = useRef(0);
-  useDraftRestore(state.data?.draft, setDraft);
 
   // レビューモードはチャットごとにサーバへ保持される。初回の状態取得で
   // 保持値を取り込み、切り替えのたびに setReviewMode で保存する。送信時の
@@ -102,7 +191,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   const post = useMutation({
     mutationFn: async (body: string) => await api.postMessage({ character_id: characterId, body }),
     onSuccess: () => {
-      setDraft("");
+      setClearSignal((n) => n + 1);
       setSendError("");
       setCancelNotice("");
       queryClient.invalidateQueries({ queryKey: ["chat", characterId] });
@@ -125,7 +214,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
     onSuccess: (res) => {
       if (res.cancelled) {
         // 取り消した文章を入力欄へ戻す。入力途中の文章があれば、その前に連結する。
-        setDraft((prev) => (prev.trim() ? `${res.restored_text}\n${prev}` : res.restored_text));
+        setRestoredDraft((prev) => ({ seq: (prev?.seq ?? 0) + 1, text: res.restored_text }));
         setSendError("");
         setCancelNotice(T.chat.cancelDoneNotice);
       } else {
@@ -350,16 +439,10 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   const unrepliedMsgs = req?.status === "pending" && req.origin !== "auto" && req.unreplied_count > 0 ? chatUserMsgs.slice(-req.unreplied_count) : [];
   const cancelTargetId = unrepliedMsgs.length ? unrepliedMsgs[unrepliedMsgs.length - 1]!.id : null;
 
-  // 送信ボタンと Enter キーで共用する送信処理。音声自動生成を
-  // 待って全文を伏せている間も、次の発言は送信できない。
-  const submitDraft = () => {
-    if (post.isPending) return;
-    if (waiting) { setSendError(T.chat.waitingError); return; }
-    if (voiceWithheld) { setSendError(T.chat.voiceWaitingError); return; }
-    if (!draft.trim()) { setSendError(T.chat.emptyMessageError); return; }
+  const handleSubmitMessage = (body: string) => {
     // 送信したら失敗バナーは消える（×ボタンと同じ扱い）。
     dismissCurrentFailure();
-    post.mutate(draft.trim());
+    post.mutate(body);
   };
 
   return (
@@ -629,47 +712,19 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
         )}
         <DismissibleNotice text={cancelNotice} onDismiss={() => setCancelNotice("")} />
         <WebSearchInputNote enabled={data?.web_search_enabled ?? false} />
-        <div className="flex items-end gap-2 pb-2">
-          <button
-            type="button"
-            disabled={waiting || voiceWithheld || !!data?.topic_pending || topic.isPending}
-            onClick={() => topic.mutate()}
-            aria-label={T.autoTopic.buttonAria}
-            className="shrink-0 rounded-full px-3 py-2.5 text-sm font-bold disabled:opacity-50"
-            style={{ background: "var(--surface)", color: "var(--accent)", border: "1.5px solid var(--accent)" }}
-          >
-            {T.autoTopic.buttonLabel}
-          </button>
-          <label className="sr-only" htmlFor="chat-input">{T.chat.inputLabel}</label>
-          <textarea
-            id="chat-input"
-            {...FIELDS.postMessage.body}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              // PC では Enter で送信、Shift+Enter で改行。スマホでは Enter は
-              // 改行（既定動作）にし、送信は送信ボタンで行う。日本語入力の
-              // 変換確定 Enter では送信しない。
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !isTouchPrimary()) {
-                e.preventDefault();
-                submitDraft();
-              }
-            }}
-            rows={2}
-            placeholder={waiting ? T.chat.waitingPlaceholder : voiceWithheld ? T.chat.voiceWaitingPlaceholder : T.chat.inputPlaceholder}
-            className="min-w-0 flex-1 rounded-3xl px-4 py-2.5 text-base"
-            style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
-          />
-          <button
-            type="button"
-            disabled={post.isPending || waiting || voiceWithheld}
-            onClick={submitDraft}
-            className="shrink-0 rounded-full px-5 py-2.5 font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent-bg)" }}
-          >
-            {T.chat.send}
-          </button>
-        </div>
+        <ChatComposer
+          serverDraft={state.data?.draft}
+          clearSignal={clearSignal}
+          restoredDraft={restoredDraft}
+          waiting={waiting}
+          voiceWithheld={voiceWithheld}
+          topicPending={!!data?.topic_pending}
+          topicBusy={topic.isPending}
+          postBusy={post.isPending}
+          onTopic={() => topic.mutate()}
+          onSubmit={handleSubmitMessage}
+          onError={setSendError}
+        />
         {sendError && <p className="pb-2 text-sm" style={{ color: "var(--danger)" }}>{sendError}</p>}
         {topicError && <p className="pb-2 text-sm" style={{ color: "var(--danger)" }}>{topicError}</p>}
       </div>
