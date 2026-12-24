@@ -1031,14 +1031,20 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // 面の幅は内側の幅の1/3で、選択位置へその幅分ずつ移動する。
   const homeTabIndex = homeTab === "personal" ? 0 : homeTab === "group" ? 1 : 2;
   const tabBar = (
-    <div className="relative mt-4 flex rounded-full p-1" style={{ background: "var(--surface-alt)" }} role="tablist" aria-label={T.home.tabListAria}>
+    <div
+      className="relative mt-4 flex rounded-full p-1"
+      style={{ background: "var(--tab-track)", border: "1px solid color-mix(in srgb, var(--border) 60%, transparent)" }}
+      role="tablist"
+      aria-label={T.home.tabListAria}
+    >
       <span
         aria-hidden="true"
         className="home-tab-indicator absolute top-1 bottom-1 left-1 rounded-full"
         style={{
           width: "calc((100% - 0.5rem) / 3)",
-          background: "var(--surface)",
-          boxShadow: "0 1px 4px rgba(20,10,40,0.18)",
+          background: "var(--tab-active)",
+          border: "1px solid var(--tab-active-border)",
+          boxShadow: "0 1px 4px rgba(0, 0, 0, 0.22)",
           transform: `translateX(${homeTabIndex * 100}%)`,
         }}
       />
@@ -1249,7 +1255,11 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
             <span className="font-display min-w-0 truncate text-base leading-6 font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
             <AutoRemainingBadge active={c.auto_topic_active} remaining={c.auto_topic_remaining} />
           </span>
-          <span className="block h-4 shrink-0 truncate text-xs leading-4" style={{ color: "var(--dim)" }}>{c.last_message_preview_hidden ? T.requestBanner.voiceGenerating : c.last_message_preview}</span>
+          {(c.last_message_preview_hidden || c.last_message_preview) && (
+            <span className="block h-4 shrink-0 truncate text-xs leading-4" style={{ color: "var(--dim)" }}>
+              {c.last_message_preview_hidden ? T.requestBanner.voiceGenerating : c.last_message_preview}
+            </span>
+          )}
         </span>
         {/* 音声生成中タグが出る間はカテゴリチップを引っ込め、
             スマホ幅でキャラ名が潰れないようにする。 */}

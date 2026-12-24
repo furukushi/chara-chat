@@ -140,7 +140,12 @@ export function Avatar({
     <span
       aria-hidden="true"
       className="font-display absolute inset-0 flex items-center justify-center rounded-full font-bold"
-      style={{ fontSize: size * 0.42, color: "var(--surface)", background: ring }}
+      style={{
+        fontSize: size * 0.42,
+        color: "#ffffff",
+        textShadow: "0 1px 2px rgba(0, 0, 0, 0.28)",
+        background: ring,
+      }}
     >
       {name.slice(0, 1)}
     </span>

@@ -399,10 +399,13 @@ export function LastReadNovelFooter({ go }: { go: (v: View) => void }) {
         <div
           className="now-playing-cell now-playing-press-scale pointer-events-auto mx-auto flex w-full max-w-2xl items-center gap-3 rounded-[1.75rem] py-2 pr-2 pl-3"
           style={{
-            // 少し透明にして背面が透ける浮いた層として見せる。枠線も
-            // 通常より少し濃くして輪郭をはっきりさせる。
-            background: "color-mix(in srgb, var(--surface) 85%, transparent)",
-            border: "1px solid color-mix(in srgb, var(--border) 55%, var(--dim))",
+            // すりガラス調の半透明にして、背面の一覧が透けつつ文字の
+            // 可読性を保つ。
+            background: "color-mix(in srgb, var(--surface) 90%, transparent)",
+            backdropFilter: "blur(16px)",
+            WebkitBackdropFilter: "blur(16px)",
+            border: "1px solid color-mix(in srgb, var(--border) 60%, var(--dim))",
+            boxShadow: "0 8px 24px rgba(0, 0, 0, 0.24)",
             transformOrigin: "center",
             transform: cellPressed ? "scale(1.015)" : "scale(1)",
             // 音声再生セルと同じく、セル全体（余白含む）が

@@ -177,33 +177,37 @@
   --polish-soft: #ede9fe;
 }
 
-/* ライト2: 本の紙に近い薄クリーム色。
-   light の白っぽい面より黄みを強くし、文字も温かい茶系に寄せる。 */
+/* ライト2: 和紙・ペーパー調（小説の文庫本のように目が疲れにくい配色）。
+   生成りの紙色ベース＋墨色の文字＋藍色のアクセント。 */
 [data-theme-color="light2"] {
   color-scheme: light;
-  --bg: #f6ecd7;
-  --surface: #fdf6e3;
-  --surface-alt: #efe0c3;
-  --text: #3d3125;
-  --dim: #7d6a52;
-  --border: #e0cda6;
-  --accent: #256198;
-  --accent-bg: #205586;
-  --on-accent: #fffaf0;
-  --accent-soft: #dde8f0;
-  --info: #1f639f;
-  --info-soft: #e2e6d4;
-  --auto-frame: #9cc8f5;
-  --schedule-frame: #4a7fc1;
-  --gold: #a8741f;
-  --danger: #b93f3f;
-  --danger-soft: #f7ddd2;
-  --good: #2b7a3e;
-  --good-soft: #e0ead0;
-  --pending: #7d5200;
-  --pending-soft: #f3dfae;
-  --polish: #6b2fa0;
-  --polish-soft: #e9ddf2;
+  --bg: #f5f1e8;
+  --surface: #fcf9f2;
+  --surface-alt: #eae3d5;
+  --text: #2c2925;
+  --dim: #7a7267;
+  --border: #e3dacb;
+  --accent: #3b5978;
+  --accent-bg: #314b66;
+  --on-accent: #fcf9f2;
+  --accent-soft: #e3ebf2;
+  --info: #2d5a88;
+  --info-soft: #e2ebf4;
+  --auto-frame: #7da8d6;
+  --schedule-frame: #466c94;
+  --gold: #a67624;
+  --danger: #b54141;
+  --danger-soft: #f6e2df;
+  --good: #2d7a47;
+  --good-soft: #e2efe5;
+  --pending: #855808;
+  --pending-soft: #f3e4bd;
+  --polish: #683b96;
+  --polish-soft: #ece3f4;
+  --tab-track: #eae3d5;
+  --tab-active: #fcf9f2;
+  --tab-active-border: rgba(44, 41, 37, 0.08);
+  --card-shadow: 0 1px 2px rgba(44, 41, 37, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.7);
 }
 
 [data-theme-color="dark"] {
@@ -231,34 +235,43 @@
   --pending-soft: #3d3418;
   --polish: #c4b5fd;
   --polish-soft: #322a4d;
+  --tab-track: #1b1d23;
+  --tab-active: #343946;
+  --tab-active-border: rgba(255, 255, 255, 0.1);
+  --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 3px rgba(0, 0, 0, 0.22);
 }
 
-/* ダーク2: 以前デフォルトのダーク側だった紫系。 */
+/* ダーク2: ミッドナイト（OLED黒ベース＋鮮やかなブルーアクセント）。
+   深い黒背景の上でキャラアイコンの発色が映える配色。 */
 [data-theme-color="dark2"] {
   color-scheme: dark;
-  --bg: #191524;
-  --surface: #251e36;
-  --surface-alt: #2e2544;
-  --text: #f3eee7;
-  --dim: #a79bb8;
-  --border: #3a3153;
-  --accent: #82aede;
-  --accent-bg: #336a9f;
+  --bg: #090b10;
+  --surface: #141821;
+  --surface-alt: #1c2230;
+  --text: #f8fafc;
+  --dim: #8b95a8;
+  --border: #232938;
+  --accent: #60a5fa;
+  --accent-bg: #2563eb;
   --on-accent: #ffffff;
-  --accent-soft: #2a3350;
-  --info: #7db8ff;
-  --info-soft: #22354d;
-  --auto-frame: #5b87b8;
-  --schedule-frame: #33517a;
-  --gold: #e8b34b;
-  --danger: #e05d5d;
-  --danger-soft: #3d2429;
-  --good: #40b45c;
-  --good-soft: #1e3a29;
-  --pending: #f2c94c;
-  --pending-soft: #3a3016;
-  --polish: #c9b8ff;
-  --polish-soft: #352a52;
+  --accent-soft: #172542;
+  --info: #60a5fa;
+  --info-soft: #16243d;
+  --auto-frame: #3b82f6;
+  --schedule-frame: #2563eb;
+  --gold: #f5b942;
+  --danger: #f06565;
+  --danger-soft: #3a1a20;
+  --good: #3ec96b;
+  --good-soft: #133122;
+  --pending: #f5c94c;
+  --pending-soft: #362c12;
+  --polish: #c4b5fd;
+  --polish-soft: #261f42;
+  --tab-track: #0e1118;
+  --tab-active: #1f2738;
+  --tab-active-border: rgba(96, 165, 250, 0.28);
+  --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 4px rgba(0, 0, 0, 0.45);
 }
 
 /* 他の変数を参照する変数は、外枠の配色で解決し直す。:root で解決した
@@ -271,6 +284,23 @@
   --space-muted: var(--dim);
   --space-border: var(--border);
   --space-accent: var(--accent);
+}
+
+[data-theme-color="default"],
+[data-theme-color="light"] {
+  --tab-track: var(--surface-alt);
+  --tab-active: var(--surface);
+  --tab-active-border: color-mix(in srgb, var(--border) 70%, transparent);
+  --card-shadow: 0 1px 2px rgba(20, 10, 40, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-theme-color="default"] {
+    --tab-track: #1b1d23;
+    --tab-active: #343946;
+    --tab-active-border: rgba(255, 255, 255, 0.1);
+    --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 3px rgba(0, 0, 0, 0.22);
+  }
 }
 
 .font-display {
@@ -372,10 +402,13 @@ label[data-hatch-focus-visible="1"],
   box-shadow: none;
 }
 
-/* 一覧セル（個人の行／カード・グループの行）のホバー色。
+/* 一覧セル（個人の行／カード・グループの行）の奥行きとホバー色。
    土台の button:hover は内側の開くボタン（矩形）に色を付けるため、
    角丸のセルと形がずれて見えた。色付けはセル全体へ移し、内側
    ボタンの矩形の色は消す。濃さは土台と同じ（ホバー9%・押下16%）。 */
+.list-cell {
+  box-shadow: var(--card-shadow);
+}
 @media (hover: hover) {
   .list-cell:hover {
     background-image: linear-gradient(
