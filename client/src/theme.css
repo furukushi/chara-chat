@@ -306,6 +306,38 @@
   }
 }
 
+/* <html> の属性や color-scheme は触らず（index.html / App.tsx の注記参照）、
+   背景色だけを CSS の :has() で外側ルートへ同期する。これにより
+   .hatch-space-root の上下パディング領域・セーフエリア・オーバースクロール時に
+   :root の既定 --bg が見えて上下に見切れ（段差）が出るのを防ぐ。 */
+html:has([data-theme-color="light"]),
+body:has([data-theme-color="light"]),
+.hatch-space-root:has([data-theme-color="light"]),
+[data-generated-space-root]:has([data-theme-color="light"]) {
+  background-color: #f2f1f4;
+}
+
+html:has([data-theme-color="light2"]),
+body:has([data-theme-color="light2"]),
+.hatch-space-root:has([data-theme-color="light2"]),
+[data-generated-space-root]:has([data-theme-color="light2"]) {
+  background-color: #f5f1e8;
+}
+
+html:has([data-theme-color="dark"]),
+body:has([data-theme-color="dark"]),
+.hatch-space-root:has([data-theme-color="dark"]),
+[data-generated-space-root]:has([data-theme-color="dark"]) {
+  background-color: #22242a;
+}
+
+html:has([data-theme-color="dark2"]),
+body:has([data-theme-color="dark2"]),
+.hatch-space-root:has([data-theme-color="dark2"]),
+[data-generated-space-root]:has([data-theme-color="dark2"]) {
+  background-color: #090b10;
+}
+
 .font-display {
   font-family: "Zen Maru Gothic", "Hiragino Maru Gothic ProN", system-ui, sans-serif;
 }

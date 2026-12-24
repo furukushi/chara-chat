@@ -197,12 +197,19 @@ export function App() {
   return (
     <div
       data-theme-color={themeColor ?? cachedThemeColor ?? "default"}
-      className="min-h-screen"
+      className="relative isolate min-h-dvh"
       style={{
         background: "var(--bg)",
         color: "var(--text)",
       }}
     >
+      {/* セーフエリア・下部フッター余白・オーバースクロール領域まで含めて
+          ビューポート全体を現在のテーマ背景色で覆う（本文やボタンより背面）。 */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 -z-10"
+        style={{ background: "var(--bg)" }}
+      />
       <SafeAreaTopScrim variant="solid" backgroundColor="var(--bg)" />
       <VoicePlayerProvider>
       <ViewErrorBoundary key={view.kind} back={goHome}>
