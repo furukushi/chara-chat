@@ -8,6 +8,7 @@ import { kickMediator } from "./mediator";
 import { engineLabel } from "./reply-ai";
 import { rateLimitResumeAt, formatResumeAt } from "./rate-limit";
 import { materializeFailedDraft, closeOutAutoRequest } from "./requests";
+import { elapsedContext, formatFailureLog, redactFailureDetail } from "./failure-detail";
 
 
 // ---------------------------------------------------------------- helpers
@@ -52,7 +53,7 @@ export async function sweepTimeouts(db: Db) {
       "生成開始（processing）から10分を超えても完了しなかったため、タイムアウトとして失敗に確定しました。",
       {
         fromStatuses: ["processing"],
-        logText: "理由: timeout（10分以内に生成が終わりませんでした）",
+        note: "10分以内に生成が終わらなかったため、タイムアウトとして失敗に確定しました。",
         closeOut: true,
       },
     );
@@ -185,29 +186,64 @@ export async function sweepStalePending(ctx: Ctx, db: Db) {
 // 見張り・仲介からの失敗報告・生成結果の検証失敗で共通のため、差分
 // （理由・詳細・ログ文面・後始末の有無）だけを引数で受ける形に寄せる。
 
+/** 返信リクエスト失敗の切り分け文脈（全体ログ用）。 */
+function requestFailureContext(req: RequestRow): string[] {
+  return [
+    `対象: request_id=${req.id}（${req.targetKind} / target_id=${req.targetId}、由来: ${req.origin}、失敗前の状態: ${req.status}）`,
+    elapsedContext("投入時刻", req.createdAt),
+    elapsedContext("開始時刻", req.startedAt),
+    `仲介の叩き直し回数: ${req.kickCount}`,
+  ];
+}
+
+/** レビュー失敗の切り分け文脈（全体ログ用）。 */
+function reviewFailureContext(rev: ReviewRow): string[] {
+  return [
+    `対象: review_id=${rev.id}（種別: ${rev.reviewKind}、character_id=${rev.characterId}、失敗前の状態: ${rev.status}）`,
+    elapsedContext("投入時刻", rev.createdAt),
+    elapsedContext("開始時刻", rev.startedAt),
+    `仲介の叩き直し回数: ${rev.kickCount}`,
+  ];
+}
+
 /**
  * 返信リクエストを failed に確定させる共通処理。状態条件（fromStatuses）に
- * 合わなければ何もせず false を返す。logText を渡した場合だけ生成ログへ
- * 失敗を追記し、closeOut が true の時だけ自動リクエストの後始末を行う。
+ * 合わなければ何もせず false を返す。失敗は必ず生成ログへ、理由・エンジン・
+ * 対象の文脈・詳細（failure-detail.ts の共通整形）で残す。以前は経路に
+ * よって理由だけが残り切り分けできなかったため、記録を任意にしない。
+ * 保存する fail_detail も伏せ字処理を通す。closeOut が true の時だけ
+ * 自動リクエストの後始末を行う。
  */
 export async function failRequestRow(
   db: Db,
   req: RequestRow,
   reason: string,
   detail: string,
-  opts: { fromStatuses?: ("pending" | "processing")[]; logText?: string; closeOut?: boolean } = {},
+  opts: { fromStatuses?: ("pending" | "processing")[]; engine?: string; note?: string; closeOut?: boolean } = {},
 ): Promise<boolean> {
+  const safeDetail = redactFailureDetail(detail.trim());
   const where = opts.fromStatuses?.length
     ? and(eq(schema.replyRequests.id, req.id), inArray(schema.replyRequests.status, opts.fromStatuses))
     : eq(schema.replyRequests.id, req.id);
   const res = await db
     .update(schema.replyRequests)
-    .set({ status: "failed", failReason: reason, failDetail: detail, finishedAt: new Date() })
+    .set({ status: "failed", failReason: reason, failDetail: safeDetail, finishedAt: new Date() })
     .where(where)
     .returning({ id: schema.replyRequests.id });
   if (!res.length) return false;
   await materializeFailedDraft(db, req, reason);
-  if (opts.logText !== undefined) await appendGenerationLog(db, req, "失敗", opts.logText);
+  await appendGenerationLog(
+    db,
+    req,
+    "失敗",
+    formatFailureLog({
+      reason,
+      engine: opts.engine,
+      detail: safeDetail,
+      context: requestFailureContext(req),
+      note: opts.note,
+    }),
+  );
   if (opts.closeOut) await closeOutAutoRequest(db, req, false, reason);
   return true;
 }
@@ -228,25 +264,36 @@ async function addReviewFailLog(db: Db, rev: ReviewRow, resultLine: string) {
 
 /**
  * レビューを failed に確定させる共通処理。状態条件に合わなければ何もせず
- * false を返す。logResult を渡した場合だけ全体ログへ失敗を記録する。
+ * false を返す。失敗は必ず全体ログへ共通整形で残す（failRequestRow と同じ）。
  */
 export async function failReviewRow(
   db: Db,
   rev: ReviewRow,
   reason: string,
   detail: string,
-  opts: { fromStatuses?: ("pending" | "processing")[]; logResult?: string } = {},
+  opts: { fromStatuses?: ("pending" | "processing")[]; engine?: string; note?: string } = {},
 ): Promise<boolean> {
+  const safeDetail = redactFailureDetail(detail.trim());
   const where = opts.fromStatuses?.length
     ? and(eq(schema.reviews.id, rev.id), inArray(schema.reviews.status, opts.fromStatuses))
     : eq(schema.reviews.id, rev.id);
   const res = await db
     .update(schema.reviews)
-    .set({ status: "failed", failReason: reason, failDetail: detail, finishedAt: new Date() })
+    .set({ status: "failed", failReason: reason, failDetail: safeDetail, finishedAt: new Date() })
     .where(where)
     .returning({ id: schema.reviews.id });
   if (!res.length) return false;
-  if (opts.logResult !== undefined) await addReviewFailLog(db, rev, opts.logResult);
+  await addReviewFailLog(
+    db,
+    rev,
+    formatFailureLog({
+      reason,
+      engine: opts.engine,
+      detail: safeDetail,
+      context: reviewFailureContext(rev),
+      note: opts.note ?? "結果: 見直しに失敗しました。設定は変更されていません。",
+    }),
+  );
   return true;
 }
 
@@ -286,12 +333,13 @@ export async function failReviewRow(
  * 状態条件（pending / processing）に合わなければ何もせず false を返す。
  */
 export async function holdRequestForAuth(db: Db, req: RequestRow, detail: string, engine?: string): Promise<boolean> {
+  const safeDetail = redactFailureDetail(detail.trim());
   const res = await db
     .update(schema.replyRequests)
     .set({
       status: "auth_wait",
       failReason: "auth_error",
-      failDetail: detail,
+      failDetail: safeDetail,
       startedAt: null,
       kickCount: 0,
       lastKickAt: null,
@@ -304,19 +352,26 @@ export async function holdRequestForAuth(db: Db, req: RequestRow, detail: string
     db,
     req,
     "保留",
-    `理由: auth_error（${engineLabel(engine ?? "claude")}のログイン切れ）。失敗として確定せず保留し、再ログイン後に自動で再開します。`,
+    formatFailureLog({
+      reason: "auth_error",
+      engine,
+      detail: safeDetail,
+      context: requestFailureContext(req),
+      note: `${engineLabel(engine ?? "claude")}のログイン切れ。失敗として確定せず保留し、再ログイン後に自動で再開します。`,
+    }),
   );
   return true;
 }
 
 /** レビューをログイン切れ保留（auth_wait）にする。設定は変更しない。 */
 export async function holdReviewForAuth(db: Db, rev: ReviewRow, detail: string, engine?: string): Promise<boolean> {
+  const safeDetail = redactFailureDetail(detail.trim());
   const res = await db
     .update(schema.reviews)
     .set({
       status: "auth_wait",
       failReason: "auth_error",
-      failDetail: detail,
+      failDetail: safeDetail,
       startedAt: null,
       kickCount: 0,
       lastKickAt: null,
@@ -330,7 +385,13 @@ export async function holdReviewForAuth(db: Db, rev: ReviewRow, detail: string, 
     db,
     "review",
     `レビュー結果: ${c?.displayName ?? "（削除済みのキャラクター）"}（ログイン待ち）`,
-    `指摘: ${rev.feedback}\n結果: ${engineLabel(engine ?? "claude")}のログイン切れ（auth_error）のため、失敗として確定せず保留しました。再ログイン後に自動で再開します。設定は変更されていません。`,
+    `指摘: ${rev.feedback}\n${formatFailureLog({
+      reason: "auth_error",
+      engine,
+      detail: safeDetail,
+      context: reviewFailureContext(rev),
+      note: `結果: ${engineLabel(engine ?? "claude")}のログイン切れのため、失敗として確定せず保留しました。再ログイン後に自動で再開します。設定は変更されていません。`,
+    })}`,
     "review",
     rev.id,
   );
@@ -393,14 +454,15 @@ export async function releaseAuthHeldRequestsAndReviews(db: Db): Promise<number>
  * を返す。
  */
 export async function holdRequestForRateLimit(db: Db, req: RequestRow, detail: string, engine?: string): Promise<boolean> {
+  const safeDetail = redactFailureDetail(detail.trim());
   const now = Date.now();
-  const resumeAt = rateLimitResumeAt(detail, now);
+  const resumeAt = rateLimitResumeAt(safeDetail, now);
   const res = await db
     .update(schema.replyRequests)
     .set({
       status: "rate_wait",
       failReason: "rate_limited",
-      failDetail: detail,
+      failDetail: safeDetail,
       startedAt: null,
       kickCount: 0,
       lastKickAt: null,
@@ -413,21 +475,28 @@ export async function holdRequestForRateLimit(db: Db, req: RequestRow, detail: s
     db,
     req,
     "制限待ち",
-    `理由: rate_limited（${engineLabel(engine ?? "claude")}の使用量上限）。失敗として確定せず制限待ちにし、${formatResumeAt(resumeAt)}（日本時間）に自動で再開します。${detail ? `\n詳細: ${detail}` : ""}`,
+    formatFailureLog({
+      reason: "rate_limited",
+      engine,
+      detail: safeDetail,
+      context: [...requestFailureContext(req), `再開予定: ${formatResumeAt(resumeAt)}（日本時間）`],
+      note: `${engineLabel(engine ?? "claude")}の使用量上限。失敗として確定せず制限待ちにし、再開予定時刻に自動で再開します。`,
+    }),
   );
   return true;
 }
 
 /** レビューを使用量上限の制限待ち（rate_wait）にする。設定は変更しない。 */
 export async function holdReviewForRateLimit(db: Db, rev: ReviewRow, detail: string, engine?: string): Promise<boolean> {
+  const safeDetail = redactFailureDetail(detail.trim());
   const now = Date.now();
-  const resumeAt = rateLimitResumeAt(detail, now);
+  const resumeAt = rateLimitResumeAt(safeDetail, now);
   const res = await db
     .update(schema.reviews)
     .set({
       status: "rate_wait",
       failReason: "rate_limited",
-      failDetail: detail,
+      failDetail: safeDetail,
       startedAt: null,
       kickCount: 0,
       lastKickAt: null,
@@ -441,7 +510,13 @@ export async function holdReviewForRateLimit(db: Db, rev: ReviewRow, detail: str
     db,
     "review",
     `レビュー結果: ${c?.displayName ?? "（削除済みのキャラクター）"}（制限待ち）`,
-    `指摘: ${rev.feedback}\n結果: ${engineLabel(engine ?? "claude")}の使用量上限（rate_limited）のため、失敗として確定せず制限待ちにしました。${formatResumeAt(resumeAt)}（日本時間）に自動で再開します。設定は変更されていません。`,
+    `指摘: ${rev.feedback}\n${formatFailureLog({
+      reason: "rate_limited",
+      engine,
+      detail: safeDetail,
+      context: [...reviewFailureContext(rev), `再開予定: ${formatResumeAt(resumeAt)}（日本時間）`],
+      note: `結果: ${engineLabel(engine ?? "claude")}の使用量上限のため、失敗として確定せず制限待ちにしました。再開予定時刻に自動で再開します。設定は変更されていません。`,
+    })}`,
     "review",
     rev.id,
   );

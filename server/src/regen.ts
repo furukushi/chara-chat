@@ -8,6 +8,7 @@ import { splitGroupOutput } from "./output-split";
 import { ANTIGRAVITY_MODEL_LABELS, CLAUDE_MODEL_LABELS, COPILOT_MODEL_LABELS, CODEX_MODEL_LABELS, GEMINI_MODEL_LABELS, normalizeReplyAi, readReplyAiSettings, replyAiLabel } from "./reply-ai";
 import { groupMemberRows } from "./state-builders";
 import { rateLimitResumeAt } from "./rate-limit";
+import { elapsedContext, formatFailureLog } from "./failure-detail";
 import { RELATION_APPLICATION_LINES, RELATION_BLOCK_HEADING, RELATION_BLOCK_OLD_HEADING } from "./profile";
 
 
@@ -891,6 +892,15 @@ export async function clearRegenLock(db: Db, kind: "chat" | "group", targetId: n
   await setMeta(db, regenLockKey(kind, targetId), "");
 }
 
+/** 再生成失敗の切り分け文脈（全体ログ用）。 */
+export function regenFailureContext(r: RegenRow): string[] {
+  return [
+    `対象: regeneration_id=${r.id}（request_id=${r.requestId}、${r.targetKind} / target_id=${r.targetId}、失敗前の状態: ${r.status}）`,
+    elapsedContext("投入時刻", r.createdAt),
+    elapsedContext("開始時刻", r.startedAt),
+  ];
+}
+
 /** 再生成の見張り: processing のまま10分を超えた段を failed(timeout) に確定する。 */
 export async function sweepRegenTimeouts(db: Db) {
   const cutoff = Date.now() - TEN_MIN_MS;
@@ -902,9 +912,20 @@ export async function sweepRegenTimeouts(db: Db) {
     if (r.startedAt && r.startedAt.getTime() < cutoff) {
       await db
         .update(schema.regenerations)
-        .set({ status: "failed", error: "timeout", finishedAt: new Date() })
+        .set({ status: "failed", error: "timeout: 処理開始から10分を超えたため、失敗として確定しました。", finishedAt: new Date() })
         .where(eq(schema.regenerations.id, r.id));
-      await appendRegenerationLog(db, r, "失敗", "timeout: 処理開始から10分を超えたため、失敗として確定しました。");
+      await appendRegenerationLog(
+        db,
+        r,
+        "失敗",
+        formatFailureLog({
+          reason: "timeout",
+          engine: r.engine,
+          engineNote: r.modelLabel,
+          detail: "処理開始から10分を超えたため、失敗として確定しました。",
+          context: regenFailureContext(r),
+        }),
+      );
     }
   }
 }

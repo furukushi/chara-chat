@@ -874,6 +874,13 @@ async function lastReadProgressPercent(
 // 初期値に戻す。取り込み・複製・作品設定での長さ変更では更新しない
 // （「作成した時に選んだ長さ」だけを覚える）。
 const NOVEL_LAST_CREATE_LENGTH_KEY = "novel_last_create_length";
+
+// 小説の新規作成画面の入力途中の控え（meta、全体で1件）。
+// キャラ作成の控えと同じ方式で、中身の組み立てと検証は画面側
+// （client/src/novel-input-draft.ts）が行い、サーバでは JSON 文字列の
+// まま保持する。作成が確定した時は、控えが今回の作成内容
+// （選択キャラと物語の種）と一致する場合だけ消す。
+const NOVEL_INPUT_DRAFT_META_KEY = "novel_input_draft";
 const NOVEL_LENGTH_TIERS = ["scene", "short", "medium", "long"] as const;
 type NovelLengthTier = (typeof NOVEL_LENGTH_TIERS)[number];
 
@@ -1026,6 +1033,9 @@ cover_has_thumb: z.boolean(),
 main_character_names: z.array(z.string()),
 }),
 ),
+// 登録キャラクターが1人以上いるか（小説タブの「新規作成」の
+// 有効判定用。一覧表示のためにキャラ全件取得を待たせない）。
+has_characters: z.boolean(),
 }),
 async handler(ctx, args) {
 const db = getDb(ctx);
@@ -1042,7 +1052,7 @@ const db = getDb(ctx);
 // 出す列だけを読む（seed・執筆用資料・文体見本・紹介文・推敲データ等の
 // 重い列は読まない）。表紙は縮小版があればそちらを返し、原寸（生成表紙
 // は数MB）は一覧では読ませない。
-const [rows, sceneAgg, mainRows, workRows] = await Promise.all([
+const [rows, sceneAgg, mainRows, workRows, charCountRows] = await Promise.all([
 db
 .select({
 id: schema.novels.id,
@@ -1088,6 +1098,7 @@ createdAt: schema.novelWorkItems.createdAt,
 .from(schema.novelWorkItems)
 .where(inArray(schema.novelWorkItems.status, ["pending", "processing", "auth_wait", "rate_wait"]))
 .orderBy(asc(schema.novelWorkItems.id)),
+db.select({ n: sql<number>`count(*)` }).from(schema.characters),
 ]);
 const sceneByNovel = new Map(sceneAgg.map((s) => [s.novelId, s]));
 // 未完了の仕事は作品ごとに最初の1件（unfinishedWork と同じ規則）。
@@ -1183,8 +1194,47 @@ return b._created - a._created;
 });
 if (args.sort === "oldest") out.reverse();
 const ordered = [...out.filter((n) => n._fav === 1), ...out.filter((n) => n._fav !== 1)];
-return { novels: ordered.map(({ _fav, _created, _viewed, ...rest }) => rest) };
+return { novels: ordered.map(({ _fav, _created, _viewed, ...rest }) => rest), has_characters: (charCountRows[0]?.n ?? 0) > 0 };
 },
+}),
+
+saveNovelInputDraft: defineAction({
+  description:
+    "小説の新規作成画面の入力途中の内容（選択キャラクター・長さ・テーマ・物語の種・文体・文体見本・視点・生成間隔・AI指定など）を控えとして保存します。入力中にアプリを離れても、次に開いた時に続きから入力できるようにするためのもので、小説の作成は行いません。空文字を保存すると控えを消します。",
+  request: z.object({
+    draft_json: z.string().max(200_000),
+  }),
+  response: z.object({ ok: z.literal(true) }),
+  async handler(ctx, args): Promise<{ ok: true }> {
+    if (args.draft_json) {
+      // 壊れた控えを残さないよう、JSONオブジェクトであることだけ確認する。
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(args.draft_json);
+      } catch {
+        throw new Error("入力の控えを保存できませんでした");
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("入力の控えを保存できませんでした");
+      }
+    }
+    const db = getDb(ctx);
+    await setMeta(db, NOVEL_INPUT_DRAFT_META_KEY, args.draft_json);
+    return { ok: true };
+  },
+}),
+
+getNovelInputDraft: defineAction({
+  description:
+    "saveNovelInputDraft で保存した小説の新規作成画面の入力途中の控えを返します。控えが無い場合は draft_json が空文字です。",
+  request: z.object({}),
+  response: z.object({
+    draft_json: z.string(),
+  }),
+  async handler(ctx) {
+    const db = getDb(ctx);
+    return { draft_json: await getMeta(db, NOVEL_INPUT_DRAFT_META_KEY) };
+  },
 }),
 
 getNovelCreateDefaults: defineAction({
@@ -1289,6 +1339,30 @@ await setMeta(
   NOVEL_LAST_CREATE_LENGTH_KEY,
   JSON.stringify({ length_tier: args.length_tier, target_chars: args.target_chars }),
 );
+// 入力途中の控えが今回の作成内容（選択キャラと物語の種）と一致する
+// 場合は、送信済みの入力として控えを消す。作成の応答が画面へ届か
+// ないまま生成が始まっても、入力画面へ戻った時に送信済みの内容が
+// 残って「送れたのか分からない」状態にならないようにするため。
+// 一致しない控え（画面以外からの作成など）は消さない。
+{
+  const rawDraft = await getMeta(db, NOVEL_INPUT_DRAFT_META_KEY);
+  if (rawDraft) {
+    try {
+      const draft = JSON.parse(rawDraft) as { characterIds?: unknown; seed?: unknown };
+      const draftIds = Array.isArray(draft.characterIds)
+        ? draft.characterIds.filter((v): v is number => typeof v === "number")
+        : [];
+      const sameIds =
+        draftIds.length === args.character_ids.length &&
+        [...draftIds].sort((a, b) => a - b).every((id, i) => id === [...args.character_ids].sort((a, b) => a - b)[i]);
+      if (sameIds && typeof draft.seed === "string" && draft.seed.trim() === args.seed.trim()) {
+        await setMeta(db, NOVEL_INPUT_DRAFT_META_KEY, "");
+      }
+    } catch {
+      // 壊れた控えはそのままにする（読み戻し側で空として扱う）。
+    }
+  }
+}
 for (let i = 0; i < args.character_ids.length; i++) {
 await db
 .insert(schema.novelMainCharacters)

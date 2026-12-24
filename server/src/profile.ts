@@ -10,6 +10,22 @@ export { parseJsonRecord };
 
 export type ProfileParts = { name: string; settingsText: string; relationText: string; sourceProfileId: string | null; sourceUpdatedAt: string | null; themeColor: string};
 
+/** テーマカラー（アバターの枠色）の正規化。#rrggbb の時だけ小文字で返し、それ以外は空。 */
+export function normalizeThemeColor(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const v = value.trim().toLowerCase();
+  return /^#[0-9a-f]{6}$/.test(v) ? v : "";
+}
+
+/**
+ * 画像から抽出した外見要点に埋め込んだテーマカラー候補を取り出す
+ * （自動作成の画像読み取りが「テーマカラー候補: #rrggbb」の形で付ける）。
+ */
+export function themeColorCandidateFromAppearance(appearance: string): string {
+  const m = appearance.match(/テーマカラー候補:\s*(#[0-9a-fA-F]{6})/);
+  return m ? normalizeThemeColor(m[1]) : "";
+}
+
 /** 関係・呼び方（background.user_relationship / call_user_as）は
  * アバター管理の項目で、このアプリでは表示・編集・生成に使わない
  * （グループ等の会話の仕組みに合わないため項目ごと外した）。
@@ -50,7 +66,7 @@ return Object.entries(elements)
 /** avatar-profile v1.0 JSON → 設定本文＋関係・呼び方。
  * 節の見出しはフォーム表示名と統一し、順序は 名前 → 人物概要 →
  * 演じる時期・状況 → 人物設定 → 過去の出来事・思い出 → 外見の特徴 →
- * 補足設定 → 話し方（一人称・一般的な二人称・本文・補足規則） →
+ * 話し方（一人称・一般的な二人称・本文・補足規則） →
  * 挨拶の例 → 反応・振る舞いの特徴 → 行動・態度の補足。
  * 利用者との関係・呼び方は設定本文に入れず relationText として分ける
  * （アバター管理互換の保持用。生成・表示には使わない）。
@@ -79,7 +95,10 @@ const appearance = appearanceElements(profile);
 if (appearance.length) {
 parts.push(`「外見の特徴」\n${appearance.map((e) => `${e.key}: ${e.value}`).join("\n")}`);
 }
-parts.push(section("補足設定", bg["link_summary"]));
+// background.link_summary は参考リンクのまとめ（アバター管理側で
+// リンクから作られるメモ）であり、人物設定の補足ではないため
+// 生成本文には入れない。保持JSON内の既存値はそのまま残し、
+// フォームの表示・参考資料で確認・編集できる。
 const relationParts: (string | null)[] = [];
 relationParts.push(section("利用者との関係", bg["user_relationship"]));
 relationParts.push(section("利用者の呼び方", profile["call_user_as"]));

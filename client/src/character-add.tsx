@@ -138,7 +138,16 @@ export function CharacterAddView({
   // （入力中の内容を上書きしないため）。
   const [draftLoadError, setDraftLoadError] = useState(false);
   const [draftLoadSeq, setDraftLoadSeq] = useState(0);
-  const [draft, setDraft] = useState<CharacterInputDraft | null>(null);
+  // 画面は控えの読み戻しを待たず即表示する。控えが届くまでは空の
+  // 入力で出し、届いたら利用者がまだ触っていない区分だけ復帰した
+  // 入力へ差し替える（入力を始めた区分はその入力を優先し、控えの
+  // 他の区分と合わせて保存し直す）。読み戻しが終わるまでは保存
+  // しないため、空の初期状態で控えを上書きすることはない。
+  const [draft, setDraft] = useState<CharacterInputDraft>(() => emptyCharacterInputDraft());
+  const [draftLoaded, setDraftLoaded] = useState(false);
+  const draftLoadedRef = useRef(false);
+  // 控えが届く前に利用者が入力を始めた区分。
+  const touchedSectionsRef = useRef<Set<InputDraftSection>>(new Set());
   // 表示中の画面。控えに残っていた画面へ直接戻らず、開いた時は
   // 常に作成方法の選択画面から始める（復帰した入力は選んだ先で出す）。
   const [mode, setMode] = useState<CharacterInputDraftMode>(initialMode ?? "menu");
@@ -160,20 +169,33 @@ export function CharacterAddView({
   // 入力を消した時に自動／手動フォームを作り直すための連番
   // （フォーム内の入力状態も空に戻すため）。
   const [formResetSeq, setFormResetSeq] = useState(0);
-  const draftRef = useRef<CharacterInputDraft | null>(null);
+  const draftRef = useRef<CharacterInputDraft>(draft);
   draftRef.current = draft;
   // 最後に保存できた控えの文字列。読み戻し前は null で、その間は
   // 保存しない（空の初期状態で控えを上書きしないため）。
   const lastSavedRef = useRef<string | null>(null);
   const saveSeqRef = useRef(0);
+  // 控えの保存は直列化する。画像を含む大きな控えの保存が、作成完了で
+  // 消す保存より後に届くと、済んだ入力が復帰してしまうため、保存は
+  // 依頼順に1件ずつ送り、最後の依頼が必ず最後に届くようにする。
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const queuedDraftJsonRef = useRef<string | null>(null);
+  // 自動作成の送信中は控えを保存しない。受付確定時にサーバ側でも
+  // 控えの自動作成分を消すため、送信中に古い入力を保存し直すと
+  // 消した控えが戻ってしまう（画面を離れる時の保存も含む）。
+  const autoSubmittingRef = useRef(false);
 
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
   useEffect(() => {
+    if (draftLoadedRef.current) return;
     let cancelled = false;
     setDraftLoadError(false);
     api
       .getCharacterInputDraft({})
       .then((data) => {
-        if (cancelled || draftRef.current) return;
+        if (cancelled || draftLoadedRef.current) return;
+        draftLoadedRef.current = true;
         const parsed = parseCharacterInputDraft(data.draft_json);
         lastSavedRef.current = data.draft_json;
         // 作成画面を指定して来た時は、その区分の入力を空にして開く
@@ -182,14 +204,32 @@ export function CharacterAddView({
           const empty = emptyCharacterInputDraft();
           if (initialMode === "auto") parsed.auto = empty.auto;
           else parsed.manual = empty.manual;
-          parsed.mode = initialMode;
         }
-        setDraft(parsed);
+        // 控えが届く前に入力を始めた区分は、その入力を優先する。
+        const cur = draftRef.current;
+        const touched = touchedSectionsRef.current;
+        const merged: CharacterInputDraft = {
+          mode: cur.mode,
+          auto: touched.has("auto") ? cur.auto : parsed.auto,
+          manual: touched.has("manual") ? cur.manual : parsed.manual,
+          importJson: touched.has("importJson") ? cur.importJson : parsed.importJson,
+        };
+        setDraft(merged);
+        draftRef.current = merged;
         setRestoredSections({
-          auto: initialMode !== "auto" && autoCreateDraftHasContent(parsed.auto),
-          manual: initialMode !== "manual" && manualCreateDraftHasContent(parsed.manual),
-          importJson: parsed.importJson.trim() !== "",
+          auto: !touched.has("auto") && initialMode !== "auto" && autoCreateDraftHasContent(parsed.auto),
+          manual: !touched.has("manual") && initialMode !== "manual" && manualCreateDraftHasContent(parsed.manual),
+          importJson: !touched.has("importJson") && parsed.importJson.trim() !== "",
         });
+        // 表示中のフォームへ復帰した入力を反映するため、その区分の
+        // フォームだけ作り直す（触っていない区分なので入力は失われない）。
+        if (
+          (modeRef.current === "auto" && !touched.has("auto") && autoCreateDraftHasContent(parsed.auto)) ||
+          (modeRef.current === "manual" && !touched.has("manual") && manualCreateDraftHasContent(parsed.manual))
+        ) {
+          setFormResetSeq((seq) => seq + 1);
+        }
+        setDraftLoaded(true);
         // 取り込みJSONが復帰していても、最初の画面では開かない
         // （「取り込んで作成」を開いた中で出す）。
       })
@@ -199,40 +239,55 @@ export function CharacterAddView({
     return () => {
       cancelled = true;
     };
+    // initialMode は開いた時点で固定（再読み込みのたびに同じ扱い）。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftLoadSeq]);
 
-  const draftJson = useMemo(
-    () => (draft ? serializeCharacterInputDraft(draft) : ""),
-    [draft],
-  );
+  const draftJson = useMemo(() => serializeCharacterInputDraft(draft), [draft]);
   const draftJsonRef = useRef("");
   draftJsonRef.current = draftJson;
 
   const saveNow = useCallback((json: string) => {
-    if (lastSavedRef.current === null || lastSavedRef.current === json) return;
+    if (lastSavedRef.current === null) return;
+    if (queuedDraftJsonRef.current === json) return;
+    // 保存待ちが無い時に限って、保存済みと同じ内容は送らない。
+    // 保存待ちがある場合は、保存済みと同じ内容へ戻す依頼でも
+    // 順番通りに送らないと、保存待ちの古い内容が最後に残る。
+    if (queuedDraftJsonRef.current === null && lastSavedRef.current === json) return;
+    queuedDraftJsonRef.current = json;
     const seq = ++saveSeqRef.current;
-    api
-      .saveCharacterInputDraft({ draft_json: json })
-      .then(() => {
-        if (saveSeqRef.current === seq) lastSavedRef.current = json;
-      })
-      .catch(() => {
+    saveQueueRef.current = saveQueueRef.current.then(async () => {
+      try {
+        await api.saveCharacterInputDraft({ draft_json: json });
+        lastSavedRef.current = json;
+        if (saveSeqRef.current === seq) queuedDraftJsonRef.current = null;
+      } catch {
         // 保存できなくても入力は続けられる。次の入力・画面を離れる
         // 時点で改めて保存を試みる。
-      });
+        if (saveSeqRef.current === seq) queuedDraftJsonRef.current = null;
+      }
+    });
   }, []);
 
   // 入力が変わったら少し待ってから保存する（打鍵のたびに送らない）。
+  // 自動作成の送信中は保存しない（送信前の入力を保存し直して、
+  // 受付時に消えた控えを戻さないため）。
   useEffect(() => {
-    if (!draft || draftJson === lastSavedRef.current) return;
-    const timer = window.setTimeout(() => saveNow(draftJsonRef.current), 500);
+    if (draftJson === lastSavedRef.current) return;
+    const timer = window.setTimeout(() => {
+      if (!autoSubmittingRef.current) saveNow(draftJsonRef.current);
+    }, 500);
     return () => window.clearTimeout(timer);
   }, [draft, draftJson, saveNow]);
 
   // アプリを離れる時（画面が隠れる・ページが閉じる）と、このページを
   // 離れる時は、待ち時間なしでその時点の入力を保存する。
   useEffect(() => {
-    const flush = () => saveNow(draftJsonRef.current);
+    // 自動作成の送信中は保存しない（同上。送信が確定すれば控えは
+    // サーバ側と完了処理で消え、失敗すれば入力は画面に残る）。
+    const flush = () => {
+      if (!autoSubmittingRef.current) saveNow(draftJsonRef.current);
+    };
     const onVisibility = () => {
       if (document.visibilityState === "hidden") flush();
     };
@@ -246,10 +301,15 @@ export function CharacterAddView({
   }, [saveNow]);
 
   const patchDraft = useCallback((patch: Partial<CharacterInputDraft>) => {
-    setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
+    setDraft((prev) => ({ ...prev, ...patch }));
   }, []);
   const onAutoInput = useCallback(
     (auto: AutoCreateDraftInput) => {
+      // 控えが届く前に入力が入ったら、その区分は利用者の入力を優先する
+      // （フォームを開いた直後の空の通知では触ったことにしない）。
+      if (!draftLoadedRef.current && autoCreateDraftHasContent(auto)) {
+        touchedSectionsRef.current.add("auto");
+      }
       patchDraft({ auto });
       // 復帰した入力を全て消したら、その後の新しい入力に復帰の
       // 表示を出さない。
@@ -259,8 +319,14 @@ export function CharacterAddView({
     },
     [patchDraft],
   );
+  const onAutoSubmittingChange = useCallback((submitting: boolean) => {
+    autoSubmittingRef.current = submitting;
+  }, []);
   const onManualInput = useCallback(
     (manual: ManualCreateInput) => {
+      if (!draftLoadedRef.current && manualCreateDraftHasContent(manual)) {
+        touchedSectionsRef.current.add("manual");
+      }
       patchDraft({ manual });
       if (!manualCreateDraftHasContent(manual)) {
         setRestoredSections((prev) => (prev.manual ? { ...prev, manual: false } : prev));
@@ -276,9 +342,7 @@ export function CharacterAddView({
   // 作成・取り込みが完了した分を控えから消し、待ち時間なしで保存する
   // （直後にアプリを離れても、済んだ入力が復帰しないように）。
   const clearDraftSection = (patch: Partial<CharacterInputDraft>) => {
-    const cur = draftRef.current;
-    if (!cur) return;
-    const next = { ...cur, ...patch };
+    const next = { ...draftRef.current, ...patch };
     setDraft(next);
     // 直後に一覧へ戻ってこの画面が破棄されると、再描画前の古い
     // draftJsonRef で終了時の保存が走り、消した控えを上書きし得る。
@@ -312,7 +376,7 @@ export function CharacterAddView({
       setDone(r.is_new ? T.importSheet.addedNotice(r.display_name) : T.importSheet.updatedNotice(r.display_name));
       // 貼り付けたJSONを取り込んだ時だけ、その入力を控えから消す
       // （ファイル取り込みでは入力欄の内容に触れない）。
-      if (draftRef.current && text === draftRef.current.importJson) {
+      if (text === draftRef.current.importJson) {
         clearDraftSection({ importJson: "" });
         setRestoredSections((prev) => ({ ...prev, importJson: false }));
       }
@@ -403,32 +467,30 @@ export function CharacterAddView({
     }
   };
 
-  // 控えを読み戻すまではフォームを出さない（空のフォームが一瞬出て
-  // から復帰した入力に差し替わるのを避ける）。読み戻しに失敗した
-  // 時も、控えを空で上書きしないよう再読み込みを促す。
-  if (!draft) {
-    return (
-      <CreatePageShell title={T.importSheet.title} leftLabel={T.common.back} onLeft={back}>
-        <section className="py-8 text-center">
-          {draftLoadError ? (
-            <>
-              <p className="text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
-              <button
-                type="button"
-                onClick={() => setDraftLoadSeq((s) => s + 1)}
-                className="mt-3 rounded-full px-5 py-2 font-bold"
-                style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-              >
-                {T.common.reload}
-              </button>
-            </>
-          ) : (
-            <p className="text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>
-          )}
-        </section>
-      </CreatePageShell>
-    );
-  }
+  // 控えの読み戻し中・失敗時の小さな表示。画面自体は即表示し、
+  // 読み戻しが終わるまでは保存しない（控えを空で上書きしないため）。
+  // 失敗した時は再読み込みで読み直せる。
+  const draftStatus = !draftLoaded && (
+    <div
+      className="flex items-center gap-2 rounded-2xl px-3 py-2.5"
+      style={{ background: "var(--surface-alt)" }}
+      role="status"
+    >
+      <p className="min-w-0 flex-1 text-sm" style={{ color: draftLoadError ? "var(--danger)" : "var(--dim)" }}>
+        {draftLoadError ? T.importSheet.draftLoadFailed : T.importSheet.draftLoading}
+      </p>
+      {draftLoadError && (
+        <button
+          type="button"
+          onClick={() => setDraftLoadSeq((seq) => seq + 1)}
+          className="shrink-0 rounded-full px-4 py-1.5 text-sm font-bold"
+          style={{ background: "var(--surface)", color: "var(--text)" }}
+        >
+          {T.common.reload}
+        </button>
+      )}
+    </div>
+  );
 
   const json = draft.importJson;
   // 復帰の表示は、復帰した入力がある区分の画面（自動／手動を選んだ
@@ -475,6 +537,7 @@ export function CharacterAddView({
     return (
       <>
         <CreatePageShell title={T.createCharacter.title} leftLabel={T.common.back} onLeft={() => switchMode("menu")}>
+          {draftStatus}
           {restoredBanner("manual")}
           <section>
             <CharacterCreateForm
@@ -508,6 +571,7 @@ export function CharacterAddView({
     return (
       <>
         <CreatePageShell title={T.characterAutoCreate.title} leftLabel={T.common.back} onLeft={() => switchMode("menu")}>
+          {draftStatus}
           {restoredBanner("auto")}
           <section>
             <p className="mb-4 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
@@ -517,6 +581,7 @@ export function CharacterAddView({
               key={`auto-${formResetSeq}`}
               initial={draft.auto}
               onInputChange={onAutoInput}
+              onSubmittingChange={onAutoSubmittingChange}
               submitLabel={T.characterAutoCreate.submit}
               submittingLabel={T.characterAutoCreate.submitting}
               failLabel={T.characterAutoCreate.submitFailed}
@@ -528,6 +593,9 @@ export function CharacterAddView({
                     ? { image_base64: input.image.image_base64, image_mime: input.image.image_mime }
                     : {}),
                 });
+                // 受付が確定したので、控えを消す保存は送信中でも通す
+                // （フォーム側の送信中解除はこの後に来る）。
+                autoSubmittingRef.current = false;
                 clearDraftSection({ mode: "auto", auto: emptyCharacterInputDraft().auto });
                 setRestoredSections((prev) => ({ ...prev, auto: false }));
                 setFormResetSeq((seq) => seq + 1);
@@ -556,6 +624,7 @@ export function CharacterAddView({
   return (
     <>
       <CreatePageShell title={T.importSheet.title} leftLabel={T.common.back} onLeft={back}>
+        {draftStatus}
         <section>
           <button
             type="button"
@@ -592,6 +661,9 @@ export function CharacterAddView({
               {...FIELDS.importCharacter.json}
               value={json}
               onChange={(e) => {
+                if (!draftLoadedRef.current && e.target.value.trim() !== "") {
+                  touchedSectionsRef.current.add("importJson");
+                }
                 patchDraft({ importJson: e.target.value });
                 if (!e.target.value.trim()) {
                   setRestoredSections((prev) => (prev.importJson ? { ...prev, importJson: false } : prev));

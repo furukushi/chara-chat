@@ -367,7 +367,13 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
       className="fixed right-0 left-0 mx-auto flex w-full max-w-2xl flex-col"
       style={{ top: "var(--header-height, 0px)", bottom: 0, background: "var(--bg)" }}
     >
-      <header className="shrink-0 px-3 pt-safe pb-2" style={{ background: "var(--bg)" }}>
+      {/* 上余白はセーフエリア＋0.5rem。セーフエリア分だけだと、
+          アバターの枠（box-shadow で外側4px）がヘッダー上端に
+          掛かり、上側が見切れる。 */}
+      <header
+        className="shrink-0 px-3 pb-2"
+        style={{ background: "var(--bg)", paddingTop: "calc(var(--twsa-safe-area-inset-top, 0px) + 0.5rem)" }}
+      >
         <div className="flex items-center gap-3">
           <button type="button" onClick={back} aria-label={T.common.backToList} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-xl" style={{ background: "var(--surface)", color: "var(--text)" }}>
             ←

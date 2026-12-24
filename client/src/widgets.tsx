@@ -166,8 +166,10 @@ export function Avatar({
         aria-label={T.characterMenu.menuAria(name)}
         aria-haspopup="menu"
         aria-expanded={menuExpanded}
-        className="block min-h-0 shrink-0 rounded-full p-0 leading-none"
-        style={{ width: size, height: size, background: "transparent" }}
+        // min-w-0／minWidth 指定が無いと土台のボタン最小幅（32px）が
+        // 効き、22px のチップアイコン等でボタンの右に余りが出る。
+        className="block min-h-0 min-w-0 shrink-0 rounded-full p-0 leading-none"
+        style={{ width: size, height: size, minWidth: size, background: "transparent" }}
       >
         {frame}
       </button>

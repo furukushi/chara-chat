@@ -1441,7 +1441,9 @@ export const soundEffects = sqliteTable("sound_effects", {
 // awaiting_approval（完成・確認待ち）/ failed で、phase が生成
 // （create）と生成後の見直し（review）のどちらかを表す。見直しが
 // ログイン切れ・使用量上限で止まった場合は保留して自動再開し、
-// それ以外の失敗では生成直後の設定のまま確認待ちにして理由を残す。
+// それ以外の失敗は同じ工程を1度だけ自動で再試行してから、それでも
+// 失敗した見直しでは生成直後の設定のまま確認待ちにして理由を残す
+// （確認画面から見直しだけ再実行もできる）。
 // 承認までは characters
 // 行を作らず、一覧・カテゴリ・グループ候補・スケジュール抽選のいずれ
 // にも出さない。承認時に characters 行を作り（カテゴリは未分類）、
@@ -1450,8 +1452,10 @@ export const soundEffects = sqliteTable("sound_effects", {
 // キャンセルでも下書きごと削除する。失敗時は入力（名前・説明・画像）
 // を残し、再実行・入力を直して再投入・破棄ができる。
 // image_base64 はトリミング済み画像（JPEG）の base64。承認前は
-// blobs へ入れずここに持ち、生成時は privileged が実行フォルダへ
-// ファイルとして書き出して仲介が画像として読む。
+// blobs へ入れずここに持つ。生成時はサーバ側推論（ctx.inference の
+// 画像入力）で外見要点を抽出して image_appearance へ保存し、生成
+// プロンプトの材料にする（特権側・仲介側へファイルやURLでは画像を
+// 渡せない実測のため。privileged.ts 冒頭参照）。
 // history_json は作成・再レビューの往復の記録
 // （[{feedback, intent, status, created_at}]。feedback は初回が説明、
 // 再レビューが修正指示）。確認画面で辿れ、承認時にキャラ側の
@@ -1466,6 +1470,8 @@ export const characterCreateDrafts = sqliteTable("character_create_drafts", {
   description: text("description").notNull().default(""),
   imageBase64: text("image_base64").notNull().default(""),
   imageMime: text("image_mime").notNull().default(""),
+  // 指定画像から抽出した外見要点（生成材料）。画像が差し替わったら空へ戻す。
+  imageAppearance: text("image_appearance").notNull().default(""),
   status: text("status", {
     enum: ["pending", "processing", "auth_wait", "rate_wait", "awaiting_approval", "failed", "approved"],
   })
@@ -1495,6 +1501,12 @@ export const characterCreateDrafts = sqliteTable("character_create_drafts", {
   responseText: text("response_text").notNull().default(""),
   // JSON形式の自動修正（reviews.json_fix_json と同じ）。
   jsonFixJson: text("json_fix_json").notNull().default(""),
+  // 現在の工程（生成／見直し）での自動再試行の回数。形式修正後も
+  // 直らない・タイムアウト・通常の生成エラー等で失敗が確定する前に、
+  // 同じ工程を1度だけ自動で再試行するために数える。工程が進む時
+  // （生成→見直し）と、手動の再実行・再レビュー・入力の直し・
+  // 見直しの再実行では0へ戻す。ログイン待ち・制限待ちは数えない。
+  autoRetryCount: integer("auto_retry_count").notNull().default(0),
   failReason: failReasonCol(),
   failDetail: failDetailCol(),
   kickCount: kickCountCol(),

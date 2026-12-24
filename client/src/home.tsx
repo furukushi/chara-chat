@@ -54,15 +54,22 @@ let sessionHomeTab: HomeTab = "personal";
 
 // 個人タブの初回表示:
 // 全件取得（listHome）の完了を待たず、サーバが最終表示順のまま返す
-// listHomeCharacters で表示中ページ分を取得して先に表示する。全件取得が届いたら通常表示へ切り替わる（セルは同じ
-// 高さ・同じキーで引き継ぐ）。
-const CHAR_CHUNK_FIRST = 100;
-const CHAR_CHUNK_STEP = 100;
+// listHomeCharacters を小さな単位で取得し、届いた分から表示する。
+// 最初の単位は画面1〜2枚分の20人、以降は30人ずつ増やす（全件を
+// 一気に待たない）。全件取得は逐次表示が終わってから少し遅らせて
+// 裏で取り、届いたら通常表示へ切り替わる（セルは同じ高さ・同じ
+// キーで引き継ぐ）。
+const CHAR_CHUNK_FIRST = 20;
+const CHAR_CHUNK_STEP = 30;
 
 // 個人一覧の1ページの人数。検索・カテゴリ
 // 絞り込み・並び替えを適用した後の列をこの人数ごとにページ分けし、
 // 初回取得はそのページ分を1回で取る。
 const CHAR_PAGE_SIZE = 100;
+
+// グループ一覧の1ページの件数。逐次表示（listHomeGroups）も
+// 表示中ページ分だけをこの件数で取得する。
+const GROUP_PAGE_SIZE = 10;
 
 /** 逐次取得の条件。sort が undefined の時は保存済みの表示設定を
  * サーバ側で使う（初回表示で画面がまだ設定を知らないため）。 */
@@ -542,8 +549,10 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   }));
   const [chunkLoad, setChunkLoad] = useState<ChunkLoad | null>(null);
   // 全件取得（listHome）を始めてよいか。逐次取得が終わるまでは始めず、
-  // 先頭の単位の表示を全件取得と競合させない。グループ／小説タブへ
-  // 移った時と、逐次取得に失敗した時は待たずに始める。
+  // 先頭の単位の表示を全件取得と競合させない。逐次取得が終わっても
+  // 少し遅らせて裏で取り、表示直後の画像読み込み等と競合させない。
+  // グループタブへ移った時と、逐次取得に失敗した時は待たずに始める。
+  // 小説タブでは始めない（作品一覧は listNovels だけで表示できる）。
   const [fullHomeWanted, setFullHomeWanted] = useState(false);
   const home = useQuery({
     queryKey: ["home"],
@@ -566,7 +575,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     staleTime: 15000,
     refetchOnWindowFocus: false,
     // 再入場時はキャッシュがあるため逐次取得が走らず、fullHomeWanted は false のまま。
-    enabled: (query) => fullHomeWanted || homeTab !== "personal" || query.state.data !== undefined,
+    enabled: (query) => fullHomeWanted || homeTab === "group" || query.state.data !== undefined,
   });
   const homeLoaded = home.data != null;
   // 一覧表示直後に表紙30件分の画像デコードが走り、表示消失の
@@ -704,10 +713,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
             done,
             failed: false,
           });
-          if (done) {
-            setFullHomeWanted(true);
-            return;
-          }
+          if (done) return;
           if (res.characters.length === 0) break;
         }
         // 総数に届かないまま空の単位が返った場合も、全件取得へ切り替える。
@@ -736,6 +742,15 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       cancelled = true;
     };
   }, [chunkParams, homeTab, homeLoaded]);
+  // 逐次取得が終わったら、全件取得を少し遅らせて裏で始める。
+  // 表示は逐次取得分で既に完結しているため、全件取得はグループ
+  // タブや定期更新のための先読みとして扱う。
+  const chunkDone = chunkLoad?.done === true;
+  useEffect(() => {
+    if (!chunkDone || homeLoaded || fullHomeWanted) return;
+    const timer = window.setTimeout(() => setFullHomeWanted(true), 800);
+    return () => window.clearTimeout(timer);
+  }, [chunkDone, homeLoaded, fullHomeWanted]);
   // 逐次取得中に検索・絞り込み・並び替え・ページが変わったら、新しい条件で
   // そのページの先頭から取り直す。全件データがある時は画面側の
   // 絞り込み・並び替え・ページ分けだけで即座に反映できるため何もしない。
@@ -752,6 +767,55 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     restartChunkLoad({ page: p });
     scrollToPageTop();
   };
+  // グループタブの逐次表示: 全件取得（listHome）が届く前に、
+  // 表示中ページ分（10件）だけを listHomeGroups で取得して先に表示する。
+  // ページ送り・お気に入りのみ表示の切り替えでも同じ取得を使い、
+  // 届くまでは前のページの表示を残す。失敗したら全件取得に任せる。
+  const [groupChunk, setGroupChunk] = useState<{
+    page: number;
+    favoritesOnly: boolean;
+    items: GroupItem[];
+    total: number;
+    totalCharacters: number;
+  } | null>(null);
+  const [groupChunkFailed, setGroupChunkFailed] = useState(false);
+  const [groupChunkSeq, setGroupChunkSeq] = useState(0);
+  useEffect(() => {
+    if (homeLoaded || homeTab !== "group") return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await api.listHomeGroups({
+          device_key: deviceKey(),
+          offset: groupPage * GROUP_PAGE_SIZE,
+          limit: GROUP_PAGE_SIZE,
+          favorites_only: groupFavoritesOnly,
+        });
+        if (cancelled) return;
+        // 保持していたページが総数の範囲外（グループが減った等）なら、
+        // 最終ページへ寄せて取り直す。
+        if (res.total > 0 && groupPage * GROUP_PAGE_SIZE >= res.total) {
+          changeGroupPage(Math.ceil(res.total / GROUP_PAGE_SIZE) - 1);
+          return;
+        }
+        setGroupChunkFailed(false);
+        setGroupChunk({
+          page: groupPage,
+          favoritesOnly: groupFavoritesOnly,
+          items: res.groups,
+          total: res.total,
+          totalCharacters: res.total_characters,
+        });
+      } catch {
+        if (!cancelled) setGroupChunkFailed(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // changeGroupPage はセッション内ストアと state の更新だけ。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [homeLoaded, homeTab, groupPage, groupFavoritesOnly, groupChunkSeq]);
   // スケジューリング: 一覧と編集シート。
   const schedulesQuery = useQuery({ queryKey: ["schedules"], queryFn: () => api.listSchedules({}), refetchInterval: 30000, refetchOnWindowFocus: false, enabled: homeTab === "group" });
   const [scheduleSheet, setScheduleSheet] = useState<{ mode: "create" } | { mode: "edit"; schedule: ScheduleItem } | null>(null);
@@ -1271,6 +1335,109 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // 全キャラを必要とするシート（出力）は、全件取得が済むまで
   // 開くのを待つ（openCharExport）。それ以外は届いた分のキャラ・カテゴリで足りる。
   // キャラクターを追加・グループを作るはページ遷移で、ページ側で取得する。
+  // グループ1件の描画（全件取得後と逐次表示で共用）。
+  const renderGroupRow = (g: GroupItem) => (
+
+            <div
+              key={g.id}
+              className="list-cell relative flex h-20 w-full shrink-0 items-center gap-2 overflow-hidden rounded-3xl p-4"
+              style={{
+                background: "var(--surface)",
+                // 「自動設定」が有効で自動投稿の残り回数が残っている
+                // グループ、またはそのグループを対象にするスケジュールが
+                // 1個以上あるグループは、枠色を少し変えて一覧から分かる
+                // ようにする。自動は明るい青、スケジュールはそれより暗い
+                // 青で、両方ある時は自動の色を優先する。自動が有効でも
+                // 残り回数が0になったら自動の枠色は付けず、通常表示に
+                // 戻る（スケジュールの枠色はそのまま効く）。どちらも無い
+                // グループは従来通り枠なし（透明な枠で幅だけそろえ、
+                // 有効な行とレイアウトがずれないようにする）。
+                border: autoFrameActive(g.auto_topic_active, g.auto_topic_remaining)
+                  ? "2px solid var(--auto-frame)"
+                  : g.scheduled
+                    ? "2px solid var(--schedule-frame)"
+                    : "2px solid transparent",
+              }}
+            >
+              {g.is_favorite && renderFavoriteStar()}
+              <button
+                type="button"
+                onClick={() => openView({ kind: "group", groupId: g.id, unreadFromSeq: g.first_unread_seq })}
+                className="list-cell-main flex h-full min-w-0 flex-1 items-center gap-3 text-left"
+                aria-label={T.home.openGroupAria(g.name, g.unread_count)}
+              >
+                <span className="flex h-10 shrink-0 -space-x-3">
+                  {g.member_image_urls.slice(0, 3).map((url, i) => (
+                    <Avatar key={i} imageUrl={url} name={g.member_names[i] ?? "?"} themeColor={g.member_theme_colors[i] ?? ""} size={40} />
+                  ))}
+                </span>
+                <span className="flex h-11 min-w-0 flex-1 flex-col justify-center">
+                  <span className="flex h-6 min-w-0 shrink-0 items-center gap-2">
+                    <span className="font-display block min-w-0 truncate leading-6 font-bold" style={{ color: "var(--text)" }}>{g.name}</span>
+                    {g.status === "dissolved" && (
+                      <span className="shrink-0 text-xs leading-4" style={{ color: "var(--dim)" }}>
+                        {T.home.groupDissolved}
+                      </span>
+                    )}
+                    <AutoRemainingBadge active={g.auto_topic_active} remaining={g.auto_topic_remaining} />
+                    {g.scheduled ? (
+                      <span
+                        className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold"
+                        style={{ background: "var(--info-soft)", color: "var(--info)" }}
+                      >
+                        {T.home.scheduleOnBadge}
+                      </span>
+                    ) : null}
+                  </span>
+                  <span className="block h-5 shrink-0 truncate text-sm leading-5" style={{ color: "var(--dim)" }}>
+                    {g.last_message_preview_hidden
+                      ? T.requestBanner.voiceGenerating
+                      : g.last_message_preview !== ""
+                        ? g.last_message_speaker !== ""
+                          ? `${g.last_message_speaker}：${g.last_message_preview}`
+                          : g.last_message_preview
+                        : ""}
+                  </span>
+                </span>
+                {g.unread_count > 0 && (
+                  <span
+                    className="flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full px-1 text-xs font-black text-white"
+                    style={{ background: "var(--danger)" }}
+                  >
+                    {g.unread_count}
+                  </span>
+                )}
+                <StatusBadge status={g.request_status} />
+                <VoiceGeneratingBadge active={g.voice_generating} />
+                {g.unreplied_count > 0 && g.request_status === "none" && (
+                  <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold whitespace-nowrap" style={{ background: "var(--pending-soft)", color: "var(--pending)" }}>
+                    {T.status.unreplied(g.unreplied_count)}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  if (menuGroup?.group.id === g.id) {
+                    setMenuGroup(null);
+                  } else {
+                    setDeleteGroupError("");
+                    const r = e.currentTarget.getBoundingClientRect();
+                    setMenuGroup({ group: g, anchor: { top: r.top, bottom: r.bottom, left: r.left, right: r.right } });
+                  }
+                }}
+                data-cell-menu-anchor={`group-${g.id}`}
+                aria-haspopup="menu"
+                aria-expanded={menuGroup?.group.id === g.id}
+                aria-label={T.home.groupMenuAria(g.name)}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-base leading-none"
+                style={{ background: "var(--surface-alt)", color: "var(--dim)" }}
+              >
+                ⋯
+              </button>
+            </div>
+  );
+
   const sheetCharacters = home.data?.characters ?? chunkLoad?.items ?? [];
   const sheetCategories = home.data?.categories ?? chunkLoad?.categories ?? [];
   const sheets = (
@@ -1388,16 +1555,15 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   );
 
   // 全件データがまだ無い間: 個人タブは逐次取得で届いた分を上から表示し、
-  // グループタブは読み込み表示、小説タブはそのまま一覧を出す。
-  // タブ・検索・並び替え・カテゴリは先行表示し、最初の単位が届くまでは
-  // 無効化しておく（届いたら操作でき、条件変更で取り直す）。
+  // グループタブは表示中ページ分を先に表示し、小説タブはそのまま
+  // 一覧を出す。タブ・検索・並び替え・カテゴリ・追加ボタンは
+  // 読み込みを待たず操作できる（条件変更で取り直す）。
   if (!home.data) {
     const chunkItems = chunkLoad?.items ?? [];
     const chunkCategories = chunkLoad?.categories ?? [];
     // カテゴリ順かどうかは、届いた項目の実効の並び替え（prefs）が正。
     // 条件変更直後、取り直しが届くまでは前の並びの項目が出ているため。
     const chunkGrouped = (chunkLoad?.prefs?.sort ?? sort) === "category";
-    const chunkReady = chunkLoad != null && !chunkLoad.failed;
     const chunkEmpty =
       chunkLoad != null &&
       chunkLoad.total === 0 &&
@@ -1440,7 +1606,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
         {homeTab === "personal" && (
           <section aria-label={T.home.charactersSectionAria}>
             {personalControls(
-              !chunkReady,
+              false,
               chunkCategories,
               chunkLoad?.totalCharacters == null || chunkLoad.totalCharacters > 0,
             )}
@@ -1487,10 +1653,64 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           </section>
         )}
         {homeTab === "group" && (
+          <>
           <section aria-label={T.home.groupsSectionAria}>
-            {groupControls({ disabled: true, showFavorites: true, createDisabled: true })}
-            {home.error ? loadErrorBlock : homeLoadingBlock}
+            {groupControls({
+              disabled: false,
+              showFavorites: true,
+              createDisabled: groupChunk?.totalCharacters === 0,
+            })}
+            {deleteGroupError && (
+              <p className="mt-3 text-sm" role="alert" style={{ color: "var(--danger)" }}>{deleteGroupError}</p>
+            )}
+            {groupChunk ? (
+              groupChunk.total === 0 ? (
+                <p className="mt-3 text-sm" style={{ color: "var(--dim)" }}>
+                  {groupFavoritesOnly ? T.home.favoritesOnlyEmpty : T.home.noGroups}
+                </p>
+              ) : (
+                <>
+                  <div className="mt-3 flex flex-col gap-3">
+                    {groupChunk.items.map((g) => renderGroupRow(g))}
+                  </div>
+                  <PageNav
+                    page={groupChunk.page}
+                    pageCount={Math.max(1, Math.ceil(groupChunk.total / GROUP_PAGE_SIZE))}
+                    total={groupChunk.total}
+                    onChange={changeGroupPage}
+                  />
+                </>
+              )
+            ) : home.error || groupChunkFailed ? (
+              <div className="px-4 py-12 text-center">
+                <p className="text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGroupChunkFailed(false);
+                    setGroupChunkSeq((seq) => seq + 1);
+                    setFullHomeWanted(true);
+                    void home.refetch();
+                  }}
+                  className="mt-3 rounded-full px-5 py-2 font-bold"
+                  style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+                >
+                  {T.common.reload}
+                </button>
+              </div>
+            ) : (
+              homeLoadingBlock
+            )}
           </section>
+          <SchedulingSection
+            data={schedulesQuery.data}
+            isPending={schedulesQuery.isPending}
+            isError={!!schedulesQuery.error}
+            onRetry={() => schedulesQuery.refetch()}
+            onCreate={() => setScheduleSheet({ mode: "create" })}
+            onEdit={(s) => setScheduleSheet({ mode: "edit", schedule: s })}
+          />
+          </>
         )}
         {homeTab === "novel" && (
           <NovelListSection
@@ -1509,7 +1729,6 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // 10件ごとにページ分けする。個人一覧は100人ごと。
   // お気に入り: お気に入りのグループは常に前に並び、
   // お気に入り同士の中では従来通り最終活動順に従う。
-  const GROUP_PAGE_SIZE = 10;
   const sortedGroups = [...groups].sort((a, b) => {
     if (a.is_favorite !== b.is_favorite) return a.is_favorite ? -1 : 1;
     return b.last_activity_at !== a.last_activity_at
@@ -1676,106 +1895,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           ) : (
           <>
           <div className="mt-3 flex flex-col gap-3">
-            {pageGroups.map((g) => (
-              <div
-                key={g.id}
-                className="list-cell relative flex h-20 w-full shrink-0 items-center gap-2 overflow-hidden rounded-3xl p-4"
-                style={{
-                  background: "var(--surface)",
-                  // 「自動設定」が有効で自動投稿の残り回数が残っている
-                  // グループ、またはそのグループを対象にするスケジュールが
-                  // 1個以上あるグループは、枠色を少し変えて一覧から分かる
-                  // ようにする。自動は明るい青、スケジュールはそれより暗い
-                  // 青で、両方ある時は自動の色を優先する。自動が有効でも
-                  // 残り回数が0になったら自動の枠色は付けず、通常表示に
-                  // 戻る（スケジュールの枠色はそのまま効く）。どちらも無い
-                  // グループは従来通り枠なし（透明な枠で幅だけそろえ、
-                  // 有効な行とレイアウトがずれないようにする）。
-                  border: autoFrameActive(g.auto_topic_active, g.auto_topic_remaining)
-                    ? "2px solid var(--auto-frame)"
-                    : g.scheduled
-                      ? "2px solid var(--schedule-frame)"
-                      : "2px solid transparent",
-                }}
-              >
-                {g.is_favorite && renderFavoriteStar()}
-                <button
-                  type="button"
-                  onClick={() => openView({ kind: "group", groupId: g.id, unreadFromSeq: g.first_unread_seq })}
-                  className="list-cell-main flex h-full min-w-0 flex-1 items-center gap-3 text-left"
-                  aria-label={T.home.openGroupAria(g.name, g.unread_count)}
-                >
-                  <span className="flex h-10 shrink-0 -space-x-3">
-                    {g.member_image_urls.slice(0, 3).map((url, i) => (
-                      <Avatar key={i} imageUrl={url} name={g.member_names[i] ?? "?"} themeColor={g.member_theme_colors[i] ?? ""} size={40} />
-                    ))}
-                  </span>
-                  <span className="flex h-11 min-w-0 flex-1 flex-col justify-center">
-                    <span className="flex h-6 min-w-0 shrink-0 items-center gap-2">
-                      <span className="font-display block min-w-0 truncate leading-6 font-bold" style={{ color: "var(--text)" }}>{g.name}</span>
-                      {g.status === "dissolved" && (
-                        <span className="shrink-0 text-xs leading-4" style={{ color: "var(--dim)" }}>
-                          {T.home.groupDissolved}
-                        </span>
-                      )}
-                      <AutoRemainingBadge active={g.auto_topic_active} remaining={g.auto_topic_remaining} />
-                      {g.scheduled ? (
-                        <span
-                          className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold"
-                          style={{ background: "var(--info-soft)", color: "var(--info)" }}
-                        >
-                          {T.home.scheduleOnBadge}
-                        </span>
-                      ) : null}
-                    </span>
-                    <span className="block h-5 shrink-0 truncate text-sm leading-5" style={{ color: "var(--dim)" }}>
-                      {g.last_message_preview_hidden
-                        ? T.requestBanner.voiceGenerating
-                        : g.last_message_preview !== ""
-                          ? g.last_message_speaker !== ""
-                            ? `${g.last_message_speaker}：${g.last_message_preview}`
-                            : g.last_message_preview
-                          : ""}
-                    </span>
-                  </span>
-                  {g.unread_count > 0 && (
-                    <span
-                      className="flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full px-1 text-xs font-black text-white"
-                      style={{ background: "var(--danger)" }}
-                    >
-                      {g.unread_count}
-                    </span>
-                  )}
-                  <StatusBadge status={g.request_status} />
-                  <VoiceGeneratingBadge active={g.voice_generating} />
-                  {g.unreplied_count > 0 && g.request_status === "none" && (
-                    <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold whitespace-nowrap" style={{ background: "var(--pending-soft)", color: "var(--pending)" }}>
-                      {T.status.unreplied(g.unreplied_count)}
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    if (menuGroup?.group.id === g.id) {
-                      setMenuGroup(null);
-                    } else {
-                      setDeleteGroupError("");
-                      const r = e.currentTarget.getBoundingClientRect();
-                      setMenuGroup({ group: g, anchor: { top: r.top, bottom: r.bottom, left: r.left, right: r.right } });
-                    }
-                  }}
-                  data-cell-menu-anchor={`group-${g.id}`}
-                  aria-haspopup="menu"
-                  aria-expanded={menuGroup?.group.id === g.id}
-                  aria-label={T.home.groupMenuAria(g.name)}
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-base leading-none"
-                  style={{ background: "var(--surface-alt)", color: "var(--dim)" }}
-                >
-                  ⋯
-                </button>
-              </div>
-            ))}
+            {pageGroups.map((g) => renderGroupRow(g))}
           </div>
           <PageNav page={safeGroupPage} pageCount={groupPageCount} total={visibleGroups.length} onChange={changeGroupPage} />
           </>

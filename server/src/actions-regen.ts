@@ -16,9 +16,10 @@ import { sweepTimeouts } from "./failures";
 import { dedupeBucketKey, kickMediator } from "./mediator";
 import { notifyAuthFailure } from "./notify";
 import { looksLikeRefusal } from "./output-split";
-import { sweepRegenTimeouts, isRegenLocked, resolveFrozenContext, renderRegenSystemPrompt, ensureOriginalRegeneration, parseRegenOutput, parseSettingsEntries, parseParsedLines, regenBatchInfo, setRegenLock, clearRegenLock, stripLegacyGuestInstructions } from "./regen";
+import { sweepRegenTimeouts, regenFailureContext, isRegenLocked, resolveFrozenContext, renderRegenSystemPrompt, ensureOriginalRegeneration, parseRegenOutput, parseSettingsEntries, parseParsedLines, regenBatchInfo, setRegenLock, clearRegenLock, stripLegacyGuestInstructions } from "./regen";
 import { REPLY_ENGINES, MODEL_NAME_MAX, MODEL_NAME_PATTERN, normalizeReplyAi, engineLabel, replyAiLabel, clearEngineAuthError } from "./reply-ai";
 import { rateLimitResumeAt, formatResumeAt } from "./rate-limit";
+import { formatFailureLog, redactFailureDetail } from "./failure-detail";
 import { activeRequest } from "./requests";
 import { regenCandidateOut, lastDoneUpto } from "./state-builders";
 import {
@@ -112,7 +113,18 @@ async function sanitizePendingRegeneration(
       .update(schema.regenerations)
       .set({ status: "failed", error: detail, finishedAt: new Date() })
       .where(eq(schema.regenerations.id, regen.id));
-    await appendRegenerationLog(db, regen, "失敗", detail);
+    await appendRegenerationLog(
+      db,
+      regen,
+      "失敗",
+      formatFailureLog({
+        reason: "generation_error",
+        engine: regen.engine,
+        engineNote: regen.modelLabel,
+        detail,
+        context: regenFailureContext(regen),
+      }),
+    );
     return null;
   }
   if (stripped !== regen.systemPrompt) {
@@ -380,11 +392,24 @@ export const regenActions = {
       }
       const output = args.output.trim();
       const failMark = async (reason: string, detail = "") => {
+        const safeDetail = redactFailureDetail(detail.trim());
         await db
           .update(schema.regenerations)
-          .set({ status: "failed", error: detail ? `${reason}: ${detail}` : reason, finishedAt: new Date() })
+          .set({ status: "failed", error: safeDetail ? `${reason}: ${safeDetail}` : reason, finishedAt: new Date() })
           .where(eq(schema.regenerations.id, regen.id));
-        await appendRegenerationLog(db, regen, "失敗", detail ? `${reason}: ${detail}` : reason);
+        await appendRegenerationLog(
+          db,
+          regen,
+          "失敗",
+          formatFailureLog({
+            reason,
+            engine: regen.engine,
+            engineNote: regen.modelLabel,
+            detail: safeDetail,
+            context: regenFailureContext(regen),
+            note: "生成結果の検証で失敗として確定しました。",
+          }),
+        );
         invalidateGenerationQueries(ctx, undefined, [["regenHistory"]]);
         return { accepted: true, saved_messages: 0 };
       };
@@ -427,7 +452,7 @@ export const regenActions = {
       const regen = rows[0];
       if (!regen || (regen.status !== "pending" && regen.status !== "processing")) return { ok: false };
       if (!(await regenerationSourceIsCurrent(ctx, db, regen))) return { ok: false };
-      const detail = (args.detail ?? "").trim();
+      const detail = redactFailureDetail((args.detail ?? "").trim());
       if (args.reason === "auth_error") {
         // ログイン切れ保留: 失敗として残さず auth_wait にし、保留の開始
         // 時刻を finished_at へ記録する（再開判定に使う）。started_at は
@@ -441,7 +466,14 @@ export const regenActions = {
           db,
           regen,
           "保留",
-          `理由: auth_error（${engineLabel(args.engine ?? regen.engine)}のログイン切れ）。失敗として確定せず保留し、再ログイン後に自動で再開します。${detail ? `\n詳細: ${detail}` : ""}`,
+          formatFailureLog({
+            reason: "auth_error",
+            engine: args.engine ?? regen.engine,
+            engineNote: regen.modelLabel,
+            detail,
+            context: regenFailureContext(regen),
+            note: `${engineLabel(args.engine ?? regen.engine)}のログイン切れ。失敗として確定せず保留し、再ログイン後に自動で再開します。`,
+          }),
         );
       } else if (args.reason === "rate_limited") {
         // 使用量上限の制限待ち: 失敗として残さず rate_wait
@@ -456,14 +488,32 @@ export const regenActions = {
           db,
           regen,
           "制限待ち",
-          `理由: rate_limited（${engineLabel(args.engine ?? regen.engine)}の使用量上限）。失敗として確定せず制限待ちにし、${formatResumeAt(rateLimitResumeAt(detail, now))}（日本時間）に自動で再開します。${detail ? `\n詳細: ${detail}` : ""}`,
+          formatFailureLog({
+            reason: "rate_limited",
+            engine: args.engine ?? regen.engine,
+            engineNote: regen.modelLabel,
+            detail,
+            context: [...regenFailureContext(regen), `再開予定: ${formatResumeAt(rateLimitResumeAt(detail, now))}（日本時間）`],
+            note: `${engineLabel(args.engine ?? regen.engine)}の使用量上限。失敗として確定せず制限待ちにし、再開予定時刻に自動で再開します。`,
+          }),
         );
       } else {
         await db
           .update(schema.regenerations)
           .set({ status: "failed", error: detail ? `${args.reason}: ${detail}` : args.reason, finishedAt: new Date() })
           .where(eq(schema.regenerations.id, regen.id));
-        await appendRegenerationLog(db, regen, "失敗", detail ? `${args.reason}: ${detail}` : args.reason);
+        await appendRegenerationLog(
+          db,
+          regen,
+          "失敗",
+          formatFailureLog({
+            reason: args.reason,
+            engine: args.engine ?? regen.engine,
+            engineNote: regen.modelLabel,
+            detail,
+            context: regenFailureContext(regen),
+          }),
+        );
       }
       if (args.reason === "auth_error") {
         const name = await targetLabel(db, regen.targetKind, regen.targetId, "request");

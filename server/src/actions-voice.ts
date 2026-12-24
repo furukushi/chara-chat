@@ -11,6 +11,7 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import * as schema from "./schema";
 import { deviceKeyArg, okResponse } from "./action-shared";
 import { addAppLog } from "./app-log";
+import { elapsedContext, formatFailureLog, redactFailureDetail } from "./failure-detail";
 import { deviceMetaKey, getCharacterOrThrow, getDb, getDeviceMeta, getGroupOrThrow, parseJsonRecord, setMeta, invalidateScopedQueries } from "./core";
 import type { CharacterRow, Db, GroupRow } from "./core";
 import { DEFAULT_DECLARED_VOICES } from "./env-defaults";
@@ -1544,10 +1545,11 @@ export const voiceActions = {
       if (!job || job.status !== "running" || job.claimToken !== args.claim_token) {
         return { ok: false, retried: false };
       }
+      const safeDetail = redactFailureDetail((args.detail ?? "").trim());
       if (args.retryable && job.attempts < 2) {
         await db
           .update(schema.voiceJobs)
-          .set({ status: "pending", claimToken: "", claimedAt: null, errorKind: args.error_kind, errorDetail: args.detail ?? "" })
+          .set({ status: "pending", claimToken: "", claimedAt: null, errorKind: args.error_kind, errorDetail: safeDetail })
           .where(eq(schema.voiceJobs.id, job.id));
         invalidateScopedQueries(ctx, [
           job.targetType === "novel"
@@ -1563,10 +1565,27 @@ export const voiceActions = {
           ...VOICE_JOB_TERMINAL_SCRUB,
           status: "failed",
           errorKind: args.error_kind,
-          errorDetail: args.detail ?? "",
+          errorDetail: safeDetail,
           finishedAt: new Date(),
         })
         .where(eq(schema.voiceJobs.id, job.id));
+      await addAppLog(
+        db,
+        "generation",
+        "音声生成に失敗",
+        formatFailureLog({
+          reason: args.error_kind,
+          engineNote: "音声生成（irodori-tts）",
+          detail: safeDetail,
+          context: [
+            `対象: voice_job_id=${job.id}（${job.targetType} / target_id=${job.targetId}、試行回数: ${job.attempts}）`,
+            elapsedContext("投入時刻", job.createdAt),
+            elapsedContext("開始時刻", job.claimedAt),
+          ],
+        }),
+        "voice_job",
+        job.id,
+      );
       invalidateScopedQueries(ctx, [
         job.targetType === "novel"
           ? ["novel-voice", job.targetId]

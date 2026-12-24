@@ -13,7 +13,8 @@ import { evaluateSchedules } from "./scheduling";
 import { sweepExpiredGroups } from "./group-retention";
 import { chatUnreplied, groupUnreplied } from "./state-builders";
 import { sweepStaleTopics, scanAutoTopics, releaseAuthHeldTopics, releaseRateHeldTopics } from "./topics";
-import { handleWorkFailure, kickWriting, unfinishedWork, releaseDueRateHeldNovelWork, appendNovelWorkLog } from "./novel";
+import { handleWorkFailure, kickWriting, unfinishedWork, releaseDueRateHeldNovelWork, appendNovelWorkLog, novelFailureContext } from "./novel";
+import { formatFailureLog } from "./failure-detail";
 import { NOVEL_TIMEOUT_MS, PENDING_STALE_MS, PENDING_MAX_KICKS, getMeta, setMeta, invalidateGenerationQueries, invalidateScopedQueries } from "./core";
 import { hasPendingVoiceJobs, reclaimStaleVoiceJobs, sweepVoiceAssets, sweepVoiceJobs } from "./voice";
 import { hasPendingCharacterCreateDrafts, sweepCharacterCreateDrafts } from "./character-create";
@@ -159,7 +160,18 @@ async function sweepNovels(ctx: Ctx, db: Db): Promise<{ pending: boolean; releas
     if (!claimed.length) continue;
     await recordResponse(db, w, reason);
     await recordAttemptResult(db, w, "failed", detail);
-    await appendNovelWorkLog(db, w, "失敗", `理由: ${reason}\n${detail}`);
+    await appendNovelWorkLog(
+      db,
+      w,
+      "失敗",
+      formatFailureLog({
+        reason,
+        engine: w.failEngine || undefined,
+        detail,
+        context: novelFailureContext(w),
+        note: "見張りが失敗として確定しました。",
+      }),
+    );
     const nrows = await db.select().from(schema.novels).where(eq(schema.novels.id, w.novelId));
     if (nrows[0]) await handleWorkFailure(db, nrows[0], w, reason, detail);
   }
@@ -191,7 +203,17 @@ async function sweepNovels(ctx: Ctx, db: Db): Promise<{ pending: boolean; releas
         .set({ status: "failed", failReason: "pending_timeout", failDetail: "生成が開始されないまま時間が過ぎたため、失敗として確定しました。", finishedAt: new Date() })
         .where(and(eq(schema.novelWorkItems.id, w.id), eq(schema.novelWorkItems.status, "pending")));
       await recordResponse(db, w, "pending_timeout");
-      await appendNovelWorkLog(db, w, "失敗", "理由: pending_timeout\n生成が開始されませんでした。");
+      await appendNovelWorkLog(
+        db,
+        w,
+        "失敗",
+        formatFailureLog({
+          reason: "pending_timeout",
+          detail: `生成が開始されないまま時間が過ぎたため、失敗として確定しました。仲介の叩き直しを${w.kickCount}回試みても生成が始まりませんでした。`,
+          context: novelFailureContext(w),
+          note: "見張りが失敗として確定しました。",
+        }),
+      );
       const nrows = await db.select().from(schema.novels).where(eq(schema.novels.id, w.novelId));
       if (nrows[0]) await handleWorkFailure(db, nrows[0], w, "pending_timeout", "生成が開始されませんでした。");
     }

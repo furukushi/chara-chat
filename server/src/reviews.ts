@@ -44,7 +44,7 @@ export async function sweepReviewTimeouts(db: Db) {
       "見直し開始（processing）から10分を超えても完了しなかったため、タイムアウトとして失敗に確定しました。",
       {
         fromStatuses: ["processing"],
-        logResult: "結果: 見直しがタイムアウトしました（10分以内に終わりませんでした）。設定は変更されていません。",
+        note: "結果: 見直しがタイムアウトしました（10分以内に終わりませんでした）。設定は変更されていません。",
       },
     );
   }

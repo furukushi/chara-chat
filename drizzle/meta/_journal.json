@@ -624,6 +624,20 @@
       "when": 1798029079043,
       "tag": "0089_split_no_history_generations_into_segments",
       "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "6",
+      "when": 1798089160043,
+      "tag": "0090_add_image_appearance_to_character_create_drafts",
+      "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "6",
+      "when": 1798091885684,
+      "tag": "0091_add_auto_retry_count_to_character_create_drafts",
+      "breakpoints": true
     }
   ]
 }

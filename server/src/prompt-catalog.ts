@@ -994,7 +994,7 @@ export async function buildPromptPreview(
       const built = buildCharacterCreatePrompt({
         name: "〈キャラ名〉",
         description: "〈説明〉",
-        imagePath: on(options, "image") ? "〈画像ファイルのパス〉" : "",
+        imageAppearance: on(options, "image") ? "〈画像から読み取った外見要点〉" : "",
         currentProfileJson: on(options, "rereview") ? "〈現在の下書き設定JSON〉" : "",
         feedback: on(options, "rereview") ? "〈修正指示〉" : "",
       });

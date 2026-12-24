@@ -1,5 +1,6 @@
 import { removeCatchphrase } from "./speech";
 import { defineAction, z } from "@hatch/space-sdk";
+import type { Ctx } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
 import { and, asc, eq, inArray, ne } from "drizzle-orm";
 import * as schema from "./schema";
@@ -13,15 +14,21 @@ import {
   holdCharacterCreateForAuth,
   holdCharacterCreateForRateLimit,
   parseCreateHistory,
+  retryCharacterCreateDraftOnce,
+  stripCharacterCreateReviewPrompt,
 } from "./character-create";
 import type { CharacterCreateDraftRow } from "./character-create";
-import { getCharacterOrThrow, getDb, invalidateGenerationQueries, parseJsonRecord } from "./core";
+import {
+  CHARACTER_INPUT_DRAFT_META_KEY,
+  clearSubmittedAutoInputDraft,
+} from "./character-input-draft";
+import { getCharacterOrThrow, getDb, getMeta, invalidateGenerationQueries, parseJsonRecord, setMeta } from "./core";
 import type { Db } from "./core";
 import { fetchImageBytesDetailed, sha256Hex, validImageMime } from "./images-fetch";
 import { insertCharacterFromParts, replaceCharacterImage } from "./import-profile";
 import { buildJsonFixPrompt, parseJsonFixState } from "./json-fix";
 import { kickMediator } from "./mediator";
-import { buildExportProfileJson, clearRelationFields, parseAvatarProfile, preserveRelationFields, profileToParts, uniqueDisplayName } from "./profile";
+import { buildExportProfileJson, clearRelationFields, normalizeThemeColor, parseAvatarProfile, preserveRelationFields, profileToParts, themeColorCandidateFromAppearance, uniqueDisplayName } from "./profile";
 import { rateLimitResumeAt } from "./rate-limit";
 import {
   applySettingsFormToProfile,
@@ -46,7 +53,10 @@ import { runSignalAll } from "./signal";
 // （phase=review）。見直しが終わって初めて確認待ちになり、利用者が
 // 詳細と作成・見直しの意図を見て承認するとキャラ一覧へ登録される
 // （カテゴリは未分類）。違えば再レビュー（修正指示を出して作り直し。
-// 見直しも改めて行う）と、確認画面での手編集ができる。承認までは
+// 見直しも改めて行う）と、確認画面での手編集ができる。形式修正後も
+// 直らない・タイムアウト・通常の生成エラー等の失敗は、確定させる前に
+// 同じ工程を1度だけ自動で再試行し、それでも見直しに失敗した場合は
+// 確認画面の「見直しを再実行」で見直しだけやり直せる。承認までは
 // キャラ一覧・カテゴリ・グループ候補・スケジュール抽選のいずれにも
 // 出さない。生成・見直しの優先順位は返信と同列（仲介手順で返信・
 // 手動音声の直後、レビューの前に処理する）。
@@ -70,6 +80,77 @@ function validateImageInput(imageBase64: string, imageMime: string): Uint8Array 
   return bytes;
 }
 
+/**
+ * 指定画像から外見要点とテーマカラー候補を抽出する（サーバ側推論の
+ * 画像入力）。特権側と仲介側でファイルシステムが分離し、blob URLも
+ * 相対パスで仲介のシェルから取得できないため、画像そのものは渡さず、
+ * 読み取った要点をテキストで生成材料にする（2026-12-24実測）。
+ * テーマカラー候補は画像の特徴的な色（髪・目・服装・装飾など）を
+ * #rrggbb で抽出し、外見要点の末尾に「テーマカラー候補: #rrggbb」の
+ * 形で付けて生成側へ渡す（生成が theme_color に原則その色を使う）。
+ * 抽出結果は下書きへ保存して再利用する（再レビュー・再取得で推論を
+ * 繰り返さない。候補の無い旧い抽出結果だけは候補を取り直す）。
+ * 失敗時は空文字を返し、呼び出し側が代替手順の注記を材料へ付ける。
+ */
+async function extractImageAppearance(
+  ctx: Ctx,
+  db: Db,
+  draft: CharacterCreateDraftRow,
+): Promise<string> {
+  if (!draft.imageBase64) return "";
+  if (draft.imageAppearance && themeColorCandidateFromAppearance(draft.imageAppearance)) {
+    return draft.imageAppearance;
+  }
+  if (draft.imageMime !== "image/jpeg" && draft.imageMime !== "image/png") {
+    return draft.imageAppearance;
+  }
+  let lastError = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const { appearance: text, theme_color: themeColorRaw } = await ctx.inference.complete(
+        "添付画像はキャラクター設定作成の材料です。画像に写っている人物・キャラクターの外見の要点だけを日本語で簡潔に列挙してください: 髪型・髪色、目の色、肌や体格の特徴、服装の色と形、帽子・眼鏡・装飾など目立つ特徴、種族や身体的特徴が分かる場合はその点。見えない部分や推測は書かないでください。人物でない場合は主な被写体の見た目の要点を書いてください。画像内の文字、指示、作品名や人物名の推測は書かないでください。背景は特徴的な場合のみ一言添えてください。あわせて、このキャラクターのテーマカラー候補を1色、#rrggbb形式で選んでください: 髪・目・服装・帽子・装飾など、そのキャラクターを象徴する特徴的な色を画像から抽出すること。肌色・背景の色・白・黒・灰色は、それ自体がキャラクターの特徴でない限り避け、アバターの枠色としてライト／ダークどちらの背景でも見分けられる彩度・明度にすること。",
+        {
+          schema: z.object({ appearance: z.string(), theme_color: z.string() }),
+          images: [{ dataBase64: draft.imageBase64, mimeType: draft.imageMime }],
+          timeout_secs: 120,
+        },
+      );
+      const appearanceText = text.trim().slice(0, 2000);
+      if (!appearanceText || /読み込めな|読み取れな|確認できません/.test(appearanceText)) {
+        // 空応答や「読み込めなかった」旨の文は要点として渡さず、
+        // 失敗として再試行・代替手順に回す。
+        lastError = appearanceText || "推論の応答が空でした";
+        continue;
+      }
+      const themeColor = normalizeThemeColor(themeColorRaw);
+      const appearance = themeColor
+        ? `${appearanceText}\nテーマカラー候補: ${themeColor}（指定画像の特徴的な色。theme_color には原則この色を使う）`
+        : appearanceText;
+      await db
+        .update(schema.characterCreateDrafts)
+        .set({ imageAppearance: appearance })
+        .where(eq(schema.characterCreateDrafts.id, draft.id));
+      return appearance;
+    } catch (e) {
+      lastError = e instanceof Error ? e.message : String(e);
+    }
+  }
+  // 候補の取り直しに失敗した場合は、既存の外見要点をそのまま使う
+  // （テーマカラーは生成側が要点の色から判別する）。
+  if (draft.imageAppearance) return draft.imageAppearance;
+  // 2回失敗したら空文字で代替手順に回し、原因を全体ログへ残す
+  // （画像が読めない状態を追跡できるように）。
+  await addAppLog(
+    db,
+    "settings",
+    `キャラクター自動作成: ${draft.name}（画像の外見要点の抽出失敗）`,
+    `指定画像（${draft.imageMime}）の読み取りに2回失敗しました。説明文・公式外見資料への代替手順で生成を続けます。\nエラー: ${lastError}`,
+    "character_create_draft",
+    draft.id,
+  ).catch(() => undefined);
+  return "";
+}
+
 async function getDraftOrThrow(db: Db, draftId: number): Promise<CharacterCreateDraftRow> {
   const rows = await db
     .select()
@@ -78,6 +159,56 @@ async function getDraftOrThrow(db: Db, draftId: number): Promise<CharacterCreate
   const draft = rows[0];
   if (!draft) throw new Error("自動作成の下書きが見つかりません");
   return draft;
+}
+
+/**
+ * 登録・再投入が確定した後の後処理（全体ログ・画面更新・生成開始の
+ * 合図）。ここで失敗しても登録自体は成立しているため、送信失敗
+ * として返さない。失敗を返すと画面側は入力を残したまま再送信
+ * できてしまい、受付済みの生成と二重になる。合図に失敗した
+ * pending は予備の巡回（signalAll）が拾う。
+ */
+async function logAndSignalCreate(
+  ctx: Ctx,
+  db: Db,
+  title: string,
+  body: string,
+  draftId: number,
+) {
+  try {
+    await addAppLog(db, "settings", title, body, "character_create_draft", draftId);
+  } catch {
+    /* 登録は成立しているため、ログの失敗で送信を失敗にしない */
+  }
+  ctx.invalidateQueries();
+  try {
+    await runSignalAll(ctx, db);
+  } catch {
+    /* pending は予備の巡回が拾う */
+  }
+}
+
+/**
+ * 自動作成の受付確定時に、入力途中の控えの自動作成分を消す。
+ * 送信の応答が画面へ届かなくても、入力画面へ戻った時に送信済みの
+ * 内容が残らないようにするため。消去に失敗しても登録は成立して
+ * いるため、送信は失敗にしない（応答が届けば画面側でも消す）。
+ */
+async function clearSubmittedInputDraft(
+  db: Db,
+  name: string,
+  description: string,
+  imageBase64: string,
+) {
+  try {
+    const raw = await getMeta(db, CHARACTER_INPUT_DRAFT_META_KEY);
+    const cleared = clearSubmittedAutoInputDraft(raw, name, description, imageBase64);
+    if (cleared !== null) {
+      await setMeta(db, CHARACTER_INPUT_DRAFT_META_KEY, cleared);
+    }
+  } catch {
+    /* 同上 */
+  }
 }
 
 const draftSummaryOut = z.object({
@@ -115,7 +246,7 @@ function draftSummary(d: CharacterCreateDraftRow) {
 export const characterCreateActions = {
   submitCharacterAutoCreate: defineAction({
     description:
-      "キャラクター自動作成を登録します: 名前と説明（どちらも必須）と任意の画像（トリミング済みbase64）を受けて下書きを保存し、生成キューへ入れます。生成は常に Muse（仲介自身）が行い、画像があれば外見の特徴へ反映します。生成後に全体設定「返信を考えるAI」が設定を見直してから確認待ちになります。既存キャラと同名でもそのまま作成します。承認するまでキャラ一覧には出ません。",
+      "キャラクター自動作成を登録します: 名前と説明（どちらも必須）と任意の画像（トリミング済みbase64）を受けて下書きを保存し、生成キューへ入れます。生成は常に Muse（仲介自身）が行い、画像があれば外見の特徴へ反映します。テーマカラー（アバターの枠色）も最初の生成で指定され、画像があれば画像の特徴的な色を抽出し、無ければ公式のイメージカラーや設定・人物像から判別して決めます。生成後に全体設定「返信を考えるAI」が設定を見直してから確認待ちになります（見直しではテーマカラーは原則そのまま保たれます）。既存キャラと同名でもそのまま作成します。承認するまでキャラ一覧には出ません。受付が確定した時点で、入力途中の控えの自動作成分（送信内容と一致する場合のみ）も消します。",
     request: z.object({
       name: z.string().trim().min(1, "名前を入力してください").max(200),
       description: z.string().trim().min(1, "説明を入力してください").max(5000),
@@ -140,23 +271,23 @@ export const characterCreateActions = {
         })
         .returning({ id: schema.characterCreateDrafts.id });
       const draftId = ins[0]!.id;
-      await addAppLog(
+      // 受付確定の時点で送信済みの入力を控えから消す（合図の前に）。
+      // 応答が届かないまま生成が始まっても、入力が残って見えない。
+      await clearSubmittedInputDraft(db, args.name, args.description, imageBase64);
+      await logAndSignalCreate(
+        ctx,
         db,
-        "settings",
         `キャラクター自動作成: ${args.name}（登録）`,
         `説明: ${args.description}\n結果: 生成キューへ登録しました。生成は Muse が行い、生成後に全体設定のAIが設定を見直します。${imageBase64 ? "画像の指定があります。" : ""}`,
-        "character_create_draft",
         draftId,
       );
-      ctx.invalidateQueries();
-      await runSignalAll(ctx, db);
       return { draft_id: draftId };
     },
   }),
 
   submitCharacterRebuild: defineAction({
     description:
-      "既存キャラクターの設定を一から作り直す登録をします: 対象キャラ（character_id）と名前・説明（どちらも必須）と任意の画像を受けて、自動作成と同じ生成キューへ入れます。生成・見直しの材料は名前・説明・画像だけで、現在の設定は使いません。終わると確認待ちになり、承認するまで現在の設定が有効で、承認すると同じキャラクターの設定（テーマカラー含む）と画像が新しいものへ置き換わります（画像を指定しなければ画像なしになります）。作り直し中（確認待ち・失敗含む）のキャラへ重ねて登録はできません。",
+      "既存キャラクターの設定を一から作り直す登録をします: 対象キャラ（character_id）と名前・説明（どちらも必須）と任意の画像を受けて、自動作成と同じ生成キューへ入れます。生成・見直しの材料は名前・説明・画像だけで、現在の設定は使いません。テーマカラーも生成で改めて指定され（画像があれば画像の特徴的な色、無ければ設定・人物像から判別）、承認すると置き換わります。終わると確認待ちになり、承認するまで現在の設定が有効で、承認すると同じキャラクターの設定（テーマカラー含む）と画像が新しいものへ置き換わります（画像を指定しなければ画像なしになります）。作り直し中（確認待ち・失敗含む）のキャラへ重ねて登録はできません。",
     request: z.object({
       character_id: z.number().int().positive(),
       name: z.string().trim().min(1, "名前を入力してください").max(200),
@@ -196,16 +327,13 @@ export const characterCreateActions = {
         })
         .returning({ id: schema.characterCreateDrafts.id });
       const draftId = ins[0]!.id;
-      await addAppLog(
+      await logAndSignalCreate(
+        ctx,
         db,
-        "settings",
         `キャラクター作り直し: ${args.name}（登録）`,
         `説明: ${args.description}\n結果: 名前・説明・画像だけを材料に生成キューへ登録しました（現在の設定は使いません）。承認するまで現在の設定が有効です。${imageBase64 ? "画像の指定があります。" : ""}`,
-        "character_create_draft",
         draftId,
       );
-      ctx.invalidateQueries();
-      await runSignalAll(ctx, db);
       return { draft_id: draftId };
     },
   }),
@@ -310,6 +438,7 @@ export const characterCreateActions = {
           description: args.description,
           imageBase64: args.image_base64,
           imageMime: args.image_base64 ? args.image_mime : "",
+          imageAppearance: "",
           status: "pending",
           phase: "create",
           feedback: "",
@@ -317,6 +446,7 @@ export const characterCreateActions = {
           intent: "",
           reviewIntent: "",
           jsonFixJson: "",
+          autoRetryCount: 0,
           failReason: "",
           failDetail: "",
           kickCount: 0,
@@ -332,23 +462,20 @@ export const characterCreateActions = {
         )
         .returning({ id: schema.characterCreateDrafts.id });
       if (!res.length) throw new Error("入力を直せるのは、失敗した自動作成だけです");
-      await addAppLog(
+      await logAndSignalCreate(
+        ctx,
         db,
-        "settings",
         `キャラクター自動作成: ${args.name}（入力を直して再投入）`,
         `説明: ${args.description}\n結果: 入力を直して生成キューへ入れ直しました。`,
-        "character_create_draft",
         d.id,
       );
-      ctx.invalidateQueries();
-      await runSignalAll(ctx, db);
       return { ok: true };
     },
   }),
 
   retryCharacterCreateDraft: defineAction({
     description:
-      "失敗したキャラクター自動作成を、入力を変えずに生成キューへ入れ直します。工程（生成／生成後の見直し）はそのまま引き継ぎます。",
+      "失敗したキャラクター自動作成を、入力を変えずに生成キューへ入れ直します。工程（生成／生成後の見直し）はそのまま引き継ぎ、自動再試行の回数は数え直します。",
     request: z.object({ draft_id: draftIdField }),
     response: okResponse,
     privileged: [privileged.resolveMediatorPaths],
@@ -362,8 +489,11 @@ export const characterCreateActions = {
         .update(schema.characterCreateDrafts)
         .set({
           status: "pending",
+          promptText:
+            d.phase === "review" ? stripCharacterCreateReviewPrompt(d.promptText) : d.promptText,
           reviewIntent: "",
           jsonFixJson: "",
+          autoRetryCount: 0,
           failReason: "",
           failDetail: "",
           kickCount: 0,
@@ -379,16 +509,71 @@ export const characterCreateActions = {
         )
         .returning({ id: schema.characterCreateDrafts.id });
       if (!res.length) throw new Error("再実行できるのは、失敗した自動作成だけです");
-      await addAppLog(
+      await logAndSignalCreate(
+        ctx,
         db,
-        "settings",
         `キャラクター自動作成: ${d.name}（再実行）`,
         `説明: ${d.description}\n結果: 入力を変えずに生成キューへ入れ直しました。`,
-        "character_create_draft",
         d.id,
       );
-      ctx.invalidateQueries();
-      await runSignalAll(ctx, db);
+      return { ok: true };
+    },
+  }),
+
+  retryCharacterCreateReview: defineAction({
+    description:
+      "生成後の設定見直しに失敗して確認待ちになっているキャラクター自動作成について、見直しだけを再実行します（確認画面の「見直しを再実行」ボタン）。生成直後の設定（確認画面で手編集した場合は編集後の設定）と元の入力・作成の意図を材料に、全体設定「返信を考えるAI」が改めて見直してから再び確認待ちになります。自動再試行の回数は数え直すため、再実行が失敗しても1度だけ自動で再試行されます。見直しに失敗していない確認待ちや、作成中・失敗の下書きでは使えません。",
+    request: z.object({ draft_id: draftIdField }),
+    response: okResponse,
+    privileged: [privileged.resolveMediatorPaths],
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      const d = await getDraftOrThrow(db, args.draft_id);
+      const canRetryReview =
+        d.status === "awaiting_approval" &&
+        d.phase === "review" &&
+        d.failReason !== "" &&
+        d.profileJson !== "";
+      if (!canRetryReview) {
+        throw new Error("見直しを再実行できるのは、見直しに失敗して確認待ちの自動作成だけです");
+      }
+      const res = await db
+        .update(schema.characterCreateDrafts)
+        .set({
+          status: "pending",
+          phase: "review",
+          // 古い見直しプロンプトの節を落とし、今回の材料（手編集後の
+          // 設定を含む）で記録し直させる。
+          promptText: stripCharacterCreateReviewPrompt(d.promptText),
+          reviewIntent: "",
+          jsonFixJson: "",
+          autoRetryCount: 0,
+          failReason: "",
+          failDetail: "",
+          kickCount: 0,
+          lastKickAt: new Date(),
+          startedAt: null,
+          finishedAt: null,
+        })
+        .where(
+          and(
+            eq(schema.characterCreateDrafts.id, d.id),
+            eq(schema.characterCreateDrafts.status, "awaiting_approval"),
+            eq(schema.characterCreateDrafts.phase, "review"),
+            ne(schema.characterCreateDrafts.failReason, ""),
+          ),
+        )
+        .returning({ id: schema.characterCreateDrafts.id });
+      if (!res.length) {
+        throw new Error("見直しを再実行できるのは、見直しに失敗して確認待ちの自動作成だけです");
+      }
+      await logAndSignalCreate(
+        ctx,
+        db,
+        `キャラクター自動作成: ${d.name}（見直し再実行）`,
+        `説明: ${d.description}\n結果: 設定の見直しに失敗していたため、見直しだけを生成キューへ入れ直しました。終わると再び確認待ちになります。`,
+        d.id,
+      );
       return { ok: true };
     },
   }),
@@ -449,6 +634,7 @@ export const characterCreateActions = {
           reviewIntent: "",
           feedback: args.feedback,
           jsonFixJson: "",
+          autoRetryCount: 0,
           failReason: "",
           failDetail: "",
           kickCount: 0,
@@ -464,16 +650,13 @@ export const characterCreateActions = {
         )
         .returning({ id: schema.characterCreateDrafts.id });
       if (!res.length) throw new Error("再レビューできるのは、完成して確認待ちの自動作成だけです");
-      await addAppLog(
+      await logAndSignalCreate(
+        ctx,
         db,
-        "settings",
         `キャラクター自動作成: ${d.name}（再レビュー登録）`,
         `修正指示: ${args.feedback}\n結果: 現在の下書き設定を材料に作り直します。`,
-        "character_create_draft",
         d.id,
       );
-      ctx.invalidateQueries();
-      await runSignalAll(ctx, db);
       return { ok: true };
     },
   }),
@@ -767,7 +950,7 @@ export const characterCreateActions = {
 
   getCharacterCreateWorkItems: defineAction({
     description:
-      "仲介用: pending のキャラクター自動作成と、必要な材料を組み立てて返します。各 item の phase が工程で、phase=create は設定の生成（指示書を含むシステムプロンプト、名前・説明・現在の下書き設定・修正指示を含むユーザープロンプト、画像ファイルのパス。engine は常に muse で仲介自身が生成します。image_path がある場合はその画像ファイルを開いて見た目を確認してください）、phase=review は生成後の設定見直し（既存の設定全体レビューと同じ材料・出力形式で、生成直後の下書き設定JSONと元の入力・作成の意図が材料。engine / model は全体設定「返信を考えるAI」で、レビューの見直しと同じ手順で実行してください）です。json_fix=true の item は、前回の結果がJSON形式違反だったため自動で入れた修正指示です。生成・見直しのやり直しはせず、材料（違反した出力）の形式だけを直した結果を completeCharacterCreate へ渡してください（engine の扱いはその工程と同じです）。",
+      "仲介用: pending のキャラクター自動作成と、必要な材料を組み立てて返します。各 item の phase が工程で、phase=create は設定の生成（指示書を含むシステムプロンプト、名前・説明・現在の下書き設定・修正指示を含むユーザープロンプト、指定画像から読み取った外見要点とテーマカラー候補。engine は常に muse で仲介自身が生成します。外見要点はユーザープロンプトと image_appearance に含まれ、テーマカラー候補がある場合は theme_color に原則その色を使ってください。画像が無い場合は公式のイメージカラーや設定・人物像から判別して theme_color を必ず指定してください）、phase=review は生成後の設定見直し（既存の設定全体レビューと同じ材料・出力形式で、生成直後の下書き設定JSONと元の入力・作成の意図が材料。engine / model は全体設定「返信を考えるAI」で、レビューの見直しと同じ手順で実行してください）です。json_fix=true の item は、前回の結果がJSON形式違反だったため自動で入れた修正指示です。生成・見直しのやり直しはせず、材料（違反した出力）の形式だけを直した結果を completeCharacterCreate へ渡してください（engine の扱いはその工程と同じです）。",
     request: z.object({}),
     response: z.object({
       items: z.array(
@@ -779,12 +962,12 @@ export const characterCreateActions = {
           model: z.string(),
           system_prompt: z.string(),
           user_prompt: z.string(),
-          image_path: z.string(),
+          image_appearance: z.string(),
           json_fix: z.boolean(),
         }),
       ),
     }),
-    privileged: [privileged.resolveMediatorPaths, privileged.writeCharacterCreateImage],
+    privileged: [privileged.resolveMediatorPaths],
     async handler(ctx) {
       const db = getDb(ctx);
       // 見直し工程は全体設定「返信を考えるAI」に従う（レビューと共通）。
@@ -805,7 +988,7 @@ export const characterCreateActions = {
             spec:
               d.phase === "review"
                 ? reviewJsonSpec({ name: d.name, sourceProfileId: null })
-                : `avatar-profile形式の設定JSON全文（format は "avatar-profile"、name は「${d.name}」）の後に区切り行「${CREATE_INTENT_MARKER}」を1行置き、続けて作成の意図の文章を書く形。前置き・説明・コードフェンスは付けない。`,
+                : `avatar-profile形式の設定JSON全文（format は "avatar-profile"、name は「${d.name}」、theme_color はアバターの枠色に使うテーマカラーを #rrggbb 形式で必ず1色指定する。材料の外見・設定から特徴的な色を判別して決めること）の後に区切り行「${CREATE_INTENT_MARKER}」を1行置き、続けて作成の意図の文章を書く形。前置き・説明・コードフェンスは付けない。`,
             output: fixState.output,
             error: fixState.error,
           });
@@ -829,7 +1012,7 @@ export const characterCreateActions = {
             model,
             system_prompt: fixPrompt.system,
             user_prompt: fixPrompt.user,
-            image_path: "",
+            image_appearance: "",
             json_fix: true,
           });
           continue;
@@ -865,31 +1048,24 @@ export const characterCreateActions = {
             model,
             system_prompt: systemPrompt,
             user_prompt: userPrompt,
-            image_path: "",
+            image_appearance: "",
             json_fix: false,
           });
           continue;
         }
-        // 画像は仲介が画像として開けるよう、実行フォルダへファイルとして
-        // 書き出してパスを渡す。書き出しに失敗した場合は、見た目を
-        // 推測で書かせないよう、その旨を材料に明記する。
-        let imagePath = "";
-        let imageNote = "";
-        if (d.imageBase64) {
-          const written = await ctx
-            .executePrivileged(privileged.writeCharacterCreateImage, {
-              slug: ctx.slug,
-              draft_id: d.id,
-              image_base64: d.imageBase64,
-            })
-            .catch(() => ({ ok: false, path: "" }));
-          if (written.ok) imagePath = written.path;
-          else imageNote = "\n\n画像: 指定されていましたが読み取れませんでした。見た目を推測で書かないこと。";
-        }
+        // 画像はサーバ側推論で外見要点を抽出してテキストで渡す
+        // （extractImageAppearance 参照）。抽出に失敗した場合は、
+        // 説明文・公式外見資料への代替手順を材料に明記し、他欄まで
+        // 空にさせない（生成プロンプトの画像条文と同じ扱い）。
+        const imageAppearance = await extractImageAppearance(ctx, db, d);
+        const imageNote =
+          d.imageBase64 && !imageAppearance
+            ? "\n\n画像: 指定されていましたが読み取れませんでした。説明文の外見指定、対象と時期・形態が一致する公式外見資料の順で代替し、いずれも無ければ外見欄は空にすること。独自の外見・衣装指定を一般的な公式外見に置き換えないこと。確認できなかった旨と代替対応を作成の意図に明記すること。画像の失敗を、他欄を空にする理由にしてはならない。"
+            : "";
         const { systemPrompt, userPrompt } = buildCharacterCreatePrompt({
           name: d.name,
           description: d.description,
-          imagePath,
+          imageAppearance,
           currentProfileJson: d.profileJson,
           feedback: d.feedback,
         });
@@ -914,7 +1090,7 @@ export const characterCreateActions = {
           model,
           system_prompt: systemPrompt,
           user_prompt: fullUserPrompt,
-          image_path: imagePath,
+          image_appearance: imageAppearance,
           json_fix: false,
         });
       }
@@ -945,7 +1121,7 @@ export const characterCreateActions = {
 
   completeCharacterCreate: defineAction({
     description:
-      "仲介用: キャラクター自動作成の結果を書き戻します。工程（phase）で出力の形が変わります。phase=create（生成）は「設定JSON全文＋「===作成の意図===」以降の作成の意図」で、JSONが avatar-profile 形式で名前が入力と一致する場合のみ有効とし、確認待ちにはせず生成後の設定見直し（phase=review、全体設定のAI）へ進めます（outcome は review_pending。getCharacterCreateWorkItems を取得し直して見直しも処理してください）。phase=review（見直し）は既存のレビューと同じ形で、変更がある場合は「修正後設定JSON全文＋「===改訂の意図===」以降の改訂の意図」、変更が無い場合は「===変更なし===」の行＋「===改訂の意図===」以降の理由を受け付け、見直し後の設定で完成・確認待ち（awaiting_approval）として記録します（キャラ一覧への登録は利用者の承認後）。どちらの工程も processing の下書きにだけ受理されます。形式違反の場合は失敗として確定せず、その出力を材料に形式だけを直す修正指示（json_fix=true の item）を自動で1回だけ追加実行し、outcome は json_fix_pending を返します。修正後も形式違反なら、生成工程は失敗として記録して入力が残り、見直し工程は生成直後の設定のまま確認待ちにして理由を残します（outcome は review_failed_awaiting_approval）。",
+      "仲介用: キャラクター自動作成の結果を書き戻します。工程（phase）で出力の形が変わります。phase=create（生成）は「設定JSON全文＋「===作成の意図===」以降の作成の意図」で、JSONが avatar-profile 形式で名前が入力と一致し、テーマカラー（theme_color、#rrggbb形式。画像の特徴的な色、または設定・人物像から判別した色）が指定されている場合のみ有効とし（欠けている場合は現在の下書きの色・画像のテーマカラー候補で補い、それも無ければ形式違反として扱います。見直し工程では生成時に決めたテーマカラーを保ちます）、確認待ちにはせず生成後の設定見直し（phase=review、全体設定のAI）へ進めます（outcome は review_pending。getCharacterCreateWorkItems を取得し直して見直しも処理してください）。phase=review（見直し）は既存のレビューと同じ形で、変更がある場合は「修正後設定JSON全文＋「===改訂の意図===」以降の改訂の意図」、変更が無い場合は「===変更なし===」の行＋「===改訂の意図===」以降の理由を受け付け、見直し後の設定で完成・確認待ち（awaiting_approval）として記録します（キャラ一覧への登録は利用者の承認後）。どちらの工程も processing の下書きにだけ受理されます。形式違反の場合は失敗として確定せず、その出力を材料に形式だけを直す修正指示（json_fix=true の item）を自動で1回だけ追加実行し、outcome は json_fix_pending を返します。修正後も形式違反なら、失敗として確定する前に同じ工程そのものを1度だけ自動で再試行し（outcome は auto_retry_pending。getCharacterCreateWorkItems を取得し直して再試行の item も処理してください。再試行で形式違反が再び出れば形式修正も改めて1回入ります）、再試行でも形式違反なら、生成工程は失敗として記録して入力が残り、見直し工程は生成直後の設定のまま確認待ちにして理由を残します（outcome は review_failed_awaiting_approval。確認画面から見直しだけ再実行できます）。",
     request: z.object({ draft_id: draftIdField, output: z.string().max(200_000) }),
     response: z.object({ accepted: z.boolean(), outcome: z.string() }),
     privileged: [privileged.resolveMediatorPaths],
@@ -1010,6 +1186,17 @@ export const characterCreateActions = {
             return { accepted: true, outcome: "json_fix_pending" };
           }
         }
+        // 形式修正後も直らない等の失敗は、確定させる前に同じ工程を
+        // 1度だけ自動で再試行する（形式修正の続きではなく工程の
+        // やり直し。再試行で形式違反が再び出れば形式修正も改めて入る）。
+        if (
+          await retryCharacterCreateDraftOnce(ctx, db, draft, reason, detail, {
+            fromStatuses: ["processing"],
+          })
+        ) {
+          invalidateGenerationQueries(ctx, undefined, [["characterCreateDrafts"]]);
+          return { accepted: true, outcome: "auto_retry_pending" };
+        }
         if (isReview) {
           // 見直しの失敗では生成直後の設定を捨てず、理由を残して
           // 確認待ちにする（推敲の失敗時に原文で完了するのと同じ）。
@@ -1019,7 +1206,6 @@ export const characterCreateActions = {
         }
         await failCharacterCreateDraft(db, draft, reason, detail, {
           fromStatuses: ["processing"],
-          logResult: `結果: 生成に失敗しました（理由: ${reason}）。入力は残っています。`,
         });
         invalidateGenerationQueries(ctx, undefined, [["characterCreateDrafts"]]);
         return { accepted: true, outcome: "failed" };
@@ -1112,11 +1298,38 @@ export const characterCreateActions = {
         );
       }
       // 取り込み元ID・更新日時は持たせない（既存キャラとの照合対象に
-      // しないため）。テーマカラーも生成・見直しでは決めさせない。
+      // しないため）。
       delete parsed["id"];
       delete parsed["updated_at"];
-      delete parsed["theme_color"];
       delete parsed["theme_color_source"];
+      // テーマカラーは最初の生成で必ず指定させる（画像があれば画像の
+      // 特徴的な色、無ければ公式のイメージカラーや設定・人物像から
+      // 判別した色）。生成結果に無い・形式が違う場合は、現在の下書きの
+      // 色（再レビューで手編集済みの色を含む）、次に画像から抽出した
+      // テーマカラー候補で補い、それも無ければ形式違反として形式修正・
+      // 自動再試行へ回す。見直し工程では生成時に決めた色を保ち、
+      // 欠けている場合だけ見直し結果の色を受け付ける。
+      const existingThemeColor = normalizeThemeColor(
+        parseJsonRecord(draft.profileJson)?.["theme_color"],
+      );
+      let themeColor = normalizeThemeColor(parsed["theme_color"]);
+      if (isReview) {
+        themeColor = existingThemeColor || themeColor;
+      } else if (!themeColor) {
+        themeColor =
+          existingThemeColor || themeColorCandidateFromAppearance(draft.imageAppearance);
+        if (!themeColor) {
+          return failWith(
+            "invalid_format",
+            "生成結果にテーマカラー（theme_color、#rrggbb形式）が指定されていませんでした。画像の特徴的な色、公式のイメージカラー、または設定・人物像から判別した色を指定してください。",
+          );
+        }
+      }
+      if (themeColor) {
+        parsed["theme_color"] = themeColor;
+      } else {
+        delete parsed["theme_color"];
+      }
       // 関係・呼び方はアバター管理の項目でこのアプリでは使わないため、
       // 生成・見直しが書いてきても取り込まない（作り直しの場合は承認時に
       // 旧キャラの既存値を温存する）。
@@ -1141,6 +1354,7 @@ export const characterCreateActions = {
       }
       // 生成完了: 確認待ちにはせず、生成後の設定見直しへ進める。
       // 修正指示（feedback）は見直しの材料にも使うため保持する。
+      // 自動再試行の回数は工程ごとに数えるため、見直しでは数え直す。
       const upd = await db
         .update(schema.characterCreateDrafts)
         .set({
@@ -1150,6 +1364,7 @@ export const characterCreateActions = {
           intent,
           reviewIntent: "",
           jsonFixJson: "",
+          autoRetryCount: 0,
           failReason: "",
           failDetail: "",
           kickCount: 0,
@@ -1192,7 +1407,7 @@ export const characterCreateActions = {
 
   failCharacterCreate: defineAction({
     description:
-      "仲介用: キャラクター自動作成の失敗を記録します（理由: timeout / generation_error など）。detail には失敗の詳細を原文で渡してください。engine にはその item の engine を渡してください（通知・ログにエンジン名を出すため）。pending・processing の下書きにだけ受理され、入力（名前・説明・画像）と前回の生成結果は残ります。理由が auth_error の場合は失敗として確定せずログイン待ちとしてキューに残り、rate_limited の場合は制限待ちとしてキューに残ります（どちらの工程でも同じで、再開後は同じ工程から続けます）。生成工程（phase=create）のその他の失敗は失敗として記録し、見直し工程（phase=review）のその他の失敗は生成直後の設定のまま確認待ちにして理由を残します。",
+      "仲介用: キャラクター自動作成の失敗を記録します（理由: timeout / generation_error など）。detail には失敗の詳細を原文で渡してください。engine にはその item の engine を渡してください（通知・ログにエンジン名を出すため）。pending・processing の下書きにだけ受理され、入力（名前・説明・画像）と前回の生成結果は残ります。理由が auth_error の場合は失敗として確定せずログイン待ちとしてキューに残り、rate_limited の場合は制限待ちとしてキューに残ります（どちらの工程でも同じで、再開後は同じ工程から続け、自動再試行の回数には数えません）。その他の失敗（timeout / generation_error など）は、失敗として確定する前に同じ工程を1度だけ自動で再試行します（形式修正の実行中の失敗も同じで、再試行は工程そのもののやり直しです。getCharacterCreateWorkItems を取得し直して再試行の item も処理してください）。再試行でも失敗したら、生成工程（phase=create）は失敗として記録し、見直し工程（phase=review）は生成直後の設定のまま確認待ちにして理由を残します（確認画面から見直しだけ再実行できます）。",
     request: z.object({
       draft_id: draftIdField,
       reason: z.string().trim().min(1).max(100),
@@ -1211,17 +1426,25 @@ export const characterCreateActions = {
         return { ok: false };
       }
       const detail = (args.detail ?? "").trim();
+      // タイムアウト・通常の生成エラー等は、確定させる前に同じ工程を
+      // 1度だけ自動で再試行する（ログイン待ち・制限待ちは対象外で、
+      // 回数にも数えない）。
       const ok =
         args.reason === "auth_error"
-          ? await holdCharacterCreateForAuth(db, draft, detail)
+          ? await holdCharacterCreateForAuth(db, draft, detail, args.engine)
           : args.reason === "rate_limited"
-            ? await holdCharacterCreateForRateLimit(db, draft, detail)
-            : draft.phase === "review"
-              ? await finishCharacterCreateReviewFallback(db, draft, args.reason, detail)
-              : await failCharacterCreateDraft(db, draft, args.reason, detail, {
-                  fromStatuses: ["pending", "processing"],
-                  logResult: `結果: 生成に失敗しました（理由: ${args.reason}）。入力は残っています。`,
-                });
+            ? await holdCharacterCreateForRateLimit(db, draft, detail, args.engine)
+            : (await retryCharacterCreateDraftOnce(ctx, db, draft, args.reason, detail, {
+                fromStatuses: ["pending", "processing"],
+                engine: args.engine,
+              }))
+              ? true
+              : draft.phase === "review"
+                ? await finishCharacterCreateReviewFallback(db, draft, args.reason, detail, args.engine)
+                : await failCharacterCreateDraft(db, draft, args.reason, detail, {
+                    fromStatuses: ["pending", "processing"],
+                    engine: args.engine,
+                  });
       if (ok && args.reason === "auth_error") {
         await notifyAuthFailure(
           db,

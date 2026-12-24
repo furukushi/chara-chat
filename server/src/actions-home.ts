@@ -1,7 +1,7 @@
 import { defineAction, z } from "@hatch/space-sdk";
 import type { Ctx } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { categoryDescendantIds, pruneAncestorCategoryIds } from "./category-tree";
 import { normalizeKanaForSearch, sortCharacterLike, sortCharacterOccurrencesByCategory } from "./character-list";
@@ -72,28 +72,27 @@ type RequestStates = Awaited<ReturnType<typeof requestStatesBulk>>;
 /**
  * 音声生成中（生成待ち・生成中の音声仕事が1件でもある）チャットの
  * ID集合。一覧セルの「音声生成中」タグ用。手動・自動・まとめて生成の
- * 区別なく数え、小説の読み上げは対象外。chatIds を渡すとその
- * 1対1チャット分だけを読む（逐次表示の小単位取得用）。
+ * 区別なく数え、小説の読み上げは対象外。chatIds / groupIds を渡すと
+ * その対象分だけを読む（逐次表示の小単位取得用）。
  */
 async function voiceGeneratingTargets(
   db: Db,
-  chatIds?: number[],
+  scope?: { chatIds?: number[]; groupIds?: number[] },
 ): Promise<{ chat: Set<number>; group: Set<number> }> {
+  const scoped = scope
+    ? or(
+        ...(scope.chatIds
+          ? [and(eq(schema.voiceJobs.targetType, "dm"), inArray(schema.voiceJobs.targetId, scope.chatIds))]
+          : []),
+        ...(scope.groupIds
+          ? [and(eq(schema.voiceJobs.targetType, "group"), inArray(schema.voiceJobs.targetId, scope.groupIds))]
+          : []),
+      )
+    : inArray(schema.voiceJobs.targetType, ["dm", "group"]);
   const rows = await db
     .select({ targetType: schema.voiceJobs.targetType, targetId: schema.voiceJobs.targetId })
     .from(schema.voiceJobs)
-    .where(
-      chatIds
-        ? and(
-            eq(schema.voiceJobs.targetType, "dm"),
-            inArray(schema.voiceJobs.targetId, chatIds),
-            inArray(schema.voiceJobs.status, ["pending", "running"]),
-          )
-        : and(
-            inArray(schema.voiceJobs.targetType, ["dm", "group"]),
-            inArray(schema.voiceJobs.status, ["pending", "running"]),
-          ),
-    )
+    .where(and(scoped, inArray(schema.voiceJobs.status, ["pending", "running"])))
     .groupBy(schema.voiceJobs.targetType, schema.voiceJobs.targetId);
   const chat = new Set<number>();
   const group = new Set<number>();
@@ -344,6 +343,124 @@ async function buildCharacterItems(
   });
 }
 
+type GroupLightRow = {
+  id: number;
+  name: string;
+  status: string;
+  isFavorite: number;
+  autoTopicEnabled: number;
+  autoTopicCount: number;
+  voiceMode: VoiceMode;
+  createdAt: Date;
+};
+
+/**
+ * グループ行（軽い列）から一覧項目を組み立てる（listHome 全件と
+ * listHomeGroups 小単位で共用。判定規則は両者で同一）。
+ * メンバーの表示名・画像URL・テーマカラーは charInfoById で渡す
+ * （全件取得ではキャラ一覧の画像URLを使い回し、小単位取得では
+ * その単位のメンバー分だけ発行する）。
+ */
+function buildGroupItems(
+  groupRows: GroupLightRow[],
+  deps: {
+    membersByGroup: Map<number, number[]>;
+    charInfoById: Map<number, { displayName: string; themeColor: string; imageUrl: string | null }>;
+    statsGroup: HomeStats["group"];
+    requestStates: RequestStates;
+    voiceGeneratingGroupIds: Set<number>;
+    withheldGroup: Map<number, VoiceWithheldBatches>;
+    withheldAdjustments: Map<number, WithheldListAdjustment>;
+    scheduledGroupIds: Set<number>;
+  },
+) {
+  return groupRows.map((g) => {
+    const st = deps.statsGroup.get(g.id) ?? emptyHomeStats;
+    const req = deps.requestStates.get(`group:${g.id}`);
+    const memberIds = deps.membersByGroup.get(g.id) ?? [];
+    const previewHidden = lastPreviewHidden(st, deps.withheldGroup.get(g.id));
+    // 音声自動生成中の返信は未着扱い（個人側と同じ補正）。
+    const adj = deps.withheldAdjustments.get(g.id);
+    return {
+      id: g.id,
+      name: g.name,
+      status: g.status,
+      member_names: memberIds.map((id) => deps.charInfoById.get(id)?.displayName ?? "（削除済み）"),
+      member_image_urls: memberIds.map((id) =>
+        deps.charInfoById.has(id) ? (deps.charInfoById.get(id)?.imageUrl ?? null) : null,
+      ),
+      member_theme_colors: memberIds.map((id) => deps.charInfoById.get(id)?.themeColor ?? ""),
+      unreplied_count: st.unrepliedCount,
+      unread_count: adj ? adj.unreadCount : st.unreadCount,
+      request_status: homeRequestStatus(req?.active ?? null, req?.latest ?? null, req?.failAcked ?? 0),
+      voice_generating: deps.voiceGeneratingGroupIds.has(g.id) || deps.withheldGroup.has(g.id),
+      is_favorite: g.isFavorite === 1,
+      auto_topic_enabled: g.autoTopicEnabled === 1,
+      auto_topic_remaining: Math.max(0, TOPIC_MAX_AUTO - g.autoTopicCount),
+      auto_topic_active: autoTopicActive({
+        enabled: g.autoTopicEnabled,
+        count: g.autoTopicCount,
+        lastIsCharacter: st.lastIsCharacter,
+        latestStatus: req?.active?.status ?? req?.latest?.status ?? null,
+      }),
+      scheduled: deps.scheduledGroupIds.has(g.id),
+      first_unread_seq: st.firstUnreadSeq,
+      last_activity_at: (adj ? adj.lastActivityAt : st.lastActivityAt) ?? g.createdAt.toISOString(),
+      last_message_preview: previewHidden ? "" : st.lastMessagePreview,
+      last_message_speaker: previewHidden ? "" : st.lastMessageSpeaker,
+      last_message_preview_hidden: previewHidden,
+    };
+  });
+}
+
+const groupOut = z.object({
+  id: z.number(),
+  name: z.string(),
+  status: z.string(),
+  member_names: z.array(z.string()),
+  member_image_urls: z.array(z.string().nullable()),
+  // 各メンバーのイメージカラー（一覧セルのアイコン枠の色。
+  // member_names / member_image_urls と同じ並び。未設定は空文字）。
+  member_theme_colors: z.array(z.string()),
+  unreplied_count: z.number(),
+  unread_count: z.number(),
+  // 一覧セルの状態タグ用（characters 側と同じ意味。推敲中は polishing）。
+  request_status: z.string(),
+  // 音声生成中かどうか（characters 側と同じ意味）。一覧セルの
+  // 「音声生成中」タグ表示用。
+  voice_generating: z.boolean(),
+  // お気に入り: 一覧の⭐️表示と、お気に入り優先の
+  // 並び替えに使う（characters 側と同じ意味）。
+  is_favorite: z.boolean(),
+  // 「自動設定」（自動投稿）が有効かどうか。一覧で有効なグループの
+  // 行の枠色を変えて見分けるために使う（characters 側と同じ意味）。
+  auto_topic_enabled: z.boolean(),
+  // 自動投稿の残り回数（characters 側と同じ意味）。自動がオンでも
+  // 残り0なら一覧の枠色とバッジは付けず、通常表示に戻す。
+  auto_topic_remaining: z.number(),
+  // 自動投稿が実際に発火し得る状態かどうか（characters 側と
+  // 同じ意味）。一覧の「自動：N」バッジと枠色はこの値で表示する。
+  auto_topic_active: z.boolean(),
+  // このグループを対象にするスケジュール（既存グループ型）が1個以上
+  // あるかどうか。一覧で自動より暗い青の枠色と「スケジュール」の
+  // バッジを付けて見分けるために使う（自動と両方ある時は自動の
+  // 枠色を優先し、バッジは両方付ける）。
+  scheduled: z.boolean(),
+  first_unread_seq: z.number().nullable(),
+  // 一覧の更新順ソート用: 最終発言時刻（自動生成分も
+  // 含む）。自動再生ONの端末で音声自動生成中の返信は未着扱いで
+  // 除く。発言が無い場合はグループ作成時刻で代用する。
+  last_activity_at: z.string(),
+  // 最後の発言のプレビュー（一覧用、LINE風）: 最後の発言本文（空白・
+  // 改行を畳んで先頭200文字まで）と、キャラ発言の時の発言者表示名
+  // （それ以外は空文字）。発言が無い場合は本文は空文字。
+  last_message_preview: z.string(),
+  last_message_speaker: z.string(),
+  // 自動再生ONの端末で音声自動生成中の返信を伏せているか。
+  // true の時はプレビュー本文と発言者名を返さない。
+  last_message_preview_hidden: z.boolean(),
+});
+
 /** 保存済みの一覧表示設定（並び替え）を meta から読む。
  * 旧形式（種類＋昇順／降順）で保存されていた値は、新しい5項目のうち
  * 同じ並びになるものへ読み替える（追加順・降順→新しい順、追加順・
@@ -377,55 +494,7 @@ export const homeActions = {
       char_sort: z.enum(["newest", "oldest", "recent", "gojuon", "category"]),
       categories: categoriesOut,
       characters: z.array(characterOut),
-      groups: z.array(
-        z.object({
-          id: z.number(),
-          name: z.string(),
-          status: z.string(),
-          member_names: z.array(z.string()),
-          member_image_urls: z.array(z.string().nullable()),
-          // 各メンバーのイメージカラー（一覧セルのアイコン枠の色。
-          // member_names / member_image_urls と同じ並び。未設定は空文字）。
-          member_theme_colors: z.array(z.string()),
-          unreplied_count: z.number(),
-          unread_count: z.number(),
-          // 一覧セルの状態タグ用（characters 側と同じ意味。推敲中は polishing）。
-          request_status: z.string(),
-          // 音声生成中かどうか（characters 側と同じ意味）。一覧セルの
-          // 「音声生成中」タグ表示用。
-          voice_generating: z.boolean(),
-          // お気に入り: 一覧の⭐️表示と、お気に入り優先の
-          // 並び替えに使う（characters 側と同じ意味）。
-          is_favorite: z.boolean(),
-          // 「自動設定」（自動投稿）が有効かどうか。一覧で有効なグループの
-          // 行の枠色を変えて見分けるために使う（characters 側と同じ意味）。
-          auto_topic_enabled: z.boolean(),
-          // 自動投稿の残り回数（characters 側と同じ意味）。自動がオンでも
-          // 残り0なら一覧の枠色とバッジは付けず、通常表示に戻す。
-          auto_topic_remaining: z.number(),
-          // 自動投稿が実際に発火し得る状態かどうか（characters 側と
-          // 同じ意味）。一覧の「自動：N」バッジと枠色はこの値で表示する。
-          auto_topic_active: z.boolean(),
-          // このグループを対象にするスケジュール（既存グループ型）が1個以上
-          // あるかどうか。一覧で自動より暗い青の枠色と「スケジュール」の
-          // バッジを付けて見分けるために使う（自動と両方ある時は自動の
-          // 枠色を優先し、バッジは両方付ける）。
-          scheduled: z.boolean(),
-          first_unread_seq: z.number().nullable(),
-          // 一覧の更新順ソート用: 最終発言時刻（自動生成分も
-          // 含む）。自動再生ONの端末で音声自動生成中の返信は未着扱いで
-          // 除く。発言が無い場合はグループ作成時刻で代用する。
-          last_activity_at: z.string(),
-          // 最後の発言のプレビュー（一覧用、LINE風）: 最後の発言本文（空白・
-          // 改行を畳んで先頭200文字まで）と、キャラ発言の時の発言者表示名
-          // （それ以外は空文字）。発言が無い場合は本文は空文字。
-          last_message_preview: z.string(),
-          last_message_speaker: z.string(),
-          // 自動再生ONの端末で音声自動生成中の返信を伏せているか。
-          // true の時はプレビュー本文と発言者名を返さない。
-          last_message_preview_hidden: z.boolean(),
-        }),
-      ),
+      groups: z.array(groupOut),
     }),
     privileged: [privileged.checkVoiceAvailability],
     async handler(ctx, args) {
@@ -495,49 +564,26 @@ export const homeActions = {
       );
       // グループのメンバー画像は同じキャラのURLを使い回す。
       const imageUrlByCharId = new Map(charList.map((c) => [c.id, c.image_url]));
-      const charById = new Map(chars.map((c) => [c.id, c]));
       const membersByGroup = new Map<number, number[]>();
       for (const m of memberRows) {
         const arr = membersByGroup.get(m.groupId) ?? [];
         arr.push(m.characterId);
         membersByGroup.set(m.groupId, arr);
       }
-      const groupList = groupRows.map((g) => {
-        const st = stats.group.get(g.id) ?? emptyHomeStats;
-        const req = requestStates.get(`group:${g.id}`);
-        const memberIds = membersByGroup.get(g.id) ?? [];
-        const previewHidden = lastPreviewHidden(st, withheld.group.get(g.id));
-        // 音声自動生成中の返信は未着扱い（個人側と同じ補正）。
-        const adj = withheldAdj.group.get(g.id);
-        return {
-          id: g.id,
-          name: g.name,
-          status: g.status,
-          member_names: memberIds.map((id) => charById.get(id)?.displayName ?? "（削除済み）"),
-          member_image_urls: memberIds.map((id) =>
-            charById.has(id) ? (imageUrlByCharId.get(id) ?? null) : null,
-          ),
-          member_theme_colors: memberIds.map((id) => charById.get(id)?.themeColor ?? ""),
-          unreplied_count: st.unrepliedCount,
-          unread_count: adj ? adj.unreadCount : st.unreadCount,
-          request_status: homeRequestStatus(req?.active ?? null, req?.latest ?? null, req?.failAcked ?? 0),
-          voice_generating: voiceGenerating.group.has(g.id) || withheld.group.has(g.id),
-          is_favorite: g.isFavorite === 1,
-          auto_topic_enabled: g.autoTopicEnabled === 1,
-          auto_topic_remaining: Math.max(0, TOPIC_MAX_AUTO - g.autoTopicCount),
-          auto_topic_active: autoTopicActive({
-            enabled: g.autoTopicEnabled,
-            count: g.autoTopicCount,
-            lastIsCharacter: st.lastIsCharacter,
-            latestStatus: req?.active?.status ?? req?.latest?.status ?? null,
-          }),
-          scheduled: scheduledGroupIds.has(g.id),
-          first_unread_seq: st.firstUnreadSeq,
-          last_activity_at: (adj ? adj.lastActivityAt : st.lastActivityAt) ?? g.createdAt.toISOString(),
-          last_message_preview: previewHidden ? "" : st.lastMessagePreview,
-          last_message_speaker: previewHidden ? "" : st.lastMessageSpeaker,
-          last_message_preview_hidden: previewHidden,
-        };
+      const groupList = buildGroupItems(groupRows, {
+        membersByGroup,
+        charInfoById: new Map(
+          chars.map((c) => [
+            c.id,
+            { displayName: c.displayName, themeColor: c.themeColor, imageUrl: imageUrlByCharId.get(c.id) ?? null },
+          ]),
+        ),
+        statsGroup: stats.group,
+        requestStates,
+        voiceGeneratingGroupIds: voiceGenerating.group,
+        withheldGroup: withheld.group,
+        withheldAdjustments: withheldAdj.group,
+        scheduledGroupIds,
       });
       return {
         char_sort: prefs,
@@ -560,7 +606,7 @@ export const homeActions = {
   // 画面がまだ設定を知らないため）。応答には毎回、実効の表示設定と
   // カテゴリ一覧を含める（画面のコントロールを先行表示するため）。
   listHomeCharacters: defineAction({
-    description: "キャラ一覧を最終表示順（検索・カテゴリ絞り込み・お気に入りのみ表示・並び替え適用済み）のまま、offset から limit 人分だけ返します。個人タブの初回表示用で、表示中ページ分（最大100人）を1回で取得します。favorites_only=true の時はお気に入りのキャラだけに絞ります。各キャラの request_status は一覧セルの状態タグ用で、none / pending（返信待ち）/ processing（生成中）/ polishing（推敲中）/ failed（失敗）のいずれかです。device_key を渡し、その端末で新しい返信の自動再生がONの場合は、音声自動生成中の返信について last_message_preview を空にし last_message_preview_hidden=true を返します。その間は保留中の返信をまだ出来ていないものとして扱い、unread_count に数えず（新着バッジは出ません）、last_activity_at も保留分を除いた時刻にするため新着順でも前に移動しません。自動再生を切れば保留が解け、バッジと並び順は通常通りに戻ります。",
+    description: "キャラ一覧を最終表示順（検索・カテゴリ絞り込み・お気に入りのみ表示・並び替え適用済み）のまま、offset から limit 人分だけ返します。個人タブの初回表示用で、画面は先頭の20人から順に単位を増やして取得し、届いた分から表示します。favorites_only=true の時はお気に入りのキャラだけに絞ります。各キャラの request_status は一覧セルの状態タグ用で、none / pending（返信待ち）/ processing（生成中）/ polishing（推敲中）/ failed（失敗）のいずれかです。device_key を渡し、その端末で新しい返信の自動再生がONの場合は、音声自動生成中の返信について last_message_preview を空にし last_message_preview_hidden=true を返します。その間は保留中の返信をまだ出来ていないものとして扱い、unread_count に数えず（新着バッジは出ません）、last_activity_at も保留分を除いた時刻にするため新着順でも前に移動しません。自動再生を切れば保留が解け、バッジと並び順は通常通りに戻ります。",
     request: z.object({
       device_key: z.string().max(128).optional(),
       offset: z.number().int().min(0).max(100000),
@@ -665,7 +711,7 @@ export const homeActions = {
             .where(inArray(schema.characters.id, sliceIds)),
           homeStatsBulk(db, { chatIds: sliceIds, groupIds: [] }),
           requestStatesBulk(db, { chatIds: sliceIds, groupIds: [] }),
-          voiceGeneratingTargets(db, sliceIds),
+          voiceGeneratingTargets(db, { chatIds: sliceIds }),
         ]);
         // 取得順ではなく確定済みの表示順に並べ直す。カテゴリ順では
         // 同じキャラが区画ごとに複数回現れるため、出現（slice）と
@@ -704,6 +750,148 @@ export const homeActions = {
         offset: args.offset,
         char_sort: sort,
         categories: categoryRows.map((c) => ({ id: c.id, name: c.name, parent_id: c.parentId ?? null })),
+      };
+    },
+  }),
+
+  // グループタブの逐次表示: グループ一覧を最終表示順
+  // （お気に入り優先・最終活動順）のまま、表示中ページ分だけ返す。
+  // 全件取得（listHome）の完了を待たずにグループタブを表示するためで、
+  // 集計・リクエスト状態・メンバー画像URLはそのページのグループ分
+  // だけを読む。並び順の確定には全グループの最終発言時刻の集計だけを
+  // 読む（軽い列と集計のみ）。
+  listHomeGroups: defineAction({
+    description: "グループ一覧を最終表示順（お気に入り優先、その中では最終活動が新しい順）のまま、offset から limit 件分だけ返します。グループタブの初回表示用で、表示中ページ分（10件）を取得します。favorites_only=true の時はお気に入りのグループだけに絞ります。各グループの項目の意味は listHome の groups と同じで、total は絞り込み後の総件数、total_characters は登録キャラクターの総数（「追加」ボタンの有効判定用）です。device_key を渡し、その端末で新しい返信の自動再生がONの場合は、音声自動生成中の返信について last_message_preview を空にし last_message_preview_hidden=true を返し、unread_count と last_activity_at も保留分を除いた値にします。",
+    request: z.object({
+      device_key: z.string().max(128).optional(),
+      offset: z.number().int().min(0).max(100000),
+      limit: z.number().int().min(1).max(100),
+      favorites_only: z.boolean().optional(),
+    }),
+    response: z.object({
+      groups: z.array(groupOut),
+      total: z.number(),
+      total_characters: z.number(),
+      offset: z.number(),
+    }),
+    privileged: [privileged.checkVoiceAvailability],
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      const [orderRows, lastRows, charCountRows] = await Promise.all([
+        db
+          .select({
+            id: schema.groups.id,
+            name: schema.groups.name,
+            status: schema.groups.status,
+            isFavorite: schema.groups.isFavorite,
+            autoTopicEnabled: schema.groups.autoTopicEnabled,
+            autoTopicCount: schema.groups.autoTopicCount,
+            voiceMode: schema.groups.voiceMode,
+            createdAt: schema.groups.createdAt,
+          })
+          .from(schema.groups)
+          .orderBy(asc(schema.groups.id)),
+        db
+          .select({
+            groupId: schema.groupMessages.groupId,
+            lastAt: sql<number | null>`max(${schema.groupMessages.createdAt})`,
+          })
+          .from(schema.groupMessages)
+          .groupBy(schema.groupMessages.groupId),
+        db.select({ n: sql<number>`count(*)` }).from(schema.characters),
+      ]);
+      const lastActivityById = new Map(
+        lastRows.map((r) => [r.groupId, r.lastAt != null ? new Date(r.lastAt).toISOString() : null]),
+      );
+      // 音声自動生成中の返信は未着扱い: その時刻では前に移動しないよう、
+      // 保留分を除いた最終活動時刻へ差し替える（並び順の確定前に
+      // 全グループ分で判定する。listHomeCharacters の最近話した順と同じ）。
+      const withheld = await voiceAutoplayWithheldBatches(ctx, db, {
+        deviceKey: args.device_key,
+        chats: [],
+        groups: orderRows.map((g) => ({ id: g.id, voiceMode: g.voiceMode })),
+      });
+      const withheldAdj = await withheldListAdjustments(db, withheld);
+      const effectiveLast = (g: GroupLightRow) => {
+        const adj = withheldAdj.group.get(g.id);
+        return (adj ? adj.lastActivityAt : lastActivityById.get(g.id)) ?? g.createdAt.toISOString();
+      };
+      const filtered = orderRows.filter((g) => !args.favorites_only || g.isFavorite === 1);
+      const ordered = [...filtered].sort((a, b) => {
+        if (a.isFavorite !== b.isFavorite) return a.isFavorite === 1 ? -1 : 1;
+        const la = effectiveLast(a);
+        const lb = effectiveLast(b);
+        return lb !== la ? lb.localeCompare(la) : a.id - b.id;
+      });
+      const slice = ordered.slice(args.offset, args.offset + args.limit);
+      const sliceIds = slice.map((g) => g.id);
+      let groups: ReturnType<typeof buildGroupItems> = [];
+      if (sliceIds.length > 0) {
+        const [memberRows, stats, requestStates, voiceGenerating, schedRows] = await Promise.all([
+          db
+            .select({ groupId: schema.groupMembers.groupId, characterId: schema.groupMembers.characterId })
+            .from(schema.groupMembers)
+            .where(inArray(schema.groupMembers.groupId, sliceIds))
+            .orderBy(asc(schema.groupMembers.id)),
+          homeStatsBulk(db, { chatIds: [], groupIds: sliceIds }),
+          requestStatesBulk(db, { chatIds: [], groupIds: sliceIds }),
+          voiceGeneratingTargets(db, { groupIds: sliceIds }),
+          db
+            .select({ targetGroupId: schema.schedules.targetGroupId })
+            .from(schema.schedules)
+            .where(
+              and(
+                eq(schema.schedules.targetType, "existing"),
+                inArray(schema.schedules.targetGroupId, sliceIds),
+              ),
+            ),
+        ]);
+        const membersByGroup = new Map<number, number[]>();
+        for (const m of memberRows) {
+          const arr = membersByGroup.get(m.groupId) ?? [];
+          arr.push(m.characterId);
+          membersByGroup.set(m.groupId, arr);
+        }
+        const memberCharIds = [...new Set(memberRows.map((m) => m.characterId))];
+        const charRows = memberCharIds.length
+          ? await db
+              .select({
+                id: schema.characters.id,
+                displayName: schema.characters.displayName,
+                themeColor: schema.characters.themeColor,
+                imageBlobKey: schema.characters.imageBlobKey,
+              })
+              .from(schema.characters)
+              .where(inArray(schema.characters.id, memberCharIds))
+          : [];
+        const imageUrls = await Promise.all(
+          charRows.map((c) =>
+            c.imageBlobKey ? ctx.blobs.getUrl(c.imageBlobKey).catch(() => null) : Promise.resolve(null),
+          ),
+        );
+        groups = buildGroupItems(slice, {
+          membersByGroup,
+          charInfoById: new Map(
+            charRows.map((c, i) => [
+              c.id,
+              { displayName: c.displayName, themeColor: c.themeColor, imageUrl: imageUrls[i] ?? null },
+            ]),
+          ),
+          statsGroup: stats.group,
+          requestStates,
+          voiceGeneratingGroupIds: voiceGenerating.group,
+          withheldGroup: withheld.group,
+          withheldAdjustments: withheldAdj.group,
+          scheduledGroupIds: new Set(
+            schedRows.map((s) => s.targetGroupId).filter((id): id is number => id != null),
+          ),
+        });
+      }
+      return {
+        groups,
+        total: ordered.length,
+        total_characters: charCountRows[0]?.n ?? 0,
+        offset: args.offset,
       };
     },
   }),

@@ -7,6 +7,7 @@ import type { Db } from "./core";
 import { activeRequest, latestRequest } from "./requests";
 import { rateLimitResumeAt, formatResumeAt } from "./rate-limit";
 import { applyMediatorSlugs } from "./mediator";
+import { formatFailureLog, redactFailureDetail } from "./failure-detail";
 
 
 // ------------------------------------------------------- 自動（旧称: 自動議題）
@@ -112,7 +113,7 @@ export const TOPIC_MESSAGE = [
 "   - フレーバー（flavors）: getTopicContext の flavors が空でない場合、そのフレーバーが示す状況（場所・関係性・前提）を前提として議題を作ること。フレーバーと矛盾する議題にはしないこと。履歴ありで「無関係な議題」の回になった場合も、話題の題材自体は会話と無関係でよいが、議題文はフレーバーの状況の枠内で作ること。フレーバーの文面を議題文に直接引用しないこと（フレーバーは前提として静かに反映し、その文面そのものを話題にしない）。flavors が空の場合は、この条項は適用せず従来どおりに作ること。",
 "   - リクエスト（auto_topic_request）: getTopicContext の auto_topic_request が空でない場合、その内容は利用者が「自動で生成する文章について、どういう物を生成してほしいか」を指定した要望である。議題の内容・方向性・題材はその要望を最優先に反映すること。要望と出所の作り方が矛盾する場合は要望を優先し、出所の形式は可能な範囲で合わせること。要望の文面を議題文に直接引用しないこと（要望は前提として反映する）。auto_topic_request が空の場合は、この条項は適用せず従来どおりに作ること。",
 "4. 議題ができたら postTopic({target_kind, target_id, body: 議題文, source}) を呼ぶ。source は \"context\"（会話の流れ）/ \"news\"（時事ネタ）/ \"interest\"（キャラの興味）/ \"profile\"（プロフィール由来）/ \"muse\"（Muse上での出来事）/ \"season\"（季節・今日は何の日）/ \"hypothetical\"（もしも・二択）/ \"contrast\"（キャラ同士の対比）のどれかで、実際に使った出所に合わせる（切り替えた場合は切り替え先）。議題文は見出しや「議題：」といった前置きを付けず、話題そのものだけを1〜2文で書く（表示側で「自動」の議題と分かる形になる）。参加キャラが話し返したくなる、開かれた問いかけや話題の提示にすること。",
-"5. postTopic がエラーになった場合や、手順の途中で続行できなくなった場合は、必ず failTopic({target_kind, target_id, reason, detail}) を呼んでから終了する（呼ばないと「議題を準備中」の表示が残り続ける）。reason は諦めた理由が分かる短い語（例: \"generation_error\" / \"no_source\" / \"post_error\"）、detail にはエラーの内容など経緯を原文で入れること（理由は全体ログに記録され、後から追えるようにするため）。ただし、進めなかった原因がClaudeのログイン切れ（認証切れ・トークン切れ）の場合は reason を \"auth_error\" とすること。その場合は失敗として確定せず、議題は保留（ログイン待ち）として残り、再ログイン後に自動で再開される。進めなかった原因がClaudeの使用量上限の場合は reason を \"rate_limited\" とし、detail に上限のエラーメッセージ（リセット時刻を含む原文）を入れること。その場合も失敗として確定せず、議題は制限待ちとして残り、リセット後に自動で再開される。",
+"5. postTopic がエラーになった場合や、手順の途中で続行できなくなった場合は、必ず failTopic({target_kind, target_id, reason, detail}) を呼んでから終了する（呼ばないと「議題を準備中」の表示が残り続ける）。reason は諦めた理由が分かる短い語（例: \"generation_error\" / \"no_source\" / \"post_error\"）、detail は必ず空でない形で渡し、エラーの内容など経緯を原文で入れること（理由と詳細は全体ログに記録され、後から追えるようにするため。認証情報や個人情報は伏せること）。ただし、進めなかった原因がClaudeのログイン切れ（認証切れ・トークン切れ）の場合は reason を \"auth_error\" とすること。その場合は失敗として確定せず、議題は保留（ログイン待ち）として残り、再ログイン後に自動で再開される。進めなかった原因がClaudeの使用量上限の場合は reason を \"rate_limited\" とし、detail に上限のエラーメッセージ（リセット時刻を含む原文）を入れること。その場合も失敗として確定せず、議題は制限待ちとして残り、リセット後に自動で再開される。",
 ].join("\n");
 
 /** プロフィール由来の議題の材料: キャラの設定本文から、
@@ -242,11 +243,32 @@ function topicTaskMessage(kind: "chat" | "group", targetId: number, selfSlug: st
  * 準備中の表示を消し、失敗時刻を記録し、全体ログへ理由付きで1件残す。
  * 無言で消える状態を作らないことが目的。
  */
-export async function failTopicPending(db: Db, kind: "chat" | "group", targetId: number, reasonText: string) {
+export async function failTopicPending(
+  db: Db,
+  kind: "chat" | "group",
+  targetId: number,
+  reason: string,
+  detail = "",
+  note = "議題の生成に失敗しました。",
+) {
   await clearTopicState(db, kind, targetId);
   await setMeta(db, topicFailedAtKey(kind, targetId), String(Date.now()));
   const name = await topicTargetName(db, kind, targetId);
-  await addAppLog(db, "auto", `議題の生成に失敗: ${name}`, reasonText, kind === "chat" ? "character" : "group", targetId);
+  await addAppLog(
+    db,
+    "auto",
+    `議題の生成に失敗: ${name}`,
+    formatFailureLog({
+      reason,
+      engine: "claude",
+      engineNote: "議題生成は仲介（Claude）固定",
+      detail: redactFailureDetail(detail.trim()),
+      context: [`対象: ${kind} / target_id=${targetId}`],
+      note,
+    }),
+    kind === "chat" ? "character" : "group",
+    targetId,
+  );
 }
 
 /**
@@ -264,7 +286,14 @@ export async function holdTopicPending(db: Db, kind: "chat" | "group", targetId:
     db,
     "auto",
     `議題の生成を保留: ${name}`,
-    `議題の生成がClaudeのログイン切れ（auth_error）で進めなかったため、失敗として確定せず保留しました。再ログイン後に自動で再開します。${detail ? `\n詳細: ${detail}` : ""}`,
+    formatFailureLog({
+      reason: "auth_error",
+      engine: "claude",
+      engineNote: "議題生成は仲介（Claude）固定",
+      detail: redactFailureDetail(detail.trim()),
+      context: [`対象: ${kind} / target_id=${targetId}`],
+      note: "議題の生成がClaudeのログイン切れで進めなかったため、失敗として確定せず保留しました。再ログイン後に自動で再開します。",
+    }),
     kind === "chat" ? "character" : "group",
     targetId,
   );
@@ -286,7 +315,14 @@ export async function holdTopicForRateLimit(db: Db, kind: "chat" | "group", targ
     db,
     "auto",
     `議題の生成を制限待ち: ${name}`,
-    `議題の生成がClaudeの使用量上限（rate_limited）で進めなかったため、失敗として確定せず制限待ちにしました。${formatResumeAt(resumeAt)}（日本時間）に自動で再開します。${detail ? `\n詳細: ${detail}` : ""}`,
+    formatFailureLog({
+      reason: "rate_limited",
+      engine: "claude",
+      engineNote: "議題生成は仲介（Claude）固定",
+      detail: redactFailureDetail(detail.trim()),
+      context: [`対象: ${kind} / target_id=${targetId}`, `再開予定: ${formatResumeAt(resumeAt)}（日本時間）`],
+      note: "議題の生成がClaudeの使用量上限で進めなかったため、失敗として確定せず制限待ちにしました。再開予定時刻に自動で再開します。",
+    }),
     kind === "chat" ? "character" : "group",
     targetId,
   );
@@ -476,7 +512,8 @@ export async function sweepStaleTopics(ctx: Ctx, db: Db) {
           db,
           kind,
           targetId,
-          `議題の生成に失敗しました（理由: 応答なし）。仲介が着手してから${ageMin}分間完了しなかったため、失敗として確定しました。`,
+          "no_response",
+          `仲介が着手してから${ageMin}分間完了しなかったため、失敗として確定しました。`,
         );
       }
       continue;
@@ -497,7 +534,8 @@ export async function sweepStaleTopics(ctx: Ctx, db: Db) {
         db,
         kind,
         targetId,
-        `議題の生成に失敗しました（理由: 応答なし）。「議題を準備中」のまま${ageMin}分間開始されず、仲介の蹴り直しを${kicks}回試みても投稿されなかったため、失敗として確定しました。`,
+        "no_response",
+        `「議題を準備中」のまま${ageMin}分間開始されず、仲介の蹴り直しを${kicks}回試みても投稿されなかったため、失敗として確定しました。`,
       );
     }
   }

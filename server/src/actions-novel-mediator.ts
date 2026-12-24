@@ -22,6 +22,7 @@ getLatestMemo,
 getNovelOrThrow,
 getPlanById,
 handleWorkFailure,
+novelFailureContext,
 kickWriting,
 newMemoItemId,
 novelMainCharacters,
@@ -61,6 +62,7 @@ import { kickMediator } from "./mediator";
 import { notifyAuthFailure } from "./notify";
 import { rateLimitResumeAt, formatResumeAt } from "./rate-limit";
 import { REPLY_ENGINES, engineLabel, normalizeReplyAi, clearEngineAuthError } from "./reply-ai";
+import { formatFailureLog, redactFailureDetail } from "./failure-detail";
 import { validImageMime } from "./images-fetch";
 
 
@@ -929,7 +931,17 @@ export const novelMediatorActions = {
           .set({ status: "failed", failReason: "generation_error", failDetail: detail, finishedAt: new Date() })
           .where(eq(schema.novelWorkItems.id, work.id));
         await recordAttemptResult(db, work, "failed", detail);
-        await appendNovelWorkLog(db, work, "失敗", `理由: generation_error\n${detail}`);
+        await appendNovelWorkLog(
+          db,
+          work,
+          "失敗",
+          formatFailureLog({
+            reason: "generation_error",
+            detail,
+            context: novelFailureContext(work),
+            note: "生成結果の検証で失敗として確定しました。",
+          }),
+        );
         const fresh = await getNovelOrThrow(db, novel.id);
         // 失敗しても停止せず、最大5回まで自動で再生成する。
         // 再生成が投入されたら、仲介の取得し直し任せにせず即時に蹴る
@@ -1009,7 +1021,7 @@ export const novelMediatorActions = {
       const work = rows[0];
       if (!work || work.startedAt?.getTime() !== args.attempt_id || work.status !== "processing") return { ok: true };
       const novel = await getPlanNovel(db, work.novelId);
-      const detail = (args.detail ?? "").trim();
+      const detail = redactFailureDetail((args.detail ?? "").trim());
       const status = args.reason === "auth_error" ? "auth_wait" : args.reason === "rate_limited" ? "rate_wait" : "failed";
       // 保留（auth_wait / rate_wait）の理由表示用に、失敗したエンジンも
       // 一緒に残す（画面で「GeminiのAPIキー認証待ち」「Geminiの使用量
@@ -1018,7 +1030,18 @@ export const novelMediatorActions = {
       await recordResponse(db, work, JSON.stringify({ failure: args.reason, detail }));
       if (args.reason === "auth_error") {
         await recordAttemptResult(db, work, "auth_wait", detail);
-        await appendNovelWorkLog(db, work, "ログイン待ち", detail || `${engineLabel(args.engine ?? "claude")}のログイン切れのため保留`);
+        await appendNovelWorkLog(
+          db,
+          work,
+          "ログイン待ち",
+          formatFailureLog({
+            reason: "auth_error",
+            engine: args.engine,
+            detail,
+            context: novelFailureContext(work),
+            note: `${engineLabel(args.engine ?? "claude")}のログイン切れのため、失敗として確定せず保留しました。再ログイン後に自動で再開します。`,
+          }),
+        );
         await notifyAuthFailure(db, `小説「${novel?.title || "（タイトル未定）"}」の${WORK_KIND_LABELS[work.kind] ?? work.kind}`, args.engine);
         invalidateScopedQueries(ctx, [["home"], ["novels"], ["novel"], ["novel-header"], ["novel-detail"], ["novel-plan"], ["novelCompletionNotices"], ["last-read-novel"], ["queue"]]);
         return { ok: true };
@@ -1032,12 +1055,33 @@ export const novelMediatorActions = {
         const now = Date.now();
         const resumeAt = rateLimitResumeAt(detail, now);
         await recordAttemptResult(db, work, "rate_wait", detail);
-        await appendNovelWorkLog(db, work, "制限待ち", `理由: rate_limited（${engineLabel(args.engine ?? "claude")}の使用量上限）。${formatResumeAt(resumeAt)}（日本時間）に自動で再開します。${detail ? `\n詳細: ${detail}` : ""}`);
+        await appendNovelWorkLog(
+          db,
+          work,
+          "制限待ち",
+          formatFailureLog({
+            reason: "rate_limited",
+            engine: args.engine,
+            detail,
+            context: [...novelFailureContext(work), `再開予定: ${formatResumeAt(resumeAt)}（日本時間）`],
+            note: `${engineLabel(args.engine ?? "claude")}の使用量上限。失敗として確定せず制限待ちにし、再開予定時刻に自動で再開します。`,
+          }),
+        );
         invalidateScopedQueries(ctx, [["home"], ["novels"], ["novel"], ["novel-header"], ["novel-detail"], ["novel-plan"], ["novelCompletionNotices"], ["last-read-novel"], ["queue"]]);
         return { ok: true };
       }
       await recordAttemptResult(db, work, "failed", `${args.reason}${detail ? `: ${detail}` : ""}`);
-      await appendNovelWorkLog(db, work, "失敗", `理由: ${args.reason}${detail ? `\n${detail}` : ""}`);
+      await appendNovelWorkLog(
+        db,
+        work,
+        "失敗",
+        formatFailureLog({
+          reason: args.reason,
+          engine: args.engine,
+          detail,
+          context: novelFailureContext(work),
+        }),
+      );
       let autoRetry: number | null = null;
       if (novel) {
         // 失敗しても停止せず、最大5回まで自動で再生成する。

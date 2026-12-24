@@ -8,6 +8,7 @@ import { notifyNovelCompleted, notifyNovelPlanReady } from "./notify";
 import { isReplyEngine, isValidModelName, normalizeReplyAi, readReplyAiSettings, replyAiLabel } from "./reply-ai";
 import type { ReplyAiChoice, ReplyAiSettings } from "./reply-ai";
 import { rateLimitResumeAt } from "./rate-limit";
+import { elapsedContext } from "./failure-detail";
 import { JsonFormatError } from "./json-fix";
 
 
@@ -699,6 +700,16 @@ db,
 "novel_work",
 work.id,
 );
+}
+
+/** 小説生成失敗の切り分け文脈（全体ログ用）。 */
+export function novelFailureContext(work: NovelWorkRow): string[] {
+  return [
+    `対象: work_id=${work.id}（novel_id=${work.novelId}、工程: ${work.kind}、失敗前の状態: ${work.status}）`,
+    elapsedContext("投入時刻", work.createdAt),
+    elapsedContext("開始時刻", work.startedAt),
+    `仲介の叩き直し回数: ${work.kickCount}`,
+  ];
 }
 
 /** 小説の生成ログへ追記する（生レスポンス／失敗理由）。 */

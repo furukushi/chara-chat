@@ -121,6 +121,19 @@ function DraftProfileDetail({ form }: { form: NonNullable<DraftDetail["form"]> }
   return (
     <div>
       <DetailRow label={E.labelName} value={form.name} />
+      {form.theme_color && (
+        <div className="mt-3">
+          <p className="text-xs font-bold" style={{ color: "var(--dim)" }}>{E.labelThemeColor}</p>
+          <p className="mt-0.5 flex items-center gap-2 text-sm" style={{ color: "var(--text)" }}>
+            <span
+              aria-hidden="true"
+              className="inline-block h-4 w-4 shrink-0 rounded-full"
+              style={{ background: form.theme_color, border: "1px solid var(--border)" }}
+            />
+            {form.theme_color}
+          </p>
+        </div>
+      )}
       <DetailRow label={E.labelSummary} value={form.summary} />
       <DetailRow label={E.labelPortrayalFocus} value={form.portrayal_focus} />
       <DetailRow label={E.labelBackgroundText} value={form.background_text} />
@@ -135,7 +148,6 @@ function DraftProfileDetail({ form }: { form: NonNullable<DraftDetail["form"]> }
           ))}
         </div>
       )}
-      <DetailRow label={E.labelLinkSummary} value={form.link_summary} />
       <DetailRow label={E.labelFirstPerson} value={form.speech_first_person} />
       <DetailRow label={E.labelSecondPerson} value={form.speech_second_person} />
       <DetailRow label={E.labelSpeechStyle} value={form.speech_style} />
@@ -163,6 +175,7 @@ function DraftProfileDetail({ form }: { form: NonNullable<DraftDetail["form"]> }
       )}
       <DetailRow label={E.labelVideoNotes} value={form.video_notes} />
       <DetailRow label={E.labelLinks} value={form.background_links.join("\n")} />
+      <DetailRow label={E.labelLinkSummary} value={form.link_summary} />
       <DetailRow label={E.labelVideoUrls} value={form.video_urls.join("\n")} />
     </div>
   );
@@ -244,6 +257,13 @@ function CharacterCreateDraftSheet({
     },
     onError: (e) => setError(errMsg(e, T.characterAutoCreate.rereviewFailed)),
   });
+  // 見直しに失敗して確認待ちの下書きだけ、見直しそのものを再実行する。
+  // 画面は閉じず、見直し中の表示へ切り替わるのを見せる。
+  const reviewRetry = useMutation({
+    mutationFn: () => api.retryCharacterCreateReview({ draft_id: draftId }),
+    onSuccess: invalidate,
+    onError: (e) => setError(errMsg(e, T.characterAutoCreate.reviewRetryFailed)),
+  });
 
   const ready = d?.status === "awaiting_approval";
   const failed = d?.status === "failed";
@@ -255,7 +275,7 @@ function CharacterCreateDraftSheet({
       <button
         type="button"
         aria-label={aria}
-        disabled={approve.isPending}
+        disabled={approve.isPending || reviewRetry.isPending}
         onClick={() => approve.mutate()}
         className="w-full rounded-full px-4 py-3 font-bold text-white disabled:opacity-50"
         style={{ background: "var(--danger)" }}
@@ -366,6 +386,17 @@ function CharacterCreateDraftSheet({
             {error && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
 
             <div className="mt-3">{approveButtons(rebuild ? T.characterAutoCreate.rebuildApproveButtonTopAria : T.characterAutoCreate.approveButtonTopAria)}</div>
+            {ready && d.fail_reason && (
+              <button
+                type="button"
+                disabled={reviewRetry.isPending || approve.isPending}
+                onClick={() => reviewRetry.mutate()}
+                className="mt-2 w-full rounded-full px-4 py-3 font-bold text-white disabled:opacity-50"
+                style={{ background: "var(--accent-bg)" }}
+              >
+                {reviewRetry.isPending ? T.characterAutoCreate.reviewRetrySending : T.characterAutoCreate.reviewRetryButton}
+              </button>
+            )}
 
             {/* 完了後のキャラ設定がどうなっているかを見やすくするため、
                 キャラクター設定を一番上（状態・承認ボタンの直後）に出し、

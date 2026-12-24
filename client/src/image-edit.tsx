@@ -3,7 +3,18 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
 import { errMsg, FIELDS } from "./shared";
-import { SheetHeader } from "./sheets";
+import { SheetHeader, useBackdropClose } from "./sheets";
+import {
+  CROP_ZOOM_MAX,
+  CROP_ZOOM_MIN,
+  clampCropOffset,
+  pinchCropView,
+  wheelZoomFactor,
+  zoomCropAt,
+  type CropFrame,
+  type CropPoint,
+  type CropView,
+} from "./crop-zoom";
 
 
 // ------------------------------------------------------------------ image edit
@@ -13,8 +24,9 @@ const CROP_OUT = 512;
 
 // ------------------------------------------------------------------ トリミング編集部品
 //
-// 画像のトリミング範囲の指定（ドラッグで位置調整＋拡大・縮小スライダー）の
-// 共通部品。枠の大きさ（frameW × frameH）と出力サイズ（outW × outH）を
+// 画像のトリミング範囲の指定（ドラッグで位置調整、二本指ピンチ／
+// マウスホイール／スライダーで拡大・縮小）の共通部品。
+// 枠の大きさ（frameW × frameH）と出力サイズ（outW × outH）を
 // 渡し、切り取り範囲の縦横比はその比で固定される。キャラ画像の変更
 // （正方形）と小説の表紙設定（2:3）で共用する。保存ボタンは画面ごとに
 // 置き場所が違うため親が持ち、切り取りの実行は ref（cropToBase64）
@@ -41,15 +53,36 @@ export function ImageCropEditor({
   quality?: number;
   ref?: Ref<ImageCropHandle>;
 }) {
-  const [zoom, setZoom] = useState(1);
-  const [offset, setOffset] = useState({ x: 0, y: 0 });
-  const dragRef = useRef<{ startX: number; startY: number; baseX: number; baseY: number } | null>(null);
+  const [view, setView] = useState<CropView>({ zoom: 1, offset: { x: 0, y: 0 } });
+  const { zoom, offset } = view;
+  // ジェスチャ／ホイールのハンドラは再描画を待たずに連続で来るため、
+  // 現在の表示状態は ref にも持って即時に読み書きする。
+  const viewRef = useRef(view);
+  const frameRef = useRef<HTMLDivElement>(null);
+  // 枠の上で押されている指／マウス（pointerId → 画面座標）。
+  const pointersRef = useRef(new Map<number, CropPoint>());
+  // 進行中の操作の開始時点の控え。開始時点から計算することで、
+  // 途中の丸めや再描画の遅れで位置がずれていかないようにする。
+  const gestureRef = useRef<
+    | { kind: "drag"; pointerId: number; start: CropPoint; baseOffset: CropPoint }
+    | { kind: "pinch"; startDistance: number; startMid: CropPoint; baseView: CropView }
+    | null
+  >(null);
   const zoomId = useId();
+
+  const frame: CropFrame = { frameW, frameH, naturalW: img.naturalWidth, naturalH: img.naturalHeight };
+  const applyView = (next: CropView) => {
+    viewRef.current = next;
+    setView(next);
+  };
 
   // 画像が差し替わったら、拡大率と位置を初期状態へ戻す。
   useEffect(() => {
-    setZoom(1);
-    setOffset({ x: 0, y: 0 });
+    pointersRef.current.clear();
+    gestureRef.current = null;
+    applyView({ zoom: 1, offset: { x: 0, y: 0 } });
+    // applyView は ref と state の更新だけのため、img の差し替えでだけ行う。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [img]);
 
   const baseScale = Math.max(frameW / img.naturalWidth, frameH / img.naturalHeight);
@@ -59,12 +92,67 @@ export function ImageCropEditor({
   const dispW = img.naturalWidth * scale;
   const dispH = img.naturalHeight * scale;
 
-  const clampOffset = (x: number, y: number, z: number) => {
-    const s = Math.max(frameW / img.naturalWidth, frameH / img.naturalHeight) * z;
-    const maxX = Math.max(0, (img.naturalWidth * s - frameW) / 2);
-    const maxY = Math.max(0, (img.naturalHeight * s - frameH) / 2);
-    return { x: Math.min(maxX, Math.max(-maxX, x)), y: Math.min(maxY, Math.max(-maxY, y)) };
+  // 画面座標を枠左上原点の座標へ直す。
+  const toFramePoint = (clientX: number, clientY: number): CropPoint => {
+    const rect = frameRef.current?.getBoundingClientRect();
+    return { x: clientX - (rect?.left ?? 0), y: clientY - (rect?.top ?? 0) };
   };
+
+  // 押されている指の数に合わせて操作を始める／切り替える。
+  // 1本ならドラッグ、2本以上なら先の2本でピンチ。指が増減した時点の
+  // 表示状態を控え直すため、切り替えで画像が跳ねない。
+  const startGesture = () => {
+    const points = [...pointersRef.current.entries()];
+    const first = points[0];
+    if (!first) {
+      gestureRef.current = null;
+      return;
+    }
+    const second = points[1];
+    if (!second) {
+      gestureRef.current = {
+        kind: "drag",
+        pointerId: first[0],
+        start: first[1],
+        baseOffset: viewRef.current.offset,
+      };
+      return;
+    }
+    const [a, b] = [first[1], second[1]];
+    gestureRef.current = {
+      kind: "pinch",
+      startDistance: Math.hypot(b.x - a.x, b.y - a.y),
+      startMid: toFramePoint((a.x + b.x) / 2, (a.y + b.y) / 2),
+      baseView: viewRef.current,
+    };
+  };
+
+  // マウスホイール（トラックパッドのピンチ含む）で、カーソル位置を
+  // 中心に拡大・縮小する。React の onWheel では preventDefault が
+  // 効かず背後のシートがスクロールしてしまうため、passive: false の
+  // ネイティブリスナーで受ける。iOS Safari のページ自体のピンチ
+  // 拡大（gesturestart）も枠の上では止める（touchAction: "none" と併用）。
+  useEffect(() => {
+    const el = frameRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const current = viewRef.current;
+      const anchor = toFramePoint(e.clientX, e.clientY);
+      applyView(
+        zoomCropAt(current, current.zoom * wheelZoomFactor(e.deltaY, e.deltaMode, e.ctrlKey), anchor, frame),
+      );
+    };
+    const onGestureStart = (e: Event) => e.preventDefault();
+    el.addEventListener("wheel", onWheel, { passive: false });
+    el.addEventListener("gesturestart", onGestureStart);
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("gesturestart", onGestureStart);
+    };
+    // frame は img と枠サイズから毎回作る値のため、その元が変わった時だけ付け直す。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [img, frameW, frameH]);
 
   useImperativeHandle(
     ref,
@@ -95,21 +183,62 @@ export function ImageCropEditor({
   return (
     <>
       <div
+        ref={frameRef}
         className="relative mx-auto mt-4 overflow-hidden rounded-2xl"
         style={{ width: frameW, height: frameH, background: "var(--surface-alt)", touchAction: "none", cursor: "grab" }}
         role="application"
         aria-label={T.imageEdit.cropAreaAria}
         onPointerDown={(e) => {
-          (e.target as HTMLElement).setPointerCapture(e.pointerId);
-          dragRef.current = { startX: e.clientX, startY: e.clientY, baseX: offset.x, baseY: offset.y };
+          // マウスは左ボタンだけ。右クリック等でドラッグを始めない。
+          if (e.pointerType === "mouse" && e.button !== 0) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          startGesture();
         }}
         onPointerMove={(e) => {
-          const d = dragRef.current;
-          if (!d) return;
-          setOffset(clampOffset(d.baseX + (e.clientX - d.startX), d.baseY + (e.clientY - d.startY), zoom));
+          if (!pointersRef.current.has(e.pointerId)) return;
+          pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          const gesture = gestureRef.current;
+          if (!gesture) return;
+          if (gesture.kind === "drag") {
+            if (gesture.pointerId !== e.pointerId) return;
+            const current = viewRef.current;
+            applyView({
+              zoom: current.zoom,
+              offset: clampCropOffset(
+                {
+                  x: gesture.baseOffset.x + (e.clientX - gesture.start.x),
+                  y: gesture.baseOffset.y + (e.clientY - gesture.start.y),
+                },
+                current.zoom,
+                frame,
+              ),
+            });
+            return;
+          }
+          const points = [...pointersRef.current.values()];
+          const [a, b] = [points[0], points[1]];
+          if (!a || !b) return;
+          applyView(
+            pinchCropView(
+              gesture.baseView,
+              gesture.startMid,
+              toFramePoint((a.x + b.x) / 2, (a.y + b.y) / 2),
+              gesture.startDistance,
+              Math.hypot(b.x - a.x, b.y - a.y),
+              frame,
+            ),
+          );
         }}
-        onPointerUp={() => { dragRef.current = null; }}
-        onPointerCancel={() => { dragRef.current = null; }}
+        onPointerUp={(e) => {
+          pointersRef.current.delete(e.pointerId);
+          // 残った指で操作を続ける（ピンチ→1本指ドラッグ等）。
+          startGesture();
+        }}
+        onPointerCancel={(e) => {
+          pointersRef.current.delete(e.pointerId);
+          startGesture();
+        }}
       >
         <img
           src={img.src}
@@ -138,14 +267,13 @@ export function ImageCropEditor({
       <input
         id={zoomId}
         type="range"
-        min={1}
-        max={3}
+        min={CROP_ZOOM_MIN}
+        max={CROP_ZOOM_MAX}
         step={0.01}
         value={zoom}
         onChange={(e) => {
           const z = Number(e.target.value);
-          setZoom(z);
-          setOffset((o) => clampOffset(o.x, o.y, z));
+          applyView({ zoom: z, offset: clampCropOffset(viewRef.current.offset, z, frame) });
         }}
         className="mt-1 w-full"
         aria-label={T.imageEdit.zoom}
@@ -389,10 +517,11 @@ export function ImageEditSheet({
 /** 作成フォーム用の画像選択欄。欄には「画像を指定する」ボタン1つだけを
  * 置き、押すと吹き出しで「ファイルから選ぶ」「URLから取得する」
  * （選択済みの時は「画像を取り外す」も）を選ぶ。ファイルはそのまま
- * 選択画面へ、URLはURL入力欄が出て取得する。選んだ画像は画像変更
- * シートと同じトリミングで決定し、トリミング済み画像（JPEG base64）を
- * 親へ渡す。自動作成・手動作成で共用。URL取得はキャラに紐付かない
- * fetchCreateImageFromUrl を使う。 */
+ * 選択画面へ、URLはURL入力欄が出て取得する。選んだ画像のトリミングは
+ * 別ウィンドウで決めさせる（フォーム内に置くと、決定前に「後はMuseに
+ * 任せる」等を誤って押せてしまうため）。決定したトリミング済み画像
+ * （JPEG base64）を親へ渡す。自動作成・手動作成で共用。URL取得は
+ * キャラに紐付かない fetchCreateImageFromUrl を使う。 */
 export type SelectedImage = { image_base64: string; image_mime: string };
 
 export function ImageSelectField({
@@ -511,6 +640,26 @@ export function ImageSelectField({
     setImgName("");
     setError("");
   };
+
+  // トリミングをやめる。選択済みの画像（value）はそのまま残る。
+  const cancelCrop = () => {
+    setImg(null);
+    setImgName("");
+    setError("");
+  };
+  const cropBackdrop = useBackdropClose(cancelCrop);
+
+  // トリミングウィンドウは Escape でも閉じる（キャンセルと同じ）。
+  useEffect(() => {
+    if (!img) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") cancelCrop();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+    // cancelCrop は state の初期化だけのため、img の有無で付け外しする。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [img]);
 
   const menuItemClass = "popover-menu-item flex w-full items-center rounded-xl px-3 py-2.5 text-left text-sm font-bold";
 
@@ -643,29 +792,56 @@ export function ImageSelectField({
           </button>
         </div>
       )}
-      {imgName && <p className="mt-1 truncate text-xs" style={{ color: "var(--dim)" }}>{imgName}</p>}
+      {error && !img && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
+      {/* トリミングは別ウィンドウで決めさせる。ウィンドウが画面全体を
+          覆うため、決定（またはキャンセル）するまで背後のフォーム
+          （「後はMuseに任せる」等）は押せない。 */}
       {img && (
-        <>
-          <ImageCropEditor
-            ref={cropRef}
-            img={img}
-            frameW={CROP_VIEW}
-            frameH={CROP_VIEW}
-            outW={CROP_OUT}
-            outH={CROP_OUT}
-            quality={0.85}
-          />
-          <button
-            type="button"
-            onClick={decide}
-            className="mt-3 w-full rounded-full px-4 py-2.5 font-bold text-white"
-            style={{ background: "var(--accent-bg)" }}
+        <div
+          className="sheet-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label={T.imageEdit.cropTitle}
+          {...cropBackdrop}
+        >
+          <div
+            className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5"
+            style={{ background: "var(--surface)", color: "var(--text)" }}
+            onClick={(e) => e.stopPropagation()}
           >
-            {T.imageEdit.decideCrop}
-          </button>
-        </>
+            <SheetHeader title={T.imageEdit.cropTitle} closeAria={T.common.close} onClose={cancelCrop} />
+            {imgName && <p className="mt-1 truncate text-xs" style={{ color: "var(--dim)" }}>{imgName}</p>}
+            <ImageCropEditor
+              ref={cropRef}
+              img={img}
+              frameW={CROP_VIEW}
+              frameH={CROP_VIEW}
+              outW={CROP_OUT}
+              outH={CROP_OUT}
+              quality={0.85}
+            />
+            {error && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
+            <div className="mt-4 flex gap-3">
+              <button
+                type="button"
+                onClick={cancelCrop}
+                className="flex-1 rounded-full px-4 py-2.5 font-bold"
+                style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+              >
+                {T.common.cancel}
+              </button>
+              <button
+                type="button"
+                onClick={decide}
+                className="flex-1 rounded-full px-4 py-2.5 font-bold text-white"
+                style={{ background: "var(--accent-bg)" }}
+              >
+                {T.imageEdit.decideCrop}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
-      {error && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
     </div>
   );
 }

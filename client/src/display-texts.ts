@@ -255,16 +255,17 @@ export const TEXTS = {
     fetchedFromUrlName: "URLから取得した画像",
     fetchFromUrlFailed: "URLから画像を取得できませんでした。",
     urlEmpty: "画像URLを入力してください。",
-    cropAreaAria: "トリミング範囲。ドラッグで位置を調整できます",
+    cropAreaAria: "トリミング範囲。ドラッグで位置、二本指やマウスホイールで拡大・縮小できます",
     croppingAlt: "トリミング中の画像",
     zoom: "拡大・縮小",
-    previewNote: "ドラッグで位置を調整できます。",
+    previewNote: "ドラッグで位置、二本指やマウスホイールで拡大・縮小できます。",
     currentAlt: (name: string) => `${name}の現在の画像`,
     currentNote: "現在の画像です。新しい画像を選ぶと差し替わります。",
     saveCropped: "トリミングして保存",
     notImageFile: "画像ファイルを選んでください。",
     loadImageFailed: "画像を読み込めませんでした。別のファイルをお試しください。",
     processFailed: "画像の処理に失敗しました。",
+    cropTitle: "トリミング",
     decideCrop: "この範囲で決定",
     removeImage: "画像を取り外す",
     selectedAlt: "選択中の画像",
@@ -362,8 +363,8 @@ export const TEXTS = {
     placeholderBackgroundText: "生い立ち、立場、価値観、現状、人間関係など。外見や話し方は別欄へ",
     labelLinks: "参考リンク",
     placeholderLinks: "設定の参考にしたページのURLを1行に1件",
-    labelLinkSummary: "補足設定",
-    placeholderLinkSummary: "他の欄に収まらない情報があれば",
+    labelLinkSummary: "参考リンクのまとめ",
+    placeholderLinkSummary: "参考リンク先の内容のまとめ",
     labelPortrayalFocus: "演じる時期・状況",
     labelVideoUrls: "参考動画URL",
     placeholderVideoUrls: "口調や振る舞いの参考にした動画のURLを1行に1件",
@@ -1165,6 +1166,8 @@ export const TEXTS = {
     mainCharacters: "メインの登場人物",
     mainCharactersDesc: "登録キャラクターから選びます（最大16人）。他に物語に必要な人物は、構想の時にAIが追加します。",
     mainCharactersEmpty: "キャラクターがまだ登録されていません。",
+    charactersLoading: "キャラクターを読み込み中…",
+    discardInputConfirm: "復帰した入力途中の内容をすべて消しますか？",
     selectedCount: (n: number) => `${n}人選択中（最大16人）`,
     searchCharacters: "キャラ名で検索",
     length: "長さ",
@@ -1675,6 +1678,8 @@ export const TEXTS = {
       `追加 ${added}件・更新 ${updated}件を取り込みましたが、${failedNames.length}件は取り込めませんでした（${failedNames.join("、")}）。`,
     // 入力途中の控えの復帰
     restoredNotice: "前回の入力を復帰しました。",
+    draftLoading: "入力途中の控えを確認しています…",
+    draftLoadFailed: "入力途中の控えを読み込めませんでした。読み込めるまで、入力は保存されません。",
     discardInput: "入力を消す",
     discardInputConfirmTitle: "入力を消す",
     discardInputSectionNames: {
@@ -1711,23 +1716,25 @@ export const TEXTS = {
     descriptionPlaceholder:
       "どんなキャラクターか書いてください。性格・口調・特徴など、思いつく限りで構いません。",
     descriptionRequired: "説明を入力してください。",
+    // 「入力のコツ」はPR #25から取り込み。見出しの「関係性」だけ、
+    // 関係・呼び方項目の廃止に合わせて外してある。
     tipsButton: "入力のコツ",
     tipsTitle: "入力のコツ",
     tipsCloseAria: "入力のコツを閉じる",
     tipsIntro:
-      "ここでは入力した内容だけをヒントに、性格・話し方・特徴などの細かい設定を組み立てます。作り込みたい時は次のポイントを参考にしてください。",
+      "名前と説明を手掛かりに、性格・話し方・特徴などの細かい設定を組み立てます。作品名だけでも、調べて補います。作り込みたい時は次のポイントを参考にしてください。",
     tipsItems: [
       {
         heading: "1. 箇条書き・メモ書きでOK",
         body: "きれいな文章に整える必要はありません。思いついた要素を箇条書きで並べるだけで良いです",
       },
       {
-        heading: "2. 口調・セリフ例・関係性があると精度が上がる",
+        heading: "2. 口調・セリフ例があると精度が上がる",
         body: "一人称や喋り方(敬語・タメ語など)に加えて、具体的なセリフ例を入れると話し方がぶれにくくなります。性格は「優しい」だけでなく「困っている人を見ると放っておけない」のように行動で書くと特徴が活きます。",
       },
       {
-        heading: "3. AIに考えてほしい部分は「おまかせ」と書く",
-        body: "AIは基本的に書かれていない設定を勝手に足さず控えめに作ります。細かい性格までAIに膨らませてほしい時は、「足りない設定はおまかせで考えてほしい」のように明記すると上手く補完してくれます。\nまた作成後に内容をレビューして直してもらう事も出来ます。",
+        heading: "3. 足りない設定はAIが補う",
+        body: "作品名など手掛かりがあれば調べて補い、オリジナルでも方向性に沿って不足を考えます。決めてほしい部分や変えてほしくない部分は明記してください。\nまた作成後に内容をレビューして直してもらう事も出来ます。",
       },
       {
         heading: "4. 設定資料や参考URLがあれば貼る",
@@ -1757,6 +1764,7 @@ export const TEXTS = {
     imageNote: "入れると、見た目のヒントとして作成に使われ、承認後はキャラクターの画像になります。",
     submit: "後はMuseに任せる",
     submitting: "登録中…",
+    submittingNote: "完了するまでこの画面を離れないでください。",
     submitFailed: "登録に失敗しました",
     // 一覧上部の状態セル
     creatingCell: (name: string) => `「${name}」を作成中です`,
@@ -1784,7 +1792,10 @@ export const TEXTS = {
     intentHeading: "作成の意図",
     reviewIntentHeading: "見直しの意図",
     reviewFailedNote: (reason: string) =>
-      `設定の見直しに失敗したため、生成直後の設定で確認待ちにしています（理由: ${reason}）。気になる所があれば再レビューで作り直せます。`,
+      `設定の見直しに失敗したため、生成直後の設定で確認待ちにしています（理由: ${reason}）。見直しだけやり直すか、再レビューで作り直せます。`,
+    reviewRetryButton: "見直しを再実行",
+    reviewRetrySending: "見直しの再実行を登録中…",
+    reviewRetryFailed: "見直しの再実行に失敗しました",
     detailHeading: "キャラクター設定",
     detailSectionHeading: "詳細",
     historyHeading: "作成・再レビューの履歴",

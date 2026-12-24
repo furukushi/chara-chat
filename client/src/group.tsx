@@ -1382,7 +1382,17 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                 <span
                   key={m.character_id}
                   title={m.display_name}
-                  className={`flex items-center gap-1.5 rounded-full py-1 pl-1 text-xs font-bold ${iconOnly ? "pr-1.5" : "pr-3"}`}
+                  // アイコンだけの時は右余白も左・上下と同じ1（4px）にする。
+                  // 広いと名前があった場所のセル地がアイコン右に少し見える。
+                  // 実効レベルバッジが出る時だけ、文字の右に余白を残す。
+                  className={`flex items-center gap-1.5 rounded-full py-1 pl-1 text-xs font-bold ${
+                    !iconOnly
+                      ? "pr-3"
+                      : (m.friendliness_override !== null || m.tone_override !== null) &&
+                          (m.effective_friendliness !== 3 || m.effective_tone !== 3)
+                        ? "pr-2"
+                        : "pr-1"
+                  }`}
                   style={{ background: "var(--surface)", color: m.present ? "var(--text)" : "var(--dim)" }}
                 >
                   <Avatar

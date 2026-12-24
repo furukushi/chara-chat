@@ -12,6 +12,7 @@ import type { Db, RequestRow } from "./core";
 import { briefDiff, parseRevisionDiff, collectDiff } from "./diff";
 import type { DiffEntry } from "./diff";
 import { sweepTimeouts, failRequestRow, failReviewRow, markReviewNoChange, holdRequestForAuth, holdReviewForAuth, holdRequestForRateLimit, holdReviewForRateLimit } from "./failures";
+import { elapsedContext, formatFailureLog } from "./failure-detail";
 import { parseFlavors } from "./flavor-history";
 import { maybeNotifyReply, notifyAuthFailure, readNotifyOutbox, NOTIFY_OUTBOX_KEY } from "./notify";
 import { looksLikeRefusal, splitGroupOutput } from "./output-split";
@@ -94,7 +95,7 @@ async function finalizeReplyOutput(
 ): Promise<{ accepted: boolean; saved_messages: number }> {
   const failWith = async (reason: string, detail = "") => {
     await failRequestRow(db, req, reason, detail, {
-      logText: `理由: ${reason}${detail ? `\n詳細: ${detail}` : ""}`,
+      note: "生成結果の検証で失敗として確定しました。",
       closeOut: true,
     });
     invalidateGenerationQueries(ctx, { kind: req.targetKind, id: req.targetId });
@@ -401,7 +402,17 @@ async function settlePolishFailure(
   await addPolishLog(
     db,
     req,
-    `結果: 推敲に失敗したため、原文のまま保存しました。理由: ${reason}${detail ? `\n詳細: ${detail}` : ""}\n\n--- 推敲前の原文 ---\n${req.polishDraft}`,
+    `${formatFailureLog({
+      reason,
+      engine,
+      detail,
+      context: [
+        `対象: request_id=${req.id}（${req.targetKind} / target_id=${req.targetId}、由来: ${req.origin}）`,
+        elapsedContext("投入時刻", req.createdAt),
+        elapsedContext("開始時刻", req.startedAt),
+      ],
+      note: "結果: 推敲に失敗したため、原文のまま保存しました。",
+    })}\n\n--- 推敲前の原文 ---\n${req.polishDraft}`,
   );
   await finalizeReplyOutput(ctx, db, req, req.polishDraft, req.polishTitle || undefined);
   return true;
@@ -876,7 +887,9 @@ export const mediatorActions = {
             db,
             args.target_kind,
             args.target_id,
-            `議題の生成に失敗しました（理由: ${reason}）。仲介が議題の生成を断念しました。${detail ? `\n詳細: ${detail}` : ""}`,
+            reason,
+            detail ?? "",
+            "議題の生成に失敗しました。仲介が議題の生成を断念しました。",
           );
         }
       } else {
@@ -1396,10 +1409,10 @@ export const mediatorActions = {
             ? await holdRequestForRateLimit(db, req, (args.detail ?? "").trim(), args.engine)
             : await failRequestRow(db, req, args.reason, (args.detail ?? "").trim(), {
                 fromStatuses: ["pending", "processing"],
-                // 詳細（終了コード・エラー末尾）も生成ログへ残す。
+                // エンジン・詳細（終了コード・エラー末尾）も生成ログへ残す。
                 // 理由だけでは、モデル未対応等の実際の原因が
-                // 全体ログから追えなかったため（小説・自動作成と同形）。
-                logText: `理由: ${args.reason}${(args.detail ?? "").trim() ? `\n詳細: ${(args.detail ?? "").trim()}` : ""}`,
+                // 全体ログから追えなかったため（failure-detail.ts 共通整形）。
+                engine: args.engine,
                 closeOut: true,
               });
       if (ok) {
@@ -1842,7 +1855,6 @@ export const mediatorActions = {
         }
         await failReviewRow(db, rev, reason, detail, {
           fromStatuses: ["processing"],
-          logResult: `結果: 見直しに失敗しました（理由: ${reason}）。設定は変更されていません。${detail ? `\n詳細: ${detail}` : ""}`,
         });
         invalidateGenerationQueries(ctx, { kind: "chat", id: rev.characterId }, [["pendingReviewApprovals"], ["reviewHistory"], ["conversationReviews"]]);
         return { accepted: true, outcome: "failed" };
@@ -1985,7 +1997,7 @@ export const mediatorActions = {
             ? await holdReviewForRateLimit(db, rev, (args.detail ?? "").trim(), args.engine)
             : await failReviewRow(db, rev, args.reason, (args.detail ?? "").trim(), {
                 fromStatuses: ["pending", "processing"],
-                logResult: `結果: 見直しに失敗しました（理由: ${args.reason}）。設定は変更されていません。${(args.detail ?? "").trim() ? `\n詳細: ${(args.detail ?? "").trim()}` : ""}`,
+                engine: args.engine,
               });
       if (ok && args.reason === "auth_error") {
         // ログイン切れ（トークン切れ）は全体設定にかかわらず Claude へ通知する。

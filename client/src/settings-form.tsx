@@ -338,16 +338,17 @@ export type ManualCreateInput = {
  * createCharacter へ送る（レビューボタンは出さない）。
  * 項目の並びは目的別: 基本情報（名前・人物概要）／人物設定
  * （演じる時期・状況・人物設定・過去の出来事・思い出・外見の特徴の
- * 折りたたみ・補足設定）／話し方（一人称・一般的な二人称・話し方・
+ * 折りたたみ）／話し方（一人称・一般的な二人称・話し方・
  * 話し方の補足規則・挨拶の例）／
  * 反応・振る舞い（折りたたみ。特徴の出やすさ・反応・振る舞いの特徴・
  * 行動・態度の補足）／表示・参考資料（折りたたみ。テーマカラー・
- * 参考リンク・参考動画URL）。
+ * 参考リンク・参考リンクのまとめ・参考動画URL）。
  * 段階統合中の「話し方の補足規則」「行動・態度の補足」は、
  * 既存データ（初期値・復帰した入力途中）がある場合のみ表示する
  * （新規作成・新規生成では原則空で、欄自体を出さない。表示判定は
- * 初期値で固定し、編集中に空にしても欄は消えない）。「補足設定」は
- * 常時表示する。各項目のヒントは入力欄の中のプレースホルダー
+ * 初期値で固定し、編集中に空にしても欄は消えない）。
+ * background.link_summary は参考リンクのまとめ（生成対象外のメモ）
+ * として表示・参考資料に置く。各項目のヒントは入力欄の中のプレースホルダー
  * （未入力時のみ表示）で示し、タグは表示・参考資料の
  * 「会話・小説生成対象外」だけを付ける。 */
 function CharacterSettingsEditForm({
@@ -627,6 +628,7 @@ function CharacterSettingsEditForm({
   const appearanceCount = elements.filter((e) => e.key.trim()).length;
   const memoCount =
     linksText.split(/\r?\n/).filter((l) => l.trim()).length +
+    (linkSummary.trim() !== "" ? 1 : 0) +
     videoUrlsText.split(/\r?\n/).filter((l) => l.trim()).length;
 
   return (
@@ -706,7 +708,6 @@ function CharacterSettingsEditForm({
           </div>
         </div>
         </CollapsibleFrame>
-        <EditAreaField label={T.settingsEdit.labelLinkSummary} fieldProps={F.link_summary} value={linkSummary} onChange={setLinkSummary} rows={4} placeholder={T.settingsEdit.placeholderLinkSummary} />
       </EditSection>
 
       <EditSection title={T.settingsEdit.sectionSpeech}>
@@ -972,6 +973,7 @@ function CharacterSettingsEditForm({
         <div className="flex flex-col gap-3">
           <ThemeColorField fieldProps={F.theme_color} value={themeColor} onChange={setThemeColor} />
           <EditAreaField label={T.settingsEdit.labelLinks} value={linksText} onChange={setLinksText} rows={3} placeholder={T.settingsEdit.placeholderLinks} />
+          <EditAreaField label={T.settingsEdit.labelLinkSummary} fieldProps={F.link_summary} value={linkSummary} onChange={setLinkSummary} rows={4} placeholder={T.settingsEdit.placeholderLinkSummary} />
           <EditAreaField label={T.settingsEdit.labelVideoUrls} value={videoUrlsText} onChange={setVideoUrlsText} rows={3} placeholder={T.settingsEdit.placeholderVideoUrls} />
         </div>
       </CollapsibleFrame>

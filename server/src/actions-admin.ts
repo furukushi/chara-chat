@@ -1,5 +1,5 @@
 import { defineAction, z } from "@hatch/space-sdk";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq, ne } from "drizzle-orm";
 import * as schema from "./schema";
 import { checkAvatarToolAvailable, deviceKeyArg, okResponse } from "./action-shared";
 import { APP_LOG_KINDS, APP_LOG_LIMIT } from "./app-log";
@@ -14,6 +14,11 @@ POLISH_AFTER_GENERATION_KEY,
 readGlobalPrefs,
 resetGroupRetentionSweep,
 } from "./global-prefs";
+import {
+  CHARACTER_INPUT_DRAFT_META_KEY,
+  clearSubmittedAutoInputDraft,
+  readAutoInputDraft,
+} from "./character-input-draft";
 import { collectQueueItems, cancelQueueItem } from "./queue";
 import { runSignalAll } from "./signal";
 import { diffEntryOut, parseRevisionDiff } from "./diff";
@@ -28,9 +33,8 @@ type ThemeColor = (typeof THEME_COLORS)[number];
 const THEME_COLOR_META_KEY = "pref_theme_color";
 // 再読み込み後に元の画面へ戻るための控え（デバイス別 meta）。
 const LAST_VIEW_META_KEY = "last_view";
-// キャラクターを追加ページの入力途中の控え（meta）。端末を替えても
-// 続きを入力できるよう、デバイス別ではなく全体で1件だけ持つ。
-const CHARACTER_INPUT_DRAFT_META_KEY = "character_input_draft";
+// キャラクターを追加ページの入力途中の控え（meta）のキーは
+// character-input-draft.ts（自動作成の受付時の消去と共用）。
 // モデル名（選択肢の値と自由入力の両方）。検証の正は reply-ai.ts の
 // isValidModelName と同じ形（空文字・100文字超・制御文字・空白・
 // シェルで特別な意味を持つ文字を弾く）。
@@ -577,14 +581,52 @@ export const adminActions = {
   }),
 
   getCharacterInputDraft: defineAction({
-    description: "saveCharacterInputDraft で保存したキャラクターを追加ページの入力途中の控えを返します。控えが無い場合は draft_json が空文字です。",
+    description: "saveCharacterInputDraft で保存したキャラクターを追加ページの入力途中の控えを返します。控えが無い場合は draft_json が空文字です。控えの自動作成分と名前・説明・画像が一致する自動作成の下書き（作り直しを除く）が既に登録されている場合は、送信済みの入力として自動作成分だけを消して返します。",
     request: z.object({}),
     response: z.object({
       draft_json: z.string(),
     }),
     async handler(ctx) {
       const db = getDb(ctx);
-      return { draft_json: await getMeta(db, CHARACTER_INPUT_DRAFT_META_KEY) };
+      const raw = await getMeta(db, CHARACTER_INPUT_DRAFT_META_KEY);
+      // 送信済みなのに控えに残った自動作成の入力を読み戻し時に消す。
+      // 受付確定時にも消すが、応答が届かなかった場合や、この対策より
+      // 前に残った分も、入力画面へ戻った時に残って見えないようにする。
+      const auto = readAutoInputDraft(raw);
+      if (auto?.name && auto.description) {
+        const rows = await db
+          .select({
+            description: schema.characterCreateDrafts.description,
+            imageBase64: schema.characterCreateDrafts.imageBase64,
+            targetCharacterId: schema.characterCreateDrafts.targetCharacterId,
+          })
+          .from(schema.characterCreateDrafts)
+          .where(
+            and(
+              eq(schema.characterCreateDrafts.name, auto.name),
+              ne(schema.characterCreateDrafts.status, "approved"),
+            ),
+          );
+        const submitted = rows.some(
+          (r) =>
+            r.targetCharacterId === null &&
+            r.description === auto.description &&
+            r.imageBase64 === auto.imageBase64,
+        );
+        if (submitted) {
+          const cleared = clearSubmittedAutoInputDraft(
+            raw,
+            auto.name,
+            auto.description,
+            auto.imageBase64,
+          );
+          if (cleared !== null) {
+            await setMeta(db, CHARACTER_INPUT_DRAFT_META_KEY, cleared);
+            return { draft_json: cleared };
+          }
+        }
+      }
+      return { draft_json: raw };
     },
   }),
 

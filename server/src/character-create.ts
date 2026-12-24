@@ -1,11 +1,12 @@
 import type { Ctx } from "@hatch/space-sdk";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, lt, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { addAppLog } from "./app-log";
 import { PENDING_MAX_KICKS, PENDING_STALE_MS, TEN_MIN_MS } from "./core";
 import type { Db } from "./core";
 import { kickMediator } from "./mediator";
-import { rateLimitResumeAt } from "./rate-limit";
+import { formatResumeAt, rateLimitResumeAt } from "./rate-limit";
+import { elapsedContext, formatFailureLog, redactFailureDetail } from "./failure-detail";
 
 // ------------------------------------------------------- キャラクター自動作成
 //
@@ -14,11 +15,14 @@ import { rateLimitResumeAt } from "./rate-limit";
 // 見直し（phase=review、全体設定のAI）の2段で、見直しが終わって
 // 初めて確認待ちになる。状態の枠組み（待ち／生成中／ログイン待ち／
 // 制限待ち／失敗／確認待ち）と見張り（processing 10分タイムアウト、
-// pending 放置の叩き直し）はレビューと同じ形にする。生成の失敗時は
-// 入力（名前・説明・画像）と前回の生成結果が下書きに残り、再実行・
-// 入力を直して再投入・破棄ができる。見直しの失敗（ログイン切れ・
-// 使用量上限の保留を除く）では、生成直後の設定のまま確認待ちにして
-// 理由を残す（推敲の失敗時に原文で完了するのと同じ考え方）。
+// pending 放置の叩き直し）はレビューと同じ形にする。形式修正後も
+// 直らない・タイムアウト・通常の生成エラー等の失敗は、確定させる前に
+// 同じ工程を1度だけ自動で再試行する（ログイン切れ・使用量上限の
+// 保留は回数に数えない）。生成の失敗時は入力（名前・説明・画像）と
+// 前回の生成結果が下書きに残り、再実行・入力を直して再投入・破棄が
+// できる。見直しの失敗では、生成直後の設定のまま確認待ちにして
+// 理由を残し、確認画面から見直しだけ再実行できる（推敲の失敗時に
+// 原文で完了するのと同じ考え方）。
 
 export type CharacterCreateDraftRow = typeof schema.characterCreateDrafts.$inferSelect;
 
@@ -62,6 +66,16 @@ export async function appendCreateHistory(
     .where(eq(schema.characterCreateDrafts.id, draft.id));
 }
 
+/** 自動作成失敗の切り分け文脈（全体ログ用）。 */
+function createFailureContext(draft: CharacterCreateDraftRow): string[] {
+  return [
+    `対象: draft_id=${draft.id}（工程: ${draft.phase}、失敗前の状態: ${draft.status}）`,
+    elapsedContext("投入時刻", draft.createdAt),
+    elapsedContext("開始時刻", draft.startedAt),
+    `仲介の叩き直し回数: ${draft.kickCount}`,
+  ];
+}
+
 /** 下書きの失敗を全体ログへ記録する。 */
 async function addCreateFailLog(db: Db, draft: CharacterCreateDraftRow, resultLine: string) {
   await addAppLog(
@@ -74,6 +88,90 @@ async function addCreateFailLog(db: Db, draft: CharacterCreateDraftRow, resultLi
   );
 }
 
+/** 現在の工程での自動再試行の上限（工程ごとに1度だけ）。 */
+export const CHARACTER_CREATE_AUTO_RETRY_MAX = 1;
+
+/**
+ * 生記録（prompt_text）から生成後の見直し以降の節を取り除く。
+ * 見直しをやり直す時に使う: getCharacterCreateWorkItems は見直しの節が
+ * 無い時だけ今回の見直しプロンプトを追記するため、古い節を残すと
+ * 手編集後の設定など新しい材料が記録に残らない。
+ */
+export function stripCharacterCreateReviewPrompt(promptText: string): string {
+  const marker = "\n\n--- 生成後の設定見直し ---";
+  const idx = promptText.indexOf(marker);
+  return idx >= 0 ? promptText.slice(0, idx) : promptText;
+}
+
+/**
+ * 失敗を確定させる前に、同じ工程を1度だけ自動で再試行する。
+ * 形式修正後も形式違反だった場合・タイムアウト・通常の生成エラー等、
+ * ログイン切れ（auth_error）・使用量上限（rate_limited）の保留を除く
+ * 全ての失敗が対象で、再試行は形式修正の続きではなく工程そのものの
+ * やり直し（形式違反が再び出れば形式修正も改めて1回入る）。
+ * 上限に達している・状態条件に合わない場合は何もせず false を返す。
+ */
+export async function retryCharacterCreateDraftOnce(
+  ctx: Ctx,
+  db: Db,
+  draft: CharacterCreateDraftRow,
+  reason: string,
+  detail: string,
+  opts: { fromStatuses?: ("pending" | "processing")[]; engine?: string } = {},
+): Promise<boolean> {
+  if (reason === "auth_error" || reason === "rate_limited") return false;
+  const safeDetail = redactFailureDetail(detail.trim());
+  const res = await db
+    .update(schema.characterCreateDrafts)
+    .set({
+      status: "pending",
+      // 見直しの再試行では古い見直しプロンプトの節を落として、
+      // 今回の材料で記録し直させる（生成工程は取得時に上書きされる）。
+      promptText:
+        draft.phase === "review"
+          ? stripCharacterCreateReviewPrompt(draft.promptText)
+          : draft.promptText,
+      jsonFixJson: "",
+      autoRetryCount: draft.autoRetryCount + 1,
+      failReason: "",
+      failDetail: "",
+      kickCount: 0,
+      lastKickAt: new Date(),
+      startedAt: null,
+      finishedAt: null,
+    })
+    .where(
+      and(
+        eq(schema.characterCreateDrafts.id, draft.id),
+        eq(schema.characterCreateDrafts.phase, draft.phase),
+        inArray(schema.characterCreateDrafts.status, opts.fromStatuses ?? ["pending", "processing"]),
+        lt(schema.characterCreateDrafts.autoRetryCount, CHARACTER_CREATE_AUTO_RETRY_MAX),
+      ),
+    )
+    .returning({ id: schema.characterCreateDrafts.id });
+  if (!res.length) return false;
+  const isReview = draft.phase === "review";
+  await addAppLog(
+    db,
+    "settings",
+    `キャラクター自動作成: ${draft.name}（${isReview ? "見直し" : "生成"}失敗・自動再試行）`,
+    `説明: ${draft.description}\n${formatFailureLog({
+      reason,
+      engine: opts.engine ?? (isReview ? undefined : "muse"),
+      detail: safeDetail,
+      context: createFailureContext(draft),
+      note: `結果: ${isReview ? "生成後の設定見直し" : "生成"}に失敗しましたが、失敗として確定せず、同じ工程を1度だけ自動で再試行します。`,
+    })}`,
+    "character_create_draft",
+    draft.id,
+  );
+  await kickMediator(ctx, db, 0, {
+    force: true,
+    dedupeKey: `chara-mediator-autoretry-create-${draft.id}-${draft.phase}-${Date.now()}`,
+  });
+  return true;
+}
+
 /**
  * 下書きを failed に確定させる。入力と前回の生成結果は残す。
  * 状態条件に合わなければ何もせず false を返す。
@@ -83,8 +181,9 @@ export async function failCharacterCreateDraft(
   draft: CharacterCreateDraftRow,
   reason: string,
   detail: string,
-  opts: { fromStatuses?: ("pending" | "processing")[]; logResult?: string } = {},
+  opts: { fromStatuses?: ("pending" | "processing")[]; engine?: string; note?: string } = {},
 ): Promise<boolean> {
+  const safeDetail = redactFailureDetail(detail.trim());
   const where = opts.fromStatuses?.length
     ? and(
         eq(schema.characterCreateDrafts.id, draft.id),
@@ -93,7 +192,7 @@ export async function failCharacterCreateDraft(
     : eq(schema.characterCreateDrafts.id, draft.id);
   const res = await db
     .update(schema.characterCreateDrafts)
-    .set({ status: "failed", failReason: reason, failDetail: detail, finishedAt: new Date() })
+    .set({ status: "failed", failReason: reason, failDetail: safeDetail, finishedAt: new Date() })
     .where(where)
     .returning({ id: schema.characterCreateDrafts.id });
   if (!res.length) return false;
@@ -102,7 +201,17 @@ export async function failCharacterCreateDraft(
     intent: "",
     status: "failed",
   });
-  if (opts.logResult !== undefined) await addCreateFailLog(db, draft, opts.logResult);
+  await addCreateFailLog(
+    db,
+    draft,
+    formatFailureLog({
+      reason,
+      engine: opts.engine ?? (draft.phase === "create" ? "muse" : undefined),
+      detail: safeDetail,
+      context: createFailureContext(draft),
+      note: opts.note ?? "結果: 生成に失敗しました。入力は残っています。",
+    }),
+  );
   return true;
 }
 
@@ -111,17 +220,20 @@ export const AUTO_CREATE_REVIEW_HISTORY_FEEDBACK = "生成後の設定見直し�
 
 /**
  * 生成後の見直しが失敗した下書きを、生成直後の設定のまま確認待ち
- * （awaiting_approval）にする。失敗理由は fail_reason / fail_detail に
- * 残し、確認画面で見直しに失敗した旨を表示する。ログイン切れ・
- * 使用量上限はここへ来ず、保留（auth_wait / rate_wait）で再開する。
- * 状態条件に合わなければ何もせず false を返す。
+ * （awaiting_approval）にする。自動再試行（1度）でも解消しなかった
+ * 場合にここへ来る。失敗理由は fail_reason / fail_detail に残し、
+ * 確認画面で見直しに失敗した旨と「見直しを再実行」ボタンを表示する。
+ * ログイン切れ・使用量上限はここへ来ず、保留（auth_wait / rate_wait）
+ * で再開する。状態条件に合わなければ何もせず false を返す。
  */
 export async function finishCharacterCreateReviewFallback(
   db: Db,
   draft: CharacterCreateDraftRow,
   reason: string,
   detail: string,
+  engine?: string,
 ): Promise<boolean> {
+  const safeDetail = redactFailureDetail(detail.trim());
   const res = await db
     .update(schema.characterCreateDrafts)
     .set({
@@ -129,7 +241,7 @@ export async function finishCharacterCreateReviewFallback(
       feedback: "",
       jsonFixJson: "",
       failReason: reason,
-      failDetail: detail,
+      failDetail: safeDetail,
       finishedAt: new Date(),
     })
     .where(
@@ -150,7 +262,13 @@ export async function finishCharacterCreateReviewFallback(
     db,
     "settings",
     `キャラクター自動作成: ${draft.name}（見直し失敗・確認待ち）`,
-    `説明: ${draft.description}\n結果: 生成後の設定見直しに失敗しました（理由: ${reason}）。生成直後の設定のまま確認待ちにしています。${detail ? `\n詳細: ${detail}` : ""}`,
+    `説明: ${draft.description}\n${formatFailureLog({
+      reason,
+      engine,
+      detail: safeDetail,
+      context: createFailureContext(draft),
+      note: "結果: 生成後の設定見直しに失敗しました。生成直後の設定のまま確認待ちにしています。",
+    })}`,
     "character_create_draft",
     draft.id,
   );
@@ -162,13 +280,15 @@ export async function holdCharacterCreateForAuth(
   db: Db,
   draft: CharacterCreateDraftRow,
   detail: string,
+  engine?: string,
 ): Promise<boolean> {
+  const safeDetail = redactFailureDetail(detail.trim());
   const res = await db
     .update(schema.characterCreateDrafts)
     .set({
       status: "auth_wait",
       failReason: "auth_error",
-      failDetail: detail,
+      failDetail: safeDetail,
       startedAt: null,
       kickCount: 0,
       lastKickAt: null,
@@ -186,7 +306,13 @@ export async function holdCharacterCreateForAuth(
     db,
     "settings",
     `キャラクター自動作成: ${draft.name}（ログイン待ち）`,
-    `説明: ${draft.description}\n結果: ログイン切れ（auth_error）のため、失敗として確定せず保留しました。再ログイン後に自動で再開します。`,
+    `説明: ${draft.description}\n${formatFailureLog({
+      reason: "auth_error",
+      engine,
+      detail: safeDetail,
+      context: createFailureContext(draft),
+      note: "結果: ログイン切れのため、失敗として確定せず保留しました。再ログイン後に自動で再開します。",
+    })}`,
     "character_create_draft",
     draft.id,
   );
@@ -198,13 +324,16 @@ export async function holdCharacterCreateForRateLimit(
   db: Db,
   draft: CharacterCreateDraftRow,
   detail: string,
+  engine?: string,
 ): Promise<boolean> {
+  const safeDetail = redactFailureDetail(detail.trim());
+  const resumeAt = rateLimitResumeAt(safeDetail, Date.now());
   const res = await db
     .update(schema.characterCreateDrafts)
     .set({
       status: "rate_wait",
       failReason: "rate_limited",
-      failDetail: detail,
+      failDetail: safeDetail,
       startedAt: null,
       kickCount: 0,
       lastKickAt: null,
@@ -222,7 +351,13 @@ export async function holdCharacterCreateForRateLimit(
     db,
     "settings",
     `キャラクター自動作成: ${draft.name}（制限待ち）`,
-    `説明: ${draft.description}\n結果: 使用量上限（rate_limited）のため、失敗として確定せず制限待ちにしました。リセット後に自動で再開します。`,
+    `説明: ${draft.description}\n${formatFailureLog({
+      reason: "rate_limited",
+      engine,
+      detail: safeDetail,
+      context: [...createFailureContext(draft), `再開予定: ${formatResumeAt(resumeAt)}（日本時間）`],
+      note: "結果: 使用量上限のため、失敗として確定せず制限待ちにしました。再開予定時刻に自動で再開します。",
+    })}`,
     "character_create_draft",
     draft.id,
   );
@@ -231,10 +366,12 @@ export async function holdCharacterCreateForRateLimit(
 
 /**
  * 見張りと保留解除（runSignalAll から呼ぶ）。
- * - processing のまま10分を超えた下書きは、生成工程なら
- *   failed(timeout)、見直し工程なら生成直後の設定で確認待ちにする。
+ * - processing のまま10分を超えた下書きは、同じ工程を1度だけ自動で
+ *   再試行し、それでも超えたら生成工程は failed(timeout)、見直し
+ *   工程は生成直後の設定で確認待ちにする。
  * - pending 放置は仲介を叩き直し（最大 PENDING_MAX_KICKS 回）、
- *   使い切ったら生成工程は failed(pending_timeout)（入力は残る）、
+ *   使い切ったら同じ工程を1度だけ自動で再試行し、それでも開始
+ *   されなければ生成工程は failed(pending_timeout)（入力は残る）、
  *   見直し工程は生成直後の設定で確認待ちにする。
  * - auth_wait は即座に、rate_wait は再開予定時刻を過ぎたものだけ
  *   pending へ戻す。
@@ -252,24 +389,24 @@ export async function sweepCharacterCreateDrafts(ctx: Ctx, db: Db): Promise<numb
       ),
     );
   for (const d of staleProcessing) {
+    const detail =
+      d.phase === "review"
+        ? "見直し開始（processing）から10分を超えても完了しなかったため、タイムアウトとして確定しました。"
+        : "生成開始（processing）から10分を超えても完了しなかったため、タイムアウトとして失敗に確定しました。";
+    if (
+      await retryCharacterCreateDraftOnce(ctx, db, d, "timeout", detail, {
+        fromStatuses: ["processing"],
+      })
+    ) {
+      continue;
+    }
     if (d.phase === "review") {
-      await finishCharacterCreateReviewFallback(
-        db,
-        d,
-        "timeout",
-        "見直し開始（processing）から10分を超えても完了しなかったため、タイムアウトとして確定しました。",
-      );
+      await finishCharacterCreateReviewFallback(db, d, "timeout", detail);
     } else {
-      await failCharacterCreateDraft(
-        db,
-        d,
-        "timeout",
-        "生成開始（processing）から10分を超えても完了しなかったため、タイムアウトとして失敗に確定しました。",
-        {
-          fromStatuses: ["processing"],
-          logResult: "結果: 生成がタイムアウトしました（10分以内に終わりませんでした）。入力は残っています。",
-        },
-      );
+      await failCharacterCreateDraft(db, d, "timeout", detail, {
+        fromStatuses: ["processing"],
+        note: "結果: 生成がタイムアウトしました（10分以内に終わりませんでした）。入力は残っています。",
+      });
     }
   }
   const stalePending = await db
@@ -298,24 +435,26 @@ export async function sweepCharacterCreateDrafts(ctx: Ctx, db: Db): Promise<numb
         )
         .returning({ id: schema.characterCreateDrafts.id });
       if (res.length && !kickKey) kickKey = `chara-mediator-watchdog-create-${d.id}-${d.kickCount + 1}`;
-    } else if (d.phase === "review") {
-      await finishCharacterCreateReviewFallback(
-        db,
-        d,
-        "pending_timeout",
-        "見直しが開始されないまま時間が過ぎたため、失敗として確定しました。",
-      );
     } else {
-      await failCharacterCreateDraft(
-        db,
-        d,
-        "pending_timeout",
-        "生成が開始されないまま時間が過ぎたため、失敗として確定しました。",
-        {
+      const detail =
+        d.phase === "review"
+          ? "見直しが開始されないまま時間が過ぎたため、失敗として確定しました。"
+          : "生成が開始されないまま時間が過ぎたため、失敗として確定しました。";
+      if (
+        await retryCharacterCreateDraftOnce(ctx, db, d, "pending_timeout", detail, {
           fromStatuses: ["pending"],
-          logResult: "結果: 生成が開始されませんでした。入力は残っています。",
-        },
-      );
+        })
+      ) {
+        continue;
+      }
+      if (d.phase === "review") {
+        await finishCharacterCreateReviewFallback(db, d, "pending_timeout", detail);
+      } else {
+        await failCharacterCreateDraft(db, d, "pending_timeout", detail, {
+          fromStatuses: ["pending"],
+          note: "結果: 生成が開始されませんでした。入力は残っています。",
+        });
+      }
     }
   }
   if (kickKey) {

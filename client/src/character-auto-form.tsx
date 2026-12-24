@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { TEXTS as T } from "./display-texts";
-import { FIELDS, errMsg } from "./shared";
+import { FIELDS, errMsg, formatElapsed, useNow } from "./shared";
 import { SheetHeader, useBackdropClose } from "./sheets";
 import { ImageSelectField } from "./image-edit";
 import type { SelectedImage } from "./image-edit";
@@ -33,7 +33,7 @@ function AutoCreateTipsSheet({ onClose }: { onClose: () => void }) {
       {...backdrop}
     >
       <div
-        className="flex max-h-full w-full max-w-md flex-col rounded-3xl p-5"
+        className="flex max-h-full w-full max-w-2xl flex-col rounded-3xl p-5"
         style={{ background: "var(--surface)", color: "var(--text)" }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -84,6 +84,7 @@ export function CharacterAutoCreateForm({
   failLabel,
   onSubmit,
   onInputChange,
+  onSubmittingChange,
 }: {
   initial?: AutoCreateInput & { imageUrl?: string };
   submitLabel: string;
@@ -93,6 +94,8 @@ export function CharacterAutoCreateForm({
   /** 入力が変わるたび現在の内容を渡す（控えの保存用。追加ページ
    * からの時だけ渡し、失敗時の入力修正では渡さない）。 */
   onInputChange?: (input: AutoCreateDraftInput) => void;
+  /** 送信中かどうかを渡す（追加ページが送信中の控え保存を止める用）。 */
+  onSubmittingChange?: (submitting: boolean) => void;
 }) {
   const [name, setName] = useState(initial?.name ?? "");
   const [description, setDescription] = useState(initial?.description ?? "");
@@ -102,6 +105,19 @@ export function CharacterAutoCreateForm({
   const [busy, setBusy] = useState(false);
   const [tipsOpen, setTipsOpen] = useState(false);
   const ready = name.trim() !== "" && description.trim() !== "";
+  // 送信中の経過時間（送信中表示に添える。長く待っても進んでいる
+  // ことが分かるようにする）。
+  const [submitStartedAt, setSubmitStartedAt] = useState(0);
+  const now = useNow(busy);
+  const submitElapsedSec = busy
+    ? Math.max(0, Math.floor((now - submitStartedAt) / 1000))
+    : 0;
+  const submittingRef = useRef<HTMLDivElement>(null);
+  // 送信が始まったらフォーカスを送信中表示へ移し、入力欄の
+  // キーボードを閉じる（表示の裏で入力が続かないようにする）。
+  useEffect(() => {
+    if (busy) submittingRef.current?.focus();
+  }, [busy]);
 
   // 入力途中の控え用に、現在の内容を呼び出し側へ渡す。開いた直後にも
   // 一度渡す（復帰した内容をそのまま控え直すだけで、呼び出し側が
@@ -113,6 +129,8 @@ export function CharacterAutoCreateForm({
   const submit = async () => {
     if (!ready || busy) return;
     setBusy(true);
+    setSubmitStartedAt(Date.now());
+    onSubmittingChange?.(true);
     setError("");
     try {
       await onSubmit({ name: name.trim(), description: description.trim(), image });
@@ -120,11 +138,17 @@ export function CharacterAutoCreateForm({
       setError(errMsg(e, failLabel));
     } finally {
       setBusy(false);
+      onSubmittingChange?.(false);
     }
   };
 
   return (
-    <div>
+    <div aria-busy={busy || undefined}>
+      {/* 送信中は入力欄・ボタン類を全て無効化し（fieldset の disabled）、
+          さらに画面全体を覆う送信中表示で戻る・閉じる等のフォーム外の
+          操作も受け付けない。送信が終わる前に一覧へ戻れてしまうと、
+          受付済みなのに完了が分からず、入力も残って見えるため。 */}
+      <fieldset disabled={busy} className="m-0 min-w-0 border-0 p-0">
       <label className="block text-sm font-bold" style={{ color: "var(--text)" }} htmlFor="auto-create-name">
         {T.characterAutoCreate.nameLabel}
       </label>
@@ -182,7 +206,42 @@ export function CharacterAutoCreateForm({
       >
         {busy ? submittingLabel : submitLabel}
       </button>
+      </fieldset>
       {tipsOpen && <AutoCreateTipsSheet onClose={() => setTipsOpen(false)} />}
+      {busy && (
+        <div
+          ref={submittingRef}
+          tabIndex={-1}
+          role="alertdialog"
+          aria-modal="true"
+          aria-label={submittingLabel}
+          aria-busy="true"
+          className="loading-fade fixed inset-0 z-[70] flex touch-none items-center justify-center px-4 outline-none"
+          style={{ background: "rgba(0, 0, 0, 0.55)" }}
+          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div
+            className="flex w-full max-w-xs flex-col items-center gap-3 rounded-3xl px-5 py-6 text-center"
+            style={{ background: "var(--surface)", color: "var(--text)" }}
+          >
+            <span className="loading-dots" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </span>
+            <p className="text-base font-bold" role="status">
+              {submittingLabel}
+              <span className="ml-2 text-sm tabular-nums" style={{ color: "var(--dim)" }}>
+                {formatElapsed(submitElapsedSec)}
+              </span>
+            </p>
+            <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+              {T.characterAutoCreate.submittingNote}
+            </p>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
