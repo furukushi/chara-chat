@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { InputHTMLAttributes, ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
@@ -6,12 +6,52 @@ import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
 import { CharacterReviewSheet } from "./character-menu";
 import { CollapsibleFrame } from "./widgets";
-import { FIELDS, errMsg } from "./shared";
+import { FIELDS, deviceKey, errMsg } from "./shared";
 import type { CharacterSettingsTarget } from "./shared";
-import { SheetHeader, useBackdropClose } from "./sheets";
+import { ConfirmSheet, SheetHeader, useBackdropClose } from "./sheets";
+import { ImageSelectField } from "./image-edit";
+import type { SelectedImage } from "./image-edit";
 
 
 type SettingsFormData = ApiResponse<typeof api, "getCharacterSettingsForm">;
+/** フォーム初期値（id・表示名・編集可否はフォーム本体では使わない）。 */
+export type SettingsFormInitial = Omit<SettingsFormData, "id" | "display_name" | "editable">;
+/** 他キャラとの関係の入力1件分（2欄: 相手名＋接し方、および不在時常時含有フラグ）。 */
+export type RelationDraft = {
+  target_name: string;
+  target_character_id: number | null;
+  attitude: string;
+  always_include: boolean;
+};
+/** 保存で送る値（設定フォームの項目一式）。 */
+export type SettingsFormFields = {
+  name: string;
+  summary: string;
+  greeting: string;
+  background_text: string;
+  background_links: string[];
+  link_summary: string;
+  portrayal_focus: string;
+  video_urls: string[];
+  video_notes: string;
+  speech_style: string;
+  speech_first_person: string;
+  speech_second_person: string;
+  speech_memo: string;
+  theme_color: string;
+  avatar_memory: string;
+  elements: { key: string; value: string }[];
+  flavor_level: number;
+  traits: {
+    id: string;
+    label: string;
+    examples: string[];
+    enabled: boolean;
+    frequency: number | null;
+    scenes: string[];
+  }[];
+  character_relations: RelationDraft[];
+};
 
 /** 新規作成フォームの初期値（全項目空）。名前だけ入力すれば作成できる。 */
 const EMPTY_SETTINGS_FORM: SettingsFormData = {
@@ -27,18 +67,16 @@ const EMPTY_SETTINGS_FORM: SettingsFormData = {
   portrayal_focus: "",
   video_urls: [],
   video_notes: "",
-  user_relationship: "",
-  call_user_as: "",
   speech_style: "",
   speech_first_person: "",
   speech_second_person: "",
-  speech_catchphrase: "",
   speech_memo: "",
   theme_color: "",
   avatar_memory: "",
   elements: [],
   flavor_level: 3,
   traits: [],
+  character_relations: [],
 };
 
 /** 特性の「出る場面」のプリセット（アバター管理と共通の値）。プリセット外の
@@ -57,30 +95,44 @@ export const editInputStyle = {
   border: "1px solid var(--border)",
 } as const;
 
+/** 節の脇に付ける小さなタグ。付けるのは表示・参考資料の
+ * 「会話・小説生成対象外」だけ（必須判定には影響しない）。 */
+function FieldTag({ text }: { text: string }) {
+  return (
+    <span
+      className="ml-2 inline-block rounded-full px-2 py-0.5 align-middle text-[11px] font-bold"
+      style={{ background: "var(--surface-alt)", color: "var(--dim)" }}
+    >
+      {text}
+    </span>
+  );
+}
+
 function EditTextField({
   label,
   fieldProps,
   value,
   onChange,
+  placeholder,
 }: {
   label: string;
   fieldProps?: Record<string, unknown>;
   value: string;
   onChange: (v: string) => void;
+  placeholder?: string;
 }) {
   return (
-    <div>
-      <label className="block text-sm font-bold" style={{ color: "var(--text)" }}>
-        {label}
-        <input
-          {...fieldProps}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          className="mt-1 w-full rounded-2xl px-3 py-2.5 font-normal"
-          style={editInputStyle}
-        />
-      </label>
-    </div>
+    <label className="block text-sm font-bold" style={{ color: "var(--text)" }}>
+      {label}
+      <input
+        {...fieldProps}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        className="mt-1 w-full rounded-2xl px-3 py-2.5 font-normal"
+        style={editInputStyle}
+      />
+    </label>
   );
 }
 
@@ -90,45 +142,49 @@ function EditAreaField({
   value,
   onChange,
   rows = 4,
-  hint,
+  placeholder,
 }: {
   label: string;
   fieldProps?: Record<string, unknown>;
   value: string;
   onChange: (v: string) => void;
   rows?: number;
-  hint?: string;
+  placeholder?: string;
 }) {
   return (
-    <div>
-      <label className="block text-sm font-bold" style={{ color: "var(--text)" }}>
-        {label}
-        <textarea
-          {...fieldProps}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          rows={rows}
-          className="mt-1 w-full rounded-2xl px-3 py-2.5 font-normal"
-          style={editInputStyle}
-        />
-      </label>
-      {hint && (
-        <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>{hint}</p>
-      )}
-    </div>
+    <label className="block text-sm font-bold" style={{ color: "var(--text)" }}>
+      {label}
+      <textarea
+        {...fieldProps}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        rows={rows}
+        placeholder={placeholder}
+        className="mt-1 w-full rounded-2xl px-3 py-2.5 font-normal"
+        style={editInputStyle}
+      />
+    </label>
   );
 }
 
-function EditSection({ title, children }: { title: string; children: ReactNode }) {
+function EditSection({
+  title,
+  children,
+}: {
+  title: string;
+  children: ReactNode;
+}) {
   return (
     <section>
-      <h3 className="font-display text-base font-bold" style={{ color: "var(--text)" }}>{title}</h3>
+      <h3 className="font-display text-base font-bold" style={{ color: "var(--text)" }}>
+        {title}
+      </h3>
       <div className="mt-2 flex flex-col gap-3">{children}</div>
     </section>
   );
 }
 
-/** 段階スライダー（フレーバー量0〜5）。
+/** 段階スライダー（特徴の出やすさ0〜5）。
  * min・max・step はサーバのスキーマ由来（fieldProps）をそのまま使う。 */
 function EditSliderField({
   label,
@@ -138,6 +194,7 @@ function EditSliderField({
   lowLabel,
   highLabel,
   valueLabel,
+  note,
 }: {
   label: string;
   fieldProps?: Record<string, unknown>;
@@ -146,6 +203,7 @@ function EditSliderField({
   lowLabel?: string;
   highLabel?: string;
   valueLabel: string;
+  note?: string;
 }) {
   return (
     <div>
@@ -167,6 +225,9 @@ function EditSliderField({
           <span>{lowLabel}</span>
           <span>{highLabel}</span>
         </div>
+      )}
+      {note && (
+        <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>{note}</p>
       )}
     </div>
   );
@@ -227,13 +288,13 @@ function ThemeColorField({
         </button>
       </div>
       <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>
-        {T.settingsEdit.hintThemeColor}
+        {T.settingsEdit.themeColorNote}
       </p>
     </div>
   );
 }
 
-type TraitDraft = {
+export type TraitDraft = {
   id: string;
   label: string;
   examplesText: string;
@@ -254,51 +315,112 @@ type TraitDraft = {
 };
 type ElementDraft = { key: string; value: string };
 
+/** 手動作成フォームの入力途中の内容そのもの（送信形ではなく画面の
+ * 状態のまま。1行1件の欄は打った通りのテキスト、特性は場面チップの
+ * 控えや自由入力中の文字まで含む）。入力中にアプリを離れても
+ * 復帰できるよう、追加ページが控えとして保存・復元する。 */
+export type ManualCreateInput = {
+  image: SelectedImage | null;
+  imageUrl: string;
+  name: string;
+  summary: string;
+  greeting: string;
+  backgroundText: string;
+  linksText: string;
+  linkSummary: string;
+  portrayalFocus: string;
+  videoUrlsText: string;
+  videoNotes: string;
+  speechStyle: string;
+  firstPerson: string;
+  secondPerson: string;
+  speechMemo: string;
+  themeColor: string;
+  avatarMemory: string;
+  elements: ElementDraft[];
+  flavorLevel: number;
+  traits: TraitDraft[];
+  relations: RelationDraft[];
+};
+
 /** 設定の編集フォーム本体。初期値は取得済みのフォームデータから作る。
  * character が null の場合は新規作成モードで、同じ項目フォーマットのまま
  * createCharacter へ送る（レビューボタンは出さない）。
- * 項目の並び: 生成（出力）に使う項目は常時表示し、
- * フレーバー（量・特性）は「フレーバー」、テーマカラーは「詳細設定」、
- * 生成に使わない項目（関連リンク・参考動画URL）は「メモ」の折りたたみへ
- * 入れる。見た目の要素は同日に生成へ含める形へ改めたため、「メモ」から
- * 出して背景の直後の「見た目の要素」折りたたみ（生成に渡る旨のヒント
- * 付き）に置く。振り分けの根拠は profile.ts の profileToParts が
- * 設定本文・関係・呼び方へ入れるかどうか。 */
+ * 項目の並びは目的別: 基本情報（名前・人物概要）／人物設定
+ * （演じる時期・状況・人物設定・過去の出来事・思い出・外見の特徴の
+ * 折りたたみ）／話し方（一人称・一般的な二人称・話し方・
+ * 話し方の補足規則・挨拶の例）／他キャラとの関係（折りたたみ。
+ * グループチャットから開いた時は自動展開し、同席相手を即追加できる）／
+ * 反応・振る舞い（折りたたみ。特徴の出やすさ・反応・振る舞いの特徴・
+ * 行動・態度の補足）／表示・参考資料（折りたたみ。テーマカラー・
+ * 参考リンク・参考リンクのまとめ・参考動画URL）。
+ * 段階統合中の「話し方の補足規則」「行動・態度の補足」は、
+ * 既存データ（初期値・復帰した入力途中）がある場合のみ表示する
+ * （新規作成・新規生成では原則空で、欄自体を出さない。表示判定は
+ * 初期値で固定し、編集中に空にしても欄は消えない）。
+ * background.link_summary は参考リンクのまとめ（生成対象外のメモ）
+ * として表示・参考資料に置く。各項目のヒントは入力欄の中のプレースホルダー
+ * （未入力時のみ表示）で示し、タグは表示・参考資料の
+ * 「会話・小説生成対象外」だけを付ける。 */
 function CharacterSettingsEditForm({
   character,
   initial,
   onClose,
+  onSaved,
   onOpenReview,
+  onSaveFields,
+  submitLabel,
+  initialInput,
+  onInputChange,
+  onDirtyChange,
+  groupMembers,
 }: {
   character: CharacterSettingsTarget | null;
-  initial: SettingsFormData;
+  initial: SettingsFormInitial;
+  /** キャンセル時の戻り先。 */
   onClose: () => void;
+  /** 保存成功時の遷移先（保存した名前を渡す）。省略時は onClose と
+   * 同じ（シートを閉じる）。 */
+  onSaved?: (name: string) => void;
   onOpenReview?: () => void;
+  /** 自動作成の下書き手編集用: 保存先を呼び出し側へ委ねる。 */
+  onSaveFields?: (fields: SettingsFormFields) => Promise<void>;
+  submitLabel?: string;
+  /** 手動作成用: 復帰した入力途中の内容（あれば初期値より優先する）。 */
+  initialInput?: ManualCreateInput | null;
+  /** 手動作成用: 入力が変わるたび現在の内容を渡す（控えの保存用）。
+   * 既存キャラの編集・下書き手編集では渡さない。 */
+  onInputChange?: (input: ManualCreateInput) => void;
+  /** 未保存の変更があるかどうかを親シートへ伝える。 */
+  onDirtyChange?: (dirty: boolean) => void;
+  /** グループチャットから開いた時の同席メンバー一覧（関係性のすぐ追加用）。 */
+  groupMembers?: { id: number; display_name: string }[];
 }) {
   const queryClient = useQueryClient();
-  const isCreate = character === null;
-  const F = isCreate ? FIELDS.createCharacter : FIELDS.updateCharacterSettings;
-  const [name, setName] = useState(initial.name);
-  const [summary, setSummary] = useState(initial.summary);
-  const [greeting, setGreeting] = useState(initial.greeting);
-  const [backgroundText, setBackgroundText] = useState(initial.background_text);
-  const [linksText, setLinksText] = useState(initial.background_links.join("\n"));
-  const [linkSummary, setLinkSummary] = useState(initial.link_summary);
-  const [portrayalFocus, setPortrayalFocus] = useState(initial.portrayal_focus);
-  const [videoUrlsText, setVideoUrlsText] = useState(initial.video_urls.join("\n"));
-  const [videoNotes, setVideoNotes] = useState(initial.video_notes);
-  const [userRelationship, setUserRelationship] = useState(initial.user_relationship);
-  const [callUserAs, setCallUserAs] = useState(initial.call_user_as);
-  const [speechStyle, setSpeechStyle] = useState(initial.speech_style);
-  const [firstPerson, setFirstPerson] = useState(initial.speech_first_person);
-  const [secondPerson, setSecondPerson] = useState(initial.speech_second_person);
-  const [catchphrase, setCatchphrase] = useState(initial.speech_catchphrase);
-  const [speechMemo, setSpeechMemo] = useState(initial.speech_memo);
-  const [themeColor, setThemeColor] = useState(initial.theme_color);
-  const [avatarMemory, setAvatarMemory] = useState(initial.avatar_memory);
-  const [elements, setElements] = useState<ElementDraft[]>(initial.elements);
-  const [flavorLevel, setFlavorLevel] = useState(initial.flavor_level);
+  const isDraftEdit = !!onSaveFields;
+  const isCreate = character === null && !isDraftEdit;
+  const F = character === null ? FIELDS.createCharacter : FIELDS.updateCharacterSettings;
+  const [image, setImage] = useState<SelectedImage | null>(initialInput?.image ?? null);
+  const [imageUrl, setImageUrl] = useState(initialInput?.imageUrl ?? "");
+  const [name, setName] = useState(initialInput?.name ?? initial.name);
+  const [summary, setSummary] = useState(initialInput?.summary ?? initial.summary);
+  const [greeting, setGreeting] = useState(initialInput?.greeting ?? initial.greeting);
+  const [backgroundText, setBackgroundText] = useState(initialInput?.backgroundText ?? initial.background_text);
+  const [linksText, setLinksText] = useState(initialInput?.linksText ?? initial.background_links.join("\n"));
+  const [linkSummary, setLinkSummary] = useState(initialInput?.linkSummary ?? initial.link_summary);
+  const [portrayalFocus, setPortrayalFocus] = useState(initialInput?.portrayalFocus ?? initial.portrayal_focus);
+  const [videoUrlsText, setVideoUrlsText] = useState(initialInput?.videoUrlsText ?? initial.video_urls.join("\n"));
+  const [videoNotes, setVideoNotes] = useState(initialInput?.videoNotes ?? initial.video_notes);
+  const [speechStyle, setSpeechStyle] = useState(initialInput?.speechStyle ?? initial.speech_style);
+  const [firstPerson, setFirstPerson] = useState(initialInput?.firstPerson ?? initial.speech_first_person);
+  const [secondPerson, setSecondPerson] = useState(initialInput?.secondPerson ?? initial.speech_second_person);
+  const [speechMemo, setSpeechMemo] = useState(initialInput?.speechMemo ?? initial.speech_memo);
+  const [themeColor, setThemeColor] = useState(initialInput?.themeColor ?? initial.theme_color);
+  const [avatarMemory, setAvatarMemory] = useState(initialInput?.avatarMemory ?? initial.avatar_memory);
+  const [elements, setElements] = useState<ElementDraft[]>(initialInput?.elements ?? initial.elements);
+  const [flavorLevel, setFlavorLevel] = useState(initialInput?.flavorLevel ?? initial.flavor_level);
   const [traits, setTraits] = useState<TraitDraft[]>(
+    initialInput?.traits ??
     initial.traits.map((t) => {
       const scenes = [...new Set(t.scenes.map((s) => s.trim()).filter(Boolean))];
       return {
@@ -317,10 +439,138 @@ function CharacterSettingsEditForm({
       };
     }),
   );
+  const [relations, setRelations] = useState<RelationDraft[]>(() =>
+    initialInput
+      ? initialInput.relations.map((r) => ({ ...r }))
+      : (initial.character_relations ?? []).map((r) => ({ ...r })),
+  );
+  // 並べ替え・削除でフォーカスやDOM状態がずれないよう、行ごとに安定したキーを持つ。
+  const nextRelKeyRef = useRef(0);
+  const [relationKeys, setRelationKeys] = useState<number[]>(() =>
+    (initialInput ? initialInput.relations : (initial.character_relations ?? [])).map(
+      () => nextRelKeyRef.current++,
+    ),
+  );
+  // グループチャットから開いた時は同席相手をすぐ追加できるよう、最初から展開する。
+  const [openRelations, setOpenRelations] = useState(() => Boolean(groupMembers?.length));
+  // 登録キャラ一覧（他キャラとの関係の選択肢用。キャッシュ済みなら即時利用）。
+  const homeCharsQuery = useQuery({
+    queryKey: ["home"],
+    queryFn: () => api.listHome({ device_key: deviceKey() }),
+    staleTime: 60000,
+    refetchOnWindowFocus: false,
+  });
+  const allRegisteredChars = (homeCharsQuery.data?.characters ?? [])
+    .filter((c) => character == null || c.id !== character.id)
+    .map((c) => ({ id: c.id, display_name: c.display_name }));
+  const groupMemberIds = new Set((groupMembers ?? []).map((m) => m.id));
+  const otherRegisteredChars = allRegisteredChars.filter((c) => !groupMemberIds.has(c.id));
+  const registeredCharById = new Map<number, { id: number; display_name: string }>([
+    ...allRegisteredChars.map((c) => [c.id, c] as const),
+    ...(groupMembers ?? []).map((m) => [m.id, m] as const),
+  ]);
+  const updateRelation = (idx: number, patch: Partial<RelationDraft>) =>
+    setRelations((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+  // 関係欄の並び替え（↑↓）。配列の順序がそのまま保存・生成への
+  // 反映順になるため、隣と入れ替えるだけでよい。
+  const moveRelation = (idx: number, direction: -1 | 1) => {
+    const target = idx + direction;
+    if (target < 0 || target >= relations.length) return;
+    setRelations((prev) => {
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(idx, 1);
+      if (!moved) return prev;
+      next.splice(target, 0, moved);
+      return next;
+    });
+    setRelationKeys((prev) => {
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(idx, 1);
+      if (moved === undefined) return prev;
+      next.splice(target, 0, moved);
+      return next;
+    });
+  };
+  const addGroupMemberRelation = (member: { id: number; display_name: string }) => {
+    setRelations((prev) => [
+      ...prev,
+      {
+        target_name: member.display_name,
+        target_character_id: member.id,
+        attitude: "",
+        always_include: false,
+      },
+    ]);
+    setRelationKeys((prev) => [...prev, nextRelKeyRef.current++]);
+  };
   const [error, setError] = useState("");
-  // 「詳細設定」の折りたたみだけ開閉をここで持つ。テーマカラーの形式
+  // 「表示・参考資料」の折りたたみだけ開閉をここで持つ。テーマカラーの形式
   // エラー時に、閉じたままだと直す欄が見えないため自動で開く。
   const [openDetail, setOpenDetail] = useState(false);
+
+  // 手動作成の入力途中の控え用に、現在の内容を呼び出し側へ渡す。
+  // 開いた直後にも一度渡す（復帰した内容をそのまま控え直すだけで、
+  // 呼び出し側が前回保存分と同じなら保存は走らない）。
+  useEffect(() => {
+    onInputChange?.({
+      image,
+      imageUrl,
+      name,
+      summary,
+      greeting,
+      backgroundText,
+      linksText,
+      linkSummary,
+      portrayalFocus,
+      videoUrlsText,
+      videoNotes,
+      speechStyle,
+      firstPerson,
+      secondPerson,
+      speechMemo,
+      themeColor,
+      avatarMemory,
+      elements,
+      flavorLevel,
+      traits,
+      relations,
+    });
+  }, [
+    onInputChange,
+    image,
+    imageUrl,
+    name,
+    summary,
+    greeting,
+    backgroundText,
+    linksText,
+    linkSummary,
+    portrayalFocus,
+    videoUrlsText,
+    videoNotes,
+    speechStyle,
+    firstPerson,
+    secondPerson,
+    speechMemo,
+    themeColor,
+    avatarMemory,
+    elements,
+    flavorLevel,
+    traits,
+    relations,
+  ]);
+
+  const normalizeRelations = (list: RelationDraft[]) =>
+    list
+      .map((r) => ({
+        target_name: r.target_name.trim(),
+        target_character_id: r.target_character_id ?? null,
+        attitude: r.attitude.trim(),
+        always_include: r.always_include === true,
+      }))
+      .filter((r) => r.target_name !== "" && r.attitude !== "");
 
   // 保存で送る値そのもの。変更検知（保存ボタンの下の注記を出すかどうか）
   // にも使うため、送信時ではなくここで組み立てる。
@@ -334,12 +584,9 @@ function CharacterSettingsEditForm({
     portrayal_focus: portrayalFocus,
     video_urls: videoUrlsText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean),
     video_notes: videoNotes,
-    user_relationship: userRelationship,
-    call_user_as: callUserAs,
     speech_style: speechStyle,
     speech_first_person: firstPerson,
     speech_second_person: secondPerson,
-    speech_catchphrase: catchphrase,
     speech_memo: speechMemo,
     theme_color: themeColor.trim().toLowerCase(),
     avatar_memory: avatarMemory,
@@ -353,6 +600,7 @@ function CharacterSettingsEditForm({
       frequency: t.frequency,
       scenes: t.scenes,
     })),
+    character_relations: normalizeRelations(relations),
   };
   // 開いた時点の値を、保存で送る形にそろえて控える（名前・テーマカラーの
   // 正規化、1行1件の欄の分割、特性の場面の重複除去は送信側と同じ規則）。
@@ -369,12 +617,9 @@ function CharacterSettingsEditForm({
       portrayal_focus: initial.portrayal_focus,
       video_urls: initial.video_urls.map((l) => l.trim()).filter(Boolean),
       video_notes: initial.video_notes,
-      user_relationship: initial.user_relationship,
-      call_user_as: initial.call_user_as,
       speech_style: initial.speech_style,
       speech_first_person: initial.speech_first_person,
       speech_second_person: initial.speech_second_person,
-      speech_catchphrase: initial.speech_catchphrase,
       speech_memo: initial.speech_memo,
       theme_color: initial.theme_color.trim().toLowerCase(),
       avatar_memory: initial.avatar_memory,
@@ -388,16 +633,35 @@ function CharacterSettingsEditForm({
         frequency: t.frequency,
         scenes: [...new Set(t.scenes.map((s) => s.trim()).filter(Boolean))],
       })),
+      character_relations: normalizeRelations(initial.character_relations ?? []),
     }),
   );
-  const isDirty = JSON.stringify(fields) !== initialFieldsJson;
+  const hasIncompleteRelation = relations.some((r) => {
+    const hasName = r.target_name.trim() !== "";
+    const hasAttitude = r.attitude.trim() !== "";
+    return (hasName && !hasAttitude) || (!hasName && hasAttitude);
+  });
+  const isDirty = JSON.stringify(fields) !== initialFieldsJson || hasIncompleteRelation;
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
 
   const save = useMutation({
-    mutationFn: async () =>
-      character === null
-        ? await api.createCharacter(fields)
-        : await api.updateCharacterSettings({ character_id: character.id, ...fields }),
-    onSuccess: () => {
+    mutationFn: async () => {
+      if (onSaveFields) {
+        await onSaveFields(fields);
+        return;
+      }
+      if (character === null) {
+        const created = await api.createCharacter({
+          ...fields,
+          ...(image ? { image_base64: image.image_base64, image_mime: image.image_mime } : {}),
+        });
+        return created.display_name;
+      }
+      await api.updateCharacterSettings({ character_id: character.id, ...fields });
+    },
+    onSuccess: (savedName) => {
       queryClient.invalidateQueries({ queryKey: ["home"] });
       if (character !== null) {
         queryClient.invalidateQueries({ queryKey: ["chat", character.id] });
@@ -405,7 +669,8 @@ function CharacterSettingsEditForm({
         queryClient.invalidateQueries({ queryKey: ["character-settings", character.id] });
         queryClient.invalidateQueries({ queryKey: ["character-settings-form", character.id] });
       }
-      onClose();
+      if (onSaved) onSaved(savedName ?? name.trim());
+      else onClose();
     },
     onError: (e) => setError(errMsg(e, T.common.saveFailed)),
   });
@@ -413,6 +678,11 @@ function CharacterSettingsEditForm({
   const submit = () => {
     if (!name.trim()) {
       setError(T.settingsEdit.nameRequired);
+      return;
+    }
+    if (hasIncompleteRelation) {
+      setOpenRelations(true);
+      setError("他キャラとの関係は、相手の名前と接し方の両方を入力してください。不要な行は削除してください。");
       return;
     }
     if (themeColor.trim() && !THEME_COLOR_RE.test(themeColor.trim())) {
@@ -450,11 +720,25 @@ function CharacterSettingsEditForm({
     );
   const updateElement = (idx: number, patch: Partial<ElementDraft>) =>
     setElements((prev) => prev.map((e, i) => (i === idx ? { ...e, ...patch } : e)));
-  // 「見た目の要素」「メモ」見出しの件数（中身がある事を閉じたまま
+  // 段階統合中の補足欄の表示判定。初期値（既存データ）か復帰した
+  // 入力途中に中身がある場合のみ表示する。現在の値も条件に含めるため、
+  // 後から非空の値が入った場合も表示され、編集中に空にしても
+  // 初期値側の条件で表示が残る（欄が消えて戻せなくならない）。
+  // 非表示の間も値は state に保持され、保存でそのまま送られる。
+  const showSpeechMemo =
+    initial.speech_memo.trim() !== "" ||
+    (initialInput?.speechMemo.trim() ?? "") !== "" ||
+    speechMemo.trim() !== "";
+  const showVideoNotes =
+    initial.video_notes.trim() !== "" ||
+    (initialInput?.videoNotes.trim() ?? "") !== "" ||
+    videoNotes.trim() !== "";
+  // 「外見の特徴」「表示・参考資料」見出しの件数（中身がある事を閉じたまま
   // 分かるようにする）。
   const appearanceCount = elements.filter((e) => e.key.trim()).length;
   const memoCount =
     linksText.split(/\r?\n/).filter((l) => l.trim()).length +
+    (linkSummary.trim() !== "" ? 1 : 0) +
     videoUrlsText.split(/\r?\n/).filter((l) => l.trim()).length;
 
   return (
@@ -465,31 +749,34 @@ function CharacterSettingsEditForm({
         </p>
       )}
 
+      {isCreate && (
+        <EditSection title={T.createCharacter.imageHeading}>
+          <p className="text-xs" style={{ color: "var(--dim)" }}>{T.createCharacter.imageNote}</p>
+          <ImageSelectField value={image} onChange={setImage} urlInput={imageUrl} onUrlInputChange={setImageUrl} />
+        </EditSection>
+      )}
+
       <EditSection title={T.settingsEdit.sectionBasic}>
-        <EditTextField label={T.settingsEdit.labelName} fieldProps={F.name} value={name} onChange={setName} />
-        <EditAreaField label={T.settingsEdit.labelSummary} fieldProps={F.summary} value={summary} onChange={setSummary} rows={3} />
-        <EditAreaField label={T.settingsEdit.labelGreeting} fieldProps={F.greeting} value={greeting} onChange={setGreeting} rows={3} />
-        <EditAreaField label={T.settingsEdit.labelAvatarMemory} fieldProps={F.avatar_memory} value={avatarMemory} onChange={setAvatarMemory} rows={3} />
+        <EditTextField label={T.settingsEdit.labelName} fieldProps={F.name} value={name} onChange={setName} placeholder={T.settingsEdit.placeholderName} />
+        <EditAreaField label={T.settingsEdit.labelSummary} fieldProps={F.summary} value={summary} onChange={setSummary} rows={3} placeholder={T.settingsEdit.placeholderSummary} />
       </EditSection>
 
       <EditSection title={T.settingsEdit.sectionBackground}>
-        <EditAreaField label={T.settingsEdit.labelBackgroundText} fieldProps={F.background_text} value={backgroundText} onChange={setBackgroundText} rows={8} />
-        <EditAreaField label={T.settingsEdit.labelLinkSummary} fieldProps={F.link_summary} value={linkSummary} onChange={setLinkSummary} rows={4} />
-        <EditAreaField label={T.settingsEdit.labelPortrayalFocus} fieldProps={F.portrayal_focus} value={portrayalFocus} onChange={setPortrayalFocus} rows={3} hint={T.settingsEdit.hintPortrayalFocus} />
-      </EditSection>
-
-      <CollapsibleFrame
-        title={T.settingsEdit.sectionAppearance}
-        summary={
-          appearanceCount > 0 ? (
-            <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>
-              {T.settingsEdit.foldCount(appearanceCount)}
-            </span>
-          ) : undefined
-        }
-      >
+        <EditAreaField label={T.settingsEdit.labelPortrayalFocus} fieldProps={F.portrayal_focus} value={portrayalFocus} onChange={setPortrayalFocus} rows={3} placeholder={T.settingsEdit.placeholderPortrayalFocus} />
+        <EditAreaField label={T.settingsEdit.labelBackgroundText} fieldProps={F.background_text} value={backgroundText} onChange={setBackgroundText} rows={8} placeholder={T.settingsEdit.placeholderBackgroundText} />
+        <EditAreaField label={T.settingsEdit.labelAvatarMemory} fieldProps={F.avatar_memory} value={avatarMemory} onChange={setAvatarMemory} rows={3} placeholder={T.settingsEdit.placeholderAvatarMemory} />
+        <CollapsibleFrame
+          title={T.settingsEdit.sectionAppearance}
+          summary={
+            appearanceCount > 0 ? (
+              <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>
+                {T.settingsEdit.foldCount(appearanceCount)}
+              </span>
+            ) : undefined
+          }
+        >
         <div className="flex flex-col gap-3">
-          <p className="text-xs" style={{ color: "var(--dim)" }}>{T.settingsEdit.hintAppearance}</p>
+          <p className="text-xs" style={{ color: "var(--dim)" }}>{T.settingsEdit.appearanceNote}</p>
           <div className="flex flex-col gap-2">
             {elements.map((el, i) => (
               <div key={i} className="flex items-start gap-2">
@@ -530,28 +817,225 @@ function CharacterSettingsEditForm({
             </button>
           </div>
         </div>
-      </CollapsibleFrame>
+        </CollapsibleFrame>
+      </EditSection>
 
       <EditSection title={T.settingsEdit.sectionSpeech}>
-        <EditAreaField label={T.settingsEdit.labelSpeechStyle} fieldProps={F.speech_style} value={speechStyle} onChange={setSpeechStyle} rows={4} />
-        <EditTextField label={T.settingsEdit.labelFirstPerson} fieldProps={F.speech_first_person} value={firstPerson} onChange={setFirstPerson} />
-        <EditTextField label={T.settingsEdit.labelSecondPerson} fieldProps={F.speech_second_person} value={secondPerson} onChange={setSecondPerson} />
-        <EditAreaField label={T.settingsEdit.labelCatchphrase} fieldProps={F.speech_catchphrase} value={catchphrase} onChange={setCatchphrase} rows={2} />
-        <EditAreaField label={T.settingsEdit.labelSpeechMemo} fieldProps={F.speech_memo} value={speechMemo} onChange={setSpeechMemo} rows={3} />
-        <EditAreaField label={T.settingsEdit.labelVideoNotes} fieldProps={F.video_notes} value={videoNotes} onChange={setVideoNotes} rows={4} />
+        <EditTextField label={T.settingsEdit.labelFirstPerson} fieldProps={F.speech_first_person} value={firstPerson} onChange={setFirstPerson} placeholder={T.settingsEdit.placeholderFirstPerson} />
+        <EditTextField label={T.settingsEdit.labelSecondPerson} fieldProps={F.speech_second_person} value={secondPerson} onChange={setSecondPerson} placeholder={T.settingsEdit.placeholderSecondPerson} />
+        <EditAreaField label={T.settingsEdit.labelSpeechStyle} fieldProps={F.speech_style} value={speechStyle} onChange={setSpeechStyle} rows={4} placeholder={T.settingsEdit.placeholderSpeechStyle} />
+        {showSpeechMemo && (
+          <EditAreaField label={T.settingsEdit.labelSpeechMemo} fieldProps={F.speech_memo} value={speechMemo} onChange={setSpeechMemo} rows={3} placeholder={T.settingsEdit.placeholderSpeechMemo} />
+        )}
+        <EditAreaField label={T.settingsEdit.labelGreeting} fieldProps={F.greeting} value={greeting} onChange={setGreeting} rows={3} placeholder={T.settingsEdit.placeholderGreeting} />
       </EditSection>
 
-      <EditSection title={T.settingsEdit.sectionRelation}>
-        <EditAreaField label={T.settingsEdit.labelUserRelationship} fieldProps={F.user_relationship} value={userRelationship} onChange={setUserRelationship} rows={3} />
-        <EditTextField label={T.settingsEdit.labelCallUserAs} fieldProps={F.call_user_as} value={callUserAs} onChange={setCallUserAs} />
-      </EditSection>
+      <CollapsibleFrame
+        title={T.settingsEdit.sectionRelations}
+        open={openRelations}
+        onOpenChange={setOpenRelations}
+        summary={
+          relations.length > 0 ? (
+            <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>
+              {T.settingsEdit.foldCount(relations.length)}
+            </span>
+          ) : undefined
+        }
+      >
+        <div className="flex flex-col gap-3">
+          <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+            {T.settingsEdit.relationsNote}
+          </p>
+          {groupMembers && groupMembers.length > 0 && (
+            <div className="rounded-2xl p-3" style={{ background: "var(--surface-alt)" }}>
+              <p className="text-xs font-bold" style={{ color: "var(--dim)" }}>
+                {T.settingsEdit.relationsGroupQuickLabel}
+              </p>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {groupMembers.map((m) => {
+                  const alreadyAdded = relations.some(
+                    (r) =>
+                      r.target_character_id === m.id ||
+                      r.target_name.trim().toLowerCase() === m.display_name.trim().toLowerCase(),
+                  );
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      disabled={alreadyAdded}
+                      onClick={() => addGroupMemberRelation(m)}
+                      className="rounded-full px-3 py-1.5 text-xs font-bold disabled:opacity-50"
+                      style={{
+                        background: alreadyAdded ? "var(--surface)" : "var(--accent-soft)",
+                        color: alreadyAdded ? "var(--dim)" : "var(--accent)",
+                        border: "1px solid var(--border)",
+                      }}
+                    >
+                      {alreadyAdded ? `✓ ${m.display_name}` : `+ ${m.display_name}`}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+          <div className="flex flex-col gap-3">
+            {relations.map((r, i) => {
+              const selectValue =
+                r.target_character_id != null && registeredCharById.has(r.target_character_id)
+                  ? String(r.target_character_id)
+                  : "";
+              const targetDeleted =
+                r.target_character_id != null &&
+                homeCharsQuery.data != null &&
+                !registeredCharById.has(r.target_character_id);
+              return (
+                <div key={relationKeys[i] ?? i} className="rounded-2xl p-3" style={{ background: "var(--surface-alt)" }}>
+                  <div className="flex items-center gap-2">
+                    <select
+                      aria-label={T.settingsEdit.relationsSelectAria(i)}
+                      value={selectValue}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (!val) {
+                          updateRelation(i, { target_character_id: null });
+                          return;
+                        }
+                        const id = Number(val);
+                        const found = registeredCharById.get(id);
+                        if (found) {
+                          updateRelation(i, {
+                            target_character_id: found.id,
+                            target_name: found.display_name,
+                          });
+                        }
+                      }}
+                      className="min-w-0 flex-1 rounded-xl px-3 py-2 text-sm"
+                      style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+                    >
+                      <option value="">{T.settingsEdit.relationsSelectPlaceholder}</option>
+                      {groupMembers && groupMembers.length > 0 && (
+                        <optgroup label={T.settingsEdit.relationsGroupOptgroup}>
+                          {groupMembers.map((m) => (
+                            <option key={`g-${m.id}`} value={String(m.id)}>
+                              {m.display_name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {otherRegisteredChars.length > 0 && (
+                        <optgroup label={T.settingsEdit.relationsOtherOptgroup}>
+                          {otherRegisteredChars.map((c) => (
+                            <option key={`c-${c.id}`} value={String(c.id)}>
+                              {c.display_name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+                    <button
+                      type="button"
+                      aria-label={T.settingsEdit.relationsMoveUpAria(i)}
+                      disabled={i === 0}
+                      onClick={() => moveRelation(i, -1)}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-base font-bold disabled:opacity-30"
+                      style={{ background: "var(--surface)", color: "var(--text)" }}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={T.settingsEdit.relationsMoveDownAria(i)}
+                      disabled={i === relations.length - 1}
+                      onClick={() => moveRelation(i, 1)}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-base font-bold disabled:opacity-30"
+                      style={{ background: "var(--surface)", color: "var(--text)" }}
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={T.settingsEdit.relationsDeleteAria(i)}
+                      onClick={() => {
+                        setRelations((prev) => prev.filter((_, j) => j !== i));
+                        setRelationKeys((prev) => prev.filter((_, j) => j !== i));
+                      }}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-base"
+                      style={{ background: "var(--surface)", color: "var(--danger)" }}
+                    >
+                      ×
+                    </button>
+                  </div>
+                  <input
+                    aria-label={T.settingsEdit.relationsTargetNameAria(i)}
+                    value={r.target_name}
+                    onChange={(e) => {
+                      const nextName = e.target.value;
+                      const linked = r.target_character_id != null ? registeredCharById.get(r.target_character_id) : null;
+                      const keepId = linked && linked.display_name === nextName ? r.target_character_id : null;
+                      updateRelation(i, { target_name: nextName, target_character_id: keepId });
+                    }}
+                    placeholder={T.settingsEdit.relationsTargetNamePlaceholder}
+                    className="mt-2 w-full rounded-xl px-3 py-2 text-sm font-bold"
+                    style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+                  />
+                  {targetDeleted && (
+                    <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>
+                      {T.settingsEdit.relationsUnlinkedNote}
+                    </p>
+                  )}
+                  <textarea
+                    aria-label={T.settingsEdit.relationsAttitudeAria(i)}
+                    value={r.attitude}
+                    onChange={(e) => updateRelation(i, { attitude: e.target.value })}
+                    rows={2}
+                    placeholder={T.settingsEdit.relationsAttitudePlaceholder}
+                    className="mt-2 w-full rounded-xl px-3 py-2 text-sm"
+                    style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+                  />
+                  <label className="mt-2 flex items-start gap-2 text-xs" style={{ color: "var(--text)" }}>
+                    <input
+                      type="checkbox"
+                      checked={r.always_include}
+                      onChange={(e) => updateRelation(i, { always_include: e.target.checked })}
+                      className="mt-0.5 shrink-0"
+                    />
+                    <span>
+                      <span className="font-bold">{T.settingsEdit.relationsAlwaysInclude}</span>
+                      <span className="block text-[11px]" style={{ color: "var(--dim)" }}>
+                        {T.settingsEdit.relationsAlwaysIncludeNote}
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => {
+                setRelations((prev) => [
+                  ...prev,
+                  { target_name: "", target_character_id: null, attitude: "", always_include: false },
+                ]);
+                setRelationKeys((prev) => [...prev, nextRelKeyRef.current++]);
+              }}
+              className="self-start rounded-full px-4 py-2 text-sm font-bold"
+              style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+            >
+              {T.settingsEdit.addRelation}
+            </button>
+          </div>
+        </div>
+      </CollapsibleFrame>
 
       <CollapsibleFrame
         title={T.settingsEdit.sectionFlavor}
         summary={
-          traits.length > 0 ? (
+          traits.length > 0 || showVideoNotes ? (
             <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>
-              {T.settingsEdit.foldCount(traits.length)}
+              {[
+                traits.length > 0 ? T.settingsEdit.foldCount(traits.length) : null,
+                showVideoNotes ? T.settingsEdit.supplementExists : null,
+              ].filter(Boolean).join("・")}
             </span>
           ) : undefined
         }
@@ -563,7 +1047,9 @@ function CharacterSettingsEditForm({
             value={flavorLevel}
             onChange={setFlavorLevel}
             valueLabel={`${flavorLevel}/5 ${T.settingsEdit.flavorLevelDescriptions[flavorLevel] ?? ""}`}
+            note={T.settingsEdit.flavorLevelNote}
           />
+          <p className="text-xs" style={{ color: "var(--dim)" }}>{T.settingsEdit.traitsExampleNote}</p>
           <div className="flex flex-col gap-3">
             {traits.map((t, i) => (
               <div key={i} className="rounded-2xl p-3" style={{ background: "var(--surface-alt)" }}>
@@ -592,6 +1078,7 @@ function CharacterSettingsEditForm({
                     value={t.examplesText}
                     onChange={(e) => updateTrait(i, { examplesText: e.target.value })}
                     rows={2}
+                    placeholder={T.settingsEdit.traitExamplesPlaceholder}
                     className="mt-1 w-full rounded-xl px-3 py-2 text-sm font-normal"
                     style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
                   />
@@ -762,6 +1249,9 @@ function CharacterSettingsEditForm({
               {T.settingsEdit.addTrait}
             </button>
           </div>
+          {showVideoNotes && (
+            <EditAreaField label={T.settingsEdit.labelVideoNotes} fieldProps={F.video_notes} value={videoNotes} onChange={setVideoNotes} rows={4} placeholder={T.settingsEdit.placeholderVideoNotes} />
+          )}
         </div>
       </CollapsibleFrame>
 
@@ -770,32 +1260,28 @@ function CharacterSettingsEditForm({
         open={openDetail}
         onOpenChange={setOpenDetail}
         summary={
-          THEME_COLOR_RE.test(themeColor.trim()) ? (
-            <span
-              aria-hidden="true"
-              className="h-4 w-4 shrink-0 rounded-full"
-              style={{ background: themeColor.trim(), border: "1px solid var(--border)" }}
-            />
-          ) : undefined
-        }
-      >
-        <ThemeColorField fieldProps={F.theme_color} value={themeColor} onChange={setThemeColor} />
-      </CollapsibleFrame>
-
-      <CollapsibleFrame
-        title={T.settingsEdit.sectionMemo}
-        summary={
-          memoCount > 0 ? (
-            <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>
-              {T.settingsEdit.foldCount(memoCount)}
-            </span>
-          ) : undefined
+          <>
+            <FieldTag text={T.settingsEdit.tagNotForGeneration} />
+            {THEME_COLOR_RE.test(themeColor.trim()) && (
+              <span
+                aria-hidden="true"
+                className="h-4 w-4 shrink-0 rounded-full"
+                style={{ background: themeColor.trim(), border: "1px solid var(--border)" }}
+              />
+            )}
+            {memoCount > 0 && (
+              <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>
+                {T.settingsEdit.foldCount(memoCount)}
+              </span>
+            )}
+          </>
         }
       >
         <div className="flex flex-col gap-3">
-          <p className="text-xs" style={{ color: "var(--dim)" }}>{T.settingsEdit.hintMemo}</p>
-          <EditAreaField label={T.settingsEdit.labelLinks} value={linksText} onChange={setLinksText} rows={3} hint={T.settingsEdit.hintOnePerLine} />
-          <EditAreaField label={T.settingsEdit.labelVideoUrls} value={videoUrlsText} onChange={setVideoUrlsText} rows={3} hint={T.settingsEdit.hintOnePerLine} />
+          <ThemeColorField fieldProps={F.theme_color} value={themeColor} onChange={setThemeColor} />
+          <EditAreaField label={T.settingsEdit.labelLinks} value={linksText} onChange={setLinksText} rows={3} placeholder={T.settingsEdit.placeholderLinks} />
+          <EditAreaField label={T.settingsEdit.labelLinkSummary} fieldProps={F.link_summary} value={linkSummary} onChange={setLinkSummary} rows={4} placeholder={T.settingsEdit.placeholderLinkSummary} />
+          <EditAreaField label={T.settingsEdit.labelVideoUrls} value={videoUrlsText} onChange={setVideoUrlsText} rows={3} placeholder={T.settingsEdit.placeholderVideoUrls} />
         </div>
       </CollapsibleFrame>
 
@@ -811,34 +1297,42 @@ function CharacterSettingsEditForm({
         </button>
       )}
       <div className="flex gap-3">
-        <button type="button" onClick={onClose} className="flex-1 rounded-full px-4 py-2.5 font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
-          {T.common.cancel}
-        </button>
+        {/* 手動作成（isCreate）はページ上部に戻る操作があるため、
+            下のキャンセルは出さず作成ボタンだけにする。 */}
+        {!isCreate && (
+          <button type="button" onClick={onClose} className="flex-1 rounded-full px-4 py-2.5 font-bold" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
+            {T.common.cancel}
+          </button>
+        )}
         {/* 新規作成で名前が空の間は押しても効果が無いため、
             グレーアウトして押せなくする。名前を入れると色が戻る。 */}
         <button
           type="button"
           onClick={submit}
-          disabled={save.isPending || (isCreate && !name.trim())}
-          className={`flex-1 rounded-full px-4 py-2.5 font-bold ${isCreate && !name.trim() ? "" : "disabled:opacity-50"}`}
+          disabled={save.isPending || ((isCreate || isDraftEdit) && !name.trim())}
+          className={`flex-1 rounded-full px-4 py-2.5 font-bold ${(isCreate || isDraftEdit) && !name.trim() ? "" : "disabled:opacity-50"}`}
           style={
-            isCreate && !name.trim()
+            (isCreate || isDraftEdit) && !name.trim()
               ? { background: "var(--surface-alt)", color: "var(--dim)" }
               : { background: "var(--accent-bg)", color: "#fff" }
           }
         >
-          {isCreate
+          {isDraftEdit
             ? save.isPending
-              ? T.createCharacter.submitting
-              : T.createCharacter.submit
-            : save.isPending
-              ? T.common.saving
-              : T.common.save}
+              ? T.characterAutoCreate.editSaving
+              : (submitLabel ?? T.common.save)
+            : isCreate
+              ? save.isPending
+                ? T.createCharacter.submitting
+                : T.createCharacter.submit
+              : save.isPending
+                ? T.common.saving
+                : T.common.save}
         </button>
       </div>
       {/* 保存の注記は保存ボタンの下に、未保存の変更がある時だけ出す。
 新規作成には出さない。 */}
-      {!isCreate && isDirty && (
+      {!isCreate && !isDraftEdit && isDirty && (
         <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.settingsEdit.saveNote}
         </p>
@@ -849,8 +1343,8 @@ function CharacterSettingsEditForm({
 
 /** 設定を編集するシート（設定メニューから開く）。旧「概要を確認する」画面は
  * この画面へ統合した: 概要（表示名・元の名前・取り込み元ID・登録日時）を
- * 上部に表示し、その下に編集フォームを置く。生成に使われる設定本文・関係と
- * 呼び方（出力）は場所を取るため常時表示せず、「出力を確認する」ボタンを
+ * 上部に表示し、その下に編集フォームを置く。生成に使われる設定本文
+ * （出力）は場所を取るため常時表示せず、「出力を確認する」ボタンを
  * 押した時だけ広げる。レビュー関連の項目（設定全体へのレビュー）は本体
  * フォームには置かず、保存ボタンの上の「レビュー」ボタンからレビューの
  * 画面（CharacterReviewSheet）へ移動して扱う。
@@ -861,8 +1355,22 @@ function CharacterSettingsEditForm({
  * ウィンドウの外（背景）を押しても閉じる（×と同じく未保存の入力は破棄される。閉じる判定は useBackdropClose）。
  * レビュー画面を開いている間はレビュー側の背景が上に重なるため、
  * 外側を押してもこのシートは閉じない。 */
-export function CharacterSettingsEditSheet({ character, onClose }: { character: CharacterSettingsTarget; onClose: () => void }) {
-  const backdropClose = useBackdropClose(onClose);
+export function CharacterSettingsEditSheet({
+  character,
+  groupMembers,
+  onClose,
+}: {
+  character: CharacterSettingsTarget;
+  groupMembers?: { id: number; display_name: string }[];
+  onClose: () => void;
+}) {
+  const [formDirty, setFormDirty] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(false);
+  const requestClose = () => {
+    if (formDirty) setConfirmClose(true);
+    else onClose();
+  };
+  const backdropClose = useBackdropClose(requestClose);
   const [showOutput, setShowOutput] = useState(false);
   const [showReview, setShowReview] = useState(false);
   const q = useQuery({
@@ -882,8 +1390,8 @@ export function CharacterSettingsEditSheet({ character, onClose }: { character: 
       aria-label={T.settingsEdit.sheetAria(character.display_name)}
       {...backdropClose}
     >
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-        <SheetHeader title={T.settingsEdit.title} closeAria={T.common.close} onClose={onClose} />
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+        <SheetHeader title={T.settingsEdit.title} closeAria={T.common.close} onClose={requestClose} />
         {o && (
           <div className="mt-3 flex flex-col gap-4">
             <h3 className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.settingsEdit.sectionOverview}</h3>
@@ -925,14 +1433,6 @@ export function CharacterSettingsEditSheet({ character, onClose }: { character: 
                       {o.settings_text}
                     </p>
                   </div>
-                  {o.relation_text && (
-                    <div>
-                      <h3 className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.characterSettings.relationTextHeading}</h3>
-                      <p className="mt-1.5 rounded-2xl p-3 text-sm leading-relaxed whitespace-pre-wrap" style={{ background: "var(--surface-alt)", color: "var(--text)" }}>
-                        {o.relation_text}
-                      </p>
-                    </div>
-                  )}
                 </div>
               )}
             </div>
@@ -964,7 +1464,15 @@ export function CharacterSettingsEditSheet({ character, onClose }: { character: 
         )}
         {q.data && q.data.editable && (
           <div className="mt-3">
-            <CharacterSettingsEditForm character={character} initial={q.data} onClose={onClose} onOpenReview={() => setShowReview(true)} />
+            <CharacterSettingsEditForm
+              character={character}
+              initial={q.data}
+              groupMembers={groupMembers}
+              onClose={requestClose}
+              onSaved={() => onClose()}
+              onOpenReview={() => setShowReview(true)}
+              onDirtyChange={setFormDirty}
+            />
           </div>
         )}
       </div>
@@ -974,27 +1482,74 @@ export function CharacterSettingsEditSheet({ character, onClose }: { character: 
           onBack={() => setShowReview(false)}
         />
       )}
+      {confirmClose && (
+        <ConfirmSheet
+          title="未保存の変更があります"
+          body="編集した内容は保存されていません。このまま閉じて破棄しますか？"
+          confirmLabel="破棄して閉じる"
+          onConfirm={() => {
+            setConfirmClose(false);
+            onClose();
+          }}
+          onCancel={() => setConfirmClose(false)}
+        />
+      )}
     </div>
   );
 }
 
-/** キャラクターを一から作成するシート（キャラ追加の導線から開く）。
- * 「設定を編集する」と同じ項目フォーマットのフォームを使い、名前だけ
- * 必須で作成できる。作成したキャラは取り込みで追加したキャラと同じ扱い。
- * 下余白は設定編集シートと同じく Muse のフッター分を避ける
- * （theme.css の sheet-overlay 参照）。
- * 欄を選択した時の色変えは全画面共通で無くしてある
- * （theme.css 参照）。 */
-export function CharacterCreateSheet({ onClose }: { onClose: () => void }) {
+/** キャラクターを手動で作成するフォーム（キャラ追加ページの
+ * 「手動で作成する」から開く）。「設定を編集する」と同じ項目
+ * フォーマットのフォームを使い、名前だけ必須で作成できる。
+ * 作成したキャラは取り込みで追加したキャラと同じ扱い。
+ * ページの見出し・戻る操作は呼び出し側（キャラ追加ページ）が持つ
+ * （下のキャンセルは出さない）。保存成功は一覧へ戻る。 */
+export function CharacterCreateForm({
+  onSaved,
+  initialInput,
+  onInputChange,
+}: {
+  onSaved: (name: string) => void;
+  /** 復帰した入力途中の内容（追加ページの控え）。 */
+  initialInput?: ManualCreateInput | null;
+  /** 入力が変わるたび現在の内容を渡す（控えの保存用）。 */
+  onInputChange?: (input: ManualCreateInput) => void;
+}) {
   return (
-    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.createCharacter.sheetAria}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-        <SheetHeader title={T.createCharacter.title} closeAria={T.common.close} onClose={onClose} />
-        <div className="mt-3">
-          <CharacterSettingsEditForm character={null} initial={EMPTY_SETTINGS_FORM} onClose={onClose} />
-        </div>
-      </div>
-    </div>
+    <CharacterSettingsEditForm
+      character={null}
+      initial={EMPTY_SETTINGS_FORM}
+      onClose={() => onSaved("")}
+      onSaved={onSaved}
+      initialInput={initialInput}
+      onInputChange={onInputChange}
+    />
+  );
+}
+
+/** キャラクター自動作成の下書きを手で直すフォーム（確認画面から開く）。
+ * 「設定を編集する」と同じ項目フォーマットで、保存先は下書き
+ * （updateCharacterCreateDraftProfile）へ呼び出し側が渡す。 */
+export function CharacterDraftEditForm({
+  initial,
+  onCancel,
+  onSaved,
+  onSaveFields,
+}: {
+  initial: SettingsFormInitial;
+  onCancel: () => void;
+  onSaved: () => void;
+  onSaveFields: (fields: SettingsFormFields) => Promise<void>;
+}) {
+  return (
+    <CharacterSettingsEditForm
+      character={null}
+      initial={initial}
+      onClose={onCancel}
+      onSaved={onSaved}
+      onSaveFields={onSaveFields}
+      submitLabel={T.characterAutoCreate.editSave}
+    />
   );
 }
 
@@ -1053,7 +1608,7 @@ export function RenameSheet({
   };
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={texts.title}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={texts.title} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {texts.description}

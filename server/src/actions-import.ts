@@ -18,12 +18,12 @@ import type { CharacterRow } from "./core";
 import { sha256Hex, IMAGE_FETCH_MAX_BYTES, validImageMime } from "./images-fetch";
 import { importOneProfile, profileImageUrl, profileImageThumbBase64, listImageFetchFailures, clearImageFetchFailure, saveCharacterImageBlob, replaceCharacterImage } from "./import-profile";
 import type { ImportImageStatus } from "./import-profile";
-import { readImportStatus, writeImportStatus } from "./import-status";
+import { dismissImportStatus, readImportStatus, writeImportStatus } from "./import-status";
 import { allCategoryRows, categoryIdsByCharacter, categoryNamePath } from "./state-builders";
-import { PROFILE_GENERATION_PROMPT } from "./settings-guide";
 
 // キャラクターの追加・取り込みまわりのアクション。追加の経路は
-// 「一から作成」（actions-chat の createCharacter）、書き出しJSONの
+// 「自動で作成する」（actions-character-create）、「手動で作成する」
+// （actions-chat の createCharacter）、書き出しJSONの
 // 貼り付け・ファイル選択（importCharacter）、アバター総合管理との
 // 一括取り込み（連携ONの時のみ。全体設定「アバター管理との連携」でON/OFFできるようにした）。
 export const importActions = {
@@ -261,13 +261,14 @@ export const importActions = {
   }),
 
   getImportStatus: defineAction({
-    description: "一括取り込みの状態を返します（idle / running / done / failed、開始・終了時刻、追加・更新・スキップ件数などを含む報告文）。running のまま20分を超えた場合は時間切れとして failed に確定させて返します。未解消の画像取得の失敗記録（image_failures）も常に含みます。",
+    description: "一括取り込みの状態を返します（idle / running / done / failed、開始・終了時刻、追加・更新・スキップ件数などを含む報告文）。running のまま20分を超えた場合は時間切れとして failed に確定させて返します。未解消の画像取得の失敗記録（image_failures）も常に含みます。dismissed は、その結果表示を利用者が閉じたかどうかです（閉じた結果は画面に再表示しません）。",
     request: z.object({}),
     response: z.object({
       state: z.enum(["idle", "running", "done", "failed"]),
       started_at: z.string().nullable(),
       finished_at: z.string().nullable(),
       note: z.string(),
+      dismissed: z.boolean(),
       image_failures: z.array(imageFailureOutSchema),
     }),
     async handler(ctx) {
@@ -278,15 +279,17 @@ export const importActions = {
     },
   }),
 
-
-  getProfileGenerationPrompt: defineAction({
-    description: "外部AIにキャラ設定JSONを作らせるための生成用プロンプトを返します。キャラ設定の指示書（settings-guide.ts の正本）＋avatar-profile JSONの形式説明＋生成用追記（不明な欄は空にすること等）で、キャラクター追加画面のコピーボタンが使います。利用者は末尾に対象キャラを書いて外部AIへ貼り、返ってきたJSONを importCharacter で取り込みます。",
-    request: z.object({}),
-    response: z.object({ prompt: z.string() }),
-    async handler() {
-      return { prompt: PROFILE_GENERATION_PROMPT };
+  dismissImportStatus: defineAction({
+    description: "一括取り込みの結果表示を閉じたことを記録します。finished_at は閉じた表示の終了時刻（getImportStatus の finished_at）で、現在の結果と一致する時だけ記録し、その後は同じ結果を表示しません。次の取り込み結果は通常通り表示されます。",
+    request: z.object({ finished_at: z.string().trim().min(1).max(100) }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      await dismissImportStatus(db, args.finished_at);
+      return { ok: true };
     },
   }),
+
 
   getImageFetchFailures: defineAction({
     description: "画像取得の失敗記録のうち、未解消の一覧を返します（キャラ・取り込み元プロファイルID・URL・理由コード・詳細・二段目の対応メモ）。画像の付け直しが成功したキャラの記録は自動で解消され、ここには残りません。",

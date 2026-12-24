@@ -21,7 +21,8 @@ export function useLoadingFadeOut<T extends HTMLElement>() {
   useLayoutEffect(() => {
     const el = ref.current;
     return () => {
-      if (!el || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      if (!el) return;
+      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return;
       if (rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) return;
@@ -44,8 +45,9 @@ export function useLoadingFadeOut<T extends HTMLElement>() {
         animation: "loading-fade-out 100ms var(--ease-out) forwards",
       });
       const host = el.closest("[data-theme-color]") ?? document.body;
-      // StrictMode の初回再実行では元の要素が残るので複製を表示しない。
       queueMicrotask(() => {
+        // StrictMode の初回再実行では要素がまだ接続されているため、
+        // その場合は複製を表示しない。host が未接続の場合も同様。
         if (el.isConnected || !host.isConnected) return;
         host.appendChild(clone);
         window.setTimeout(() => clone.remove(), 130);
@@ -101,9 +103,13 @@ function avatarUrlKey(url: string): string {
  * 明示し、自然サイズがレイアウトへ効く余地を無くす。プレースホルダの
  * 明滅も、セルごとにずれて光って見えるため付けない。
  *
- * onTapSettings を渡すとアイコン自体がボタンになり、タップでその
- * キャラのキャラ設定ウィンドウを開く入口になる（チャット画面のヘッダー・発言・参加者チップで使う）。
- * ボタンの大きさはアイコンと同寸にし、周りのレイアウトは変えない。
+ * onTapMenu を渡すとアイコン自体がボタンになり、タップでそのキャラの
+ * 設定吹き出し（個人タブの「⋯」と同じ項目。ただし削除は無い）を開く
+ * 入口になる（チャット画面のヘッダー・発言・参加者チップで使う）。
+ * 吹き出しの位置決めに使うため、ボタンの矩形を渡す。menuAnchorId は
+ * 吹き出し側の anchorId と対応させ、同じアイコンの再タップで閉じられる
+ * ようにする。ボタンの大きさはアイコンと同寸にし、周りのレイアウトは
+ * 変えない。
  */
 export function Avatar({
   imageUrl,
@@ -111,7 +117,9 @@ export function Avatar({
   themeColor,
   size,
   eager = false,
-  onTapSettings,
+  onTapMenu,
+  menuAnchorId,
+  menuExpanded = false,
   thinRing = false,
 }: {
   imageUrl: string | null;
@@ -119,7 +127,9 @@ export function Avatar({
   themeColor: string;
   size: number;
   eager?: boolean;
-  onTapSettings?: () => void;
+  onTapMenu?: (anchor: { top: number; bottom: number; left: number; right: number }) => void;
+  menuAnchorId?: string;
+  menuExpanded?: boolean;
   /** イメージカラーの枠を細くする（音声再生フッターの小さいアイコン用）。 */
   thinRing?: boolean;
 }) {
@@ -130,7 +140,12 @@ export function Avatar({
     <span
       aria-hidden="true"
       className="font-display absolute inset-0 flex items-center justify-center rounded-full font-bold"
-      style={{ fontSize: size * 0.42, color: "var(--surface)", background: ring }}
+      style={{
+        fontSize: size * 0.42,
+        color: "#ffffff",
+        textShadow: "0 1px 2px rgba(0, 0, 0, 0.28)",
+        background: ring,
+      }}
     >
       {name.slice(0, 1)}
     </span>
@@ -145,14 +160,21 @@ export function Avatar({
       : `0 0 0 2px var(--surface), 0 0 0 4px ${ring}`,
   } as const;
   const wrap = (frame: ReactNode) =>
-    onTapSettings ? (
+    onTapMenu ? (
       <button
         type="button"
-        onClick={onTapSettings}
-        aria-label={T.settingsEdit.sheetAria(name)}
-        aria-haspopup="dialog"
-        className="block min-h-0 shrink-0 rounded-full p-0 leading-none"
-        style={{ width: size, height: size, background: "transparent" }}
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          onTapMenu({ top: r.top, bottom: r.bottom, left: r.left, right: r.right });
+        }}
+        data-cell-menu-anchor={menuAnchorId}
+        aria-label={T.characterMenu.menuAria(name)}
+        aria-haspopup="menu"
+        aria-expanded={menuExpanded}
+        // min-w-0／minWidth 指定が無いと土台のボタン最小幅（32px）が
+        // 効き、22px のチップアイコン等でボタンの右に余りが出る。
+        className="block min-h-0 min-w-0 shrink-0 rounded-full p-0 leading-none"
+        style={{ width: size, height: size, minWidth: size, background: "transparent" }}
       >
         {frame}
       </button>
@@ -162,9 +184,9 @@ export function Avatar({
   if (!imageUrl || errorUrl === imageUrl) {
     return wrap(
       <span
-        aria-label={onTapSettings ? undefined : name}
-        role={onTapSettings ? undefined : "img"}
-        aria-hidden={onTapSettings ? true : undefined}
+        aria-label={onTapMenu ? undefined : name}
+        role={onTapMenu ? undefined : "img"}
+        aria-hidden={onTapMenu ? true : undefined}
         className="relative block shrink-0 overflow-hidden rounded-full"
         style={frameStyle}
       >
@@ -175,7 +197,7 @@ export function Avatar({
   const loaded = loadedUrl === imageUrl || loadedAvatarUrls.has(avatarUrlKey(imageUrl));
   return wrap(
     <span
-      aria-hidden={onTapSettings ? true : undefined}
+      aria-hidden={onTapMenu ? true : undefined}
       className="relative block shrink-0 overflow-hidden rounded-full"
       style={frameStyle}
     >
@@ -218,13 +240,20 @@ export function Avatar({
   );
 }
 
+/**
+ * 一覧セルの状態タグ（個人行・グループ行で共用）。色はベースカラーに
+ * 寄せず状態ごとに固定する: 返信待ちは黄色、生成中・失敗は赤、
+ * 推敲中は紫。音声生成中（VoiceGeneratingBadge）は従来通り青のまま。
+ */
 export function StatusBadge({ status }: { status: string }) {
   if (status === "pending")
-    return <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--accent-soft)", color: "var(--gold)" }}>{T.status.pending}</span>;
+    return <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold whitespace-nowrap" style={{ background: "var(--pending-soft)", color: "var(--pending)" }}>{T.status.pending}</span>;
   if (status === "processing")
-    return <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>{T.status.processing}</span>;
+    return <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold whitespace-nowrap" style={{ background: "var(--danger-soft)", color: "var(--danger)" }}>{T.status.processing}</span>;
+  if (status === "polishing")
+    return <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold whitespace-nowrap" style={{ background: "var(--polish-soft)", color: "var(--polish)" }}>{T.status.polishing}</span>;
   if (status === "failed")
-    return <span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--accent-soft)", color: "var(--danger)" }}>{T.status.failed}</span>;
+    return <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold whitespace-nowrap" style={{ background: "var(--danger-soft)", color: "var(--danger)" }}>{T.status.failed}</span>;
   return null;
 }
 
@@ -290,11 +319,12 @@ export function UnreadBadge({ count }: { count: number }) {
   );
 }
 
-/** 未返信バッジ（返信待ちでない時に、未返信の利用者発言が残っている印）。 */
+/** 未返信バッジ（返信待ちでない時に、未返信の利用者発言が残っている印。
+ * 返信待ちと同じ黄色基調）。 */
 export function UnrepliedBadge({ count, status }: { count: number; status: string }) {
   if (count <= 0 || status !== "none") return null;
   return (
-    <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--accent-soft)", color: "var(--gold)" }}>
+    <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold whitespace-nowrap" style={{ background: "var(--pending-soft)", color: "var(--pending)" }}>
       {T.status.unreplied(count)}
     </span>
   );
@@ -368,19 +398,26 @@ export function PageNav({
   );
 }
 
-export function RequestBanner({ request, isGroup }: { request: RequestInfo; isGroup?: boolean }) {
+export function RequestBanner({ request, isGroup, onDismissFailure }: { request: RequestInfo; isGroup?: boolean; onDismissFailure?: () => void }) {
   const now = useNow(request.status === "pending" || request.status === "processing");
   const elapsed = request.requested_at
     ? elapsedSecondsSince(request.requested_at, now)
     : request.elapsed_seconds;
   if (request.status === "none") return null;
   if (request.status === "failed") {
+    // 失敗バナーは自動では消えない。×ボタンで閉じるか、次の発言を
+    // 送信した時だけ消える（呼び出し側が dismissRequestFailure を呼ぶ）。
     return (
-      <div className="mx-3 mt-2 rounded-xl px-3 py-2 text-sm" style={{ background: "var(--accent-soft)", color: "var(--danger)" }} role="status">
-        <p>{failReasonLabel(request.fail_reason)}{T.requestBanner.failedSuffix}</p>
-        {request.fail_detail ? (
-          <p className="mt-1 text-xs whitespace-pre-wrap break-words" style={{ color: "var(--dim)" }}>{T.reviewHistory.failDetailLabel(request.fail_detail)}</p>
-        ) : null}
+      <div className="mx-3 mt-2 flex items-start gap-2 rounded-xl px-3 py-2 text-sm" style={{ background: "var(--accent-soft)", color: "var(--danger)" }} role="alert">
+        <div className="min-w-0 flex-1">
+          <p>{failReasonLabel(request.fail_reason)}{T.requestBanner.failedSuffix}</p>
+          {request.fail_detail ? (
+            <p className="mt-1 text-xs whitespace-pre-wrap break-words" style={{ color: "var(--dim)" }}>{T.reviewHistory.failDetailLabel(request.fail_detail)}</p>
+          ) : null}
+        </div>
+        {onDismissFailure && (
+          <button type="button" onClick={onDismissFailure} aria-label={T.chat.closeNoticeAria} className="shrink-0 text-sm font-bold" style={{ color: "var(--dim)" }}>×</button>
+        )}
       </div>
     );
   }
@@ -506,6 +543,40 @@ export function CancelSendButton({
       style={{ background: "var(--surface)", color: "var(--danger)", border: "1px solid var(--border)" }}
     >
       {T.chat.cancelSend}
+    </button>
+  );
+}
+
+/** 入力欄の送信／自動ボタン（1対1／グループ共用）。未入力で送信可能な
+ *  時は「自動」（オレンジ、押すと議題を投下）、入力がある時は送信
+ *  （従来の青）になる。色は theme.css の .send-auto-btn が背景色を
+ *  徐々に変化させて切り替え、ラベルは重ねてクロスフェードする。 */
+export function SendAutoButton({
+  auto,
+  sendLabel,
+  disabled,
+  onAuto,
+  onSend,
+}: {
+  auto: boolean;
+  sendLabel: string;
+  disabled: boolean;
+  onAuto: () => void;
+  onSend: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      data-mode={auto ? "auto" : "send"}
+      disabled={disabled}
+      onClick={auto ? onAuto : onSend}
+      aria-label={auto ? T.autoTopic.buttonAria : sendLabel}
+      className="send-auto-btn shrink-0 rounded-full px-5 py-2.5 font-bold text-white disabled:opacity-50"
+    >
+      <span className="send-auto-labels" aria-hidden="true">
+        <span className="send-auto-label-auto">{T.autoTopic.buttonLabel}</span>
+        <span className="send-auto-label-send">{sendLabel}</span>
+      </span>
     </button>
   );
 }

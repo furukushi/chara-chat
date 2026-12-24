@@ -11,7 +11,7 @@ import { engineLabel, readReplyAiSettings, recordEngineAuthError } from "./reply
 // 返信が届いた時（生成の成功時）に、Muse 側（メインのチャット）へ通知
 // メッセージを送る。全体設定「返信が届いたらClaudeに通知する」（meta の
 // pref_notify_reply、既定は OFF）が ON の時だけ送る。
-// ただし、生成AI（Claude / GitHub Copilot / Codex CLI / Gemini）のログイン切れ
+// ただし、生成AI（Antigravity CLI / Claude / GitHub Copilot / Codex CLI / Gemini）のログイン切れ
 // （トークン切れ＝auth_error）による生成失敗は、設定にかかわらず必ず
 // 通知する（再ログインしないと全ての生成が失敗し続けるため）。
 // 認証失敗の通知は、失敗が連続しても煩くならないようエンジンごとに
@@ -37,7 +37,7 @@ import { engineLabel, readReplyAiSettings, recordEngineAuthError } from "./reply
 // かった。つまり欠けていたのは「報告→チャット表示」の最後の一区間である。
 // そのため では通知の受け渡しを仲介から完全に切り離した。配送は、
 // チャット配送先（ユーザーのメインチャット）を明示したエージェント型の
-// 定期実行 chara-chat-notify-delivery（1分間隔、所有者はこのスペース）
+// 定期実行 chara-chat-notify-delivery（5分間隔、所有者はこのスペース）
 // が担う: getPendingNotifications で未送信の通知を読み、あれば
 // ackNotifications で受け渡し済みにした上で、通知文を原文のまま最終報告
 // とする（その報告がスケジューラの配送でチャットへ表示される）。無ければ
@@ -46,8 +46,11 @@ import { engineLabel, readReplyAiSettings, recordEngineAuthError } from "./reply
 //
 // 別環境への移行時の前提: 次の2つの定期実行は
 // コードの外（スケジューラ側）にあり、移行先でも同じものを作成しないと
-// 生成の合図と通知配送が動かない。(1) 合図の掃除: 1分間隔でこのアプリの
-// signalAll アクションを呼ぶ。(2) 通知配送: 1分間隔で
+// 予備の巡回と通知配送が動かない。生成の開始自体は、仕事がキューへ
+// 入った時点でアプリが仲介を起こすため定期実行に依存しないが、
+// 時刻到来（スケジュール・小説の生成間隔・自動議題）・保留解除・
+// 起動漏れの見張りは巡回が担う。(1) 予備の巡回: 5分間隔でこのアプリの
+// signalAll アクションを呼ぶ。(2) 通知配送: 5分間隔で
 // getPendingNotifications を読み、あれば ackNotifications の上で通知文を
 // 原文のままチャットへ報告する（無ければ何も報告しない）。
 
@@ -137,6 +140,8 @@ export async function notifyAuthFailure(db: Db, where: string, engineArg?: strin
         ? "Codex CLIへ再ログインしてください（codex login）。"
         : engine === "gemini"
           ? "GeminiのAPIキーを設定し直してください。"
+          : engine === "antigravity"
+            ? "Antigravity CLIへ再ログインしてください（agy login --no-browser）。"
           : `${name}へ再ログインしてください。`;
   await enqueueNotification(
     db,

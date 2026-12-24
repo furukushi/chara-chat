@@ -139,7 +139,7 @@ export function ExportSheet({
   };
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={title}>
-      <div className="flex max-h-full w-full max-w-md flex-col rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="flex max-h-full w-full max-w-2xl flex-col rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={title} closeAria={T.exportSheet.closeAria} onClose={onClose} />
         <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.exportSheet.description}
@@ -223,7 +223,7 @@ export function ConfirmSheet({
 }) {
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={title}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={title} closeAria={T.common.close} onClose={onCancel} />
         <p className="mt-2 text-sm whitespace-pre-wrap" style={{ color: "var(--dim)" }}>{body}</p>
         {children}
@@ -397,5 +397,66 @@ export function SheetHeader({
       </h2>
       <SheetCloseButton ariaLabel={closeAria} onClick={onClose} size={size} disabled={closeDisabled} />
     </div>
+  );
+}
+
+/**
+ * 一画面に広げる作成・確認ページの土台。小説の新規作成画面
+ * （NovelCreateView）と同じ形式にそろえる: 本文カラムは max-w-2xl、
+ * 上部に固定するアクションバー（TopActionBar）を角丸の面に入れ、
+ * 本文はその下に section の並びとして置く。
+ * キャラクターを追加・グループを作る・プロンプト確認で使う。
+ */
+export function CreatePageShell({
+  title,
+  stepLabel,
+  leftLabel,
+  leftAriaLabel,
+  onLeft,
+  rightLabel,
+  rightAriaLabel,
+  onRight,
+  rightDisabled,
+  children,
+}: {
+  title: ReactNode;
+  stepLabel?: string;
+  leftLabel: string;
+  leftAriaLabel?: string;
+  onLeft: () => void;
+  rightLabel?: string;
+  rightAriaLabel?: string;
+  onRight?: () => void;
+  rightDisabled?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <main className="mx-auto w-full max-w-2xl px-4 pb-10">
+      <div className="sticky top-0 z-30 -mx-4 mt-0 overflow-hidden" style={{ background: "var(--bg)" }}>
+        <div className="mx-4 mt-3 overflow-hidden rounded-3xl" style={{ background: "var(--surface)", border: "1px solid var(--border)" }}>
+          <TopActionBar
+            title={title}
+            stepLabel={stepLabel}
+            leftLabel={leftLabel}
+            leftAriaLabel={leftAriaLabel}
+            onLeft={onLeft}
+            rightLabel={rightLabel}
+            rightAriaLabel={rightAriaLabel}
+            onRight={onRight}
+            rightDisabled={rightDisabled}
+          />
+        </div>
+      </div>
+      <div className="mt-5 flex flex-col gap-6">{children}</div>
+    </main>
+  );
+}
+
+/** 作成ページの欄見出し（小説の新規作成画面の fieldLabel と同じ形）。 */
+export function CreatePageFieldLabel({ children }: { children: ReactNode }) {
+  return (
+    <h3 className="font-display text-base font-black" style={{ color: "var(--text)" }}>
+      {children}
+    </h3>
   );
 }

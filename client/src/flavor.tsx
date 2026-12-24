@@ -162,7 +162,7 @@ export function FlavorSheet({
   });
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.flavors.title}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.flavors.title} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.flavors.description}

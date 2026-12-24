@@ -12,13 +12,14 @@ import { useDraftRestore } from "./image-edit";
 import { RegenBatchBar, RegenSheet, RegenHistorySheet, DeleteBatchSheet } from "./regen";
 import type { RegenBatch } from "./regen";
 import { ReviewPanel, ReviewHistorySheet, ConversationReviewHistorySheet } from "./review";
-import { CharacterSettingsEditSheet, RenameSheet } from "./settings-form";
+import { RenameSheet } from "./settings-form";
+import { CharacterIconMenu } from "./character-icon-menu";
 import { errMsg, FIELDS, sortCharactersBy, useLockBodyScroll, formatClock, loudBubbleClass, isTouchPrimary, CHAT_BOTTOM_PADDING, deviceKey } from "./shared";
 import type { CharacterSettingsTarget, GroupState, CharacterItem } from "./shared";
 import { groupIntoSegments, SegmentBand, NewMessageDivider, ExportSheet, ConfirmSheet, SheetHeader, TopActionBar } from "./sheets";
-import { Avatar, CharacterCheckList, SelectedCharacterIcons, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice, LoadingIndicator } from "./widgets";
+import { Avatar, CharacterCheckList, SelectedCharacterIcons, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice, LoadingIndicator, SendAutoButton } from "./widgets";
 import { ChatVoiceSettingsSheet, VoiceAllPlayBar, VoiceBatchBar, VoiceBubbleButton, useVoiceState } from "./voice";
-import { RevealBodyText, TypingIndicator, VoiceGeneratingBanner, useMessageReveal } from "./reveal";
+import { AutoplayConfirmDialog, RevealBodyText, TypingIndicator, VoiceGeneratingBanner, useMessageReveal } from "./reveal";
 
 
 // ------------------------------------------------------------------ group chat
@@ -76,7 +77,7 @@ function RoleplaySheet({
   const presentMembers = members.filter((m) => m.present && m.in_group);
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.roleplay.title}>
-      <div className="flex max-h-full w-full max-w-md flex-col overflow-hidden rounded-3xl" style={{ background: "var(--surface)" }}>
+      <div className="flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-3xl" style={{ background: "var(--surface)" }}>
         <TopActionBar
           title={T.roleplay.title}
           leftLabel={T.common.cancel}
@@ -447,7 +448,7 @@ function GroupOptionsSheet({
   });
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.groupOptions.title}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.groupOptions.title} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.groupOptions.intro}
@@ -541,7 +542,7 @@ function GroupFriendlinessSheet({
   };
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.friendliness.sheetTitle}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.friendliness.sheetTitle} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.friendliness.sheetDesc}
@@ -682,7 +683,7 @@ function GroupToneSheet({
   };
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.tone.sheetTitle}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.tone.sheetTitle} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.tone.sheetDesc}
@@ -874,7 +875,7 @@ function GroupMembersSheet({
   };
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.groupMembers.title}>
-      <div className="flex max-h-full w-full max-w-md flex-col overflow-hidden rounded-3xl" style={{ background: "var(--surface)" }}>
+      <div className="flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-3xl" style={{ background: "var(--surface)" }}>
         <TopActionBar
           title={T.groupMembers.title}
           stepLabel={T.common.stepCharacters}
@@ -892,9 +893,9 @@ function GroupMembersSheet({
           <p className="mt-3 text-sm font-bold" style={{ color: "var(--text)" }}>{T.groupMembers.membersHeading(selected.length)}</p>
           <SelectedCharacterIcons characters={selectedCharacters} />
           {categories.length > 0 && (
-            <div className="mt-3 flex flex-wrap items-center gap-2">
+            <div className="mt-3 flex flex-nowrap items-center gap-2">
               <CategoryFilterSelect id="group-members-category-filter" categories={categories} value={catFilter} onChange={setCatFilter} />
-              <span className="text-xs" style={{ color: "var(--dim)" }}>{T.common.selectedCount(selected.length)}</span>
+              <span className="shrink-0 text-xs whitespace-nowrap" style={{ color: "var(--dim)" }}>{T.common.selectedCount(selected.length)}</span>
             </div>
           )}
           {home.isPending && <p className="mt-2 text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>}
@@ -931,6 +932,104 @@ function GroupMembersSheet({
   );
 }
 
+/** グループチャットの入力欄。文字入力のたびに発言一覧全体が再描画されないよう
+ *  draft 状態をここへ閉じ込める。 */
+function GroupComposer({
+  serverDraft,
+  clearSignal,
+  restoredDraft,
+  waiting,
+  voiceWithheld,
+  topicPending,
+  topicBusy,
+  postBusy,
+  roleplayName,
+  selfJoin,
+  onTopic,
+  onSubmit,
+  onError,
+}: {
+  serverDraft: { body: string; fail_reason: string } | null | undefined;
+  clearSignal: number;
+  restoredDraft: { seq: number; text: string } | null;
+  waiting: boolean;
+  voiceWithheld: boolean;
+  topicPending: boolean;
+  topicBusy: boolean;
+  postBusy: boolean;
+  roleplayName: string | null;
+  selfJoin: boolean;
+  onTopic: () => void;
+  onSubmit: (body: string) => void;
+  onError: (msg: string) => void;
+}) {
+  const [draft, setDraft] = useState("");
+  useDraftRestore(serverDraft, setDraft);
+  useEffect(() => {
+    if (clearSignal > 0) setDraft("");
+  }, [clearSignal]);
+  useEffect(() => {
+    if (restoredDraft) {
+      setDraft((prev) => (prev.trim() ? `${restoredDraft.text}\n${prev}` : restoredDraft.text));
+    }
+  }, [restoredDraft]);
+  const submitDraft = () => {
+    if (postBusy) return;
+    if (waiting) { onError(T.group.waitingError); return; }
+    if (voiceWithheld) { onError(T.group.voiceWaitingError); return; }
+    if (!draft.trim()) { onError(roleplayName != null ? T.group.emptySpeechError : T.group.emptyTopicError); return; }
+    onSubmit(draft.trim());
+  };
+  // 投稿ボタンは、未入力で投稿可能な時だけ「自動」ボタンになる
+  // （生成中など投稿できない時は投稿ボタンのまま無効表示）。
+  // 何か入力されると投稿ボタンへ戻る。自動の間、議題の投下待ち・
+  // 送信中は押せない（入力すれば投稿ボタンとして使える）。
+  const sendable = !postBusy && !waiting && !voiceWithheld;
+  const autoMode = draft === "" && sendable;
+  return (
+    <div className="flex items-end gap-2 pb-2">
+      <label className="sr-only" htmlFor="group-input">{T.group.inputLabel}</label>
+      <textarea
+        id="group-input"
+        {...FIELDS.postGroupPrompt.body}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          // PC では Enter で投稿、Shift+Enter で改行。スマホでは Enter は
+          // 改行（既定動作）にし、投稿は投稿ボタンで行う。日本語入力の
+          // 変換確定 Enter では投稿しない。「自動」の間は Enter では
+          // 何も起きない（自動はボタンを押した時だけ）。
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !isTouchPrimary()) {
+            e.preventDefault();
+            if (!autoMode) submitDraft();
+          }
+        }}
+        rows={2}
+        placeholder={
+          waiting
+            ? T.group.waitingPlaceholder
+            : voiceWithheld
+              ? T.group.voiceWaitingPlaceholder
+              : roleplayName
+                ? T.group.roleplayPlaceholder(roleplayName)
+                : selfJoin
+                  ? T.group.selfJoinPlaceholder
+                  : T.group.inputPlaceholder
+        }
+        className="min-w-0 flex-1 rounded-3xl px-4 py-2.5 text-base"
+        style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+      />
+      <SendAutoButton
+        auto={autoMode}
+        sendLabel={roleplayName ? T.group.speak : T.group.post}
+        disabled={autoMode ? topicPending || topicBusy : !sendable}
+        onAuto={onTopic}
+        onSend={submitDraft}
+      />
+    </div>
+  );
+}
+
 export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; unreadFromSeq: number | null; back: () => void }) {
   const queryClient = useQueryClient();
   useLockBodyScroll();
@@ -950,7 +1049,8 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
     refetchOnMount: "always",
     refetchOnWindowFocus: false,
   });
-  const [draft, setDraft] = useState("");
+  const [clearSignal, setClearSignal] = useState(0);
+  const [restoredDraft, setRestoredDraft] = useState<{ seq: number; text: string } | null>(null);
   const [sendError, setSendError] = useState("");
   const [topicError, setTopicError] = useState("");
   const [cancelNotice, setCancelNotice] = useState("");
@@ -973,11 +1073,19 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   const [reviewError, setReviewError] = useState("");
   const [reviewNotice, setReviewNotice] = useState("");
   const [historyChar, setHistoryChar] = useState<{ id: number; name: string } | null>(null);
-  // キャラのアイコン（参加者チップ・発言）のタップで開くキャラ設定
-  // ウィンドウの対象（一覧セルの設定
-  // メニューから開く既存のウィンドウと同じもの）。削除済みキャラと
-  // 登録の無いモブ（過去のゲスト発言を含む）は設定が無いため開かない。
-  const [settingsChar, setSettingsChar] = useState<CharacterSettingsTarget | null>(null);
+  // キャラのアイコン（参加者チップ・発言）のタップで開く設定吹き出し
+  // （個人タブの「⋯」と同じ項目で、削除だけ省く）。同じアイコンを
+  // もう一度タップすると閉じる。削除済みキャラと登録の無いモブ
+  // （過去のゲスト発言を含む）は設定が無いため開かない。
+  const [iconMenu, setIconMenu] = useState<{
+    character: { id: number; display_name: string; image_url: string | null };
+    anchor: PopoverAnchor;
+    anchorId: string;
+  } | null>(null);
+  const toggleIconMenu =
+    (character: { id: number; display_name: string; image_url: string | null }, anchorId: string) =>
+    (anchor: PopoverAnchor) =>
+      setIconMenu((prev) => (prev?.anchorId === anchorId ? null : { character, anchor, anchorId }));
   // 吹き出し下のボタンから開く、発言ごとのレビュー履歴シートの対象発言。
   const [reviewMessageId, setReviewMessageId] = useState<number | null>(null);
   // 再生成シート（作成／履歴）の対象バッチ。
@@ -988,7 +1096,6 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   const dividerRef = useRef<HTMLDivElement | null>(null);
   const initialScrollDoneRef = useRef(false);
   const prevMsgCountRef = useRef(0);
-  useDraftRestore(state.data?.draft, setDraft);
 
   // レビューモードはグループごとにサーバへ保持される（1対1と同じ仕組み）。
   // 初回の状態取得で保持値を取り込み、切り替えのたびに setReviewMode で保存する。
@@ -1018,7 +1125,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   const post = useMutation({
     mutationFn: async (body: string) => await api.postGroupPrompt({ group_id: groupId, body }),
     onSuccess: () => {
-      setDraft("");
+      setClearSignal((n) => n + 1);
       setSendError("");
       setCancelNotice("");
       queryClient.invalidateQueries({ queryKey: ["group", groupId] });
@@ -1041,7 +1148,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
     onSuccess: (res) => {
       if (res.cancelled) {
         // 取り消した文章を入力欄へ戻す。入力途中の文章があれば、その前に連結する。
-        setDraft((prev) => (prev.trim() ? `${res.restored_text}\n${prev}` : res.restored_text));
+        setRestoredDraft((prev) => ({ seq: (prev?.seq ?? 0) + 1, text: res.restored_text }));
         setSendError("");
         setCancelNotice(T.chat.cancelDoneNotice);
       } else {
@@ -1108,12 +1215,31 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
       setReviewError("");
       setReviewNotice(args.verdict === "good" ? T.review.goodRegisteredNotice : T.review.registeredNotice);
       queryClient.invalidateQueries({ queryKey: ["reviewHistory"] });
+      // 一覧上部の進行中セル（レビュー中）へすぐ反映する。
+      queryClient.invalidateQueries({ queryKey: ["pendingReviewApprovals"] });
     },
     onError: (e) => setReviewError(errMsg(e, T.review.submitFailed)),
   });
 
   const data: GroupState | undefined = state.data;
   const req = data?.request;
+  // 失敗バナーは×ボタンか投稿でだけ消える。閉じた直後は再取得前でも
+  // 消えたままにするため、閉じたリクエストIDを控える。
+  const [dismissedFailureId, setDismissedFailureId] = useState<number | null>(null);
+  const dismissFailure = useMutation({
+    mutationFn: async (requestId: number) =>
+      await api.dismissRequestFailure({ target_kind: "group", target_id: groupId, request_id: requestId }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["group", groupId] });
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+    },
+  });
+  const dismissCurrentFailure = () => {
+    if (req?.status === "failed" && req.request_id != null) {
+      setDismissedFailureId(req.request_id);
+      dismissFailure.mutate(req.request_id);
+    }
+  };
   const groupSegments = groupIntoSegments(data?.messages ?? []);
   // SE再生の刻み（区切り記号の後はSE間隔の3倍・文字送り表示）と読み上げ再生の文字送り（70ms間隔）用に本文を引く。
   const voiceBodies = new Map((data?.messages ?? []).map((m) => [m.id, m.body]));
@@ -1226,14 +1352,10 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
     requestProcessing: req?.status === "processing",
   });
   const { hiddenIds, enteringIds, showTyping, voiceGenerating, voiceWithheld, visibleCount, visibleUptoSeq } = reveal;
-  // 投稿ボタンと Enter キーで共用する投稿処理。音声自動生成を
-  // 待って全文を伏せている間も、次の発言は投稿できない。
-  const submitDraft = () => {
-    if (post.isPending) return;
-    if (waiting) { setSendError(T.group.waitingError); return; }
-    if (voiceWithheld) { setSendError(T.group.voiceWaitingError); return; }
-    if (!draft.trim()) { setSendError(data?.roleplay_character_id != null ? T.group.emptySpeechError : T.group.emptyTopicError); return; }
-    post.mutate(draft.trim());
+  const handleSubmitPrompt = (body: string) => {
+    // 投稿したら失敗バナーは消える（×ボタンと同じ扱い）。
+    dismissCurrentFailure();
+    post.mutate(body);
   };
   // 1対1と同様、開いている間に見えた発言まで既読を明示する。
   // 音声自動生成中で伏せている返信は既読にしない。
@@ -1354,7 +1476,17 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                 <span
                   key={m.character_id}
                   title={m.display_name}
-                  className={`flex items-center gap-1.5 rounded-full py-1 pl-1 text-xs font-bold ${iconOnly ? "pr-1.5" : "pr-3"}`}
+                  // アイコンだけの時は右余白も左・上下と同じ1（4px）にする。
+                  // 広いと名前があった場所のセル地がアイコン右に少し見える。
+                  // 実効レベルバッジが出る時だけ、文字の右に余白を残す。
+                  className={`flex items-center gap-1.5 rounded-full py-1 pl-1 text-xs font-bold ${
+                    !iconOnly
+                      ? "pr-3"
+                      : (m.friendliness_override !== null || m.tone_override !== null) &&
+                          (m.effective_friendliness !== 3 || m.effective_tone !== 3)
+                        ? "pr-2"
+                        : "pr-1"
+                  }`}
                   style={{ background: "var(--surface)", color: m.present ? "var(--text)" : "var(--dim)" }}
                 >
                   <Avatar
@@ -1362,11 +1494,16 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                     name={m.display_name}
                     themeColor={m.theme_color}
                     size={22}
-                    onTapSettings={
+                    onTapMenu={
                       m.present
-                        ? () => setSettingsChar({ id: m.character_id, display_name: m.display_name })
+                        ? toggleIconMenu(
+                            { id: m.character_id, display_name: m.display_name, image_url: m.image_url },
+                            `group-char-icon-chip-${m.character_id}`,
+                          )
                         : undefined
                     }
+                    menuAnchorId={`group-char-icon-chip-${m.character_id}`}
+                    menuExpanded={iconMenu?.anchorId === `group-char-icon-chip-${m.character_id}`}
                   />
                   {!iconOnly && <>{m.display_name}{!m.present ? T.group.deletedSuffix : ""}</>}
                   {/* メンバー別の上書きがあるキャラは、アイコンの横に実効レベルを
@@ -1450,11 +1587,14 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
         </div>
       )}
 
-      {req && <RequestBanner request={req} isGroup />}
+      {req && !(req.status === "failed" && req.request_id === dismissedFailureId) && <RequestBanner request={req} isGroup onDismissFailure={dismissCurrentFailure} />}
 
       {/* 音声生成待ちで掛け合いを保留している間は、返信待ち・生成中の
           バナーと同じ上部に音声生成中であることを出す。 */}
       {voiceGenerating && <VoiceGeneratingBanner onShow={reveal.showWithoutVoice} />}
+      {reveal.autoplayConfirm && (
+        <AutoplayConfirmDialog onAnswer={reveal.answerAutoplayConfirm} />
+      )}
 
       {data?.topic_pending && (
         <div className="mx-3 mt-2 rounded-xl px-3 py-2 text-sm" style={{ background: "var(--accent-soft)", color: "var(--text)" }} role="status">
@@ -1630,7 +1770,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
             // 利用者本人が書いた物だと分かるよう通常の送信と同じ色にする。
             // 自分で書いた発言はレビュー対象にしない。
             const isRoleplayLine = m.user_authored;
-            // アイコンタップで開くキャラ設定の対象。参加者・元参加者は
+            // アイコンタップで開く設定吹き出しの対象。参加者・元参加者は
             // キャラ本体が残っている時だけ、過去のゲスト発言は登録キャラと
             // 紐付いている時だけ開く（モブは開かない）。
             const settingsTarget: CharacterSettingsTarget | null =
@@ -1649,7 +1789,13 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                   name={m.speaker_name}
                   themeColor={avatarThemeColor}
                   size={32}
-                  onTapSettings={settingsTarget ? () => setSettingsChar(settingsTarget) : undefined}
+                  onTapMenu={
+                    settingsTarget
+                      ? toggleIconMenu({ ...settingsTarget, image_url: avatarImageUrl }, `group-char-icon-${m.id}`)
+                      : undefined
+                  }
+                  menuAnchorId={`group-char-icon-${m.id}`}
+                  menuExpanded={iconMenu?.anchorId === `group-char-icon-${m.id}`}
                 />
                 <div className="flex max-w-[82%] flex-col">
                   <span className="font-display mb-0.5 text-xs font-bold" style={{ color: "var(--dim)" }}>{m.speaker_name}</span>
@@ -1753,64 +1899,36 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
           )}
           <DismissibleNotice text={cancelNotice} onDismiss={() => setCancelNotice("")} />
           <WebSearchInputNote enabled={data?.web_search_enabled ?? false} />
-          <div className="flex items-end gap-2 pb-2">
-            <button
-              type="button"
-              disabled={waiting || voiceWithheld || !!data?.topic_pending || topic.isPending}
-              onClick={() => topic.mutate()}
-              aria-label={T.autoTopic.buttonAria}
-              className="shrink-0 rounded-full px-3 py-2.5 text-sm font-bold disabled:opacity-50"
-              style={{ background: "var(--surface)", color: "var(--accent)", border: "1.5px solid var(--accent)" }}
-            >
-              {T.autoTopic.buttonLabel}
-            </button>
-            <label className="sr-only" htmlFor="group-input">{T.group.inputLabel}</label>
-            <textarea
-              id="group-input"
-              {...FIELDS.postGroupPrompt.body}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                // PC では Enter で投稿、Shift+Enter で改行。スマホでは Enter は
-                // 改行（既定動作）にし、投稿は投稿ボタンで行う。日本語入力の
-                // 変換確定 Enter では投稿しない。
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !isTouchPrimary()) {
-                  e.preventDefault();
-                  submitDraft();
-                }
-              }}
-              rows={2}
-              placeholder={
-                waiting
-                  ? T.group.waitingPlaceholder
-                  : voiceWithheld
-                    ? T.group.voiceWaitingPlaceholder
-                    : roleplayMember
-                      ? T.group.roleplayPlaceholder(roleplayMember.display_name)
-                      : data?.self_join
-                        ? T.group.selfJoinPlaceholder
-                        : T.group.inputPlaceholder
-              }
-              className="min-w-0 flex-1 rounded-3xl px-4 py-2.5 text-base"
-              style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
-            />
-            <button
-              type="button"
-              disabled={post.isPending || waiting || voiceWithheld}
-              onClick={submitDraft}
-              className="shrink-0 rounded-full px-5 py-2.5 font-bold text-white disabled:opacity-50"
-              style={{ background: "var(--accent-bg)" }}
-            >
-              {roleplayMember ? T.group.speak : T.group.post}
-            </button>
-          </div>
+          <GroupComposer
+            serverDraft={state.data?.draft}
+            clearSignal={clearSignal}
+            restoredDraft={restoredDraft}
+            waiting={waiting}
+            voiceWithheld={voiceWithheld}
+            topicPending={!!data?.topic_pending}
+            topicBusy={topic.isPending}
+            postBusy={post.isPending}
+            roleplayName={roleplayMember?.display_name ?? null}
+            selfJoin={!!data?.self_join}
+            onTopic={() => topic.mutate()}
+            onSubmit={handleSubmitPrompt}
+            onError={setSendError}
+          />
           {sendError && <p className="pb-2 text-sm" style={{ color: "var(--danger)" }}>{sendError}</p>}
           {topicError && <p className="pb-2 text-sm" style={{ color: "var(--danger)" }}>{topicError}</p>}
         </div>
       )}
 
-      {settingsChar && (
-        <CharacterSettingsEditSheet character={settingsChar} onClose={() => setSettingsChar(null)} />
+      {iconMenu && (
+        <CharacterIconMenu
+          character={iconMenu.character}
+          anchor={iconMenu.anchor}
+          anchorId={iconMenu.anchorId}
+          groupMembers={(data?.members ?? [])
+            .filter((m) => m.character_id != null && m.character_id !== iconMenu.character.id)
+            .map((m) => ({ id: m.character_id!, display_name: m.display_name }))}
+          onClose={() => setIconMenu(null)}
+        />
       )}
 
       {historyChar && (
@@ -1859,6 +1977,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
             const reviewItem: PopoverMenuItem = {
               label: T.review.mode,
               icon: popoverIcons.reviewMode,
+              active: reviewMode,
               trailing: reviewMode ? T.common.on : T.common.off,
               onSelect: toggleReviewMode,
             };
@@ -1870,12 +1989,14 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               {
                 label: T.flavors.button,
                 icon: popoverIcons.flavor,
+                active: data.flavors.length > 0,
                 trailing: data.flavors.length > 0 ? String(data.flavors.length) : T.common.off,
                 onSelect: () => setShowFlavors(true),
               },
               {
                 label: T.groupMenu.autoTopic,
                 icon: popoverIcons.autoTopic,
+                active: data.auto_topic_enabled,
                 trailing: data.auto_topic_enabled ? T.common.on : T.common.off,
                 onSelect: () => setShowGroupAutoTopic(true),
               },
@@ -1884,6 +2005,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                 // 同じく、押した瞬間に ON/OFF を切り替える。
                 label: T.webSearch.button,
                 icon: popoverIcons.webSearch,
+                active: data.web_search_enabled,
                 trailing: data.web_search_enabled ? T.common.on : T.common.off,
                 disabled: webSearchToggle.isPending,
                 onSelect: () => webSearchToggle.mutate(!data.web_search_enabled),
@@ -1893,6 +2015,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                 ? [{
                     label: T.voice.settingsButton,
                     icon: popoverIcons.voice,
+                    active: voice.data.resolved_mode !== "off",
                     trailing: voice.data.resolved_mode === "auto" ? T.voice.modeAuto : voice.data.resolved_mode === "off" ? T.voice.modeOff : T.voice.modeManual,
                     onSelect: () => setShowVoiceSettings(true),
                   }]
@@ -1900,22 +2023,41 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
               {
                 label: T.chat.history,
                 icon: popoverIcons.history,
+                active: data.use_history,
                 trailing: data.use_history ? T.common.on : T.common.off,
                 disabled: historyToggle.isPending,
                 onSelect: () => historyToggle.mutate(!data.use_history),
               },
               {
                 label: data.is_favorite ? T.favorite.remove : T.favorite.add,
-                icon: popoverIcons.favorite,
+                icon: data.is_favorite ? popoverIcons.favoriteRemove : popoverIcons.favoriteAdd,
                 separatorBefore: true,
                 disabled: favoriteToggle.isPending,
                 onSelect: () => favoriteToggle.mutate(!data.is_favorite),
               },
               { label: T.groupMenu.rename, icon: popoverIcons.rename, onSelect: () => setShowRenameGroup(true) },
               { label: T.groupMenu.editMembers, icon: popoverIcons.members, onSelect: () => setShowEditMembers(true) },
-              { label: T.groupMenu.friendliness, icon: popoverIcons.friendliness, onSelect: () => setShowFriendliness(true) },
-              { label: T.groupMenu.tone, icon: popoverIcons.tone, onSelect: () => setShowTone(true) },
-              { label: T.groupMenu.options, icon: popoverIcons.options, onSelect: () => setShowOptions(true) },
+              {
+                label: T.groupMenu.friendliness,
+                icon: popoverIcons.friendliness,
+                active:
+                  data.friendliness_level !== 3 ||
+                  data.members.some((m) => m.friendliness_override !== null),
+                onSelect: () => setShowFriendliness(true),
+              },
+              {
+                label: T.groupMenu.tone,
+                icon: popoverIcons.tone,
+                active:
+                  data.tone_level !== 3 || data.members.some((m) => m.tone_override !== null),
+                onSelect: () => setShowTone(true),
+              },
+              {
+                label: T.groupMenu.options,
+                icon: popoverIcons.options,
+                active: data.allow_mobs || data.allow_narration,
+                onSelect: () => setShowOptions(true),
+              },
               { label: T.group.export, icon: popoverIcons.exportText, onSelect: () => setShowExport(true) },
               {
                 label: T.groupMenu.deleteGroup,

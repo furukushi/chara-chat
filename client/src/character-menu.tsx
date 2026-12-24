@@ -1,14 +1,18 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { bytesToBase64 } from "@hatch/space-sdk/client";
 import { api } from "./api";
 import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
 import { ReviewHistorySheet, ReviewStatusBadge, ReviewOutcome, DiffList, ReviewPromptResponse } from "./review";
 import { errMsg, FIELDS } from "./shared";
-import type { CharacterItem, CharacterSettingsTarget } from "./shared";
+import type { CharacterSettingsTarget } from "./shared";
 import { SheetHeader, useBackdropClose } from "./sheets";
 import { useVoiceSettings } from "./voice";
+import { CharacterAutoCreateForm } from "./character-auto-form";
+import type { AutoCreateInput } from "./character-auto-form";
+import type { SelectedImage } from "./image-edit";
 
 
 // ------------------------------------------------------------------ character settings menu
@@ -54,7 +58,7 @@ export function MenuSheet({
       aria-label={ariaLabel}
       {...backdropClose}
     >
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={title} closeAria={T.common.close} onClose={onClose} leading={leading} titleTruncate={leading ? true : titleTruncate} />
         <div className="mt-4 flex flex-col gap-2">
           {items.map((item) => (
@@ -95,6 +99,10 @@ export type PopoverMenuItem = {
   // 右端に出す現在の状態（ON/OFF・件数など。チャット／
   // グループ設定の吹き出し用）。説明文は付けない方針のまま、状態だけ添える。
   trailing?: string;
+  // 現在ON（有効・設定済み）の項目。アイコンを青（--accent）にして、
+  // 右端のON/OFF表示だけでは判別し辛い状態をアイコンでも示す。
+  // お気に入りはON時に黄色の塗り★（favoriteRemove）で示すため使わない。
+  active?: boolean;
   // この項目の上に区切り線を引く（danger 項目は従来通り自動で引く）。
   separatorBefore?: boolean;
 };
@@ -180,11 +188,20 @@ export const popoverIcons = {
       <circle cx="12" cy="12" r="3" />
     </PopoverIcon>
   ),
-  // お気に入りの★は小説ページと同じ黄色（--gold）で出す。
-  favorite: (
+  // 「お気に入りに登録」は白抜きの☆で黄色にせず、
+  // 「お気に入りを解除」は塗りの★を小説ページと同じ黄色（--gold）で出す。
+  favoriteAdd: (
+    <PopoverIcon>
+      <path d="m12 3 2.7 5.6 6.1.8-4.5 4.3 1.1 6.1-5.4-2.9-5.4 2.9 1.1-6.1L3.2 9.4l6.1-.8L12 3Z" />
+    </PopoverIcon>
+  ),
+  favoriteRemove: (
     <span className="flex shrink-0" style={{ color: "var(--gold)" }}>
       <PopoverIcon>
-        <path d="m12 3 2.7 5.6 6.1.8-4.5 4.3 1.1 6.1-5.4-2.9-5.4 2.9 1.1-6.1L3.2 9.4l6.1-.8L12 3Z" />
+        <path
+          d="m12 3 2.7 5.6 6.1.8-4.5 4.3 1.1 6.1-5.4-2.9-5.4 2.9 1.1-6.1L3.2 9.4l6.1-.8L12 3Z"
+          fill="currentColor"
+        />
       </PopoverIcon>
     </span>
   ),
@@ -400,7 +417,13 @@ export function CellMenuPopover({
             className="popover-menu-item flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm disabled:opacity-50"
             style={{ color: item.danger ? "var(--danger)" : "var(--text)" }}
           >
-            <span className="flex shrink-0 items-center" aria-hidden="true">{item.icon}</span>
+            <span
+              className="flex shrink-0 items-center"
+              aria-hidden="true"
+              style={item.active ? { color: "var(--accent)" } : undefined}
+            >
+              {item.icon}
+            </span>
             <span className="min-w-0 flex-1 truncate">{item.label}</span>
             {item.trailing && (
               <span className="shrink-0 text-xs font-bold" style={{ color: "var(--dim)" }}>{item.trailing}</span>
@@ -439,8 +462,12 @@ export function ActiveSettingBadges({
   );
 }
 
-/** 個人タブのセル「⋯」から開く設定の吹き出し。
- * 項目はアイコン＋名前だけで、押すと各項目のウィンドウが開く。 */
+/** 個人タブのセル「⋯」と、チャット画面のキャラアイコンから開く
+ * 設定の吹き出し。項目はアイコン＋名前だけで、押すと各項目の
+ * ウィンドウが開く。onDelete を渡さない場合は「キャラクターを削除」
+ * を出さない（チャット画面のアイコンから開く時は削除を省く）。
+ * onEditImage / onSetCategory を渡さない間はその項目を選べない
+ * （チャット画面では一覧データの取得が終わるまで待つため）。 */
 export function CharacterCellMenuPopover({
   character,
   anchor,
@@ -453,16 +480,16 @@ export function CharacterCellMenuPopover({
   onVoiceSettings,
   onDelete,
 }: {
-  character: CharacterItem;
+  character: { display_name: string };
   anchor: PopoverAnchor;
   anchorId: string;
   onClose: () => void;
   onEditSettings: () => void;
-  onEditImage: () => void;
+  onEditImage?: () => void;
   onRename: () => void;
-  onSetCategory: () => void;
+  onSetCategory?: () => void;
   onVoiceSettings: () => void;
-  onDelete: () => void;
+  onDelete?: () => void;
 }) {
   // 音声読み上げ: 全体ONの時だけ「音声設定」を出す。
   // シート自体は呼び出し側が持つ（吹き出しを閉じるとこの部品ごと
@@ -470,13 +497,15 @@ export function CharacterCellMenuPopover({
   const voiceSettings = useVoiceSettings();
   const items: PopoverMenuItem[] = [
     { label: T.characterMenu.editSettings, icon: popoverIcons.editSettings, onSelect: onEditSettings },
-    { label: T.characterMenu.editImage, icon: popoverIcons.editImage, onSelect: onEditImage },
+    { label: T.characterMenu.editImage, icon: popoverIcons.editImage, onSelect: onEditImage ?? (() => {}), disabled: !onEditImage },
     { label: T.characterMenu.rename, icon: popoverIcons.rename, onSelect: onRename },
-    { label: T.characterMenu.setCategory, icon: popoverIcons.setCategory, onSelect: onSetCategory },
+    { label: T.characterMenu.setCategory, icon: popoverIcons.setCategory, onSelect: onSetCategory ?? (() => {}), disabled: !onSetCategory },
     ...(voiceSettings.data?.enabled
       ? [{ label: T.voice.characterSettings, icon: popoverIcons.voice, onSelect: onVoiceSettings }]
       : []),
-    { label: T.characterMenu.deleteCharacter, icon: popoverIcons.delete, onSelect: onDelete, danger: true },
+    ...(onDelete
+      ? [{ label: T.characterMenu.deleteCharacter, icon: popoverIcons.delete, onSelect: onDelete, danger: true }]
+      : []),
   ];
   return (
     <CellMenuPopover
@@ -501,6 +530,7 @@ function SettingsReviewSection({ characterId, characterName }: { characterId: nu
   const [showHistory, setShowHistory] = useState(false);
   const [tidyError, setTidyError] = useState("");
   const [tidyDone, setTidyDone] = useState(false);
+  const [showRebuild, setShowRebuild] = useState(false);
   // 指示書の本文表示: 「指示書に沿って整理」欄で
   // 指示書そのものを読めるようにする。正本はサーバ側（settings-guide.ts）
   // にあるため、開いた時に getSettingsGuide で取得して欄内に展開する
@@ -529,6 +559,8 @@ function SettingsReviewSection({ characterId, characterName }: { characterId: nu
       setTidyError("");
       setTidyDone(true);
       queryClient.invalidateQueries({ queryKey: ["reviewHistory", characterId] });
+      // 一覧上部の進行中セル（整理中）へすぐ反映する。
+      queryClient.invalidateQueries({ queryKey: ["pendingReviewApprovals"] });
     },
     onError: (e) => {
       setTidyDone(false);
@@ -542,6 +574,8 @@ function SettingsReviewSection({ characterId, characterName }: { characterId: nu
       setReviewError("");
       setReviewDone(true);
       queryClient.invalidateQueries({ queryKey: ["reviewHistory", characterId] });
+      // 一覧上部の進行中セル（レビュー中）へすぐ反映する。
+      queryClient.invalidateQueries({ queryKey: ["pendingReviewApprovals"] });
     },
     onError: (e) => {
       setReviewDone(false);
@@ -665,10 +699,122 @@ function SettingsReviewSection({ characterId, characterName }: { characterId: nu
           </button>
         </div>
       </div>
+      {/* 一から作り直す: 設定レビュー欄の一番下。名前・説明・画像だけ
+          から設定を作り直し、承認で置き換える。 */}
+      <button
+        type="button"
+        onClick={() => setShowRebuild(true)}
+        className="mt-3 w-full rounded-full px-4 py-2.5 font-bold"
+        style={{ background: "var(--surface-alt)", color: "var(--danger)" }}
+      >
+        {T.characterAutoCreate.rebuildButton}
+      </button>
       {showHistory && (
         <ReviewHistorySheet characterId={characterId} characterName={characterName} onClose={() => setShowHistory(false)} />
       )}
+      {showRebuild && (
+        <CharacterRebuildSheet characterId={characterId} onClose={() => setShowRebuild(false)} />
+      )}
     </>
+  );
+}
+
+/** 現在の画像を作り直しフォームの初期値にする。元画像がそのまま
+ * 送れる大きさ・形式ならバイト列を変えずに使い、大きすぎる場合は
+ * 512px の JPEG へ縮小する（触らなければ承認後も同じ画像になる）。 */
+async function prepareCurrentImage(url: string): Promise<SelectedImage | null> {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    // サーバ側の画像読み取りは JPEG / PNG 対象のため、WebP や大きすぎる
+    // 画像は 512px 以内の JPEG へ変換する。
+    const passthrough = ["image/png", "image/jpeg"];
+    if (passthrough.includes(blob.type) && blob.size <= 1_400_000) {
+      return { image_base64: bytesToBase64(new Uint8Array(await blob.arrayBuffer())), image_mime: blob.type };
+    }
+    const bitmap = await createImageBitmap(blob);
+    try {
+      const scale = Math.min(1, 512 / Math.max(bitmap.width, bitmap.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const ctx2d = canvas.getContext("2d");
+      if (!ctx2d) return null;
+      ctx2d.fillStyle = "#ffffff";
+      ctx2d.fillRect(0, 0, canvas.width, canvas.height);
+      ctx2d.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL("image/jpeg", 0.9);
+      return { image_base64: dataUrl.split(",")[1] ?? "", image_mime: "image/jpeg" };
+    } finally {
+      bitmap.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** 「一から作り直す」のウィンドウ。自動作成とほぼ同じ入力で、名前と
+ * 画像は現在のものを初期値にし、説明は空から書く。現在の設定は
+ * 生成・見直しの材料に使わない。 */
+function CharacterRebuildSheet({ characterId, onClose }: { characterId: number; onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const backdrop = useBackdropClose(onClose);
+  const [initial, setInitial] = useState<AutoCreateInput | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getCharacterSettings({ character_id: characterId })
+      .then(async (data) => {
+        const image = data.image_url ? await prepareCurrentImage(data.image_url) : null;
+        if (!cancelled) setInitial({ name: data.name, description: "", image });
+      })
+      .catch(() => {
+        if (!cancelled) setLoadError(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [characterId]);
+  return (
+    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.characterAutoCreate.rebuildTitle} {...backdrop}>
+      <div
+        className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5"
+        style={{ background: "var(--surface)", color: "var(--text)" }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <SheetHeader title={T.characterAutoCreate.rebuildTitle} closeAria={T.common.close} onClose={onClose} />
+        <p className="mt-2 mb-4 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+          {T.characterAutoCreate.rebuildIntro}
+        </p>
+        {loadError ? (
+          <p className="py-8 text-center text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
+        ) : !initial ? (
+          <p className="py-8 text-center text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>
+        ) : (
+          <CharacterAutoCreateForm
+            initial={initial}
+            submitLabel={T.characterAutoCreate.submit}
+            submittingLabel={T.characterAutoCreate.submitting}
+            failLabel={T.characterAutoCreate.rebuildSubmitFailed}
+            onSubmit={async (input) => {
+              await api.submitCharacterRebuild({
+                character_id: characterId,
+                name: input.name,
+                description: input.description,
+                ...(input.image
+                  ? { image_base64: input.image.image_base64, image_mime: input.image.image_mime }
+                  : {}),
+              });
+              void queryClient.invalidateQueries({ queryKey: ["characterCreateDrafts"] });
+              void queryClient.invalidateQueries({ queryKey: ["home"] });
+              onClose();
+            }}
+          />
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -691,7 +837,7 @@ export function CharacterReviewSheet({
 }) {
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.settingsEdit.reviewAria(character.display_name)}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.settingsEdit.reviewTitle} closeAria={T.settingsEdit.reviewBack} onClose={onBack} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.settingsEdit.reviewIntro}
@@ -720,7 +866,7 @@ type AutoReviewItem = ApiResponse<typeof api, "getChatState">["auto_reviews"][nu
 export function AutoReviewResultSheet({ reviews, onClose }: { reviews: AutoReviewItem[]; onClose: () => void }) {
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.autoReview.resultTitle}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.autoReview.resultTitle} closeAria={T.autoReview.closeAria} onClose={onClose} size="sm" />
         <div className="mt-4 flex flex-col gap-4">
           {reviews.map((r) => (

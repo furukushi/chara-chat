@@ -160,6 +160,12 @@ interface SePlayback {
    * だけ、2=1・4・7…文字目だけ鳴らす。空白があると数え直す。
    */
   thin?: number;
+  /**
+   * 音声の重複再生（SEごとの設定）。true なら間隔ごとに
+   * 複数のSEを重ねて鳴らし、false（既定）なら次のSEが始まる時に前のSEを
+   * 停止して次のSEを再生する。
+   */
+  overlap?: boolean;
 }
 
 /**
@@ -207,11 +213,19 @@ function withSpeakerIcon(
 
 interface PlayItem {
   key: string;
+  /** 音声URL。無音の高速文字送り（silent）では空文字。 */
   url: string;
   /** 対象チャット（再生中セルの表示用）。 */
   chat?: PlayChatInfo;
   /** SE再生の時だけ付く（読み上げは無し）。 */
   se?: SePlayback;
+  /**
+   * 音声設定が無い発言などを、音を出さず高速文字送り
+   * （60fpsで1フレームに1文字）で表示する項目か。自動再生と
+   * 手動の連続再生で、読み上げ・SEのある発言と同じキューに入れて
+   * 順番・「次へ」・一時停止をそろえるために使う。text が本文。
+   */
+  silent?: boolean;
   /**
    * 読み上げの吹き出し本文。渡すと再生時にSEと同じように1文字ずつ
    * 表示する（間隔は音声の長さ・再生速度にかかわらず70ms固定）。サンプル再生など吹き出しでない
@@ -387,6 +401,35 @@ const TTS_REVEAL_INTERVAL_MS = 70;
 // DELIMITER_CHARS / CLOSER_CHARS と同じ集合に保つこと。
 const SE_DELIMITER_CHARS = new Set([..."。！？、!?，．.；;：:…‥"]);
 const SE_CLOSER_CHARS = new Set([..."」』）)】〕〉》”’\"'"]);
+
+/**
+ * 無音の高速文字送りの間隔。自動再生で声が無い発言を出す時の
+ * 高速文字送り（reveal.tsx）と同じく、60fpsで1フレームに1文字。
+ */
+const SILENT_REVEAL_FRAME_MS = 1000 / 60;
+
+/** 無音の高速文字送りの刻み（1文字ごとに、その文字までの長さ）。 */
+function silentRevealSteps(text: string): { offsetMs: number; revealUpTo: number }[] {
+  const steps: { offsetMs: number; revealUpTo: number }[] = [];
+  let utf16 = 0;
+  for (const ch of text) {
+    utf16 += ch.length;
+    steps.push({ offsetMs: steps.length * SILENT_REVEAL_FRAME_MS, revealUpTo: utf16 });
+  }
+  return steps;
+}
+
+/**
+ * 無音の高速文字送りにかかる時間（ms）。最後の文字が出た次の
+ * フレームで終わる。動きを減らす設定では文字送りせず全文を
+ * 一度に出すため、1フレーム分だけにする。
+ */
+function silentDurationMs(text: string): number {
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    return SILENT_REVEAL_FRAME_MS;
+  }
+  return Math.max(SILENT_REVEAL_FRAME_MS, Array.from(text).length * SILENT_REVEAL_FRAME_MS);
+}
 
 interface SeStep {
   /** 再生開始からの位置（ms）。 */
@@ -824,14 +867,17 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
   const tokenRef = useRef(0);
   const objectUrlRef = useRef<string | null>(null);
   const currentItemRef = useRef<PlayItem | null>(null);
-  // SE再生（WebAudio）用: 間隔がSEの長さより短くても重ねて鳴らせるよう
-  // <audio> ではなく AudioBufferSourceNode を並べて予約する。
+  // SE再生（WebAudio）用: 重複ありでは間隔がSEの長さより短くても
+  // 重ねて鳴らせるよう、<audio> ではなく AudioBufferSourceNode を
+  // 並べて予約する。重複なしでは次のSEの開始時刻に前の音源を止める。
   const audioCtxRef = useRef<AudioContext | null>(null);
   const seSourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const seTimerRef = useRef<number | null>(null);
   // SEの刻みに合わせて文字を出すタイマー群。
   const seRevealTimersRef = useRef<number[]>([]);
   const seActiveRef = useRef(false);
+  // 無音の高速文字送りが進行中か（SEと同じタイマー・位置の控えを使う）。
+  const silentActiveRef = useRef(false);
   // SE再生の一時停止。予約済みの音源は
   // その場で止められないため、一時停止では音源とタイマーを止めて
   // 位置を控え、再開ではその位置から残りの刻みを予約し直す。
@@ -885,7 +931,11 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
       if (!item.durationMs || item.durationMs <= 0) return null;
       starts.push(totalSec);
       totalSec += item.durationMs / 1000;
-      if (i < playlist.length - 1) totalSec += (item.gapAfterMs ?? CONTINUOUS_GAP_MS) / 1000;
+      // 次が無音の高速文字送りの時は間を空けず、前の会話が
+      // 終わったらすぐ文字送りを始める（onEnded と同じ扱い）。
+      if (i < playlist.length - 1 && !playlist[i + 1]!.silent) {
+        totalSec += (item.gapAfterMs ?? CONTINUOUS_GAP_MS) / 1000;
+      }
     }
     return { starts, totalSec };
   }, []);
@@ -992,8 +1042,8 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
     return promise;
   }, []);
 
-  // SE再生を止める（予約済みの音源と終了タイマーを取り消す）。
-  // 文字送り表示も全文へ戻す。
+  // SE再生と無音の高速文字送りを止める（予約済みの音源と
+  // 終了タイマーを取り消す）。文字送り表示も全文へ戻す。
   const stopSe = useCallback(() => {
     if (seTimerRef.current !== null) {
       window.clearTimeout(seTimerRef.current);
@@ -1016,6 +1066,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
     }
     seSourcesRef.current = [];
     seActiveRef.current = false;
+    silentActiveRef.current = false;
     seStartedAtRef.current = null;
     seLevelRef.current = null;
   }, []);
@@ -1061,9 +1112,16 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
       const entries: [string, number][] = [];
       if (item.se?.text !== undefined || item.text !== undefined) {
         let upTo = 0;
-        if (positionSec > 0) {
-          const steps =
-            item.se?.text !== undefined
+        if (
+          item.silent &&
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ) {
+          // 動きを減らす設定では無音の文字送りをせず全文を出す。
+          upTo = item.text!.length;
+        } else if (positionSec > 0) {
+          const steps = item.silent
+            ? silentRevealSteps(item.text!)
+            : item.se?.text !== undefined
               ? buildSeSteps(
                   item.se.text,
                   Math.max(20, item.se.intervalMs),
@@ -1120,12 +1178,74 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
       // 継ぎ目の無音が延びて途切れて聞こえることがあったため、先読みを
       // 深くして取得に数吹き出し分の猶予を持たせる。
       for (const upcoming of queueRef.current.slice(0, 3)) {
-        void fetchBlob(upcoming.url).catch(() => undefined);
+        if (upcoming.url) void fetchBlob(upcoming.url).catch(() => undefined);
+      }
+      if (item.silent) {
+        // 無音の高速文字送り: 音声設定が無い発言などを、読み上げ・
+        // SEと同じキューで順に表示する。取得は無く、その場で
+        // 1フレームに1文字ずつ出し、終わったら連続再生の次へ進む。
+        const text = item.text ?? "";
+        const totalMs = silentDurationMs(text);
+        item.durationMs = totalMs;
+        if (pausedRef.current) {
+          // 一時停止中に次へ・シークで移った場合は、文字送りを
+          // 始めず位置だけ控える。再開ボタンでこの位置から送る。
+          audio.pause();
+          sePausedRef.current = { key: item.key, positionSec: resumeAt };
+          loadingRef.current = false;
+          setPlaying(false);
+          publishSeek(resumeAt, totalMs / 1000);
+          return;
+        }
+        silentActiveRef.current = true;
+        audio.pause();
+        sePausedRef.current = null;
+        seStartedAtRef.current = { perfMs: performance.now(), resumeAtSec: resumeAt };
+        loadingRef.current = false;
+        setPlaying(true);
+        if (item.continuous && !opts?.suppressScroll) scrollToPlayingBubble(item.key);
+        const resumeMs = resumeAt * 1000;
+        if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+          updateSeReveal(item.key, text.length);
+        } else {
+          const steps = silentRevealSteps(text);
+          const due = steps.filter((step) => step.offsetMs <= resumeMs);
+          updateSeReveal(item.key, due.length ? due[due.length - 1]!.revealUpTo : 0);
+          seRevealTimersRef.current = steps
+            .filter((step) => step.offsetMs > resumeMs)
+            .map((step) =>
+              window.setTimeout(() => {
+                if (tokenRef.current === token) updateSeReveal(item.key, step.revealUpTo);
+              }, step.offsetMs - resumeMs),
+            );
+        }
+        publishSeek(resumeAt, totalMs / 1000);
+        const seekStartedAt = performance.now();
+        seSeekTimerRef.current = window.setInterval(() => {
+          if (tokenRef.current === token) {
+            publishSeek(
+              Math.min(totalMs / 1000, resumeAt + (performance.now() - seekStartedAt) / 1000),
+              totalMs / 1000,
+            );
+          }
+        }, 250);
+        seTimerRef.current = window.setTimeout(() => {
+          seTimerRef.current = null;
+          if (seSeekTimerRef.current !== null) {
+            window.clearInterval(seSeekTimerRef.current);
+            seSeekTimerRef.current = null;
+          }
+          silentActiveRef.current = false;
+          seStartedAtRef.current = null;
+          if (tokenRef.current === token) advanceRef.current();
+        }, Math.max(0, totalMs - resumeMs));
+        return;
       }
       if (item.se) {
         // SE再生: 読み上げの代わりに指定SEを
-        // 台詞の文字数分、または一回だけ、間隔を空けて鳴らす。間隔が
-        // SEの長さより短い場合に重ねて鳴らせるよう WebAudio で予約する。
+        // 台詞の文字数分、または一回だけ、間隔を空けて鳴らす。
+        // 重複ありでは間隔がSEの長さより短い場合も重ねて鳴らせるよう
+        // WebAudio で予約し、重複なしでは次のSEの開始で前を止める。
         audio.pause();
         const se = item.se;
         void (async () => {
@@ -1184,12 +1304,23 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
             const sources: AudioBufferSourceNode[] = [];
             // 鳴らすのは間引きで残った文字の刻みだけ。表示の刻みは
             // 間引いた文字の分も含めて全文字分ある。
-            for (const step of steps) {
-              if (!step.sound || step.offsetMs < resumeMs) continue;
+            const soundSteps = steps.filter(
+              (step) => step.sound && step.offsetMs >= resumeMs,
+            );
+            for (let i = 0; i < soundSteps.length; i++) {
+              const step = soundSteps[i]!;
               const source = ctx.createBufferSource();
               source.buffer = buffer;
               source.connect(ctx.destination);
               source.start(startAt + (step.offsetMs - resumeMs) / 1000);
+              // 音声の重複再生なし: 次のSEが始まる時刻に前のSEを
+              // 停止する（区切り記号の間や間引きで次の刻みが離れて
+              // いる場合は、その開始まで鳴らし続ける）。最後のSEは
+              // 最後まで鳴らす。
+              const nextStep = soundSteps[i + 1];
+              if (se.overlap === false && nextStep) {
+                source.stop(startAt + (nextStep.offsetMs - resumeMs) / 1000);
+              }
               sources.push(source);
             }
             seSourcesRef.current = sources;
@@ -1581,6 +1712,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
       const sameItemLoaded =
         index === playlistIndexRef.current &&
         !targetItem.se &&
+        !targetItem.silent &&
         gapTimerRef.current === null &&
         !gapPendingRef.current &&
         !loadingRef.current &&
@@ -1658,8 +1790,12 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
       // 空いている間は次をキューに残し、再生中表示のままにする
       // （停止・別の再生で取り消せる）。次の音声は先に取得しておき、
       // 間が取得待ちで延びないようにする。
-      const gapMs = currentItemRef.current?.gapAfterMs ?? CONTINUOUS_GAP_MS;
-      void fetchBlob(next.url).catch(() => undefined);
+      // 次が無音の高速文字送りの時は間を空けず、前の会話が
+      // 終わったらすぐ文字送りを始める。
+      const gapMs = next.silent
+        ? 0
+        : (currentItemRef.current?.gapAfterMs ?? CONTINUOUS_GAP_MS);
+      if (next.url) void fetchBlob(next.url).catch(() => undefined);
       if (pausedRef.current) {
         // 終了と一時停止が重なった場合は、再開まで次へ進まない。
         clearGap();
@@ -1694,7 +1830,8 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
   // 再生中・取得中・連続再生の間の待ちのいずれでも一時停止でき、
   // 位置とキューを保ったまま再開できる。SE再生は予約済みの音源を
   // その場で止められないため、音源とタイマーを止めて位置を控え、
-  // 再開ではその位置から残りの刻みを予約し直す。
+  // 再開ではその位置から残りの刻みを予約し直す。無音の高速
+  // 文字送りも同じくタイマーを止めて位置を控える。
   const togglePause = useCallback(() => {
     const item = currentItemRef.current;
     if (!item) return;
@@ -1710,11 +1847,11 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
         return;
       }
       setPlaying(true);
-      if (item.se) {
+      if (item.se || item.silent) {
         const pausedSe = sePausedRef.current;
         if (pausedSe && pausedSe.key === item.key) {
-          // 控えた位置から残りの刻みを鳴らし直す。吹き出しへの
-          // スクロールはし直さない。
+          // 控えた位置から残りの刻みを鳴らし直す（無音の文字送りは
+          // 続きから送る）。吹き出しへのスクロールはし直さない。
           startItem(item, pausedSe.positionSec, { suppressScroll: true });
         }
         // 取得中なら、取得が終わった時点で一時停止でないことを見て鳴らす。
@@ -1738,8 +1875,8 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
         gapTimerRef.current = null;
         gapPendingRef.current = true;
       }
-      if (item.se) {
-        if (seActiveRef.current && seStartedAtRef.current) {
+      if (item.se || item.silent) {
+        if ((seActiveRef.current || silentActiveRef.current) && seStartedAtRef.current) {
           const positionSec =
             seStartedAtRef.current.resumeAtSec +
             (performance.now() - seStartedAtRef.current.perfMs) / 1000;
@@ -1764,7 +1901,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
   // 再生中の異常（error）や進行停止からの復帰。位置を保って読み直す。
   const recover = useCallback(() => {
     const item = currentItemRef.current;
-    if (!item || item.se || recoverCountRef.current >= 2) {
+    if (!item || item.se || item.silent || recoverCountRef.current >= 2) {
       setPlaying(false);
       return;
     }
@@ -1789,6 +1926,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
       const key = currentItemRef.current?.key ?? null;
       if (
         seActiveRef.current ||
+        silentActiveRef.current ||
         loadingRef.current ||
         !audio ||
         audio.paused ||
@@ -1937,7 +2075,13 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
           // 連続再生の間は再生中表示を保つ（終わった直後の pause で
           // 停止表示へ戻さない）。停止時は先に間を取り消してから
           // pause するため、ここは通常通り効く。
-          if (gapTimerRef.current === null && !seActiveRef.current) setPlaying(false);
+          if (
+            gapTimerRef.current === null &&
+            !seActiveRef.current &&
+            !silentActiveRef.current
+          ) {
+            setPlaying(false);
+          }
         }}
         onEnded={onEnded}
         onLoadedMetadata={(e) => {
@@ -2068,6 +2212,7 @@ function MinimizedNowPlayingCell({
       y: Math.min(Math.max(18, y), Math.max(18, window.innerHeight - height - 8)),
     };
   }, []);
+  // 画面回転・リサイズでセルが画面外へ出たら中へ戻す。
   // 非表示中の画面回転も考慮し、再表示時は描画前に座標を補正する。
   useLayoutEffect(() => {
     if (!pos) return;
@@ -2574,14 +2719,18 @@ export function VoiceBubbleButton({
     "flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold disabled:opacity-60";
 
   if (item.status === "skip") {
+    // 音声設定が未設定・読まない指定の分と、声ファイルが無い分は、
+    // 連続再生の並びに入れるためだけに項目があり、吹き出し下には
+    // 何も出さない（声が無い発言は連続再生・自動再生で高速文字送り
+    // になる）。SEの実体が無い時と使える声が無い時だけ、その旨を
+    // 表示する。
+    if (item.reason !== "se_missing" && item.reason !== "no_voice") {
+      return null;
+    }
     return (
       <div className={wrapClass}>
         <span className="rounded-full px-2.5 py-0.5 text-xs" style={chipStyle(false)}>
-          {item.reason === "voice_missing"
-            ? T.voice.voiceMissing
-            : item.reason === "se_missing"
-              ? T.voice.seMissing
-              : T.voice.noVoice}
+          {item.reason === "se_missing" ? T.voice.seMissing : T.voice.noVoice}
         </span>
       </div>
     );
@@ -2622,6 +2771,7 @@ export function VoiceBubbleButton({
                 text: body,
                 once: item.se_play === "once",
                 thin: item.se_thin,
+                overlap: item.se_overlap,
               },
               undefined,
               chatWithSpeaker,
@@ -2725,7 +2875,35 @@ export function VoiceBubbleButton({
   );
 }
 
-/** 音声状態の項目列から再生キューを組む（生成済み・SE再生分だけ）。
+/**
+ * 音声設定が無い発言などの無音の高速文字送り項目を組む。
+ * 自動再生（reveal.tsx）で声が無い発言を同じキューへ入れる時と、
+ * 手動の連続再生で音声なしの吹き出しを順番に表示する時に使う。
+ * item があれば話者アイコンを付ける（縮小セルの人物が追随する）。
+ */
+export function voiceSilentPlayItem(
+  targetKind: "chat" | "group",
+  targetId: number,
+  messageId: number,
+  body: string,
+  chat?: PlayChatInfo,
+  item?: VoiceItem,
+): PlayItem {
+  return {
+    key: `${targetKind}:${targetId}:${messageId}`,
+    url: "",
+    silent: true,
+    text: body,
+    gapAfterMs: item?.gap_after_ms ?? CONTINUOUS_GAP_MS,
+    durationMs: silentDurationMs(body),
+    chat: item ? withSpeakerIcon(chat, item) : chat,
+  };
+}
+
+/** 音声状態の項目列から連続再生の並びを組む。生成済み・SE再生分は
+ *  音声として、音声設定が無い分（status=skip）は無音の高速
+ *  文字送りとして同じ並びに入れる（先の会話だけ見えている状態に
+ *  しないため）。未生成・生成失敗・期限切れの分は入れない。
  *  各項目の対象チャット表示には、その吹き出しの話者アイコンを付ける
  *  （縮小セルの人物が話者の切り替わりに追随する）。 */
 export function voicePlayItems(
@@ -2758,6 +2936,7 @@ export function voicePlayItems(
             text,
             once: i.se_play === "once",
             thin: i.se_thin,
+            overlap: i.se_overlap,
           },
           gapAfterMs: i.gap_after_ms,
           durationMs,
@@ -2777,6 +2956,12 @@ export function voicePlayItems(
         },
       ];
     }
+    if (i.status === "skip") {
+      const body = bodies?.get(i.message_id);
+      if (body !== undefined) {
+        return [voiceSilentPlayItem(targetKind, targetId, i.message_id, body, chat, i)];
+      }
+    }
     return [];
   });
 }
@@ -2794,7 +2979,7 @@ function usePlayAfterGeneration(args: {
   key: string;
   enabled: boolean;
   generating: boolean;
-  readyItems: PlayItem[];
+  sequenceItems: PlayItem[];
 }): { waiting: boolean; startWaiting: () => void; cancelWaiting: () => void } {
   const player = useVoicePlayer();
   const [waitingKey, setWaitingKey] = useState<string | null>(null);
@@ -2811,7 +2996,7 @@ function usePlayAfterGeneration(args: {
     }
     if (args.generating) return;
     setWaitingKey(null);
-    const items = latestRef.current.readyItems;
+    const items = latestRef.current.sequenceItems;
     if (items.length) playerRef.current.playQueue(items);
   }, [waiting, args.enabled, args.generating]);
   return {
@@ -2848,14 +3033,20 @@ function VoiceAllPlayButtons({
       void queryClient.invalidateQueries({ queryKey: ["voice-state", targetKind, targetId] }),
   });
   const items = state?.items ?? [];
-  const readyItems = voicePlayItems(targetKind, targetId, items, bodies, chat);
+  // 並びには音声設定が無い分も無音の高速文字送りとして入る。
+  // ボタンの件数も、音声設定が無いキャラの会話を含めて
+  // 連続再生できる分を数える（未生成・生成失敗等は含めない）。
+  // ボタンを出すかどうかは従来通り音声がある分で決める。
+  const sequenceItems = voicePlayItems(targetKind, targetId, items, bodies, chat);
+  const playableCount = sequenceItems.length;
+  const audioReadyCount = sequenceItems.filter((i) => !i.silent).length;
   const generating = items.some((i) => i.status === "queued" || i.status === "running");
   const enabled = !!state?.enabled && state.resolved_mode !== "off" && items.length > 0;
   const { waiting, startWaiting, cancelWaiting } = usePlayAfterGeneration({
     key: `all:${targetKind}:${targetId}`,
     enabled,
     generating,
-    readyItems,
+    sequenceItems,
   });
   if (!enabled || !state) return null;
   const generatable =
@@ -2866,12 +3057,12 @@ function VoiceAllPlayButtons({
     );
   const allPlaying =
     player.currentKey != null &&
-    player.nowPlaying?.total === readyItems.length &&
-    readyItems.some((i) => i.key === player.currentKey) &&
+    player.nowPlaying?.total === sequenceItems.length &&
+    sequenceItems.some((i) => i.key === player.currentKey) &&
     (player.playing || player.paused || player.queue.length > 0);
   return (
     <>
-      {(readyItems.length > 0 || generating) && (
+      {(audioReadyCount > 0 || generating) && (
         <button
           type="button"
           className="rounded-full px-3 py-1 text-xs font-bold"
@@ -2884,14 +3075,14 @@ function VoiceAllPlayButtons({
                 ? player.stop()
                 : generating
                   ? startWaiting()
-                  : player.playQueue(readyItems)
+                  : player.playQueue(sequenceItems)
           }
         >
           {waiting
-            ? `⏳ ${T.voice.playAfterGeneration}（${readyItems.length}/${items.length}）`
+            ? `⏳ ${T.voice.playAfterGeneration}（${playableCount}/${items.length}）`
             : allPlaying
               ? <><StopGlyph />{T.voice.batchStop}</>
-              : <><PlayGlyph />{T.voice.allPlay}（{readyItems.length}/{items.length}）</>}
+              : <><PlayGlyph />{T.voice.allPlay}（{playableCount}/{items.length}）</>}
         </button>
       )}
       {generatable && (
@@ -2928,8 +3119,9 @@ export function VoiceAllPlayBar(props: {
   // 一番上に常時置くため、空の余白だけが残らないようにする。
   if (!state?.enabled || state.resolved_mode === "off" || !state.items.length) return null;
   const hasButton =
-    voicePlayItems(props.targetKind, props.targetId, state.items, props.bodies, props.chat)
-      .length > 0 ||
+    voicePlayItems(props.targetKind, props.targetId, state.items, props.bodies, props.chat).some(
+      (i) => !i.silent,
+    ) ||
     state.items.some((i) => i.status === "queued" || i.status === "running") ||
     (state.tool_available &&
       state.items.some(
@@ -2979,7 +3171,13 @@ export function VoiceBatchBar({
   const items = (batch?.message_ids ?? [])
     .map((id) => state?.items.find((i) => i.message_id === id))
     .filter((i): i is VoiceItem => !!i);
-  const readyItems = voicePlayItems(targetKind, targetId, items, bodies, chat);
+  // 並びには音声設定が無い分も無音の高速文字送りとして入る。
+  // ボタンの件数も、音声設定が無いキャラの会話を含めて
+  // 連続再生できる分を数える（未生成・生成失敗等は含めない）。
+  // ボタンを出すかどうかは従来通り音声がある分で決める。
+  const sequenceItems = voicePlayItems(targetKind, targetId, items, bodies, chat);
+  const playableCount = sequenceItems.length;
+  const audioReadyCount = sequenceItems.filter((i) => !i.silent).length;
   const generating = items.some((i) => i.status === "queued" || i.status === "running");
   const enabled =
     !!state?.enabled && state.resolved_mode !== "off" && !!batch && batch.total_count >= 2;
@@ -2987,7 +3185,7 @@ export function VoiceBatchBar({
     key: `batch:${targetKind}:${targetId}:${requestId}`,
     enabled,
     generating,
-    readyItems,
+    sequenceItems,
   });
   if (!enabled || !state || !batch) return null;
   // stale（本文変更・区切り記号の間が0.5秒でない旧音声）も
@@ -2998,13 +3196,16 @@ export function VoiceBatchBar({
       (i) =>
         i.status === "none" || i.status === "failed" || i.status === "expired" || i.status === "stale",
     );
+  // 音声がある分が無く、生成もできない生成分（音声なしだけ等）では
+  // 空の行を出さない。
+  if (audioReadyCount === 0 && !generating && !generatable) return null;
   const batchPlaying =
     player.currentKey != null &&
-    readyItems.some((i) => i.key === player.currentKey) &&
+    sequenceItems.some((i) => i.key === player.currentKey) &&
     (player.playing || player.paused || player.queue.length > 0);
   return (
     <div className="my-2 flex flex-wrap items-center gap-1.5">
-      {(readyItems.length > 0 || generating) && (
+      {(audioReadyCount > 0 || generating) && (
         <button
           type="button"
           className="rounded-full px-3 py-1 text-xs font-bold"
@@ -3017,14 +3218,14 @@ export function VoiceBatchBar({
                 ? player.stop()
                 : generating
                   ? startWaiting()
-                  : player.playQueue(readyItems)
+                  : player.playQueue(sequenceItems)
           }
         >
           {waiting
-            ? `⏳ ${T.voice.playAfterGeneration}（${readyItems.length}/${batch.total_count}）`
+            ? `⏳ ${T.voice.playAfterGeneration}（${playableCount}/${batch.total_count}）`
             : batchPlaying
               ? <><StopGlyph />{T.voice.batchStop}</>
-              : <><PlayGlyph />{T.voice.batchPlay}（{readyItems.length}/{batch.total_count}）</>}
+              : <><PlayGlyph />{T.voice.batchPlay}（{playableCount}/{batch.total_count}）</>}
         </button>
       )}
       {generatable && (
@@ -3345,7 +3546,7 @@ function VoiceListSheet({
       {...backdropClose}
     >
       <div
-        className="flex max-h-full w-full max-w-md flex-col rounded-3xl p-5"
+        className="flex max-h-full w-full max-w-2xl flex-col rounded-3xl p-5"
         style={{ background: "var(--surface)" }}
       >
         <div className="shrink-0">
@@ -3638,7 +3839,7 @@ function VoiceRoleEditSheet({
       {...backdropClose}
     >
       <div
-        className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5"
+        className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5"
         style={{ background: "var(--surface)" }}
       >
         <SheetHeader
@@ -3786,14 +3987,11 @@ function SelfVoiceSection({
     : "";
   return (
     <>
-      <h4 className="mt-3 text-sm font-bold" style={{ color: "var(--text)" }}>
-        {T.voice.selfVoice}
-      </h4>
-      <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>
-        {T.voice.selfVoiceDesc}
-      </p>
+      {/* 見出し「自分のテキスト」はトグル名と重複するため置かず、
+          説明文はトグルの説明として出す。 */}
       <ToggleRow
         label={T.voice.selfVoiceEnabled}
+        desc={T.voice.selfVoiceDesc}
         checked={data.self_voice_enabled}
         disabled={togglePending}
         onChange={onToggle}
@@ -3874,7 +4072,7 @@ function SelfVoiceSection({
  * 声の説明で、使い分けはそれを読んで判断する）。ナレーターは
  * 1枠だけ。モブは枠を増やせる。未設定キャラ用の枠は無い
  * （未設定のキャラは読み上げを生成しないため）。
- * 音声設定画面ではSEより下に置く。
+ * 音声設定画面では「細かい設定」の枠内に、自分のテキストの下に置く。
  * 話し方・速さ・感情付けは枠ごとの編集画面（「設定」）で指定する。
  */
 function VoiceRolesSection({
@@ -4460,6 +4658,8 @@ function SoundEffectsSection({
       }
     })();
   };
+  // 音声の重複再生は追加欄には出さず、既定（重複なし）で追加する。
+  // 変更は各SEの編集ボタンから行う。
   const add = useMutation({
     mutationFn: async () => {
       if (!file) throw new Error(T.voice.seAddFailed);
@@ -4521,6 +4721,20 @@ function SoundEffectsSection({
         true,
       ),
   });
+  // 音声の重複再生はSEごとに保存する（内蔵SEも変更できる）。
+  const updateOverlap = useMutation({
+    mutationFn: (args: { id: string; overlap: boolean }) =>
+      api.updateSoundEffect({ id: args.id, overlap: args.overlap }),
+    onSuccess: (_data, args) => {
+      onError("", args.id);
+      invalidate();
+    },
+    onError: (e, args) =>
+      onError(
+        e instanceof Error && e.message ? e.message : T.voice.saveFailed,
+        args.id,
+      ),
+  });
   const remove = useMutation({
     mutationFn: (id: string) => api.deleteSoundEffect({ id }),
     onSuccess: (_data, id) => {
@@ -4578,10 +4792,9 @@ function SoundEffectsSection({
                       {isPlaying ? <><StopGlyph />{T.voice.stop}</> : <><PlayGlyph />{T.voice.play}</>}
                     </button>
                   )}
-                  {/* 内蔵SE「デフォルト(電子音)」は名前の編集も削除も
-                      できない。試聴だけ出す。 */}
-                  {!se.builtin && (
-                    <>
+                  {/* 音声の重複再生は編集ボタンを押した時だけ出す。
+                      内蔵SE「デフォルト(電子音)」も重複再生の変更用に
+                      編集ボタンを出すが、名前の編集と削除はできない。 */}
                   <button
                     type="button"
                     className="rounded-full px-2.5 py-0.5 text-xs font-bold"
@@ -4593,17 +4806,20 @@ function SoundEffectsSection({
                         setEditing(null);
                         return;
                       }
-                      setDraftNames((prev) =>
-                        prev[se.id] !== undefined
-                          ? prev
-                          : { ...prev, [se.id]: se.display_name },
-                      );
+                      if (!se.builtin) {
+                        setDraftNames((prev) =>
+                          prev[se.id] !== undefined
+                            ? prev
+                            : { ...prev, [se.id]: se.display_name },
+                        );
+                      }
                       sessionRef.current += 1;
                       setEditing({ id: se.id, session: sessionRef.current });
                     }}
                   >
                     {T.voice.editVoice}
                   </button>
+                  {!se.builtin && (
                   <button
                     type="button"
                     className="rounded-full px-2.5 py-0.5 text-xs font-bold"
@@ -4614,12 +4830,37 @@ function SoundEffectsSection({
                   >
                     {T.voice.deleteVoice}
                   </button>
-                    </>
                   )}
                 </span>
               </div>
-              {!se.builtin && editingId === se.id && (
-                <div className="mt-2 flex items-center gap-2">
+              {editingId === se.id && (
+              <div className="mt-2 flex flex-col gap-2">
+              <label className="flex items-center justify-between gap-3">
+                <span className="text-xs font-bold" style={{ color: "var(--text)" }}>
+                  {T.voice.seOverlap}
+                </span>
+                <select
+                  className="shrink-0 rounded-full px-3 py-1 text-xs"
+                  style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+                  aria-label={T.voice.seOverlapAria(se.display_name)}
+                  value={se.overlap ? "on" : "off"}
+                  disabled={
+                    updateOverlap.isPending &&
+                    updateOverlap.variables?.id === se.id
+                  }
+                  onChange={(e) =>
+                    updateOverlap.mutate({
+                      id: se.id,
+                      overlap: e.target.value === "on",
+                    })
+                  }
+                >
+                  <option value="on">{T.voice.seOverlapOn}</option>
+                  <option value="off">{T.voice.seOverlapOff}</option>
+                </select>
+              </label>
+              {!se.builtin && (
+                <div className="flex items-center gap-2">
                   <input
                     {...FIELDS.updateSoundEffect.display_name}
                     className="min-w-0 flex-1 rounded-full px-3 py-1.5 text-sm"
@@ -4649,6 +4890,8 @@ function SoundEffectsSection({
                     {T.common.save}
                   </button>
                 </div>
+              )}
+              </div>
               )}
             </li>
           );
@@ -5082,9 +5325,46 @@ function VoicesSection({
 }
 
 /**
+ * 音声ページ内のまとまり（音声設定／再生方法／細かい設定）。
+ * 枠で括って見出しを付け、まとまり同士と「音声読み上げを使う」を
+ * 区別する。見出しは項目名と同じ文字の大きさ（text-sm）で、
+ * <b> による太さだけを付け、見出しとその下の項目の間に
+ * 薄い線（hr）を入れて区別する。
+ * 中身の表示条件は項目ごとの従来条件のまま。
+ */
+function VoiceSettingsGroup({
+  title,
+  children,
+}: {
+  title: string;
+  children: ReactNode;
+}) {
+  return (
+    <section
+      aria-label={title}
+      className="mt-3 rounded-2xl px-3 py-2"
+      style={{ border: "1px solid var(--border)" }}
+    >
+      <h3 className="text-sm" style={{ color: "var(--text)" }}>
+        <b>{title}</b>
+      </h3>
+      <hr
+        className="mt-1.5 border-t"
+        style={{ borderColor: "var(--border)" }}
+      />
+      {children}
+    </section>
+  );
+}
+
+/**
  * 全体設定ウィンドウ内の音声ページ。
- * 声の一覧とSEの一覧はページ内に並べず、入口からそれぞれ別ウィンドウを
- * 開いて管理する。
+ * 「音声読み上げを使う」の下に、音声設定（声の一覧・SEの一覧・
+ * 感情付け）、再生方法（デフォルトの音声設定・新しい
+ * 返信を自動再生する・再生確認画面を出さない・小説の再生表示）、
+ * 細かい設定（自分のテキストを読み上げる・モブ・ナレーターの声）の
+ * 順で枠に括って並べる。声の一覧とSEの一覧はページ内に並べず、
+ * 入口からそれぞれ別ウィンドウを開いて管理する。
  */
 export function VoiceGlobalSettings() {
   const queryClient = useQueryClient();
@@ -5140,6 +5420,10 @@ export function VoiceGlobalSettings() {
       setError("");
       void queryClient.invalidateQueries({ queryKey: ["voice-settings"] });
       void queryClient.invalidateQueries({ queryKey: ["voice-state"] });
+      // 自動再生のON/OFFで一覧の新着バッジ・並び順の扱いが変わる
+      // （音声自動生成中の返信は自動再生ONの間だけ未着扱い）ため、
+      // 一覧も取り直す。途中で自動再生を切ったらバッジがすぐ戻る。
+      void queryClient.invalidateQueries({ queryKey: ["home"] });
     },
     onError: (e) =>
       setError(e instanceof Error && e.message ? e.message : T.voice.saveFailed),
@@ -5175,26 +5459,61 @@ export function VoiceGlobalSettings() {
         onChange={(v) => save.mutate({ enabled: v })}
       />
       {toolMissing && (
-        <p className="py-1 text-xs" style={{ color: "var(--dim)" }}>
+        <p className="py-1 text-xs font-bold leading-relaxed" style={{ color: "var(--danger)" }} role="alert">
           {T.voice.toolRequired}
         </p>
       )}
-      {/* ツールがなくてもSEの再生や自動再生の解除はできる。 */}
-      {data.enabled && (
-        <ToggleRow
-          label={T.voice.autoplay}
-          desc={T.voice.autoplayDesc}
-          checked={data.autoplay}
-          onChange={(v) => save.mutate({ autoplay: v })}
+      {/* 音声設定: 声の一覧・SEの一覧・感情付け。
+          SEの入口は全体OFF・ツール無しの間でも開いて追加・試聴できる
+          従来の表示条件のまま枠内に出し、声の一覧と感情付けは
+          全体ONでツールがある時だけ出す。 */}
+      <VoiceSettingsGroup title={T.voice.groupVoice}>
+        {data.enabled && !toolMissing && (
+          <>
+            <VoiceListEntryRow
+              label={T.voice.voicesHeading}
+              count={data.voices.length}
+              ariaLabel={T.voice.openVoiceListAria}
+              onOpen={() => setOpenList("voices")}
+            />
+            {openList !== "voices" && voiceListError.message && (
+              <VoiceListErrorRow
+                message={voiceListError.message}
+                onDismiss={() =>
+                  setVoiceListError({ message: "", voiceId: null, fromEditForm: false })
+                }
+              />
+            )}
+          </>
+        )}
+        {/* SEの一覧は声の一覧とは別のウィンドウで管理する。 */}
+        <VoiceListEntryRow
+          label={T.voice.seHeading}
+          count={data.sound_effects.length}
+          ariaLabel={T.voice.openSeListAria}
+          onOpen={() => setOpenList("soundEffects")}
         />
-      )}
-      {/* 詳細（感情付け・自動生成等）は展開に閉じず、音声ページに
-          そのまま出す。声の一覧だけは入口から別ウィンドウで開く。
-          モブ・ナレーションの全体ON/OFFは無く、モブ・ナレーターの
-          声が未設定なら読まない。
-          感情付けは自動生成の1つ上に置く。 */}
-      {data.enabled && !toolMissing && (
-        <div className="mt-1">
+        {openList !== "soundEffects" && seListError.message && (
+          <VoiceListErrorRow
+            message={seListError.message}
+            onDismiss={() =>
+              setSeListError({ message: "", seId: null, fromEditForm: false })
+            }
+          />
+        )}
+        {/* 声の入口が隠れている間（全体OFF・ツール無し）に失敗が返っても
+            見失わないよう、その場合はSEの入口の下に出す。 */}
+        {!(data.enabled && !toolMissing) &&
+          openList !== "voices" &&
+          voiceListError.message && (
+            <VoiceListErrorRow
+              message={voiceListError.message}
+              onDismiss={() =>
+                setVoiceListError({ message: "", voiceId: null, fromEditForm: false })
+              }
+            />
+          )}
+        {data.enabled && !toolMissing && (
           <SelectRow
             label={T.voice.emotion}
             value={data.emotion_level}
@@ -5207,84 +5526,73 @@ export function VoiceGlobalSettings() {
               save.mutate({ emotion_level: v as "off" | "weak" | "standard" })
             }
           />
-          <ToggleRow
-            label={T.voice.autoDefault}
-            desc={T.voice.autoDefaultDesc}
-            checked={data.auto_generate_default}
-            onChange={(v) => save.mutate({ auto_generate_default: v })}
-          />
-          {data.auto_generate_default && (
-            <p className="py-1 text-xs" style={{ color: "var(--dim)" }}>
-              {T.voice.autoTiming}・{T.voice.autoTargetCount(data.auto_target_count)}
-            </p>
+        )}
+      </VoiceSettingsGroup>
+      {/* 再生方法: デフォルトの音声設定・新しい返信を
+          自動再生する・再生確認画面を出さない・小説の再生表示。
+          ツールがなくても自動再生の解除はできるため、自動生成と
+          小説の再生表示だけツールがある時に出す。 */}
+      {data.enabled && (
+        <VoiceSettingsGroup title={T.voice.groupPlayback}>
+          {!toolMissing && (
+            <>
+              <SelectRow
+                label={T.voice.defaultMode}
+                desc={T.voice.defaultModeDesc}
+                value={data.default_voice_mode}
+                options={[
+                  { value: "off", label: T.voice.modeOff },
+                  { value: "manual", label: T.voice.modeManual },
+                  { value: "auto", label: T.voice.modeAuto },
+                ]}
+                onChange={(v) =>
+                  save.mutate({ default_voice_mode: v as "off" | "manual" | "auto" })
+                }
+              />
+              {data.default_voice_mode === "auto" && (
+                <p className="py-1 text-xs" style={{ color: "var(--dim)" }}>
+                  {T.voice.autoTiming}・{T.voice.autoTargetCount(data.auto_target_count)}
+                </p>
+              )}
+            </>
           )}
-          {/* 小説のフッター表示・「次へ」移動の単位。既定はシーン分けで、塊分けは従来通り。 */}
-          <SelectRow
-            label={T.voice.novelPlaybackUnit}
-            desc={T.voice.novelPlaybackUnitDesc}
-            value={data.novel_playback_unit}
-            options={[
-              { value: "scene", label: T.voice.novelPlaybackScene },
-              { value: "chunk", label: T.voice.novelPlaybackChunk },
-            ]}
-            onChange={(v) =>
-              save.mutate({ novel_playback_unit: v as "scene" | "chunk" })
-            }
+          <ToggleRow
+            label={T.voice.autoplay}
+            desc={T.voice.autoplayDesc}
+            checked={data.autoplay}
+            onChange={(v) => save.mutate({ autoplay: v })}
           />
-          <p className="py-1 text-xs" style={{ color: "var(--dim)" }}>
-            {T.voice.retention(data.retention_days)}
-          </p>
-          <VoiceListEntryRow
-            label={T.voice.voicesHeading}
-            count={data.voices.length}
-            ariaLabel={T.voice.openVoiceListAria}
-            onOpen={() => setOpenList("voices")}
+          {/* 自動再生のすぐ下。自動再生がオフの間はグレーアウトして
+              選択できない（ToggleRow の disabled で半透明になる）。 */}
+          <ToggleRow
+            label={T.voice.autoplaySkipConfirm}
+            desc={T.voice.autoplaySkipConfirmDesc}
+            checked={data.autoplay_skip_confirm}
+            disabled={!data.autoplay}
+            onChange={(v) => save.mutate({ autoplay_skip_confirm: v })}
           />
-          {openList !== "voices" && voiceListError.message && (
-            <VoiceListErrorRow
-              message={voiceListError.message}
-              onDismiss={() =>
-                setVoiceListError({ message: "", voiceId: null, fromEditForm: false })
+          {!toolMissing && (
+            /* 小説のフッター表示・「次へ」移動の単位。既定はシーン分けで、塊分けは従来通り。 */
+            <SelectRow
+              label={T.voice.novelPlaybackUnit}
+              desc={T.voice.novelPlaybackUnitDesc}
+              value={data.novel_playback_unit}
+              options={[
+                { value: "scene", label: T.voice.novelPlaybackScene },
+                { value: "chunk", label: T.voice.novelPlaybackChunk },
+              ]}
+              onChange={(v) =>
+                save.mutate({ novel_playback_unit: v as "scene" | "chunk" })
               }
             />
           )}
-        </div>
+        </VoiceSettingsGroup>
       )}
-      {/* SEの一覧は声の一覧とは別のウィンドウで管理する
-          。入口は読み上げとは別枠で、
-          全体OFF・ツール無しの間でも開いて追加・試聴できる
-          。 */}
-      <VoiceListEntryRow
-        label={T.voice.seHeading}
-        count={data.sound_effects.length}
-        ariaLabel={T.voice.openSeListAria}
-        onOpen={() => setOpenList("soundEffects")}
-      />
-      {openList !== "soundEffects" && seListError.message && (
-        <VoiceListErrorRow
-          message={seListError.message}
-          onDismiss={() =>
-            setSeListError({ message: "", seId: null, fromEditForm: false })
-          }
-        />
-      )}
-      {/* 声の入口が隠れている間（全体OFF・ツール無し）に失敗が返っても
-          見失わないよう、その場合はSEの入口の下に出す。 */}
-      {!(data.enabled && !toolMissing) &&
-        openList !== "voices" &&
-        voiceListError.message && (
-          <VoiceListErrorRow
-            message={voiceListError.message}
-            onDismiss={() =>
-              setVoiceListError({ message: "", voiceId: null, fromEditForm: false })
-            }
-          />
-        )}
-      {/* 自分の声はモブ・ナレーターの一つ上に置く。モブ・ナレーターの声はSEより下に置く
-          。全体ONでツールがある時だけ
-          出す（従来の表示条件のまま）。 */}
+      {/* 細かい設定: 自分のテキストを読み上げる・モブ・ナレーターの声。
+          全体ONでツールがある時だけ出す（従来の表示条件のまま）。
+          モブ・ナレーションの全体ON/OFFは無く、声が未設定なら読まない。 */}
       {data.enabled && !toolMissing && (
-        <>
+        <VoiceSettingsGroup title={T.voice.groupDetail}>
           <SelfVoiceSection
             data={data}
             onToggle={(v) => save.mutate({ self_voice_enabled: v })}
@@ -5292,7 +5600,7 @@ export function VoiceGlobalSettings() {
             onError={setError}
           />
           <VoiceRolesSection data={data} onError={setError} />
-        </>
+        </VoiceSettingsGroup>
       )}
       {error && (
         <p className="mt-2 text-sm" style={{ color: "var(--danger)" }} role="alert">
@@ -5389,13 +5697,17 @@ export function ChatVoiceSettingsSheet({
     );
   }
   if (!state) return null;
-  // 「全体に従う（現在: …）」の括弧内は全体設定の自動生成既定で決める。
-  // resolved_mode は現在の保存値（手動／自動）を解決した実効値なので、
-  // それで表示すると手動のチャットでは全体が自動でも「手動」と出て、
-  // 全体に従うへ切り替えた途端に自動生成が始まってしまう。
-  const inheritModeLabel = state.global_auto_default
-    ? T.voice.modeAuto
-    : T.voice.modeManual;
+  // 「全体に従う（現在: …）」の括弧内はデフォルトの音声設定
+  // （オフ／手動／自動）で決める。resolved_mode は現在の保存値を
+  // 解決した実効値なので、それで表示すると手動のチャットでは
+  // デフォルトが自動でも「手動」と出て、全体に従うへ切り替えた
+  // 途端に自動生成が始まってしまう。
+  const inheritModeLabel =
+    state.global_default_mode === "auto"
+      ? T.voice.modeAuto
+      : state.global_default_mode === "off"
+        ? T.voice.modeOff
+        : T.voice.modeManual;
   // モブ・ナレーションの全体設定は無い。「全体に従う」は声の設定に
   // 従う意味で、モブ・ナレーターの
   // 声が未設定なら読まない。
@@ -5415,12 +5727,13 @@ export function ChatVoiceSettingsSheet({
       {...backdropClose}
     >
       <div
-        className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5"
+        className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5"
         style={{ background: "var(--surface)" }}
       >
         <SheetHeader title={T.voice.chatSettingsTitle} closeAria={T.common.close} onClose={onClose} />
-        {!state.tool_available && !state.items.some((i) => i.kind === "se") && (
-          <p className="mt-3 shrink-0 text-sm" style={{ color: "var(--dim)" }}>
+        {!state.tool_available &&
+          !state.items.some((i) => i.kind === "se" && i.status === "ready") && (
+          <p className="mt-3 shrink-0 text-xs font-bold leading-relaxed" style={{ color: "var(--danger)" }} role="alert">
             {T.voice.toolRequired}
           </p>
         )}
@@ -5726,7 +6039,7 @@ export function CharacterVoiceSheet({
         {...backdropClose}
       >
         <div
-          className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5"
+          className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5"
           style={{ background: "var(--surface)" }}
         >
           <SheetHeader
@@ -5802,7 +6115,7 @@ export function CharacterVoiceSheet({
       {...backdropClose}
     >
       <div
-        className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5"
+        className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5"
         style={{ background: "var(--surface)" }}
       >
         <SheetHeader
@@ -5812,7 +6125,7 @@ export function CharacterVoiceSheet({
         />
         {backButton}
         {!data.tool_available && currentMode === "tts" && (
-          <p className="mt-3 shrink-0 text-sm" style={{ color: "var(--dim)" }}>
+          <p className="mt-3 shrink-0 text-xs font-bold leading-relaxed" style={{ color: "var(--danger)" }} role="alert">
             {T.voice.toolRequired}
           </p>
         )}
@@ -5957,6 +6270,7 @@ export function CharacterVoiceSheet({
                         text: previewValue,
                         once: currentSePlay === "once",
                         thin: currentSeThin,
+                        overlap: currentSe.overlap,
                       })
                     }
                   >
@@ -6400,7 +6714,7 @@ function NovelVoiceGenerateSheet({
       {...backdropClose}
     >
       <div
-        className="flex max-h-full w-full max-w-lg flex-col rounded-3xl p-5"
+        className="flex max-h-full w-full max-w-2xl flex-col rounded-3xl p-5"
         style={{ background: "var(--surface)" }}
       >
         <div className="shrink-0">
@@ -6520,7 +6834,7 @@ function NovelVoiceGenerateSheet({
           ))}
         </div>
         {!toolAvailable && (
-          <p className="mt-3 shrink-0 text-sm" style={{ color: "var(--dim)" }}>
+          <p className="mt-3 shrink-0 text-xs font-bold leading-relaxed" style={{ color: "var(--danger)" }} role="alert">
             {T.voice.toolRequired}
           </p>
         )}
@@ -6729,7 +7043,7 @@ export function NovelVoiceControls({
         </button>
       )}
       {!data.tool_available && (
-        <span className="text-xs" style={{ color: "var(--dim)" }}>
+        <span className="basis-full text-xs font-bold leading-relaxed" style={{ color: "var(--danger)" }} role="alert">
           {T.voice.toolRequired}
         </span>
       )}
@@ -6837,7 +7151,7 @@ export function NovelVoiceSheet({
         {...backdropClose}
       >
         <div
-          className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5"
+          className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5"
           style={{ background: "var(--surface)" }}
         >
           <SheetHeader title={T.voice.novelVoiceTitle} closeAria={T.common.close} onClose={onClose} />
@@ -6889,7 +7203,7 @@ export function NovelVoiceSheet({
       {...backdropClose}
     >
       <div
-        className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5"
+        className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5"
         style={{ background: "var(--surface)" }}
       >
         <SheetHeader title={T.voice.novelVoiceTitle} closeAria={T.common.close} onClose={onClose} />
@@ -6897,7 +7211,7 @@ export function NovelVoiceSheet({
           {novelTitle}
         </p>
         {!data.tool_available && (
-          <p className="mt-3 shrink-0 text-sm" style={{ color: "var(--dim)" }}>
+          <p className="mt-3 shrink-0 text-xs font-bold leading-relaxed" style={{ color: "var(--danger)" }} role="alert">
             {T.voice.toolRequired}
           </p>
         )}

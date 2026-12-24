@@ -17,7 +17,7 @@
 // 汎用的なデフォルト」。この環境では既存パスがそのまま返るため、従来の
 // 動作は変わらない。
 //
-// checkEngineAvailability: 生成AI（Claude Code /
+// checkEngineAvailability: 生成AI（Antigravity CLI / Claude Code /
 // GitHub Copilot / Codex CLI / Gemini API）がこの環境で実行できるかの判定口。解決済み
 // バイナリが見つかるか（パスなら実在確認、コマンド名だけなら PATH 上を
 // 探す）と、認証情報ファイル（~/.claude/.credentials.json /
@@ -35,14 +35,29 @@
 // 固定保存し、以降は即時再生する。吹き出し音声の仲介経路とは別で、
 // LLM の文脈に音声データを通すことはない。
 //
+// キャラクター自動作成の下書き画像は、ここでは扱わない。特権側の
+// 実行環境は仲介（Muse）側とファイルシステムが分離しており、
+// ホーム配下・/tmpへ書いても仲介側にはファイルが存在せず、自Space
+// 配下は特権側から読み取り専用（EROFS）のため、ファイルパスでは
+// 画像を渡せない（2026-12-24実測。「画像ファイルは開けなかった」の
+// 原因）。blob URLも相対パス（./blobs/...）で仲介のシェルからは
+// 取得できなかったため、生成材料の画像は actions-character-create.ts
+// がサーバ側推論（ctx.inference の画像入力）で外見要点を抽出し、
+// テキストとして生成プロンプトへ渡す。
+//
 // checkAvatarManagerAvailability: 連携先の
 // アバター管理ツール（アバター総合管理アプリ）がこの実行環境にあるかの
-// 判定口。連携先スペース（slug は環境変数 CHARA_CHAT_AVATAR_MANAGER_SLUG
-// で指定する。未指定時は空＝連携先なしで、判定は false）のフォルダが
-// ~/workspace/ts-spaces/<slug>（旧形式の ~/workspace/spaces/<slug> も
-// 含む）にあるかで判定する。無い環境では「アバター管理との連携」と
-// 「アバター管理から一括取り込み」を選択できない形（グレーアウト）で
-// 出し、説明は「アバター管理ツールが必要です」だけにする。
+// 判定口。連携先スペースの slug（環境変数
+// CHARA_CHAT_AVATAR_MANAGER_SLUG、または env-defaults.ts の既定値）が
+// 設定されていれば利用可とする。slug は取り込む Muse が実在する
+// アバター管理Spaceを特定した上で設定するもので、その設定自体が
+// 連携先の宣言になる。特権側の実行環境からは他Spaceのフォルダ
+// （~/workspace/ts-spaces/<slug>）が見えないため、フォルダの実在では
+// 判定しない（見えないことを「無い」と誤判定し、設定済みでも
+// グレーアウトのままになるため）。未指定（空）の環境では
+// 「アバター管理との連携」と「アバター管理から一括取り込み」を
+// 選択できない形（グレーアウト）で出し、説明は
+// 「アバター管理ツールが必要です」だけにする。
 //
 // checkVoiceAvailability: 音声生成ツール
 // （第一版は irodori-cpu＋同梱アダプタ tools/tts-adapter-irodori.py）
@@ -78,7 +93,15 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { lookup } from "node:dns/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, join, resolve, sep } from "node:path";
-import { DEFAULT_AVATAR_MANAGER_SLUG } from "./env-defaults";
+import {
+  DEFAULT_ANTIGRAVITY_BIN,
+  DEFAULT_AVATAR_MANAGER_SLUG,
+  DEFAULT_DECLARED_VOICES,
+  DEFAULT_GEMINI_HELPER_PATH,
+  DEFAULT_IRODORI_BIN,
+  DEFAULT_IRODORI_MODEL,
+  DEFAULT_VOICE_DIR,
+} from "./env-defaults";
 
 export const privileged = definePrivilegedContracts({
   resolveHostAddresses: {
@@ -136,11 +159,21 @@ export const privileged = definePrivilegedContracts({
       // ~/.config/chara-chat/gemini-api-key）。値そのものは返さず、
       // パスのみを仲介手順へ渡す。
       gemini_api_key_path: z.string().min(1).max(1024),
-      // Gemini 接続ヘルパー（CHARA_CHAT_GEMINI_HELPER_PATH で指定。
-      // 既定パスは無く、未指定時は空文字＝直接API経路）。指定が
-      // 在る環境ではアダプタがそれを優先し、無い環境では環境変数
-      // キー等で直接APIを呼ぶ。パスのみを仲介手順へ渡す。
+      // Gemini 接続ヘルパー（CHARA_CHAT_GEMINI_HELPER_PATH、次点で
+      // env-defaults.ts の宣言既定値。どちらも無ければ空文字＝
+      // 直接API経路）。指定が在る環境ではアダプタがそれを優先し、
+      // 無い環境では環境変数キー等で直接APIを呼ぶ。パスのみを
+      // 仲介手順へ渡す。
       gemini_helper_path: z.string().max(1024),
+      // Antigravity 生成アダプタの起動コマンド（環境変数
+      // CHARA_CHAT_ANTIGRAVITY_ADAPTER_PATH で明示指定されたパス、
+      // または自アプリ同梱 tools/antigravity-generate.py を python3
+      // で起動する形。どちらも見つからなければ空文字）。
+      antigravity_cmd: z.string().max(1024),
+      // Antigravity CLI（agy）バイナリ（環境変数
+      // CHARA_CHAT_ANTIGRAVITY_BIN → 宣言既定値 → ~/.local/bin/agy
+      // → コマンド名 "agy"）。アダプタへ --bin で渡す。
+      antigravity_bin: z.string().min(1).max(1024),
       // 連携先（アバター総合管理）のスペース slug
       // （CHARA_CHAT_AVATAR_MANAGER_SLUG で指定。未指定時は空文字＝
       // 連携先なし）。
@@ -264,8 +297,14 @@ export const privileged = definePrivilegedContracts({
       codex: z.object({ binary: z.boolean(), credentials: z.boolean() }),
       // Gemini: binary は同梱アダプタの有無、credentials はAPIキー
       // （環境変数 GEMINI_API_KEY / GOOGLE_API_KEY かキーファイル）
-      // か接続ヘルパーの有無。中身は読まない。
+      // か接続ヘルパー（実在、または宣言既定値）の有無。
+      // 中身は読まない。
       gemini: z.object({ binary: z.boolean(), credentials: z.boolean() }),
+      // Antigravity CLI: binary は同梱アダプタと agy バイナリ
+      // （宣言既定値を含む）の有無、credentials は認証情報ファイル
+      // （~/.gemini/antigravity-cli/antigravity-oauth-token 系）の
+      // 有無。中身は読まない。
+      antigravity: z.object({ binary: z.boolean(), credentials: z.boolean() }),
     }),
   },
 });
@@ -291,8 +330,9 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
   },
 
   async resolveMediatorPaths(args) {
-    return { ...resolvePaths(args.slug), ...resolveVoicePaths(args.slug), ...resolveGeminiPaths(args.slug) };
+    return { ...resolvePaths(args.slug), ...resolveVoicePaths(args.slug), ...resolveGeminiPaths(args.slug), ...resolveAntigravityPaths(args.slug) };
   },
+
 
   async checkVoiceAvailability(args) {
     const v = resolveVoicePaths(args.slug);
@@ -306,11 +346,15 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       files: args.voice_files.map((file_name) => ({
         file_name,
         // 声フォルダの外を指す相対名（../ 等）は実在しない扱いにする。
+        // 宣言既定値の声フォルダで、宣言された声ファイルは、
+        // privileged 側からフォルダが見えなくても在るものとする。
         exists:
           file_name !== "" &&
           !file_name.includes("..") &&
           !file_name.startsWith("/") &&
-          existsSync(join(v.voice_dir, file_name)),
+          (existsSync(join(v.voice_dir, file_name)) ||
+            (v.voice_dir_declared &&
+              DEFAULT_DECLARED_VOICES.some((d) => d.fileName === file_name))),
       })),
       present_files: (() => {
         try {
@@ -320,7 +364,11 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
             .sort()
             .slice(0, 64);
         } catch {
-          return [];
+          // 声フォルダが見えない環境では、宣言された声ファイルを
+          // 在るものとして返す（未登録一覧・登録の入口になる）。
+          return v.voice_dir_declared
+            ? DEFAULT_DECLARED_VOICES.map((d) => d.fileName).sort().slice(0, 64)
+            : [];
         }
       })(),
     };
@@ -372,43 +420,63 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
   },
 
   async checkAvatarManagerAvailability() {
-    const home = process.env.HOME?.trim() || homedir();
     const slug = resolvePaths().avatar_manager_slug;
-    // slug は環境変数で指定されるため、フォルダ名として安全な形の
-    // 時だけパスを組み立てる（未指定の空文字や、区切り文字等を含む
-    // 値は「無い」扱い＝連携先なし）。
-    if (!/^[a-z0-9][a-z0-9-]*$/.test(slug)) return { available: false };
-    const available =
-      existsSync(join(home, "workspace", "ts-spaces", slug, "space.json")) ||
-      existsSync(join(home, "workspace", "spaces", slug, "space.json"));
-    return { available };
+    // 設定済みの slug 自体が連携先の宣言（冒頭コメント参照）。
+    // 未指定の空文字や、slug として不正な値は「無い」扱い＝連携先なし。
+    return { available: /^[a-z0-9][a-z0-9-]*$/.test(slug) };
   },
 
   async checkEngineAvailability(args) {
     const paths = resolvePaths(args.slug);
-    const check = (bin: string, credentialsPath: string) => ({
+    // 認証有無は、本体のログイン情報か、生成専用フォルダへコピー済みの
+    // 認証情報のどちらかがあれば有りとする。生成は専用フォルダ側の
+    // コピーで実行され、仲介が毎回本体から上書きコピーするため、
+    // コピーが在る環境はログイン設定済みとして扱える（本体側の
+    // ファイルが見えない実行環境でも、設定済みなのに未ログインと
+    // 誤警告しないため）。中身は読まない。
+    const check = (bin: string, credentialsPaths: string[]) => ({
       binary: binaryExists(bin),
-      credentials: existsSync(credentialsPath),
+      credentials: credentialsPaths.some((p) => existsSync(p)),
     });
     return {
-      // Claude の認証有無は、credentials.json か長期トークン
-      // ファイルのどちらかがあれば有りとする。
-      // 長期トークンだけの環境（本体へログインしていない等）でも
-      // 生成できるため。どちらも中身は読まない。
-      claude: {
-        binary: binaryExists(paths.claude_bin),
-        credentials:
-          existsSync(paths.credentials_path) || existsSync(paths.claude_oauth_token_path),
-      },
-      copilot: check(paths.copilot_bin, paths.copilot_credentials_path),
-      codex: check(paths.codex_bin, paths.codex_credentials_path),
+      // Claude は長期トークンファイルだけの環境（本体へログインして
+      // いない等）でも生成できるため、それも有りとする。
+      claude: check(paths.claude_bin, [
+        paths.credentials_path,
+        paths.claude_oauth_token_path,
+        join(paths.config_dir, ".credentials.json"),
+      ]),
+      copilot: check(paths.copilot_bin, [
+        paths.copilot_credentials_path,
+        join(paths.copilot_home, "config.json"),
+      ]),
+      codex: check(paths.codex_bin, [
+        paths.codex_credentials_path,
+        join(paths.codex_home, "auth.json"),
+      ]),
+      antigravity: (() => {
+        const a = resolveAntigravityPaths(args.slug);
+        const home = process.env.HOME?.trim() || homedir();
+        return {
+          binary: a.antigravity_cmd !== "" && (binaryExists(a.antigravity_bin) || a.antigravity_declared),
+          credentials: [
+            join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified"),
+            join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+          ].some((p) => existsSync(p)),
+        };
+      })(),
       gemini: {
         binary: resolveGeminiPaths(args.slug).gemini_cmd !== "",
         credentials:
           Boolean(process.env.GEMINI_API_KEY?.trim()) ||
           Boolean(process.env.GOOGLE_API_KEY?.trim()) ||
           existsSync(paths.gemini_api_key_path) ||
-          (paths.gemini_helper_path !== "" && existsSync(paths.gemini_helper_path)),
+          (paths.gemini_helper_path !== "" && existsSync(paths.gemini_helper_path)) ||
+          // 宣言既定値のヘルパーは、privileged 側からファイルが
+          // 見えなくても認証情報ありとする（宣言は実在と生成を
+          // 確認した環境でだけ書かれる前提。Antigravity の宣言と
+          // 同じ扱い）。
+          paths.gemini_helper_declared,
       },
     };
   },
@@ -454,7 +522,11 @@ async function synthesizeVoiceSampleItems(args: {
   if (
     args.voiceFile.includes("..") ||
     args.voiceFile.startsWith("/") ||
-    !existsSync(join(v.voice_dir, args.voiceFile))
+    (!existsSync(join(v.voice_dir, args.voiceFile)) &&
+      !(
+        v.voice_dir_declared &&
+        DEFAULT_DECLARED_VOICES.some((d) => d.fileName === args.voiceFile)
+      ))
   ) {
     return failAll("声ファイルがありません");
   }
@@ -481,7 +553,19 @@ async function synthesizeVoiceSampleItems(args: {
     // 同じ形で起動し、入力は標準入力のJSONだけを渡す（本文を
     // シェル引数にしない）。
     const stdout = await new Promise<string>((resolvePromise, reject) => {
-      const child = spawn(v.tts_cmd, { shell: true });
+      const child = spawn(v.tts_cmd, {
+        shell: true,
+        // 解決済みの irodori-cpu パスをアダプタへ明示する
+        // （アダプタ側の探索が privileged 側の狭い PATH・
+        // 見えないホーム配下で失敗しないように）。
+        env: {
+          ...process.env,
+          CHARA_CHAT_IRODORI_BIN: v.irodori_bin,
+          ...(v.irodori_model
+            ? { CHARA_CHAT_IRODORI_MODEL: v.irodori_model }
+            : {}),
+        },
+      });
       let out = "";
       let err = "";
       const timer = setTimeout(() => {
@@ -654,13 +738,21 @@ function resolvePaths(slug?: string) {
     ),
     // Gemini 接続ヘルパー: キーを代理交換する接続
     // ヘルパーが在る環境ではアダプタがそれを優先し、無い環境では
-    // 環境変数キー等で直接APIを呼ぶ。既定パスは持たず、環境変数
-    // CHARA_CHAT_GEMINI_HELPER_PATH で指定した時だけ使う（未指定は
-    // 空文字＝直接API経路。ヘルパーを使う環境では環境変数の指定が
-    // 要る。環境固有のパスや個人情報は埋め込まない）。
-    gemini_helper_path: (() => {
+    // 環境変数キー等で直接APIを呼ぶ。解決順は環境変数
+    // CHARA_CHAT_GEMINI_HELPER_PATH → 宣言既定値（env-defaults.ts。
+    // 環境変数を設定する仕組みが無い環境で、取り込む Muse が
+    // 実在と生成を確認して書く）→ 空文字（直接API経路）。
+    // gemini_helper_declared は宣言既定値を使った印で、利用可否
+    // 判定が実在確認の代わりに使う（環境変数で明示指定された
+    // 場合は実在確認が正で、宣言では補わない）。
+    ...(() => {
       const v = process.env.CHARA_CHAT_GEMINI_HELPER_PATH?.trim();
-      return v ? expandHome(v) : "";
+      if (v) return { gemini_helper_path: expandHome(v), gemini_helper_declared: false };
+      const declared = DEFAULT_GEMINI_HELPER_PATH.trim();
+      return {
+        gemini_helper_path: declared ? expandHome(declared) : "",
+        gemini_helper_declared: declared !== "",
+      };
     })(),
     avatar_manager_slug:
       process.env.CHARA_CHAT_AVATAR_MANAGER_SLUG?.trim() || DEFAULT_AVATAR_MANAGER_SLUG,
@@ -681,22 +773,42 @@ function resolveVoicePaths(slug?: string) {
     return v;
   };
   const genericBase = join(home, ".local", "share", "chara-chat");
-  // 声フォルダ: 環境変数 → 既存の irodori 用フォルダ → 汎用。
+  // 声フォルダ: 環境変数 → 宣言既定値（env-defaults.ts）→ 既存の
+  // irodori 用フォルダ → 汎用。宣言は、privileged 側から声フォルダが
+  // 見えない環境で、取り込む Muse が実在を確認して書いたもの。
+  // その場合はフォルダ・声ファイルの実在確認が見えなさで失敗しても、
+  // 宣言を根拠に在るものとして扱う（voice_dir_declared）。
   const voiceDirEnv = process.env.CHARA_CHAT_VOICE_DIR?.trim();
+  const declaredVoiceDir = DEFAULT_VOICE_DIR.trim();
   const legacyVoiceDir = join(home, "workspace", "irodori-voice");
   const voice_dir = voiceDirEnv
     ? expandHome(voiceDirEnv)
-    : existsSync(legacyVoiceDir)
-      ? legacyVoiceDir
-      : join(genericBase, "voices");
-  // irodori-cpu バイナリ: 環境変数 → ~/.local/bin → PATH。
+    : declaredVoiceDir
+      ? expandHome(declaredVoiceDir)
+      : existsSync(legacyVoiceDir)
+        ? legacyVoiceDir
+        : join(genericBase, "voices");
+  const voice_dir_declared = !voiceDirEnv && declaredVoiceDir !== "";
+  // irodori-cpu バイナリ: 環境変数 → 宣言既定値 → ~/.local/bin → PATH。
+  // 宣言がある場合は、privileged 側からバイナリが見えなくても
+  // 利用可とする（宣言は合成確認済みの環境でだけ書かれる前提。
+  // 実際の合成は仲介のシェルが同じパスで実行する）。
   const irodoriEnv = process.env.CHARA_CHAT_IRODORI_BIN?.trim();
+  const declaredIrodoriBin = DEFAULT_IRODORI_BIN.trim();
   const irodoriBin = irodoriEnv
     ? expandHome(irodoriEnv)
-    : existsSync(join(home, ".local", "bin", "irodori-cpu"))
-      ? join(home, ".local", "bin", "irodori-cpu")
-      : "irodori-cpu";
-  const irodori_available = binaryExists(irodoriBin);
+    : declaredIrodoriBin
+      ? expandHome(declaredIrodoriBin)
+      : existsSync(join(home, ".local", "bin", "irodori-cpu"))
+        ? join(home, ".local", "bin", "irodori-cpu")
+        : "irodori-cpu";
+  const irodori_declared = !irodoriEnv && declaredIrodoriBin !== "";
+  const irodori_available = binaryExists(irodoriBin) || irodori_declared;
+  // モデル指定: 環境変数 → 宣言既定値（実体パス）→ 空（アダプタ既定の
+  // モデル名）。privileged 側のサンプル合成でアダプタへ渡す。
+  const irodori_model =
+    process.env.CHARA_CHAT_IRODORI_MODEL?.trim() ||
+    (DEFAULT_IRODORI_MODEL.trim() ? expandHome(DEFAULT_IRODORI_MODEL.trim()) : "");
 
   const ttsEnv = process.env.CHARA_CHAT_TTS_CMD?.trim();
   if (ttsEnv) {
@@ -705,29 +817,55 @@ function resolveVoicePaths(slug?: string) {
     return {
       tts_cmd: available ? command : "",
       voice_dir,
+      voice_dir_declared,
+      irodori_bin: irodoriBin,
+      irodori_model,
       adapter_available: available,
       irodori_available,
       tool_available: available,
     };
   }
 
-  const adapter =
-    slug && /^[a-z0-9][a-z0-9-]*$/.test(slug)
-      ? join(home, "workspace", "ts-spaces", slug, "tools", "tts-adapter-irodori.py")
-      : "";
+  const adapter = resolveBundledToolPath("tts-adapter-irodori.py", slug, home);
   const adapter_available = adapter !== "" && existsSync(adapter) && binaryExists("python3");
   return {
     tts_cmd: adapter_available ? `python3 ${adapter}` : "",
     voice_dir,
+    voice_dir_declared,
+    irodori_bin: irodoriBin,
+    irodori_model,
     adapter_available,
     irodori_available,
     tool_available: adapter_available && irodori_available,
   };
 }
 
+// 自アプリ同梱のツール（tools/<name>）の場所を解決する。
+// まず自 Space のルート相対（import.meta.dirname の2階層上・process.cwd()）を探し、
+// バンドル等で相対位置が変わる環境では従来の ~/workspace/ts-spaces/<slug>/tools へ倒す。
+function resolveBundledToolPath(toolName: string, slug: string | undefined, home: string): string {
+  const candidates: string[] = [];
+  if (typeof import.meta.dirname === "string" && import.meta.dirname) {
+    candidates.push(resolve(import.meta.dirname, "..", "..", "tools", toolName));
+  }
+  try {
+    const cwd = process.cwd();
+    if (cwd) candidates.push(resolve(cwd, "tools", toolName));
+  } catch {
+    /* ignore */
+  }
+  if (slug && /^[a-z0-9][a-z0-9-]*$/.test(slug)) {
+    candidates.push(join(home, "workspace", "ts-spaces", slug, "tools", toolName));
+  }
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
+  }
+  return "";
+}
+
 // Gemini 生成アダプタの解決。使うのは、環境変数
 // CHARA_CHAT_GEMINI_ADAPTER_PATH で明示指定されたパスと、自アプリ
-// 同梱アダプタ（自 slug の tools/gemini-generate.py）だけ。他の
+// 同梱アダプタ（自 Space の tools/gemini-generate.py）だけ。他の
 // Space のフォルダを走査したり、旧配置（workspace/your_files/
 // chara-chat/tools）や汎用フォルダ（.local/share/chara-chat/tools）
 // の同名スクリプトを採用したりはしない（別アプリや旧版のアダプタへ
@@ -747,11 +885,50 @@ function resolveGeminiPaths(slug?: string) {
     const adapter = expandHome(explicit);
     return { gemini_cmd: existsSync(adapter) ? `python3 ${adapter}` : "" };
   }
-  const adapter =
-    slug && /^[a-z0-9][a-z0-9-]*$/.test(slug)
-      ? join(home, "workspace", "ts-spaces", slug, "tools", "gemini-generate.py")
-      : "";
-  return { gemini_cmd: adapter && existsSync(adapter) ? `python3 ${adapter}` : "" };
+  const adapter = resolveBundledToolPath("gemini-generate.py", slug, home);
+  return { gemini_cmd: adapter ? `python3 ${adapter}` : "" };
+}
+
+// Antigravity CLI 生成アダプタと agy バイナリの解決。アダプタは
+// Gemini と同じく、環境変数 CHARA_CHAT_ANTIGRAVITY_ADAPTER_PATH で
+// 明示指定されたパスと、自アプリ同梱アダプタ（自 Space の
+// tools/antigravity-generate.py）だけを使う。agy バイナリは環境変数
+// CHARA_CHAT_ANTIGRAVITY_BIN → 宣言既定値（env-defaults.ts。
+// 取り込む Muse が導入確認済みの環境でだけ書かれる）→
+// ~/.local/bin/agy → コマンド名 "agy" の順。宣言がある場合は、
+// privileged 側からバイナリが見えなくても導入済みとして扱う
+// （antigravity_declared。実際の生成は仲介のシェルが同じパスで
+// 実行する）。
+function resolveAntigravityPaths(slug?: string) {
+  const home = process.env.HOME?.trim() || homedir();
+  const expandHome = (v: string): string => {
+    if (v.startsWith("~/")) return join(home, v.slice(2));
+    if (v.startsWith("$HOME/")) return join(home, v.slice(6));
+    return v;
+  };
+  const explicitAdapter = process.env.CHARA_CHAT_ANTIGRAVITY_ADAPTER_PATH?.trim();
+  const antigravity_cmd = (() => {
+    if (explicitAdapter) {
+      const adapter = expandHome(explicitAdapter);
+      return existsSync(adapter) ? `python3 ${adapter}` : "";
+    }
+    const adapter = resolveBundledToolPath("antigravity-generate.py", slug, home);
+    return adapter ? `python3 ${adapter}` : "";
+  })();
+  const binEnv = process.env.CHARA_CHAT_ANTIGRAVITY_BIN?.trim();
+  const declaredBin = DEFAULT_ANTIGRAVITY_BIN.trim();
+  const antigravity_bin = binEnv
+    ? expandHome(binEnv)
+    : declaredBin
+      ? expandHome(declaredBin)
+      : existsSync(join(home, ".local", "bin", "agy"))
+        ? join(home, ".local", "bin", "agy")
+        : "agy";
+  return {
+    antigravity_cmd,
+    antigravity_bin,
+    antigravity_declared: !binEnv && declaredBin !== "",
+  };
 }
 
 function executableFileExists(path: string): boolean {

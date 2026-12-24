@@ -1,18 +1,27 @@
-import { useEffect, useRef, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
 import { charMatchesFilter, CategoryFilterSelect } from "./categories";
 import type { CategoryItem, CategoryFilter } from "./categories";
-import { sortCharactersBy, errMsg, FIELDS } from "./shared";
+import { deviceKey, scrollToPageTop, sortCharactersBy, errMsg, FIELDS } from "./shared";
 import type { CharacterItem, View } from "./shared";
 import { Avatar, CharacterCheckList, CollapsibleFrame, SelectedCharacterIcons } from "./widgets";
-import { ConfirmSheet, TopActionBar } from "./sheets";
+import { ConfirmSheet, CreatePageShell } from "./sheets";
 import { FriendlinessSlider, MemberGaugeBadge, ToneSlider } from "./group";
 
 
-export function CreateGroupSheet({ characters, categories, onClose, go }: { characters: CharacterItem[]; categories: CategoryItem[]; onClose: () => void; go: (v: View) => void }) {
+/**
+ * グループを作るページ（2ステップ）。小説の新規作成画面と同じく
+ * ウィンドウではなく一画面に広げて表示する。参加キャラとカテゴリは
+ * 小説の新規作成画面と同じくページ側で一覧（listHome）から取得する。
+ * ランダム選択の確認だけは従来どおり確認ウィンドウで出す。
+ */
+export function GroupCreateView({ back, go }: { back: () => void; go: (v: View) => void }) {
   const queryClient = useQueryClient();
+  const home = useQuery({ queryKey: ["home"], queryFn: () => api.listHome({ device_key: deviceKey() }) });
+  const characters: CharacterItem[] = home.data?.characters ?? [];
+  const categories: CategoryItem[] = home.data?.categories ?? [];
   const [name, setName] = useState("");
   const [selected, setSelected] = useState<number[]>([]);
   const [autoTitle, setAutoTitle] = useState(false);
@@ -35,14 +44,12 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
   const [memberToneOverrides, setMemberToneOverrides] = useState<Record<number, number>>({});
   const [error, setError] = useState("");
   const [step, setStep] = useState<1 | 2>(1);
-  // ページ切り替え時はシート内のスクロールを一番上へ戻す。2ページ目へ進んだ時も、1ページ目へ戻った時も同じ。
-  // このシートはページではなくシート内パネルがスクロールするため、
-  // パネル要素の scrollTop を直接戻す。
-  const scrollRef = useRef<HTMLDivElement | null>(null);
+  // ページ切り替え時はスクロールを一番上へ戻す。
+  // 2ページ目へ進んだ時も、1ページ目へ戻った時も同じ。
   useEffect(() => {
-    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    scrollToPageTop();
   }, [step]);
-  // シート内のカテゴリ絞り込み（階層対応 ）: "all" = 未指定（全員）/
+  // ページ内のカテゴリ絞り込み（階層対応 ）: "all" = 未指定（全員）/
   // "none" = 未分類のみ / 数値 = そのカテゴリ（子孫カテゴリを含む）。
   // 一覧側の絞り込み・並び替え設定とは独立に持ち、並びは設定に関わらず常に五十音順にする。
   const [catFilter, setCatFilter] = useState<CategoryFilter>("all");
@@ -82,7 +89,6 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
       }),
     onSuccess: (r) => {
       queryClient.invalidateQueries({ queryKey: ["home"] });
-      onClose();
       go({ kind: "group", groupId: r.id, unreadFromSeq: null });
     },
     onError: (e) => setError(errMsg(e, T.createGroup.createFailed)),
@@ -150,39 +156,25 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
     .map((id) => characters.find((c) => c.id === id))
     .filter((c): c is CharacterItem => c != null);
   return (
-    <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.createGroup.title}>
-      <div className="flex max-h-full w-full max-w-md flex-col overflow-hidden rounded-3xl" style={{ background: "var(--surface)" }}>
-        {step === 1 ? (
-          <TopActionBar
-            title={T.createGroup.title}
-            stepLabel={`${T.common.stepIndicator(1, 2)} ${T.common.stepCharacters}`}
-            leftLabel={T.common.cancel}
-            onLeft={onClose}
-            rightLabel={T.common.next}
-            onRight={goNext}
-            onClose={onClose}
-          />
-        ) : (
-          <TopActionBar
-            title={T.createGroup.title}
-            stepLabel={`${T.common.stepIndicator(2, 2)} ${T.common.stepSettings}`}
-            leftLabel={T.common.back}
-            onLeft={() => setStep(1)}
-            rightLabel={T.createGroup.create}
-            onRight={submit}
-            rightDisabled={create.isPending}
-            onClose={onClose}
-          />
-        )}
-        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+    <>
+    <CreatePageShell
+      title={T.createGroup.title}
+      stepLabel={step === 1 ? `${T.common.stepIndicator(1, 2)} ${T.common.stepCharacters}` : `${T.common.stepIndicator(2, 2)} ${T.common.stepSettings}`}
+      leftLabel={T.common.back}
+      onLeft={step === 1 ? back : () => setStep(1)}
+      rightLabel={step === 1 ? T.common.next : T.createGroup.create}
+      onRight={step === 1 ? goNext : submit}
+      rightDisabled={step === 2 && create.isPending}
+    >
+      <section>
           {step === 1 ? (
             <>
               <p className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.createGroup.membersHeading}</p>
               <SelectedCharacterIcons characters={selectedCharacters} />
               {categories.length > 0 && (
-                <div className="mt-3 flex flex-wrap items-center gap-2">
+                <div className="mt-3 flex flex-nowrap items-center gap-2">
                   <CategoryFilterSelect id="group-create-category-filter" categories={categories} value={catFilter} onChange={setCatFilter} />
-                  <span className="text-xs" style={{ color: "var(--dim)" }}>{T.common.selectedCount(selected.length)}</span>
+                  <span className="shrink-0 text-xs whitespace-nowrap" style={{ color: "var(--dim)" }}>{T.common.selectedCount(selected.length)}</span>
                 </div>
               )}
               {categories.length === 0 && (
@@ -438,8 +430,8 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
             </>
           )}
           {error && <p className="mt-3 text-sm" role="alert" style={{ color: "var(--danger)" }}>{error}</p>}
-        </div>
-      </div>
+      </section>
+    </CreatePageShell>
       {showRandomConfirm && (
         <ConfirmSheet
           title={T.createGroup.randomConfirmTitle}
@@ -490,6 +482,6 @@ export function CreateGroupSheet({ characters, categories, onClose, go }: { char
           </div>
         </ConfirmSheet>
       )}
-    </div>
+    </>
   );
 }

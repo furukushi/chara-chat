@@ -4,11 +4,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim, setFailureNoticeText } from "@hatch/space-sdk/client";
 import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
+import { CharacterAddView } from "./character-add";
 import { ChatView } from "./chat";
+import { GroupCreateView } from "./create-group";
 import { GroupView } from "./group";
 import { HomeView } from "./home";
 import { LogsView } from "./logs";
 import { NovelCreateView, NovelReaderView, NovelTocView, NovelView } from "./novel";
+import { PromptsView } from "./prompts";
 import { QueueView } from "./queue";
 import { cacheThemeColor, cacheView, deviceKey, parseViewValue, readCachedThemeColor, readCachedView, VIEW_RESTORE_MAX_AGE_MS, type HomeTab, type View } from "./shared";
 import { NowPlayingBar, VoicePlayerProvider } from "./voice";
@@ -75,7 +78,10 @@ class ViewErrorBoundary extends Component<
  *  一覧を経ず直接復帰した場合もグループタブへ戻る。 */
 function homeTabForView(view: View): HomeTab | null {
   if (view.kind === "home") return view.tab ?? null;
-  if (view.kind === "group") return "group";
+  if (view.kind === "group" || view.kind === "group-create") return "group";
+  if (view.kind === "character-add") return "personal";
+  // プロンプト確認は全体設定（どのタブからでも開ける）から来るため、
+  // 直前のタブを維持する（null を返すと lastHomeTabRef が使われる）。
   return null;
 }
 
@@ -96,10 +102,16 @@ export function App() {
   // サーバ側の控え確認が終わるまでは記録しない。起動直後の一覧を
   // 先に記録してしまうと、復元すべき控えを上書きしてしまうため。
   const [restoreSettled, setRestoreSettled] = useState(initialView.kind !== "home");
+  // 起動直後の復元で開いた画面かどうか。小説本文へ復元された時は、
+  // 縦書きでもヘッダーなど（メニュー）を出した状態で開くために使う。
+  // 利用者が画面を移動したら復元扱いを終える（目次などから改めて
+  // 本文を開いた時は、従来通り本文だけの表示から始める）。
+  const [restoredOnLaunch, setRestoredOnLaunch] = useState(initialView.kind !== "home");
   const userNavigatedRef = useRef(false);
   const lastHomeTabRef = useRef<HomeTab>(homeTabForView(initialView) ?? "personal");
   const setView = (v: View) => {
     userNavigatedRef.current = true;
+    setRestoredOnLaunch(false);
     const tab = homeTabForView(v);
     if (tab) lastHomeTabRef.current = tab;
     setViewState(v);
@@ -127,6 +139,7 @@ export function App() {
         const tab = homeTabForView(restored);
         if (tab) lastHomeTabRef.current = tab;
         setViewState(restored);
+        setRestoredOnLaunch(restored.kind !== "home");
       } catch {
         // 控えが壊れていれば一覧のまま。
       }
@@ -161,8 +174,8 @@ export function App() {
   // default）を初期値にする。控えが無い端末では初回だけ取得後に
   // 外枠の色が切り替わるが、表示が出ないより優先する。
   const globalSettings = useQuery({
-    queryKey: ["global-settings"],
-    queryFn: () => api.getGlobalSettings({ device_key: deviceKey() }),
+    queryKey: ["global-settings-theme"],
+    queryFn: () => api.getGlobalSettings({ device_key: deviceKey(), include_availability: false }),
     staleTime: 60000,
     refetchOnWindowFocus: false,
   });
@@ -202,6 +215,12 @@ export function App() {
       {view.kind === "group" && (
           <GroupView key={view.groupId} groupId={view.groupId} unreadFromSeq={view.unreadFromSeq} back={goHome} />
       )}
+      {view.kind === "character-add" && (
+          <CharacterAddView back={goHome} initialMode={view.mode} />
+      )}
+      {view.kind === "group-create" && (
+          <GroupCreateView back={goHome} go={setView} />
+      )}
       {view.kind === "novel-create" && (
           <NovelCreateView go={setView} back={goHome} />
       )}
@@ -225,6 +244,7 @@ export function App() {
             from={view.from}
             resume={view.resume}
             atLast={view.atLast}
+            restoredOnLaunch={restoredOnLaunch}
             // 一覧下部の「最後に読んだ小説」から直接開いた本文は、戻る
             // ボタンで目次ではなく一覧ページまで戻す。
             back={
@@ -239,6 +259,9 @@ export function App() {
             }
             go={setView}
           />
+      )}
+      {view.kind === "prompts" && (
+          <PromptsView back={goHome} />
       )}
       {view.kind === "logs" && (
           <LogsView back={goHome} openQueue={() => setView({ kind: "queue" })} />

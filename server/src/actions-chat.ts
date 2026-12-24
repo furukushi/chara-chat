@@ -1,3 +1,4 @@
+import { removeCatchphrase } from "./speech";
 import { defineAction, z } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
 import { and, asc, eq, inArray } from "drizzle-orm";
@@ -5,27 +6,28 @@ import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import { okResponse, createCharacterResponse } from "./action-shared";
 import { addAppLog } from "./app-log";
-import { autoReviewOut, autoReviewsForTarget, reviewedMessageIds, deletePendingAutoReviews } from "./auto-review";
+import { autoReviewOut, autoReviewsForTarget, reviewedMessageIds } from "./auto-review";
 import { getDb, getCharacterOrThrow, getMeta, objRec, setMeta, strVal } from "./core";
 import { sweepTimeouts } from "./failures";
 import { parseFlavors } from "./flavor-history";
 import { validImageMime, sha256Hex, fetchImageBytesDetailed } from "./images-fetch";
 import { replaceCharacterImage, withProfileSourceImageUrl, insertCharacterFromParts } from "./import-profile";
 import { parseAvatarProfile, parseJsonRecord, buildExportProfileJson, profileToParts, uniqueDisplayName } from "./profile";
+import { formatAllCharacterRelationsPreview } from "./character-relations";
 import { regenBatchInfo, isRegenLocked } from "./regen";
-import { applyMarkRead, resolveRequestState, resolveInfoAndDraft, activeRequest, takeBackRequestMessages, guardDestructive } from "./requests";
+import { applyMarkRead, resolveRequestState, resolveInfoAndDraft, activeRequest, takeBackRequestMessages, guardDestructive, ackRequestFailure } from "./requests";
 import { applyProfileToCharacter } from "./reviews";
-import { characterSettingsFormFields, applySettingsFormToProfile, characterSettingsFormSchema } from "./settings-form";
+import { characterSettingsFormFields, applySettingsFormToProfile, profileToSettingsForm, settingsFormResponseFields } from "./settings-form";
 import { finishPost } from "./signal";
 import { requestInfoOut, draftOut, regenBatchOut, unrepliedFromRows, lastDoneUpto, segmentDateLabels, charImageUrl, allCategoryRows, categoryIdsByCharacter, categoryNamePath } from "./state-builders";
 import { isTopicPending } from "./topics";
 import { voiceAutoplayWithholdForTarget } from "./voice";
 import {
-  deleteAllCharacterReviews,
-  deleteConversationData,
-  pastGroupWorkContainingCharacter,
-  relatedGroupIdsForCharacter,
-  scrubCharacterFromSurvivingGroup,
+deleteAllCharacterReviews,
+deleteConversationData,
+pastGroupWorkContainingCharacter,
+relatedGroupIdsForCharacter,
+scrubCharacterFromSurvivingGroup,
 } from "./conversation-deletion";
 
 /** migrateVideoNotes の想定値照合用ハッシュ（FNV-1a 64bit、UTF-8）。
@@ -210,6 +212,23 @@ export const chatActions = {
     },
   }),
 
+  dismissRequestFailure: defineAction({
+    description:
+      "返信生成の失敗通知（チャット画面の失敗バナー・一覧の「失敗」バッジ・下書きの失敗理由）を表示済みにして消します。失敗通知は状態取得では消えず、利用者が×ボタンで閉じた時と、次の発言を送信した時にだけこのアクションで消えます。request_id には表示中の失敗リクエストのIDを渡します。",
+    request: z.object({
+      target_kind: z.enum(["chat", "group"]),
+      target_id: z.number().int().positive(),
+      request_id: z.number().int().positive(),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      await ackRequestFailure(db, args.target_kind, args.target_id, args.request_id);
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
   postMessage: defineAction({
     description: "1対1チャットに利用者の発言を投稿します。保存と同一アクションの中で返信リクエストを作成・統合し、signalAll と同一の共通経路（runSignalAll）で生成の仲介を開始します（v1.4: 自動返信 / v1.4.1: 起動経路を signalAll と統一）。戻し下書きがあれば消去します。送信はレビューモードの ON/OFF に関係なく常に同じ扱いで、返信生成が直接始まります（レビューモード中の自動レビューは廃止済み）。",
     request: z.object({
@@ -275,11 +294,6 @@ export const chatActions = {
         .returning({ id: schema.replyRequests.id });
       if (!res.length) return { cancelled: false, reason: "processing", restored_text: "" };
       const bodies = await takeBackRequestMessages(db, active);
-      // 生成前の自動レビューが登録されていたら、取り消された送信を材料に
-      // 見直しが走らないよう、未実行分を取り除く（実行中の分は
-      // completeReview 側で、紐付くリクエストが取り消されていたら
-      // 適用しないことで対処する）。
-      await deletePendingAutoReviews(db, active.id);
       ctx.invalidateQueries();
       return { cancelled: true, reason: "", restored_text: bodies.join("\n") };
     },
@@ -400,6 +414,7 @@ export const chatActions = {
           .set({ roleplayCharacterId: null })
           .where(eq(schema.groups.roleplayCharacterId, c.id)),
         db.delete(schema.characters).where(eq(schema.characters.id, c.id)),
+        db.delete(schema.characterCreateDrafts).where(eq(schema.characterCreateDrafts.targetCharacterId, c.id)),
         db.delete(schema.imageFetchFailures).where(eq(schema.imageFetchFailures.characterId, c.id)),
         db.delete(schema.imageUploads).where(eq(schema.imageUploads.characterId, c.id)),
       ]);
@@ -495,30 +510,31 @@ export const chatActions = {
   }),
 
   getCharacterSettings: defineAction({
-    description: "キャラクターの設定を閲覧用に返します（表示名・元の名前・設定本文・関係と呼び方・テーマカラー・取り込み元プロファイルID・登録日時）。読み取り専用で、生成には影響しません。",
+    description: "キャラクターの設定を閲覧用に返します（表示名・元の名前・設定本文・テーマカラー・取り込み元プロファイルID・登録日時・画像URL）。読み取り専用で、生成には影響しません。",
     request: z.object({ character_id: z.number().int().positive() }),
     response: z.object({
       id: z.number(),
       name: z.string(),
       display_name: z.string(),
       settings_text: z.string(),
-      relation_text: z.string(),
       theme_color: z.string(),
       source_profile_id: z.string().nullable(),
       created_at: z.string(),
+      image_url: z.string().nullable(),
     }),
     async handler(ctx, args) {
       const db = getDb(ctx);
       const c = await getCharacterOrThrow(db, args.character_id);
+      const relPreview = formatAllCharacterRelationsPreview(c.sourceJson);
       return {
         id: c.id,
         name: c.name,
         display_name: c.displayName,
-        settings_text: c.settingsText,
-        relation_text: c.relationText,
+        settings_text: relPreview ? `${c.settingsText}\n\n${relPreview}` : c.settingsText,
         theme_color: c.themeColor,
         source_profile_id: c.sourceProfileId,
         created_at: c.createdAt.toISOString(),
+        image_url: await charImageUrl(ctx, c),
       };
     },
   }),
@@ -556,6 +572,7 @@ export const chatActions = {
           const parsed = parseJsonRecord(raw);
           if (parsed) {
             // 保持JSONに古い categories があっても、現在の割り当てで上書きする。
+            removeCatchphrase(parsed);
             parsed["categories"] = paths;
             // 声設定: 設定JSONには入れず、
             // 書き出しJSONの voice_profile として同梱し、取り込みで戻す。
@@ -604,147 +621,29 @@ export const chatActions = {
   }),
 
   getCharacterSettingsForm: defineAction({
-    description: "キャラクターの設定を項目ごとの編集フォーム用に返します（avatar-profile v1.0 の構造に対応: 名前・概要・挨拶・背景・演じる姿・状況・参考動画URL・性格・態度の所見（参考。内部キーは video_notes）・話し方・テーマカラー・関係と呼び方・見た目の要素・フレーバー全体の量と特性（個別頻度・出る場面含む））。JSON取り込みで保持されている既存値がそのまま入ります。元JSONが無い/読めない場合は editable=false を返します。",
+    description: "キャラクターの設定を項目ごとの編集フォーム用に返します（avatar-profile v1.0 の構造に対応: 名前・人物概要・演じる時期・状況・人物設定・過去の出来事・思い出・外見の特徴・話し方（一人称・一般的な二人称・補足規則含む）・挨拶の例・特徴の出やすさと反応・振る舞いの特徴（個別頻度・出る場面含む）・行動・態度の補足（内部キーは video_notes）・テーマカラー・参考リンク・参考リンクのまとめ（内部キーは link_summary。生成対象外のメモ）・参考動画URL）。アバター管理の関係・呼び方項目はこのアプリでは扱わず、保持JSON内の既存値はそのまま残ります。JSON取り込みで保持されている既存値がそのまま入ります。元JSONが無い/読めない場合は editable=false を返します。",
     request: z.object({ character_id: z.number().int().positive() }),
     response: z.object({
       id: z.number(),
       display_name: z.string(),
       editable: z.boolean(),
-      name: z.string(),
-      summary: z.string(),
-      greeting: z.string(),
-      background_text: z.string(),
-      background_links: z.array(z.string()),
-      link_summary: z.string(),
-      portrayal_focus: z.string(),
-      video_urls: z.array(z.string()),
-      video_notes: z.string(),
-      user_relationship: z.string(),
-      call_user_as: z.string(),
-      speech_style: z.string(),
-      speech_first_person: z.string(),
-      speech_second_person: z.string(),
-      speech_catchphrase: z.string(),
-      speech_memo: z.string(),
-      theme_color: z.string(),
-      avatar_memory: z.string(),
-      elements: z.array(z.object({ key: z.string(), value: z.string() })),
-      flavor_level: z.number(),
-      traits: z.array(
-        z.object({
-          id: z.string(),
-          label: z.string(),
-          examples: z.array(z.string()),
-          enabled: z.boolean(),
-          frequency: z.number().nullable(),
-          scenes: z.array(z.string()),
-        }),
-      ),
+      ...settingsFormResponseFields,
     }),
     async handler(ctx, args) {
       const db = getDb(ctx);
       const c = await getCharacterOrThrow(db, args.character_id);
-      const base = {
+      const profile = parseAvatarProfile(c.sourceJson);
+      return {
         id: c.id,
         display_name: c.displayName,
-        editable: false,
-        name: c.name,
-        summary: "",
-        greeting: "",
-        background_text: "",
-        background_links: [] as string[],
-        link_summary: "",
-        portrayal_focus: "",
-        video_urls: [] as string[],
-        video_notes: "",
-        user_relationship: "",
-        call_user_as: "",
-        speech_style: "",
-        speech_first_person: "",
-        speech_second_person: "",
-        speech_catchphrase: "",
-        speech_memo: "",
-        theme_color: c.themeColor,
-        avatar_memory: "",
-        elements: [] as { key: string; value: string }[],
-        flavor_level: 3,
-        traits: [] as {
-          id: string;
-          label: string;
-          examples: string[];
-          enabled: boolean;
-          frequency: number | null;
-          scenes: string[];
-        }[],
-      };
-      const profile = parseAvatarProfile(c.sourceJson);
-      if (!profile) return base;
-      const bg = objRec(profile["background"]);
-      const speech = objRec(profile["speech"]);
-      const st = objRec(speech["structured"]);
-      const imageBase = objRec(profile["image_base"]);
-      const elementsObj = objRec(imageBase["elements"]);
-      const flavor = objRec(profile["flavor"]);
-      const traitsRaw = Array.isArray(flavor["traits"]) ? flavor["traits"] : [];
-      const clampInt = (v: unknown, min: number, max: number, fallback: number): number =>
-        typeof v === "number" && Number.isFinite(v)
-          ? Math.min(max, Math.max(min, Math.round(v)))
-          : fallback;
-      return {
-        ...base,
-        editable: true,
-        name: strVal(profile["name"]) || c.name,
-        summary: strVal(profile["summary"]),
-        greeting: strVal(profile["greeting"]),
-        background_text: strVal(bg["text"]),
-        background_links: (Array.isArray(bg["links"]) ? bg["links"] : []).filter(
-          (l): l is string => typeof l === "string",
-        ),
-        link_summary: strVal(bg["link_summary"]),
-        portrayal_focus: strVal(bg["portrayal_focus"]),
-        video_urls: (Array.isArray(bg["video_urls"]) ? bg["video_urls"] : []).filter(
-          (l): l is string => typeof l === "string",
-        ),
-        video_notes: strVal(bg["video_notes"]),
-        user_relationship: strVal(bg["user_relationship"]),
-        call_user_as: strVal(profile["call_user_as"]),
-        speech_style: strVal(speech["style"]),
-        speech_first_person: strVal(st["first_person"]),
-        speech_second_person: strVal(st["second_person"]),
-        speech_catchphrase: strVal(st["catchphrase"]),
-        speech_memo: strVal(st["memo"]),
-        // JSONに色が無くてもカラムに残っている色（レビュー適用で保持された
-        // もの等）はフォームに出し、保存でJSON側へも書き戻す。
-        theme_color: strVal(profile["theme_color"]) || c.themeColor,
-        avatar_memory: strVal(profile["avatar_memory"]),
-        elements: Object.entries(elementsObj)
-          .filter(([, v]) => typeof v === "string")
-          .map(([key, value]) => ({ key, value: value as string })),
-        flavor_level: clampInt(flavor["level"], 0, 5, 3),
-        traits: traitsRaw.map((t, i) => {
-          const to = objRec(t);
-          return {
-            id: strVal(to["id"]) || `trait-${i}`,
-            label: strVal(to["label"]),
-            examples: (Array.isArray(to["examples"]) ? to["examples"] : []).filter(
-              (e): e is string => typeof e === "string",
-            ),
-            enabled: to["enabled"] !== false,
-            frequency:
-              typeof to["frequency"] === "number" && Number.isFinite(to["frequency"])
-                ? clampInt(to["frequency"], 0, 5, 3)
-                : null,
-            scenes: (Array.isArray(to["scenes"]) ? to["scenes"] : []).filter(
-              (s): s is string => typeof s === "string" && s.trim() !== "",
-            ),
-          };
-        }),
+        editable: !!profile,
+        ...profileToSettingsForm(profile, { name: c.name, themeColor: c.themeColor }),
       };
     },
   }),
 
   updateCharacterSettings: defineAction({
-    description: "キャラクターの設定を項目ごとのフォーム入力から保存します。元の設定JSONを土台に、フォームの項目だけを書き換えて再構築し（話し方チューニングなどフォームに無い項目は既存値を保持するが表示・生成には使わない）、レビュー適用と同じ経路で設定本文へ反映します。テーマカラーは空欄で未設定に戻ります（アバターの枠色は通常の色に戻ります）。表示名は変更しません。アバター管理ツールの正本には触れません。",
+    description: "キャラクターの設定を項目ごとのフォーム入力から保存します。元の設定JSONを土台に、フォームの項目だけを書き換えて再構築し（話し方チューニングやアバター管理の関係・呼び方などフォームに無い項目は既存値を保持するが表示・生成には使わない）、レビュー適用と同じ経路で設定本文へ反映します。テーマカラーは空欄で未設定に戻ります（アバターの枠色は通常の色に戻ります）。表示名は変更しません。アバター管理ツールの正本には触れません。",
     request: z.object({
       character_id: z.number().int().positive(),
       ...characterSettingsFormFields,
@@ -779,8 +678,12 @@ export const chatActions = {
   }),
 
   createCharacter: defineAction({
-    description: "キャラクターをJSON取り込みではなく、このアプリのフォームから一から新規作成します。入力項目は「設定を編集する」と同じフォーマットで、名前だけが必須（他の項目は空でも作成できます）。空の avatar-profile を土台に編集と同じ組み立てで設定JSONを作って保持するため、作成したキャラは取り込みで追加したキャラと全く同じ扱いになります（チャット開始・カテゴリ設定・レビュー対象・キャラ情報のJSON書き出しの対象）。画像は作成後にキャラの画像変更から設定できます。",
-    request: characterSettingsFormSchema,
+    description: "キャラクターをJSON取り込みではなく、このアプリのフォームから手動で新規作成します。入力項目は「設定を編集する」と同じフォーマットで、名前だけが必須（他の項目は空でも作成できます）。任意で画像（トリミング済みbase64）も指定でき、作成と同時にキャラクターの画像として登録されます。空の avatar-profile を土台に編集と同じ組み立てで設定JSONを作って保持するため、作成したキャラは取り込みで追加したキャラと全く同じ扱いになります（チャット開始・カテゴリ設定・レビュー対象・キャラ情報のJSON書き出しの対象）。",
+    request: z.object({
+      ...characterSettingsFormFields,
+      image_base64: z.string().max(2_000_000).optional(),
+      image_mime: z.string().trim().max(100).optional(),
+    }),
     response: createCharacterResponse,
     async handler(ctx, args): Promise<z.infer<typeof createCharacterResponse>> {
       const db = getDb(ctx);
@@ -789,18 +692,33 @@ export const chatActions = {
         args,
       );
       const jsonStr = JSON.stringify(profile, null, 2);
-      // 妥当性検証を兼ねて、取り込みと同じ変換で設定本文・関係を組み立てる。
+      // 妥当性検証を兼ねて、取り込みと同じ変換で設定本文を組み立てる。
       const parts = profileToParts(profile);
       const displayName = await uniqueDisplayName(db, parts.name);
-      const row = await insertCharacterFromParts(db, parts, jsonStr, { displayName, imageBlobKey: null });
-      await addAppLog(db, "settings", `キャラを追加: ${displayName}`, "アプリ内の「一から作成する」フォームからキャラクターを作成しました。", "character", row.id);
+      // 画像指定があれば検証してから保存する（壊れた画像では作成しない）。
+      let imageBlobKey: string | null = null;
+      let imageSha256: string | null = null;
+      if (args.image_base64) {
+        const mime = args.image_mime ?? "";
+        const allowed = ["image/png", "image/jpeg", "image/webp"];
+        if (!allowed.includes(mime)) throw new Error("対応していない画像形式です（PNG / JPEG / WebP のいずれか）");
+        const bytes = new Uint8Array(Buffer.from(args.image_base64, "base64"));
+        if (!bytes.length || validImageMime(bytes) !== mime) {
+          throw new Error("画像データが壊れているため保存できませんでした（もう一度選び直してください）");
+        }
+        imageBlobKey = `char-image/manual-${Date.now()}`;
+        await ctx.blobs.put(imageBlobKey, bytes, { contentType: mime });
+        imageSha256 = await sha256Hex(bytes);
+      }
+      const row = await insertCharacterFromParts(db, parts, jsonStr, { displayName, imageBlobKey, imageSha256 });
+      await addAppLog(db, "settings", `キャラを追加: ${displayName}`, "アプリ内の「手動で作成する」フォームからキャラクターを作成しました。", "character", row.id);
       ctx.invalidateQueries();
       return { id: row.id, display_name: displayName };
     },
   }),
 
   refreshCharacterSettingsTexts: defineAction({
-    description: "全キャラクターの設定本文・関係・呼び方を、保持している設定JSON（avatar-profile）から現在の変換で組み直します。変換仕様が変わった時に、取り込み済みキャラへ新しい変換を効かせるための保守用アクションです。設定JSON自体・表示名・画像・会話履歴は変更しません。JSONが無い/読めないキャラはそのまま残します。",
+    description: "全キャラクターの設定本文を、保持している設定JSON（avatar-profile）から現在の変換で組み直します（アバター管理互換の関係・呼び方の保持値もあわせて組み直します）。変換仕様が変わった時に、取り込み済みキャラへ新しい変換を効かせるための保守用アクションです。設定JSON自体・表示名・画像・会話履歴は変更しません。JSONが無い/読めないキャラはそのまま残します。",
     request: z.object({}),
     response: z.object({ updated: z.number(), skipped: z.number() }),
     async handler(ctx) {

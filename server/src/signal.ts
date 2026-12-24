@@ -1,10 +1,11 @@
+import { recordResponse, recordAttemptResult } from "./novel-generation";
 import type { Ctx } from "@hatch/space-sdk";
 import { and, asc, eq, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { addAppLog } from "./app-log";
 import type { Db } from "./core";
 import { sweepTimeouts, sweepStalePending, releaseAuthHeldRequestsAndReviews, releaseRateHeldRequestsAndReviews } from "./failures";
-import { kickMediator } from "./mediator";
+import { dedupeBucketKey, kickMediator } from "./mediator";
 import { sweepRegenTimeouts, releaseAuthHeldRegenerations, releaseRateHeldRegenerations } from "./regen";
 import { activeRequest, clearDraft, latestRequest } from "./requests";
 import { sweepReviewTimeouts } from "./reviews";
@@ -12,9 +13,11 @@ import { evaluateSchedules } from "./scheduling";
 import { sweepExpiredGroups } from "./group-retention";
 import { chatUnreplied, groupUnreplied } from "./state-builders";
 import { sweepStaleTopics, scanAutoTopics, releaseAuthHeldTopics, releaseRateHeldTopics } from "./topics";
-import { handleWorkFailure, kickWriting, unfinishedWork, releaseDueRateHeldNovelWork, appendNovelWorkLog } from "./novel";
+import { handleWorkFailure, kickWriting, unfinishedWork, releaseDueRateHeldNovelWork, appendNovelWorkLog, novelFailureContext } from "./novel";
+import { formatFailureLog } from "./failure-detail";
 import { NOVEL_TIMEOUT_MS, PENDING_STALE_MS, PENDING_MAX_KICKS, getMeta, setMeta, invalidateGenerationQueries, invalidateScopedQueries } from "./core";
 import { hasPendingVoiceJobs, reclaimStaleVoiceJobs, sweepVoiceAssets, sweepVoiceJobs } from "./voice";
+import { hasPendingCharacterCreateDrafts, sweepCharacterCreateDrafts } from "./character-create";
 
 
 /**
@@ -110,8 +113,8 @@ export async function recordUserPost(
  * 小説の生成の見張りと発火。
  * - ログイン待ち（auth_wait）の仕事は合図のたびに pending へ戻す（返信と同じ）。
  * - 制限待ち（rate_wait）の仕事は、再開予定時刻を過ぎたものだけ pending へ戻す。
- * - processing のまま15分を超えた仕事は timeout として失敗処理へ回す
- *   （小説だけ15分。理由は core.ts の NOVEL_TIMEOUT_MS 参照）。
+ * - processing のまま35分を超えた仕事は timeout として失敗処理へ回す
+ *   （小説だけ35分。理由は core.ts の NOVEL_TIMEOUT_MS 参照）。
  * - pending のまま3分開始されない仕事は仲介を叩き直し（最大2回）、
  *   それでも始まらなければ失敗処理へ回す。
  * - 執筆待ちで次回予定が到来した作品、執筆中・推敲中で仕事が途絶えた作品は、
@@ -125,7 +128,7 @@ async function sweepNovels(ctx: Ctx, db: Db): Promise<{ pending: boolean; releas
   // ログイン待ちの再開。
   const authReleased = await db
     .update(schema.novelWorkItems)
-    .set({ status: "pending", startedAt: null })
+    .set({ status: "pending", startedAt: null, kickCount: 0, lastKickAt: new Date(now), failEngine: "" })
     .where(eq(schema.novelWorkItems.status, "auth_wait"))
     .returning({ id: schema.novelWorkItems.id });
   // 制限待ちの再開（再開予定時刻を過ぎたものだけ）。
@@ -142,15 +145,35 @@ async function sweepNovels(ctx: Ctx, db: Db): Promise<{ pending: boolean; releas
       ),
     );
   for (const w of staleProcessing) {
-    await db
-      .update(schema.novelWorkItems)
-      .set({ status: "failed", failReason: "timeout", failDetail: "生成開始から15分を超えても完了しなかったため、タイムアウトとして失敗に確定しました。", finishedAt: new Date() })
-      .where(and(eq(schema.novelWorkItems.id, w.id), eq(schema.novelWorkItems.status, "processing")));
-    // 失敗の理由も生成ログへ追記する（チャットの見張り失敗と同じ形。
-    // これが無いとログはリクエストだけで終わり、結果が分からない）。
-    await appendNovelWorkLog(db, w, "失敗", "理由: timeout\n生成開始から15分を超えても完了しませんでした。");
+    if (!w.startedAt) continue;
+    const transferring = w.failReason === "transfer_error";
+    const reason = transferring ? "transfer_error" : "timeout";
+    const detail = transferring
+      ? `再送待ちのまま35分の期限を超えました（novel-${w.id}-${w.startedAt.getTime()}/output.txt）。${w.failDetail}`
+      : "生成開始から35分を超えても完了しなかったため、タイムアウトとして失敗に確定しました。";
+    const table = schema.novelWorkItems;
+    const claimed = await db.update(table)
+      .set({ status: "failed", failReason: reason, failDetail: detail, finishedAt: new Date() })
+      .where(and(eq(table.id, w.id), eq(table.status, "processing"),
+        eq(table.startedAt, w.startedAt), eq(table.failReason, w.failReason)))
+      .returning({ id: table.id });
+    if (!claimed.length) continue;
+    await recordResponse(db, w, reason);
+    await recordAttemptResult(db, w, "failed", detail);
+    await appendNovelWorkLog(
+      db,
+      w,
+      "失敗",
+      formatFailureLog({
+        reason,
+        engine: w.failEngine || undefined,
+        detail,
+        context: novelFailureContext(w),
+        note: "見張りが失敗として確定しました。",
+      }),
+    );
     const nrows = await db.select().from(schema.novels).where(eq(schema.novels.id, w.novelId));
-    if (nrows[0]) await handleWorkFailure(db, nrows[0], w, "timeout", "生成開始から15分を超えても完了しませんでした。");
+    if (nrows[0]) await handleWorkFailure(db, nrows[0], w, reason, detail);
   }
   // pending 放置の叩き直し。
   let kickKey = "";
@@ -175,11 +198,24 @@ async function sweepNovels(ctx: Ctx, db: Db): Promise<{ pending: boolean; releas
         .returning({ id: schema.novelWorkItems.id });
       if (res.length && !kickKey) kickKey = `chara-mediator-watchdog-novel-${w.id}-${w.kickCount + 1}`;
     } else {
-      await db
+      const claimed = await db
         .update(schema.novelWorkItems)
         .set({ status: "failed", failReason: "pending_timeout", failDetail: "生成が開始されないまま時間が過ぎたため、失敗として確定しました。", finishedAt: new Date() })
-        .where(and(eq(schema.novelWorkItems.id, w.id), eq(schema.novelWorkItems.status, "pending")));
-      await appendNovelWorkLog(db, w, "失敗", "理由: pending_timeout\n生成が開始されませんでした。");
+        .where(and(eq(schema.novelWorkItems.id, w.id), eq(schema.novelWorkItems.status, "pending")))
+        .returning({ id: schema.novelWorkItems.id });
+      if (!claimed.length) continue;
+      await recordResponse(db, w, "pending_timeout");
+      await appendNovelWorkLog(
+        db,
+        w,
+        "失敗",
+        formatFailureLog({
+          reason: "pending_timeout",
+          detail: `生成が開始されないまま時間が過ぎたため、失敗として確定しました。仲介の叩き直しを${w.kickCount}回試みても生成が始まりませんでした。`,
+          context: novelFailureContext(w),
+          note: "見張りが失敗として確定しました。",
+        }),
+      );
       const nrows = await db.select().from(schema.novels).where(eq(schema.novels.id, w.novelId));
       if (nrows[0]) await handleWorkFailure(db, nrows[0], w, "pending_timeout", "生成が開始されませんでした。");
     }
@@ -251,6 +287,8 @@ export async function runSignalAll(
   const novelSweep = await sweepNovels(ctx, db);
   const novelPending = novelSweep.pending;
   releasedHeld += novelSweep.released;
+  // キャラクター自動作成の見張りと保留解除（返信と同列の生成仕事）。
+  releasedHeld += await sweepCharacterCreateDrafts(ctx, db);
   releasedHeld += await releaseAuthHeldRegenerations(db);
   releasedHeld += await releaseRateHeldRegenerations(db);
   // 議題の保留解除は topics.ts 側が専用キーで議題タスクを蹴り直して
@@ -341,7 +379,7 @@ export async function runSignalAll(
     if (!firstRequestId) firstRequestId = ins[0]!.id;
   }
   // レビューの見直しも同じ仲介で処理する（signalall の走査対象に
-  // 未処理レビューを含め、2分間隔の定期実行でも処理が進むようにする）。
+  // 未処理レビューを含め、予備の巡回（定期実行）でも処理が進むようにする）。
   // 応答の review_targets にも含め、走査対象であることが応答から分かるようにする。
   const pendingReviews = await db
     .select({ id: schema.reviews.id, characterId: schema.reviews.characterId })
@@ -380,9 +418,10 @@ export async function runSignalAll(
     await sweepVoiceAssets(ctx, db);
   }
   const pendingVoice = await hasPendingVoiceJobs(ctx, db);
+  const pendingCharacterCreate = await hasPendingCharacterCreateDrafts(db);
   // 通知（notify_outbox）の配送は 専用の配送cronが担い、仲介は
   // 通知に触れないため、未送信の通知だけが残っている場合は仲介を起動しない。
-  if (targets.length || reviewTargets.length || pendingRegens.length || novelPending || pendingVoice || releasedHeld > 0) {
+  if (targets.length || reviewTargets.length || pendingRegens.length || novelPending || pendingVoice || pendingCharacterCreate || releasedHeld > 0) {
     invalidateGenerationQueries(ctx);
     if (releasedHeld > 0) {
       // 保留（auth_wait／rate_wait）を解除した合図では、見張りと同じ
@@ -390,12 +429,13 @@ export async function runSignalAll(
       // 通常キック（30秒スロットル＋重複排除キー「chara-mediator」）で
       // 拾われず、3分間隔の見張りの強制キック2回目でようやく着手し
       // 約4分遅れた。直後の通常送信は11秒で着手しており、遅れるのは
-      // 解除直後だけだった）。専用キーは解除のたびに変えず固定にし、
+      // 解除直後だけだった）。専用キーは1分バケットにし、
       // 起動済みの仲介が動いている間の重複した解除合図は重複排除で
       // 1つに集約する（過剰な起動防止の意図は保つ。通常キーとは別枠
-      // なので、仕事取得を終えた通常起動の仲介に吸収されることはない）。
+      // なので、仕事取得を終えた通常起動の仲介に吸収されることはない。
+      // バケットが変われば滞留した解除用タスクに潰されず起こし直せる）。
       // 解除が無い通常送信・定期合図の起動は従来通り通常キックのまま。
-      await kickMediator(ctx, db, firstRequestId, { force: true, dedupeKey: "chara-mediator-hold-release" });
+      await kickMediator(ctx, db, firstRequestId, { force: true, dedupeKey: dedupeBucketKey("chara-mediator-hold-release", 60_000) });
     } else {
       await kickMediator(ctx, db, firstRequestId);
     }

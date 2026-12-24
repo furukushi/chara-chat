@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { normalizeKanaForSearch, sortCharacterLike, sortCharacterOccurrencesByCategory } from "../../server/src/character-list";
-import type { CategorySortNode, CharSort, CharSortDir } from "../../server/src/character-list";
+import type { CategorySortNode, CharSort } from "../../server/src/character-list";
 import { api } from "./api";
 import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
@@ -57,7 +57,14 @@ export type View =
   // 全体ログ。入口はホーム下部の目立たないリンク。
   | { kind: "logs" }
   // 生成待ちキュー。入口は全体ログ画面のボタン。
-  | { kind: "queue" };
+  | { kind: "queue" }
+  // キャラクターを追加するページ（自動作成／手動作成／取り込み）。
+  // 小説の新規作成画面と同じくウィンドウではなく一画面で表示する。
+  | { kind: "character-add"; mode?: "auto" | "manual" }
+  // グループを作るページ（2ステップ）。同じく一画面で表示する。
+  | { kind: "group-create" }
+  // プロンプト確認ページ。入口は全体設定の「上級者向け」。
+  | { kind: "prompts" };
 
 // デバイス別に保存する設定（小説本文の読み方・テーマカラー）用の
 // デバイス識別子。localStorage は埋め込み表示で
@@ -175,6 +182,17 @@ export function parseViewValue(value: unknown): View {
             atLast: v.atLast === true,
           }
         : { kind: "home" };
+    case "character-add":
+      return {
+        kind: "character-add",
+        ...(v.mode === "auto" || v.mode === "manual" ? { mode: v.mode } : {}),
+      };
+    case "novel-create":
+      return { kind: "novel-create" };
+    case "group-create":
+      return { kind: "group-create" };
+    case "prompts":
+      return { kind: "prompts" };
     default:
       return { kind: "home" };
   }
@@ -283,9 +301,12 @@ export function elapsedSecondsSince(iso: string | null | undefined, now: number)
 }
 
 /**
- * 一括取り込みの状態まわり（一覧と取り込みシートで共用）: キック、状態の
+ * 一括取り込みの状態まわり（一覧とキャラクターを追加ページで共用）: キック、状態の
  * ポーリング、running→done/failed 遷移時の一覧再取得、取り込み中の
- * 経過表示用の現在時刻。
+ * 経過表示用の現在時刻、結果表示を閉じる操作。
+ * 閉じたことはサーバに記録する（dismissImport）。画面側の状態だけだと
+ * 画面を離れて戻る／再読み込みするたびに同じ結果が再表示されてしまう。
+ * 閉じた結果は dismissed=true になり、どの画面でも表示しない。
  */
 export function useImportStatus() {
   const queryClient = useQueryClient();
@@ -314,13 +335,28 @@ export function useImportStatus() {
       queryClient.invalidateQueries({ queryKey: ["home"] });
     }
   }, [importStatus.data?.state, queryClient]);
+  // 結果表示を閉じる。押した時点で表示を消し（キャッシュを先に更新）、
+  // サーバへ記録する。記録に失敗したら状態を取り直す（その場合は
+  // 次の表示で改めて閉じられる。失敗の通知は出さない）。
+  const dismissImport = useMutation({
+    mutationFn: async (finishedAt: string) =>
+      await api.dismissImportStatus({ finished_at: finishedAt }),
+    onMutate: (finishedAt) => {
+      queryClient.setQueryData(["import-status"], (prev: typeof importStatus.data) =>
+        prev && prev.finished_at === finishedAt ? { ...prev, dismissed: true } : prev,
+      );
+    },
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: ["import-status"] });
+    },
+  });
   // 取り込み中の経過時間表示用に現在時刻を定期更新する。
   const now = useNow(importStatus.data?.state === "running");
-  return { importKick, importStatus, now };
+  return { importKick, importStatus, dismissImport, now };
 }
 
 /**
- * カテゴリのアバター管理への反映の状態まわり（取り込みシートで使用）:
+ * カテゴリのアバター管理への反映の状態まわり（カテゴリ管理ウィンドウで使用）:
  * キックと状態のポーリング。useImportStatus と同じ形で、反映中は
  * 経過表示用の現在時刻も返す。
  */
@@ -409,7 +445,7 @@ export function useTopScrollRef<T extends HTMLElement>() {
 }
 // ------------------------------------------------------------------ home
 
-export type { CharSort, CharSortDir };
+export type { CharSort };
 
 /** 選択中の並び替えでキャラ配列を並べ替える（一覧とグループ作成で共用）。
  * 規則の実体は共用モジュール（server/src/character-list）の
@@ -418,10 +454,9 @@ export type { CharSort, CharSortDir };
 export function sortCharactersBy(
   list: CharacterItem[],
   sort: CharSort,
-  dir: CharSortDir = "asc",
   categories: readonly CategorySortNode[] = [],
 ): CharacterItem[] {
-  return sortCharacterLike(list, sort, dir, characterSortKeys, categories);
+  return sortCharacterLike(list, sort, characterSortKeys, categories);
 }
 
 function characterSortKeys(c: CharacterItem) {
@@ -440,10 +475,9 @@ function characterSortKeys(c: CharacterItem) {
  * 逐次表示のサーバ側の切り分けと同一順になる。 */
 export function categoryOccurrencesBy(
   list: CharacterItem[],
-  dir: CharSortDir,
   categories: readonly CategorySortNode[],
 ): { item: CharacterItem; sectionId: number | null }[] {
-  return sortCharacterOccurrencesByCategory(list, dir, characterSortKeys, categories);
+  return sortCharacterOccurrencesByCategory(list, characterSortKeys, categories);
 }
 
 /** ファイルのダウンロード（このアプリが生成した内容をブラウザへ保存する）。 */

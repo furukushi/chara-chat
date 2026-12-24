@@ -66,6 +66,14 @@ export function rateLimitResumeAt(detail: string, heldAtMs: number): number {
   const creditLike = /quota|credits?|budget|100%\s*used|additional usage/i.test(detail ?? "");
   const fallback = heldAtMs + (creditLike ? CREDIT_EXHAUSTED_FALLBACK_MS : RATE_LIMIT_FALLBACK_MS);
   if (!detail) return fallback;
+  // 残り時間の形式: "Resets in 81h51m32s" / "Resets in 4h30m"
+  // （Antigravity CLI の枠上限メッセージ）。保留開始時刻へ加算する。
+  const dur = /resets?\s+in\s+(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+)\s*s)?/i.exec(detail);
+  if (dur && (dur[1] || dur[2] || dur[3])) {
+    const waitMs =
+      (Number(dur[1] ?? 0) * 3600 + Number(dur[2] ?? 0) * 60 + Number(dur[3] ?? 0)) * 1000;
+    if (waitMs > 0) return heldAtMs + waitMs;
+  }
   // ISO日付: resets / resets on T00:00:00Z
   const iso = /resets?\s+(?:on\s+)?(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/i.exec(detail);
   if (iso) {

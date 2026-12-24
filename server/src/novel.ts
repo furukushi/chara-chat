@@ -1,3 +1,5 @@
+import { followupChecks, qualityChecks } from "./novel-quality";
+import { sameTimeline } from "./novel-continuity";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import * as schema from "./schema";
 import { addAppLog } from "./app-log";
@@ -7,6 +9,7 @@ import { notifyNovelCompleted, notifyNovelPlanReady } from "./notify";
 import { isReplyEngine, isValidModelName, normalizeReplyAi, readReplyAiSettings, replyAiLabel } from "./reply-ai";
 import type { ReplyAiChoice, ReplyAiSettings } from "./reply-ai";
 import { rateLimitResumeAt } from "./rate-limit";
+import { elapsedContext } from "./failure-detail";
 import { JsonFormatError } from "./json-fix";
 
 
@@ -24,6 +27,7 @@ export type NovelRow = typeof schema.novels.$inferSelect;
 export type NovelPlanRow = typeof schema.novelPlans.$inferSelect;
 export type NovelWorkRow = typeof schema.novelWorkItems.$inferSelect;
 export type NovelSceneRow = typeof schema.novelScenes.$inferSelect;
+export type NovelChapterRow = typeof schema.novelChapters.$inferSelect;
 
 export const NOVEL_THEMES = [
 "",
@@ -45,7 +49,7 @@ export const STYLE_PRESETS = {
 objective: {
 label: "客観的・説明的",
 description: "感情表現を抑え、事実と状況を正確に伝える文章。出来事の経緯や設定の説明が明快で、誰の目線にも寄りすぎない",
-instruction: "感情表現を抑え、事実と状況を正確に伝える客観的・説明的な文体で書くこと。出来事の経緯や設定の説明を明快にし、誰の目線にも寄りすぎないこと。",
+instruction: "感情表現を抑え、事実と状況を正確に伝える客観的・説明的な文体で書くこと。出来事の経緯や設定の説明を明快にし、指定の視点から把握できる事実を中心に描くこと。",
 },
 emotional: {
 label: "感情的・叙情的",
@@ -53,7 +57,7 @@ description: "情景描写と感情の機微を豊かに描く文章。比喩や
 instruction: "情景描写と感情の機微を豊かに描く感情的・叙情的な文体で書くこと。比喩や感覚的な表現を用い、余韻のある読み味にすること。",
 },
 subjective: {
-label: "主観的・一人称的",
+label: "主観的・内面的",
 description: "視点キャラの内面と感覚に密着した文章。そのキャラがどう感じ、どう受け取ったかを中心に進む",
 // 文体指示: 内面・感覚への密着と受け取り方の中心化を求めると、
 // 身体感覚の多用・推測の濁し・意味の解説を誘発するため、注目と発話へ
@@ -61,7 +65,7 @@ description: "視点キャラの内面と感覚に密着した文章。そのキ
 // 基本指示: 「何に引っかかり」という語自体が伏線への注目サイン
 // （「引っかかった」の多発）の発生源になるため、その語を使わず、
 // 偏りの出し方（文句・見くびり・取り違え）を明示した文面にする。
-instruction: "視点キャラの一人称で書くこと。そのキャラの目に何が入り、何を言いたくなったかを、そのキャラの口調と偏りのまま書くこと。偏りは、何に文句をつけ、何を見くびり、何を取り違えるかに出すこと。感情は説明するより、何に注目し何を言うかで滲ませること。",
+instruction: "指定された人称のまま視点人物の感覚・思考に密着する。何に気づき、何を見落とし、どう受け取るかにその人物の価値観を映す。",
 },
 minimal: {
 label: "ミニマル・簡素",
@@ -81,8 +85,13 @@ long: "長編（30,000字～ シーン別構想）",
 export const WORK_KIND_LABELS: Record<string, string> = {
 plan: "構想生成",
 plan_chapter: "構想生成（章別シーン割り）",
+plan_critique: "構想の批評",
+style_design: "作品の文体設計",
+continuity: "状態記録・整合性検査",
 plan_review: "構想の再生成",
 research: "リサーチ",
+// 表示専用: research のうち構想前の事前リサーチ（payload.phase="pre_plan"）。
+pre_research: "事前リサーチ",
 material: "執筆用資料の生成",
 scene: "シーン生成",
 summary: "要約生成",
@@ -110,6 +119,11 @@ target_chars: number;
 narrator_belief: string;
 pending_errand: string;
 present_surroundings: string;
+timeline?: string;
+source_facts?: string;
+character_drive: string;
+relationship_shift: string;
+pace: string;
 };
 export type PlanChapter = { title: string; design: string};
 export type PlanChar = {
@@ -187,6 +201,11 @@ target_chars: num(o.target_chars, 2000),
 narrator_belief: str(o.narrator_belief),
 pending_errand: str(o.pending_errand),
 present_surroundings: str(o.present_surroundings),
+timeline: str(o.timeline).trim(),
+source_facts: str(o.source_facts),
+character_drive: str(o.character_drive),
+relationship_shift: str(o.relationship_shift),
+pace: str(o.pace),
 };
 }
 
@@ -258,7 +277,9 @@ return { topic: str(d.topic), known_from: str(d.known_from), false_belief: str(d
 missing_info: Array.isArray(o.missing_info)? o.missing_info.filter((x): x is string => typeof x === "string"): [],
 memo_proposals: proposals.filter((p) => p.heading),
 };
-if (!data.synopsis &&!data.scenes.length) throw new JsonFormatError("構想の内容（あらすじ・シーン割り）が空です");
+if (!data.synopsis.trim() || !data.scenes.length || data.scenes.some((scene) => !scene.turning_point.trim())) {
+throw new JsonFormatError("構想にはあらすじと、出来事を含むシーンが1件以上必要です");
+}
 return data;
 }
 
@@ -341,7 +362,7 @@ else if (a) diffs.push({ item: `章立て 第${i + 1}章`, change: "追加", bef
 else if (b) diffs.push({ item: `章立て 第${i + 1}章`, change: "削除", before: chapterText(b), after: ""});
 }
 const sceneText = (s: PlanScene) =>
-`${s.purpose}（登場: ${s.characters.join("、")}／場所と時間: ${s.place_time}／転換点: ${s.turning_point}／目安 ${s.target_chars}字${s.narrator_belief? `／語り手が信じていること: ${s.narrator_belief}`: ""}${s.pending_errand? `／まだ済んでいない用事: ${s.pending_errand}`: ""}${s.present_surroundings? `／今、目の前にあるもの: ${s.present_surroundings}`: ""}）`;
+`${s.purpose}（${s.timeline || "W1"}／採用資料: ${s.source_facts || "なし"}／登場: ${s.characters.join("、")}／場所と時間: ${s.place_time}／転換点: ${s.turning_point}／目安 ${s.target_chars}字${s.narrator_belief? `／語り手が信じていること: ${s.narrator_belief}`: ""}${s.pending_errand? `／まだ済んでいない用事: ${s.pending_errand}`: ""}${s.character_drive ? `／動機・葛藤: ${s.character_drive}` : ""}${s.relationship_shift ? `／関係の変化: ${s.relationship_shift}` : ""}${s.pace ? `／緩急: ${s.pace}` : ""}${s.present_surroundings? `／今、目の前にあるもの: ${s.present_surroundings}`: ""}）`;
 const maxSc = Math.max(before.scenes.length, after.scenes.length);
 for (let i = 0; i < maxSc; i++) {
 const b = before.scenes[i];
@@ -533,8 +554,10 @@ const model = isValidModelName(novel.model)
 ? global.codexModel
 : engine === "gemini"
 ? global.geminiModel
+: engine === "antigravity"
+? global.antigravityModel
 : global.claudeModel;
-return { engine, model, claudeModel: global.claudeModel, copilotModel: global.copilotModel, codexModel: global.codexModel, geminiModel: global.geminiModel };
+return { engine, model, claudeModel: global.claudeModel, copilotModel: global.copilotModel, codexModel: global.codexModel, geminiModel: global.geminiModel, antigravityModel: global.antigravityModel };
 }
 
 /** 確定済み作品ではスナップショットのAIを使う。 */
@@ -612,7 +635,7 @@ const heldAt = (w.finishedAt ?? w.createdAt).getTime();
 if (now < rateLimitResumeAt(w.failDetail, heldAt)) continue;
 const res = await db
 .update(schema.novelWorkItems)
-.set({ status: "pending", startedAt: null})
+.set({ status: "pending", startedAt: null, kickCount: 0, lastKickAt: new Date(now), failEngine: "" })
 .where(and(eq(schema.novelWorkItems.id, w.id), eq(schema.novelWorkItems.status, "rate_wait")))
 .returning({ id: schema.novelWorkItems.id});
 released += res.length;
@@ -678,6 +701,16 @@ db,
 "novel_work",
 work.id,
 );
+}
+
+/** 小説生成失敗の切り分け文脈（全体ログ用）。 */
+export function novelFailureContext(work: NovelWorkRow): string[] {
+  return [
+    `対象: work_id=${work.id}（novel_id=${work.novelId}、工程: ${work.kind}、失敗前の状態: ${work.status}）`,
+    elapsedContext("投入時刻", work.createdAt),
+    elapsedContext("開始時刻", work.startedAt),
+    `仲介の叩き直し回数: ${work.kickCount}`,
+  ];
 }
 
 /** 小説の生成ログへ追記する（生レスポンス／失敗理由）。 */
@@ -940,7 +973,25 @@ await updateNovel(db, novel.id, patch);
 return plan;
 }
 
-/** 長編: 章別シーン割りの結果を現在版へ追記する。 */
+// 長編の初回だけは、後続章の詳細を plan_chapter で補う。
+export function validateSceneCoverage(data: PlanData, tier: string, initial = false) {
+const count = data.chapters.length;
+if (tier === "scene" && data.scenes.length !== 1) throw new JsonFormatError("シーン級は1場面にしてください");
+if ((tier === "long" || tier === "medium") && !count) throw new JsonFormatError("中長編の章立てがありません");
+let last = 0;
+for (const scene of data.scenes) {
+  const n = scene.chapter;
+  if (!count && n == null) continue;
+  if (n == null || !Number.isInteger(n) || n < 1 || n > count || n < last || n > last + 1) {
+    throw new JsonFormatError("シーンの章番号は第1章から章立て順に、抜けなく指定してください");
+  }
+  last = n;
+}
+if (!data.scenes.length || (last < count && !(initial && tier === "long"))) {
+  throw new JsonFormatError("全章にシーン割りが必要です");
+}
+}
+
 export async function appendPlanScenes(db: Db, plan: NovelPlanRow, scenes: PlanScene[]) {
 const current = parseJsonArraySafe<unknown>(plan.scenesJson).map(coerceScene);
 const merged = [...current,...scenes];
@@ -950,16 +1001,40 @@ await db
 .where(eq(schema.novelPlans.id, plan.id));
 }
 
+/**
+ * 構想生成の前段（事前リサーチ）: テーマ・物語の種・メインキャラ設定から、
+ * 物語の前提を左右する現実の事実を先にWeb検索で調べ、結果を作品メモへ
+ * 入れてから構想生成（plan）へ進む二段構えの前段。構想後の不足情報
+ * リサーチ（startResearchOrAdvance）と構想批評は後段として残す。
+ * 検索の実行エンジンは resolveWorkAi が決める: Web検索が可能なエンジン
+ * （Muse / Antigravity CLI / Claude / Codex CLI / Gemini）は
+ * そのエンジン自身に検索を
+ * 有効化して実行し、検索できない GitHub Copilot の時だけ仲介（muse）へ
+ * 振り替える。検索が失敗しても止まらず、finishResearch がメモを変更
+ * せずに構想生成へ進める。投入できたら true（未完了の仕事があって
+ * 投入できなければ false で、状態も変えない）。
+ */
+export async function startPreResearch(db: Db, novelId: number): Promise<boolean> {
+const id = await enqueueNovelWork(db, novelId, "research", { topics: [], phase: "pre_plan" });
+if (id == null) return false;
+// 条件を変えたときは旧調査を履歴にだけ残す。検索が失敗しても旧条件を復活させない。
+const previous = memoItemsOf(await getLatestMemo(db, novelId));
+if (previous.some(i => i.origin === "research")) {
+await createMemoVersion(db, novelId, previous.filter(i => i.origin !== "research"), "research",
+"条件変更に伴う再調査", "前の条件の調査結果を履歴に移した");
+}
+await updateNovel(db, novelId, { status: "researching" });
+return true;
+}
+
 /** 構想が揃った後の進み方: 不足情報があればリサーチへ、無ければレビュー中（または自動確定）へ。
- * リサーチは作品の生成エンジン（Claude / Muse）の指定によらず、常に
- * Muse側（仲介エージェント自身がWeb検索できる経路）で実行する。
- * 分離Claude Codeは検索できないため、エンジンが claude の作品でも
- * リサーチを省略せず、research の仕事を投入する（仕事の engine は
- * buildWorkPrompt が research の時だけ muse に固定する）。
+ * リサーチの実行エンジンは事前リサーチと同じ判定（resolveWorkAi）で、
+ * Web検索が可能なエンジンならそのエンジンに検索を有効化して実行し、
+ * GitHub Copilot の時だけ仲介（muse）が検索する。
  * 検索が本当に失敗した場合は、finishResearch が作品メモを変更せず、
  * 記録を全体ログにだけ残して先へ進める
  * （非結果をメモ項目にしない）。 */
-export async function startResearchOrAdvance(db: Db, novel: NovelRow, opts: { phase: "initial" | "revert"}) {
+export async function startResearchOrAdvance(db: Db, novel: NovelRow, opts: { phase: "initial" | "draft" | "revert"}) {
 const plan = await getPlanById(db, novel.currentPlanId);
 const missing = plan? parseJsonArraySafe<string>(plan.missingInfoJson): [];
 if (missing.length) {
@@ -967,7 +1042,8 @@ await updateNovel(db, novel.id, { status: "researching"});
 await enqueueNovelWork(db, novel.id, "research", { topics: missing, phase: opts.phase});
 return;
 }
-await advanceAfterResearch(db, novel);
+if (opts.phase === "draft") await enqueueNovelWork(db, novel.id, "plan_critique", {});
+else await advanceAfterResearch(db, novel);
 }
 
 /** リサーチ完了後の進み方: 初回かつスキップ設定なら自動確定、それ以外はレビュー中。 */
@@ -1003,6 +1079,7 @@ return;
 const plan = await getPlanById(db, novel.currentPlanId);
 if (!plan) throw new Error("確定できる構想がありません");
 const data = await planDataFromRow(db, plan);
+validateSceneCoverage(data, novel.lengthTier);
 // 生成条件スナップショット: 登場する登録キャラ全員の設定とAI指定。
 const ai = await resolveNovelAi(db, novel);
 const settings: { character_id: number; name: string; settings_text: string; relation_text: string}[] = [];
@@ -1016,7 +1093,7 @@ settings.push({
 character_id: row.id,
 name: row.displayName,
 settings_text: row.settingsText,
-relation_text: row.relationText,
+relation_text: "", // 関係・呼び方は生成に使わない（旧スナップショットの形だけ残す）
 });
 }
 }
@@ -1039,16 +1116,19 @@ const ins = await db
 .returning({ id: schema.novelChapters.id});
 chapterIdByNo.set(i + 1, ins[0]!.id);
 }
-for (let i = 0; i < data.scenes.length; i++) {
-const s = data.scenes[i]!;
-await db.insert(schema.novelScenes).values({
+if (data.scenes.length > 0) {
+const sceneStmts = data.scenes.map((s, i) =>
+db.insert(schema.novelScenes).values({
 novelId: novel.id,
 planId: plan.id,
 sceneNo: i + 1,
 chapterId: s.chapter!= null? (chapterIdByNo.get(s.chapter)?? null): null,
 designJson: JSON.stringify(s),
 status: "pending",
-});
+}),
+);
+const [firstSceneStmt, ...restSceneStmts] = sceneStmts;
+if (firstSceneStmt) await db.batch([firstSceneStmt, ...restSceneStmts]);
 }
 // 作品メモの確定前／確定後分離: この時点の最新メモを
 // 確定前メモとして凍結し（版番号を frozen_memo_version に記録。以後その
@@ -1077,6 +1157,7 @@ true,
 await clearNovelFail(db, novel.id);
 await updateNovel(db, novel.id, {
 confirmedPlanId: plan.id,
+styleDesign: "",
 frozenMemoVersion,
 everConfirmed: 1,
 status: "writing",
@@ -1084,16 +1165,19 @@ nextRunAt: null,
 polishStage: "",
 polishData: "{}",
 });
-const fresh = await getNovelOrThrow(db, novel.id);
-await kickWriting(db, fresh);
+await enqueueNovelWork(db, novel.id, "style_design", {});
 }
 
 // ------------------------------------------------------- 執筆・推敲の進行
 
 type PolishData = {
 problems: { scene_no: number; issue: string}[];
-overall_chapters_done: number[];
+research_topics: string[];
+overall_until: number;
+style_until: number;
 fix_queue: number[];
+rechecked: boolean;
+changed_from: number;
 research_done: boolean;
 // 再推敲（完成後の推敲のやり直し）の時に利用者が入力した指示。初回の
 // 推敲では空文字列。各段のプロンプトへ渡し、指示に関わる問題点の
@@ -1113,9 +1197,11 @@ problems: Array.isArray(o.problems)
 (p) => p && typeof p.scene_no === "number" && typeof p.issue === "string",
 )
 : [],
-overall_chapters_done: Array.isArray(o.overall_chapters_done)
-? (o.overall_chapters_done as number[]).filter((x) => typeof x === "number")
-: [],
+overall_until: typeof o.overall_until === "number" ? o.overall_until : 0,
+style_until: typeof o.style_until === "number" ? o.style_until : 0,
+research_topics: Array.isArray(o.research_topics) ? o.research_topics.filter((v): v is string => typeof v === "string") : [],
+rechecked: o.rechecked === true,
+changed_from: typeof o.changed_from === "number" ? o.changed_from : 0,
 fix_queue: Array.isArray(o.fix_queue)? (o.fix_queue as number[]).filter((x) => typeof x === "number"): [],
 research_done: o.research_done === true,
 user_instruction: typeof o.user_instruction === "string"? o.user_instruction: "",
@@ -1124,7 +1210,7 @@ typeof o.target_chapter_no === "number" && o.target_chapter_no > 0? o.target_cha
 };
 }
 
-async function novelScenes(db: Db, novelId: number): Promise<NovelSceneRow[]> {
+export async function novelScenes(db: Db, novelId: number): Promise<NovelSceneRow[]> {
 return db
 .select()
 .from(schema.novelScenes)
@@ -1149,7 +1235,7 @@ const first = scenes[firstIdx]!;
 const run: NovelSceneRow[] = [];
 for (let i = firstIdx; i < scenes.length; i++) {
 const s = scenes[i]!;
-if (s.status !== "pending" || s.chapterId !== first.chapterId) break;
+if (s.status !== "pending" || s.chapterId !== first.chapterId || !sameTimeline(first, s)) break;
 run.push(s);
 }
 const take = run.length === 4 ? 2 : Math.min(3, run.length);
@@ -1176,9 +1262,17 @@ if (novel.needsAttention === 1) return;
 if (await unfinishedWork(db, novel.id)) return;
 const scenes = await novelScenes(db, novel.id);
 if (!scenes.length) return;
+// 推敲による変更は最後の修正が済んでから、影響範囲を順に再検査する。
+const fixing = novel.polishStage === "fix" && polishDataOf(novel).fix_queue.length > 0;
+const unchecked = scenes.filter(s => s.status === "done" && !s.continuityJson);
+if (!fixing && unchecked.length) {
+const batch = nextPolishBatch(unchecked);
+await enqueueNovelWork(db, novel.id, "continuity", { scene_ids: batch.map(s => s.id), scene_nos: batch.map(s => s.sceneNo) });
+return;
+}
 // シーン要約の作り直し（本文はあるが要約が無いシーン）。
 const needsSummary = scenes.find((s) => s.status === "done" &&!s.summary);
-if (needsSummary) {
+if (!fixing && needsSummary) {
 await enqueueNovelWork(db, novel.id, "summary", { scene_id: needsSummary.id});
 return;
 }
@@ -1190,7 +1284,7 @@ const chapters = await db
 .orderBy(asc(schema.novelChapters.chapterNo));
 for (const ch of chapters) {
 const chScenes = scenes.filter((s) => s.chapterId === ch.id);
-if (chScenes.length && chScenes.every((s) => s.status === "done") &&!ch.summary) {
+if (!fixing && chScenes.length && chScenes.every((s) => s.status === "done") &&!ch.summary) {
 await enqueueNovelWork(db, novel.id, "summary", { chapter_id: ch.id});
 return;
 }
@@ -1218,14 +1312,25 @@ if (novel.status!== "polishing") {
 await updateNovel(db, novel.id, { status: "polishing", nextRunAt: null});
 novel = await getNovelOrThrow(db, novel.id);
 }
-await kickPolish(db, novel, scenes, chapters.length);
+await kickPolish(db, novel, scenes, chapters);
+}
+
+export function nextPolishBatch(remaining: NovelSceneRow[]): NovelSceneRow[] {
+  const batch: NovelSceneRow[] = [];
+  let chars = 0;
+  for (const scene of remaining) {
+    if (batch.length && (scene.chapterId !== batch[0]!.chapterId || !sameTimeline(batch[0]!, scene) || chars + scene.body.length > 12000 || batch.length >= 3)) break;
+    batch.push(scene);
+    chars += scene.body.length;
+  }
+  return batch;
 }
 
 async function kickPolish(
 db: Db,
 novel: NovelRow,
 scenes: NovelSceneRow[],
-chapterCount: number,
+chapters: NovelChapterRow[],
 ): Promise<void> {
 const data = polishDataOf(novel);
 let stage = novel.polishStage;
@@ -1237,59 +1342,64 @@ if (novel.lengthTier === "scene") {
 fixQueue = scenes.map((s) => s.id);
 // 章を指定した再推敲では、その章のシーンだけを修正対象にする。
 if (data.target_chapter_no > 0) {
-const chapters = await db
-.select()
-.from(schema.novelChapters)
-.where(eq(schema.novelChapters.novelId, novel.id));
 const targetChapter = chapters.find((c) => c.chapterNo === data.target_chapter_no);
 if (targetChapter) fixQueue = scenes.filter((s) => s.chapterId === targetChapter.id).map((s) => s.id);
 }
 }
 await updateNovel(db, novel.id, {
 polishStage: stage,
-polishData: JSON.stringify({...data, fix_queue: fixQueue}),
+polishData: JSON.stringify({...data, fix_queue: fixQueue,
+  problems: stage === "fix" ? [...data.problems, ...qualityChecks(scenes.filter(s => fixQueue.includes(s.id)))] : data.problems }),
 });
 novel = await getNovelOrThrow(db, novel.id);
 }
-if (stage === "overall") {
-const target = data.target_chapter_no;
-if (novel.lengthTier === "long" && chapterCount > 1) {
-const chapters = await db
-.select()
-.from(schema.novelChapters)
-.where(eq(schema.novelChapters.novelId, novel.id))
-.orderBy(asc(schema.novelChapters.chapterNo));
-// 章指定がある時は、その章だけを全体チェックの対象にする。
-const candidates = target > 0? chapters.filter((c) => c.chapterNo === target): chapters;
-const nextChapter = candidates.find((c) =>!data.overall_chapters_done.includes(c.chapterNo));
-if (nextChapter) {
-await enqueueNovelWork(db, novel.id, "polish_overall", { chapter_no: nextChapter.chapterNo});
-return;
-}
-} else if (target > 0) {
-if (!data.overall_chapters_done.includes(target)) {
-await enqueueNovelWork(db, novel.id, "polish_overall", { chapter_no: target});
-return;
-}
-} else {
-if (!data.overall_chapters_done.includes(0)) {
-await enqueueNovelWork(db, novel.id, "polish_overall", { chapter_no: null});
-return;
-}
-}
-// 全体チェック完了 → 文体チェックへ。
-await updateNovel(db, novel.id, { polishStage: "style"});
-await enqueueNovelWork(db, novel.id, "polish_style", {});
-return;
-}
-if (stage === "style") {
-await enqueueNovelWork(db, novel.id, "polish_style", {});
-return;
+if (stage === "overall" || stage === "style") {
+  const target = data.target_chapter_no;
+  const selected = target ? chapters.find((c) => c.chapterNo === target) : null;
+  if (target && !selected) throw new Error("推敲対象の章がありません");
+  const scope = selected ? scenes.filter((s) => s.chapterId === selected.id) : scenes;
+  // 全文を一度に送らず、章内で最大3シーンずつ読む。進捗は既存の推敲データに保存。
+  for (const pass of ["overall", "style"] as const) {
+    if (stage === "style" && pass === "overall") continue;
+    const until = pass === "overall" ? data.overall_until : data.style_until;
+    const remaining = scope.filter((s) => s.sceneNo > until);
+    const first = remaining[0];
+    if (!first) {
+      // 後半で出た調査依頼もまとめ、文体チェックに移る前に一度だけ調べる。
+      if (pass === "overall" && !data.research_done && data.research_topics.length) {
+        await updateNovel(db, novel.id, { polishData: JSON.stringify({ ...data, research_done: true }) });
+        await enqueueNovelWork(db, novel.id, "research", { topics: data.research_topics, phase: "polish" });
+        return;
+      }
+      continue;
+    }
+    const batch = nextPolishBatch(remaining);
+    const chapter = chapters.find((c) => c.id === first.chapterId);
+    if (stage !== pass) await updateNovel(db, novel.id, { polishStage: pass });
+    await enqueueNovelWork(db, novel.id, pass === "overall" ? "polish_overall" : "polish_style", {
+      chapter_no: chapter?.chapterNo ?? null,
+      scene_nos: batch.map((s) => s.sceneNo),
+    });
+    return;
+  }
+  // continuityCandidates は polish_overall で照合・選別済みのため、ここでは分量チェックのみ合流させる。
+  const problems = [...data.problems, ...qualityChecks(scope, false, { includeContinuity: false })];
+  const fix_queue = scope.filter((s) => problems.some((p) => p.scene_no === s.sceneNo)).map((s) => s.id);
+  await updateNovel(db, novel.id, { polishStage: "fix", polishData: JSON.stringify({ ...data, problems, fix_queue }) });
+  novel = await getNovelOrThrow(db, novel.id);
+  stage = "fix";
 }
 if (stage === "fix") {
 const fresh = polishDataOf(novel);
 const nextSceneId = fresh.fix_queue[0];
 if (nextSceneId == null) {
+  // 本文変更後に再検査した候補だけをもう一巡。章指定を保ち、古い指摘は再適用しない。
+  const problems = followupChecks(scenes, fresh, chapters);
+  if (problems.length) {
+    const fix_queue = scenes.filter(s => problems.some(p => p.scene_no === s.sceneNo)).map(s => s.id);
+    await updateNovel(db, novel.id, { polishData: JSON.stringify({ ...fresh, problems, fix_queue, rechecked: true }) });
+    return kickWriting(db, await getNovelOrThrow(db, novel.id));
+  }
 // 推敲の完了時には、修正段で保存し直されなかったシーンも含め、
 // 全シーンの本文から字下げを機械的に除去してから完成にする
 // （stripAllSceneIndents のコメント参照）。
@@ -1342,10 +1452,11 @@ await db.update(schema.novelScenes).set({ body: stripped }).where(eq(schema.nove
 
 export async function finishNovel(db: Db, novel: NovelRow) {
 // 完成通知: メインページの一覧上部に
-// 「小説「名前」が完成しました！」を出すための未表示の印を立てる。
-// 消すのは、通知セルを押して作品へ遷移した時と、小説タブを一度
-// 開いた時（dismissNovelCompletionNotices）。再推敲で再完成した
-// 時も改めて立てる。
+// 「小説「名前」が完成しました！」を出すための未消去の印を立てる。
+// 消すのは、その小説を開いた時（作品ページ・目次・本文のいずれでも）
+// と、通知セルの×ボタンを押した時（dismissNovelCompletionNotices）。
+// 小説タブを開いただけでは消えない。再推敲で再完成した時も
+// 改めて立てる。
 await updateNovel(db, novel.id, { status: "done", polishStage: "done", finishedAt: new Date(), nextRunAt: null, completionNotice: 1});
 await clearNovelFail(db, novel.id);
 await notifyNovelCompleted(db, novel.id, novel.title || "（タイトル未定）");
@@ -1407,10 +1518,25 @@ db: Db,
 work: NovelWorkRow,
 payload: Record<string, unknown>,
 retryCount: number,
+failReason = "",
+failDetail = "",
 ): Promise<number> {
 const rest: Record<string, unknown> = { ...payload };
 delete rest.json_fix;
 rest.auto_retry = retryCount;
+// 同じ条件での再生成は2回まで。3回目以降は前回の失敗理由を材料へ
+// 伝え、構造化出力の工程では出力を短く・任意項目を空にするなど
+// 段階的に条件を変える（組み立ては novel-prompts.ts の
+// buildWorkPrompt が payload.retry_feedback を読んで行う）。
+if (retryCount >= 3) {
+rest.retry_feedback = {
+level: retryCount - 2,
+reason: failReason,
+detail: failDetail.slice(0, 500),
+};
+} else {
+delete rest.retry_feedback;
+}
 await db
 .update(schema.novelWorkItems)
 .set({
@@ -1418,6 +1544,7 @@ status: "pending",
 payloadJson: JSON.stringify(rest),
 failReason: "",
 failDetail: "",
+failEngine: "",
 kickCount: 0,
 lastKickAt: new Date(),
 startedAt: null,
@@ -1428,7 +1555,9 @@ await appendNovelWorkLog(
 db,
 work,
 `自動再生成（${retryCount}/${NOVEL_AUTO_RETRY_MAX}回目）`,
-"失敗したため、停止せずに自動で再生成します。JSON形式の工程では、再生成の結果が形式違反だった場合に、形式だけを直す修正指示も改めて1回入ります。",
+retryCount >= 3
+? `失敗したため、停止せずに自動で再生成します。同じ条件での再生成は2回までとし、今回は前回の失敗理由（${failReason || "不明"}）を伝え、条件を変えて生成します。JSON形式の工程では、再生成の結果が形式違反だった場合に、形式だけを直す修正指示も改めて1回入ります。`
+: "失敗したため、停止せずに自動で再生成します。JSON形式の工程では、再生成の結果が形式違反だった場合に、形式だけを直す修正指示も改めて1回入ります。",
 );
 return retryCount;
 }
@@ -1450,6 +1579,11 @@ detail: string,
 ): Promise<number | null> {
 const payload = parseJsonObjectSafe(work.payloadJson);
 const stageLabel = WORK_KIND_LABELS[work.kind]?? work.kind;
+// 転送だけの障害では、シーンの試行回数も再生成の予算も消費しない。
+if (reason === "transfer_error") {
+await setNovelFail(db, novel.id, work.kind, stageLabel, reason, detail, true);
+return null;
+}
 // payload の回数で数える工程（構想・推敲・紹介文）共通の判定。
 // 上限未満なら失敗を再試行待ちとして記録して同じ仕事を再生成へ戻し、
 // 上限に達していたら要対応として止める。
@@ -1460,13 +1594,17 @@ await setNovelFail(db, novel.id, failStage, target, reason, detail, true);
 return null;
 }
 await setNovelFail(db, novel.id, failStage, target, reason, detail, false);
-return requeueForAutoRetry(db, work, payload, count + 1);
+return requeueForAutoRetry(db, work, payload, count + 1, reason, detail);
 };
 switch (work.kind) {
 case "plan":
 case "plan_chapter": {
 return retryOrStop("plan", stageLabel);
 }
+case "plan_critique":
+case "style_design":
+case "continuity":
+return retryOrStop(work.kind, stageLabel);
 case "plan_review": {
 return retryOrStop("plan_review", stageLabel);
 }
@@ -1477,12 +1615,13 @@ case "research": {
 await finishResearch(db, novel, work, null, "", "", [reason, detail].filter(Boolean).join(": "));
 return null;
 }
+case "summary":
+return retryOrStop("summary", stageLabel);
 case "material":
-case "scene":
-case "summary": {
+case "scene": {
 // シーン生成はまとまり全体を1件の仕事として扱う:
 // 試行回数はまとまりの全シーンへ同じく加算し、上限判定もまとまり
-// 単位で行う。資料・要約の失敗は従来通り対象シーン1件分。回数は
+// 単位で行う。資料の失敗は従来通り対象シーン1件分。回数は
 // payload ではなくシーンの attempts で数える（間隔指定の遅延再試行
 // では仕事が作り直され、payload の回数が引き継がれないため）。
 // attempts は失敗の回数で、再生成は attempts 回目に当たる。
@@ -1528,7 +1667,7 @@ return null;
 }
 // 都度生成・シーン級: 停止せず、同じ仕事を即時に自動再生成へ戻す。
 await setNovelFail(db, novel.id, work.kind, target, reason, detail, false);
-return requeueForAutoRetry(db, work, payload, attempts);
+return requeueForAutoRetry(db, work, payload, attempts, reason, detail);
 }
 case "polish_overall":
 case "polish_style":
@@ -1575,13 +1714,17 @@ const payload = parseJsonObjectSafe(work.payloadJson);
 const phase = typeof payload.phase === "string"? payload.phase: "initial";
 if (items) {
 const latest = await getLatestMemo(db, novel.id);
-const kept = memoItemsOf(latest).filter((i) => i.origin!== "research");
+const previous = memoItemsOf(latest);
+const protectedNames = new Set(previous.filter(i => i.origin !== "research").map(i => i.heading.trim()));
+const updates = new Map(items.filter(i => !protectedNames.has(i.heading.trim())).map(i => [i.heading.trim(), i]));
+items = [...updates.values()];
+const kept = previous.filter(i => i.origin !== "research" || (phase !== "pre_plan" && !updates.has(i.heading.trim())));
 await createMemoVersion(
 db,
 novel.id,
 [...kept,...items],
 "research",
-phase === "initial"? "構想の不足情報をWeb検索で調べた": "再リサーチで作品メモを更新した",
+phase === "pre_plan"? "構想前の事前リサーチでWeb検索した": (phase === "initial" || phase === "draft")? "構想の不足情報をWeb検索で調べた": "再リサーチで作品メモを更新した",
 [...items.map((i) => `調査: ${i.heading}`), ...(note? [`調べ切れなかった点: ${note}`]: [])].join("／"),
 promptText,
 rawResponse,
@@ -1597,9 +1740,21 @@ work,
 }
 const fresh = await getNovelOrThrow(db, novel.id);
 if (fresh.status === "paused" || fresh.status === "done") return;
+if (phase === "pre_plan") {
+// 事前リサーチの完了（成功・失敗とも）: 調べた前提を作品メモに入れた
+// 状態で構想生成へ進む。失敗時もメモを変更せず構想生成へ進める。
+await updateNovel(db, fresh.id, { status: "planning" });
+await enqueueNovelWork(db, fresh.id, "plan", {});
+return;
+}
 if (fresh.confirmedPlanId == null) {
 // 未確定の作品: 版の復帰・作品メモへの指摘ではレビュー中へ戻し、
 // それ以外（初回・再生成に伴うリサーチ）は確定判定へ進む。
+if (phase === "draft") {
+await updateNovel(db, fresh.id, { status: "planning" });
+await enqueueNovelWork(db, fresh.id, "plan_critique", {});
+return;
+}
 if (phase === "revert" || phase === "review_memo") {
 await updateNovel(db, fresh.id, { status: "reviewing" });
 return;
@@ -1618,5 +1773,7 @@ const o = parseJsonObject(text);
 if (!Array.isArray(o.scenes) || !o.scenes.length) {
 throw new JsonFormatError("必須項目 scenes（シーン割りの配列）が欠けているか、空です");
 }
-return o.scenes.map(coerceScene);
+const scenes = o.scenes.map(coerceScene);
+if (scenes.some((scene) => !scene.turning_point.trim())) throw new JsonFormatError("各シーンの出来事が必要です");
+return scenes;
 }

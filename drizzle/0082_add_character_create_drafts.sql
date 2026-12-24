@@ -1,0 +1,22 @@
+CREATE TABLE character_create_drafts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  image_base64 TEXT NOT NULL DEFAULT '',
+  image_mime TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  feedback TEXT NOT NULL DEFAULT '',
+  profile_json TEXT NOT NULL DEFAULT '',
+  intent TEXT NOT NULL DEFAULT '',
+  history_json TEXT NOT NULL DEFAULT '[]',
+  prompt_text TEXT NOT NULL DEFAULT '',
+  response_text TEXT NOT NULL DEFAULT '',
+  json_fix_json TEXT NOT NULL DEFAULT '',
+  fail_reason TEXT NOT NULL DEFAULT '',
+  fail_detail TEXT NOT NULL DEFAULT '',
+  kick_count INTEGER NOT NULL DEFAULT 0,
+  last_kick_at INTEGER,
+  created_at INTEGER NOT NULL,
+  started_at INTEGER,
+  finished_at INTEGER
+);

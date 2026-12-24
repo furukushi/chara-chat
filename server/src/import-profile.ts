@@ -1,3 +1,4 @@
+import { removeCatchphrase } from "./speech";
 import type { Ctx } from "@hatch/space-sdk";
 import { asc, eq } from "drizzle-orm";
 import * as schema from "./schema";
@@ -6,10 +7,12 @@ import { getMetaMany, parseJsonStringArray, setMeta, findCharacter, objVal } fro
 import type { Db, CharacterRow } from "./core";
 import { fetchImageBytesDetailed, sha256Hex, IMAGE_FETCH_MAX_BYTES, validImageMime } from "./images-fetch";
 import type { ImageFetchFailReason } from "./images-fetch";
-import { profileToParts, uniqueDisplayName } from "./profile";
+import { parseAvatarProfile, profileToParts, uniqueDisplayName } from "./profile";
+import { preserveCharacterRelationsIfAbsent } from "./character-relations";
 import type { ProfileParts } from "./profile";
 import { applyProfileToCharacter } from "./reviews";
 import { applyProfileCategories } from "./state-builders";
+import { countGarbleInValue } from "./json-fix";
 
 
 /**
@@ -288,9 +291,15 @@ export async function importOneProfile(
   } catch {
     throw new Error("JSONとして読み取れませんでした");
   }
+  // 文字化けした設定JSONは取り込まない（既存キャラの設定を壊さない）。
+  const garble = countGarbleInValue(profile);
+  if (garble.chars) {
+    throw new Error(`取り込むJSONに文字化け（�）が${garble.runs}箇所（${garble.chars}文字）含まれているため、取り込みませんでした`);
+  }
   const ver = profile["format_version"];
   if (ver !== undefined && ver !== "1.0") throw new Error(`未知の形式バージョンです: ${String(ver)}`);
   const parts = profileToParts(profile);
+  const json = removeCatchphrase(profile) ? JSON.stringify(profile, null, 2) : opts.json;
   let imageBlobKey: string | null = null;
   let imageSha256: string | null = null;
   let imageFailure: { reason: ImageFetchFailReason; detail: string } | null = null;
@@ -359,12 +368,19 @@ export async function importOneProfile(
     }
   }
   if (existing) {
+    // 取り込み元JSONに character_relations が無い場合は、このアプリ側で
+    // 設定済みの他キャラとの関係を保持する（再取り込みで消さないため）。
+    const existingProfile = parseAvatarProfile(existing.sourceJson);
+    const finalJson =
+      existingProfile && preserveCharacterRelationsIfAbsent(profile, existingProfile)
+        ? JSON.stringify(profile, null, 2)
+        : json;
     // プロファイルIDの付け替えは、設定適用の更新へ相乗りさせる（別の update に分けない）。
     const extraSet =
       parts.sourceProfileId && existing.sourceProfileId !== parts.sourceProfileId
         ? { sourceProfileId: parts.sourceProfileId }
         : undefined;
-    let row = await applyProfileToCharacter(db, existing, profile, opts.json, { extraSet });
+    let row = await applyProfileToCharacter(db, existing, profile, finalJson, { extraSet });
     if (imageBlobKey) {
       await replaceCharacterImage(ctx, db, row, imageBlobKey, imageSha256 ?? undefined);
       row = { ...row, imageBlobKey, imageSha256 };
@@ -382,7 +398,7 @@ export async function importOneProfile(
     };
   }
   const displayName = await uniqueDisplayName(db, parts.name);
-  const row = await insertCharacterFromParts(db, parts, opts.json, { displayName, imageBlobKey, imageSha256 });
+  const row = await insertCharacterFromParts(db, parts, json, { displayName, imageBlobKey, imageSha256 });
   // カテゴリ（共通JSON形式）: 更新時と同じく、categories があれば割り当てる。
   await applyProfileCategories(db, profile, row.id);
   await applyVoiceProfile(db, profile, row.id);

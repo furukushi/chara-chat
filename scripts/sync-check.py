@@ -11,11 +11,11 @@ import json, os, re, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXCLUDE_DIRS = {".git", "node_modules", "blobs", "runtime", "claude-config",
-                "copilot-home", "codex-home",
+                "copilot-home", "codex-home", "voices", "models",
                 "workdir", ".harness", ".space-build", ".space-build-cvm",
                 ".bun-cache", "audits", "dist", "dist-cvm", "__pycache__", ".generated"}
 FORBIDDEN_FILES = {"app.db", "app.db-shm", "app.db-wal", "app.db-journal",
-                   "icon.webp", ".xmds-icon", "DATA-PLAN.md",
+                   "icon.webp", ".xmds-icon", "DATA-PLAN.md", "irodori-cpu",
                    "claude-oauth-token", "gemini-api-key", ".credentials.json",
                    "auth.json", "credentials.json", ".netrc"}
 # 認証情報らしいファイル名（部分一致）。形式が違うキーでも名前で止める。
@@ -23,7 +23,7 @@ FORBIDDEN_NAME_PARTS = ("oauth-token", "api-key", "api_key", "id_rsa")
 FORBIDDEN_NAME_SUFFIXES = (".pem", ".key")
 FORBIDDEN_SUFFIXES = (".pyc", ".tsbuildinfo", ".voice.gguf", ".gguf", ".wav", ".mp3")
 # 認証情報フォルダ等、存在自体が問題になるもの（中身は読まない）
-FORBIDDEN_DIRS = {"claude-config", "copilot-home", "codex-home", "blobs", "runtime"}
+FORBIDDEN_DIRS = {"claude-config", "copilot-home", "codex-home", "blobs", "runtime", "voices", "models"}
 PATTERNS = {
     "絶対パス(/home/...)": re.compile(r"/home/[A-Za-z0-9_.-]+/"),
     "トークンらしい文字列": re.compile(

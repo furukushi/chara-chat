@@ -16,7 +16,7 @@ export type RegenBatch = ChatState["regen_batches"][number];
 type RegenHistoryData = ApiResponse<typeof api, "getRegenerationHistory">;
 type RegenTarget = { kind: "chat" | "group"; id: number; requestId: number };
 type RegenSlot = {
-  engine: "claude" | "muse" | "copilot" | "codex" | "gemini";
+  engine: "antigravity" | "claude" | "muse" | "copilot" | "codex" | "gemini";
   // モデルは選択肢の値に加え自由入力の文字列も入る。
   model: string;
 };
@@ -87,7 +87,7 @@ export function DeleteBatchSheet({ target, messageCount, batchCount, hasActive, 
   });
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.regen.deleteTitle}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.regen.deleteTitle} closeAria={T.common.close} onClose={onClose} size="sm" />
         <p className="mt-3 text-sm leading-relaxed" style={{ color: "var(--text)" }}>
           {T.regen.deleteBody(messageCount, batchCount)}
@@ -142,6 +142,8 @@ export function RegenSheet({ target, onClose }: { target: RegenTarget; onClose: 
                 ? settings.data.codex_model
                 : settings.data.reply_engine === "gemini"
                   ? settings.data.gemini_model
+                  : settings.data.reply_engine === "antigravity"
+                    ? settings.data.antigravity_model
                   : settings.data.claude_model,
         },
       ]);
@@ -157,6 +159,8 @@ export function RegenSheet({ target, onClose }: { target: RegenTarget; onClose: 
           ? (settings.data?.codex_model ?? "auto")
           : engine === "gemini"
             ? (settings.data?.gemini_model ?? "auto")
+            : engine === "antigravity"
+              ? (settings.data?.antigravity_model ?? "auto")
             : (settings.data?.claude_model ?? "sonnet");
     setSlot(i, { engine, model });
   };
@@ -186,7 +190,7 @@ export function RegenSheet({ target, onClose }: { target: RegenTarget; onClose: 
   });
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.regen.sheetAria}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.regen.sheetTitle} closeAria={T.common.close} onClose={onClose} size="sm" />
         <p className="mt-3 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>{T.regen.sheetDesc}</p>
         <div className="mt-4">
@@ -222,6 +226,7 @@ export function RegenSheet({ target, onClose }: { target: RegenTarget; onClose: 
                       style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
                     >
                       <option value="muse">{T.regen.engineMuse}</option>
+                      <option value="antigravity">{T.regen.engineAntigravity}</option>
                       <option value="claude">{T.regen.engineClaude}</option>
                       <option value="codex">{T.regen.engineCodex}</option>
                       <option value="gemini">{T.regen.engineGemini}</option>
@@ -292,6 +297,9 @@ export function RegenHistorySheet({ target, onClose }: { target: RegenTarget; on
     mutationFn: async (id: number) => await api.adoptRegeneration({ regeneration_id: id }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: [target.kind === "chat" ? "chat" : "group", target.id] });
+      // 音声自動生成の対象では選び直しで新しい音声仕事が作られ、
+      // 音声生成待ちに戻るため、音声状態も取り直す。
+      queryClient.invalidateQueries({ queryKey: ["voice-state", target.kind, target.id] });
       queryClient.invalidateQueries({ queryKey: ["home"] });
       onClose();
     },
@@ -306,7 +314,7 @@ export function RegenHistorySheet({ target, onClose }: { target: RegenTarget; on
   };
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.regen.historyAria}>
-      <div ref={panelRef} className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div ref={panelRef} className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.regen.historyTitle} closeAria={T.common.close} onClose={onClose} size="sm" />
         {confirmId != null && data ? (
           <div className="mt-4">

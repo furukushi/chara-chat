@@ -4,10 +4,22 @@ import { bytesToBase64 } from "@hatch/space-sdk/client";
 import { api } from "./api";
 import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
+import { adjustedBlankBefore, type ReaderBlankLineMode } from "./reader-blank-lines";
+import {
+  hasNovelCompletionNotice,
+  withoutNovelCompletionNotice,
+  type NovelCompletionNoticesData,
+} from "./completion-notice";
+import {
+  emptyNovelInputDraft,
+  novelInputDraftHasContent,
+  parseNovelInputDraft,
+  serializeNovelInputDraft,
+} from "./novel-input-draft";
+import type { NovelInputDraft } from "./novel-input-draft";
 import { EngineWarning, ModelPicker, isValidModelName } from "./engine-picker";
 import { formatDateTime } from "./review";
 import { ConfirmSheet, SheetHeader, TopActionBar, useBackdropClose } from "./sheets";
-import { GearIcon } from "./character-menu";
 import { charMatchesFilter, CategoryFilterSelect } from "./categories";
 import type { CategoryFilter } from "./categories";
 import { deviceKey as readerDeviceKey, errMsg, FIELDS, saveFile, scrollToPageTop, sortCharactersBy, useScrollToTopOnMount, type View } from "./shared";
@@ -96,7 +108,31 @@ function tierLabel(tier: string, status: string, bodyChars: number): string {
  * */
 function novelWorkLabel(work: { kind: string; scene_nos: number[] }): string {
   const label = T.novel.workLabels[work.kind] ?? work.kind;
-  return work.kind === "scene" ? `${label}${T.novel.sceneRange(work.scene_nos)}` : label;
+  return work.kind === "scene" || work.kind === "continuity" ? `${label}${T.novel.sceneRange(work.scene_nos)}` : label;
+}
+
+/** ログイン待ち・制限待ちの理由表示に使うエンジン名（分からなければ空）。 */
+function waitEngineName(engine: string): string {
+  return T.enginePicker.engineNames[engine] ?? "";
+}
+
+/** 小説の生成に使うAIの選択肢（新規作成・作品設定・生成設定で共用）。
+ *  並びは全体設定と同じ: 全体設定に従う／Muse が先で、他は表示名の
+ *  アルファベット順（Antigravity CLI / Claude / Codex CLI / Gemini /
+ *  GitHub Copilot）。選択肢をここ1か所に集約し、エンジン追加時に
+ *  一部の画面だけ欠けることがないようにする。 */
+function NovelAiEngineOptions() {
+  return (
+    <>
+      <option value="">{T.novel.aiFollowGlobal}</option>
+      <option value="muse">{T.novel.aiMuse}</option>
+      <option value="antigravity">{T.novel.aiAntigravity}</option>
+      <option value="claude">{T.novel.aiClaude}</option>
+      <option value="codex">{T.novel.aiCodex}</option>
+      <option value="gemini">{T.novel.aiGemini}</option>
+      <option value="copilot">{T.novel.aiCopilot}</option>
+    </>
+  );
 }
 
 function formatNextRun(iso: string): string {
@@ -363,10 +399,13 @@ export function LastReadNovelFooter({ go }: { go: (v: View) => void }) {
         <div
           className="now-playing-cell now-playing-press-scale pointer-events-auto mx-auto flex w-full max-w-2xl items-center gap-3 rounded-[1.75rem] py-2 pr-2 pl-3"
           style={{
-            // 少し透明にして背面が透ける浮いた層として見せる。枠線も
-            // 通常より少し濃くして輪郭をはっきりさせる。
-            background: "color-mix(in srgb, var(--surface) 85%, transparent)",
-            border: "1px solid color-mix(in srgb, var(--border) 55%, var(--dim))",
+            // すりガラス調の半透明にして、背面の一覧が透けつつ文字の
+            // 可読性を保つ。面の不透明度は40%、ぼかしは6px。
+            background: "color-mix(in srgb, var(--surface) 40%, transparent)",
+            backdropFilter: "blur(6px)",
+            WebkitBackdropFilter: "blur(6px)",
+            border: "1px solid color-mix(in srgb, var(--border) 60%, var(--dim))",
+            boxShadow: "0 8px 24px rgba(0, 0, 0, 0.24)",
             transformOrigin: "center",
             transform: cellPressed ? "scale(1.015)" : "scale(1)",
             // 音声再生セルと同じく、セル全体（余白含む）が
@@ -667,77 +706,83 @@ export function IntervalEditor({
   );
 }
 
+/** 作品ページ・目次・本文を開いた時に、その作品の完成通知を消す。
+ *  サーバ側の印は各ページの取得（getNovelHeader / getNovel）でも
+ *  消えるが、取得結果がキャッシュで済むと消去自体が走らず、画面側の
+ *  通知一覧キャッシュも古いまま残るため、一覧へ戻った直後に通知が
+ *  まだ出て、その後の移動でようやく消える形になっていた。開いた
+ *  時点でキャッシュから除去し、通知があった場合だけサーバ側の消去も
+ *  明示的に呼んで、戻った一覧に残らないようにする。 */
+function useClearNovelCompletionNotice(novelId: number) {
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    const prev = queryClient.getQueryData<NovelCompletionNoticesData>([
+      "novelCompletionNotices",
+    ]);
+    if (!hasNovelCompletionNotice(prev, novelId)) return;
+    queryClient.setQueryData<NovelCompletionNoticesData>(
+      ["novelCompletionNotices"],
+      (data) => withoutNovelCompletionNotice(data, novelId),
+    );
+    // 消去の完了後に取り直す。消去より先に一覧へ戻って取り直しが
+    // 走ると古い通知が一度戻るため、完了時点で改めて無効化する。
+    // 消去に失敗した場合も取り直し、残っている通知を再表示する。
+    const invalidate = () => {
+      void queryClient.invalidateQueries({ queryKey: ["novelCompletionNotices"] });
+    };
+    void api
+      .dismissNovelCompletionNotices({ novel_ids: [novelId] })
+      .then(invalidate, invalidate);
+  }, [queryClient, novelId]);
+}
+
 /** メインページのタブ下に出す、小説の完成通知セル。完成した小説ごとに「小説「名前」が完成しました！」
- *  と表示し、押すとその小説へ遷移する。押さなくても小説タブを一度
- *  開くと表示済みになり、その後は再表示しない。小説タブを開いた
- *  時点でサーバ側は消去するが、その滞在中は表示を続け（押して
- *  遷移もできる）、タブを離れたら以後表示しない。完成通知が無ければ
- *  何も表示しない。レビュー結果の確認待ちセルと同じ形で、右端に
- *  「開く」ボタンも出す。 */
-export function NovelCompletionNotices({
-  go,
-  homeTab,
-}: {
-  go: (v: View) => void;
-  homeTab: "personal" | "group" | "novel";
-}) {
+ *  と表示し、押すとその小説へ遷移する。通知は、その小説を開く
+ *  （通知セルからでも一覧などからでも）か、右端の×ボタンを押すまで
+ *  表示し続ける（小説タブを開いただけでは消えない）。完成通知が
+ *  無ければ何も表示しない。レビュー結果の確認待ちセルと同じ形で、
+ *  右端に「開く」ボタンと×ボタンも出す。 */
+export function NovelCompletionNotices({ go }: { go: (v: View) => void }) {
   const queryClient = useQueryClient();
   const noticesQuery = useQuery({
     queryKey: ["novelCompletionNotices"],
     queryFn: () => api.listNovelCompletionNotices({}),
+    // 一覧へ戻るたびに取り直す。既定の鮮度（30秒）のままだと、
+    // 作品を開いて通知が消えた後でも、戻った直後は古いキャッシュが
+    // そのまま表示されてしまう。
+    staleTime: 0,
     refetchInterval: 10000,
     refetchOnWindowFocus: false,
   });
   const notices = noticesQuery.data?.notices ?? [];
-  // 小説タブを開いて表示済みにした通知。その滞在中は表示を続け、
-  // タブを離れたら expiredIds へ移して以後表示しない。
-  const [visitedIds, setVisitedIds] = useState<ReadonlySet<number>>(new Set());
-  const [expiredIds, setExpiredIds] = useState<ReadonlySet<number>>(new Set());
   const dismiss = useMutation({
-    mutationFn: async (ids: number[]) => await api.dismissNovelCompletionNotices({ novel_ids: ids }),
-    // 表示済み化の失敗で画面に通知を出さない（サーバ側に残るため、
-    // 次に開いた時に改めて表示され、小説タブ訪問やタップで消せる）。
-    onError: () => {},
+    mutationFn: async (novelId: number) =>
+      await api.dismissNovelCompletionNotices({ novel_ids: [novelId] }),
+    onMutate: (novelId) => {
+      // 押した直後にセルを消す。消去に失敗したら取り直して再表示し、
+      // 開く／×を押すまで通知が残る形を保つ。
+      queryClient.setQueryData<NovelCompletionNoticesData>(
+        ["novelCompletionNotices"],
+        (prev) => withoutNovelCompletionNotice(prev, novelId),
+      );
+    },
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey: ["novelCompletionNotices"] });
+    },
   });
-  const dismissMutate = dismiss.mutate;
-  // 小説タブ滞在中に届いた通知も含め、表示中の通知は表示済みにする。
-  useEffect(() => {
-    if (homeTab !== "novel") return;
-    const ids = notices
-      .map((n) => n.novel_id)
-      .filter((id) => !visitedIds.has(id) && !expiredIds.has(id));
-    if (!ids.length) return;
-    setVisitedIds((prev) => new Set([...prev, ...ids]));
-    dismissMutate(ids);
-  }, [homeTab, notices, visitedIds, expiredIds, dismissMutate]);
-  // 小説タブを離れたら、表示済みの通知は以後表示しない。
-  const prevTabRef = useRef(homeTab);
-  useEffect(() => {
-    const prev = prevTabRef.current;
-    prevTabRef.current = homeTab;
-    if (prev === "novel" && homeTab !== "novel" && visitedIds.size) {
-      setExpiredIds((prevExpired) => new Set([...prevExpired, ...visitedIds]));
-    }
-  }, [homeTab, visitedIds]);
-  const visible = notices.filter(
-    (n) => !expiredIds.has(n.novel_id) && (homeTab === "novel" || !visitedIds.has(n.novel_id)),
-  );
-  if (!visible.length) return null;
+  if (!notices.length) return null;
   const openNovel = (novelId: number) => {
-    setExpiredIds((prev) => new Set([...prev, novelId]));
-    dismissMutate([novelId], {
-      onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["novelCompletionNotices"] }),
-    });
+    dismiss.mutate(novelId);
     go({ kind: "novel", novelId });
   };
   return (
     <div className="mt-3 flex flex-col gap-2">
-      {visible.map((n) => {
+      {notices.map((n) => {
         const title = n.title || T.novel.untitled;
         return (
           <div
             key={n.novel_id}
-            className="flex w-full items-center gap-3 rounded-2xl px-4 py-3"
+            className="flex w-full items-center gap-2 rounded-2xl py-3 pr-2 pl-4"
             style={{ background: "var(--good-soft)", border: "1px solid var(--good)" }}
           >
             <button
@@ -757,6 +802,15 @@ export function NovelCompletionNotices({
             >
               {T.novelCompletion.cellButton}
             </button>
+            <button
+              type="button"
+              aria-label={T.novelCompletion.dismissAria(title)}
+              onClick={() => dismiss.mutate(n.novel_id)}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-lg leading-none font-bold"
+              style={{ color: "var(--dim)" }}
+            >
+              ×
+            </button>
           </div>
         );
       })}
@@ -772,16 +826,18 @@ export function NovelCompletionNotices({
 const NOVEL_PAGE_SIZE = 30;
 let sessionNovelPage = 0;
 
-export function NovelListSection({ go }: { go: (v: View) => void }) {
+// hasCharacters はキャラが居るか（読み込み中で不明な間は null）。
+// キャラが居ない間と不明な間は、グループタブの「追加」と同様に
+// 「新規作成」をグレーアウトする。
+export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void; hasCharacters: boolean | null }) {
   // 一覧へ戻ってきた時は、スクロール位置を引き継がず先頭から表示する。
   // 作品ページなどで下までスクロールして
   // 戻ると、共有のルート要素のスクロール位置がそのまま残って一覧の
   // 途中から表示されてしまうため、マウント時に先頭へ戻す。
   useScrollToTopOnMount();
-  const [sort, setSort] = useState<"created" | "viewed" | "name">("created");
-  // 並び順の向き: キャラ一覧と同じく、選んだ
-  // 並び替えの通常順（asc）かその逆順（desc）かを選べる。
-  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+  // 並び替えはこの4項目だけ（昇順／降順の向きは持たない）。
+  // 既定は新しい順（従来の作成順・昇順と同じ）。
+  const [sort, setSort] = useState<"newest" | "oldest" | "recently_read" | "gojuon">("newest");
   // 30作品/ページのページ位置。並び替えを変えた時は先頭ページへ戻す。
   const [novelPage, setNovelPage] = useState(sessionNovelPage);
   const changeNovelPage = (p: number) => {
@@ -796,8 +852,8 @@ export function NovelListSection({ go }: { go: (v: View) => void }) {
   };
   const [showImport, setShowImport] = useState(false);
   const novels = useQuery({
-    queryKey: ["novels", sort, sortDir],
-    queryFn: () => api.listNovels({ sort, sort_dir: sortDir }),
+    queryKey: ["novels", sort],
+    queryFn: () => api.listNovels({ sort }),
     // タブを開くたびの再取得を避ける: 先読み済み・直前に
     // 取得済みの一覧はそのまま表示し、15秒経ってから裏で取り直す。
     staleTime: 15000,
@@ -819,6 +875,9 @@ export function NovelListSection({ go }: { go: (v: View) => void }) {
     // （空欄になって「開くのが遅い」と感じるのを防ぐ）。
     placeholderData: keepPreviousData,
   });
+  // 「新規作成」の有効判定は作品一覧の応答（has_characters）を正とし、
+  // キャラ一覧の全件取得を待たない。応答前は呼び出し側の既知の値を使う。
+  const createDisabled = (novels.data?.has_characters ?? hasCharacters) !== true;
   const items: NovelItem[] = novels.data?.novels ?? [];
   const novelPageCount = Math.max(1, Math.ceil(items.length / NOVEL_PAGE_SIZE));
   const safeNovelPage = Math.min(novelPage, novelPageCount - 1);
@@ -836,10 +895,13 @@ export function NovelListSection({ go }: { go: (v: View) => void }) {
           >
             {T.novel.importButton}
           </button>
+          {/* キャラが居ない間は、グループタブの「追加」と同様に
+              「新規作成」をグレーアウトする（メインキャラを選べないため）。 */}
           <button
             type="button"
+            disabled={createDisabled}
             onClick={() => go({ kind: "novel-create" })}
-            className="rounded-full px-4 py-2 text-sm font-bold text-white"
+            className="rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
             style={{ background: "var(--accent-bg)" }}
           >
             {T.novel.createButton}
@@ -847,36 +909,28 @@ export function NovelListSection({ go }: { go: (v: View) => void }) {
         </div>
       </div>
       {showImport && <NovelImportSheet onClose={() => setShowImport(false)} />}
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <label className="text-sm font-bold" style={{ color: "var(--dim)" }} htmlFor="novel-sort">{T.novel.sortLabel}</label>
+      <div className="mt-3 flex flex-nowrap items-center gap-2">
+        <label className="shrink-0 text-sm font-bold whitespace-nowrap" style={{ color: "var(--dim)" }} htmlFor="novel-sort">{T.novel.sortLabel}</label>
         <select
           id="novel-sort"
           value={sort}
-          onChange={(e) => { setSort(e.target.value as "created" | "viewed" | "name"); resetNovelPage(); }}
-          className="rounded-full px-3 py-1.5 text-sm font-bold"
+          onChange={(e) => { setSort(e.target.value as "newest" | "oldest" | "recently_read" | "gojuon"); resetNovelPage(); }}
+          className="min-w-0 shrink truncate rounded-full px-3 py-1.5 text-sm font-bold"
           style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
         >
-          <option value="created">{T.novel.sortCreated}</option>
-          <option value="viewed">{T.novel.sortViewed}</option>
-          <option value="name">{T.novel.sortName}</option>
-        </select>
-        <label className="sr-only" htmlFor="novel-sort-dir">{T.novel.sortDirLabel}</label>
-        <select
-          id="novel-sort-dir"
-          value={sortDir}
-          onChange={(e) => { setSortDir(e.target.value as "asc" | "desc"); resetNovelPage(); }}
-          className="rounded-full px-3 py-1.5 text-sm font-bold"
-          style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
-        >
-          <option value="asc">{T.novel.sortAsc}</option>
-          <option value="desc">{T.novel.sortDesc}</option>
+          <option value="newest">{T.novel.sortNewest}</option>
+          <option value="oldest">{T.novel.sortOldest}</option>
+          <option value="recently_read">{T.novel.sortRecentlyRead}</option>
+          <option value="gojuon">{T.novel.sortGojuon}</option>
         </select>
       </div>
       {novels.isError && (
         <p className="mt-4 text-sm font-bold" style={{ color: "var(--danger)" }}>{T.novel.listLoadFailed}</p>
       )}
       {novels.data && items.length === 0 && (
-        <p className="mt-6 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.empty}</p>
+        <p className="mt-6 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+          {(novels.data?.has_characters ?? hasCharacters) === false ? T.novel.emptyNoCharacters : T.novel.empty}
+        </p>
       )}
       {/* 初回読み込み中は、他の一覧と同じ読み込み表示を中央に出す。
           見出し・ボタン・並び替えは先に操作できる。 */}
@@ -895,7 +949,9 @@ export function NovelListSection({ go }: { go: (v: View) => void }) {
               // 直行せず、必ず作品ページを開く。
               go({ kind: "novel", novelId: n.id })
             }
-            className="relative min-w-0 text-left"
+            // novel-list-cell: タップ時の色変化だけ無くす（押下
+            // アニメーションは従来通り。theme.css 参照）。
+            className="novel-list-cell relative min-w-0 text-left"
             aria-label={T.novel.openNovelAria(n.title || T.novel.untitled, n.awaiting_confirmation)}
           >
             <span className="relative block">
@@ -938,11 +994,13 @@ export function NovelListSection({ go }: { go: (v: View) => void }) {
               </span>
             )}
             {n.work_status === "auth_wait" && (
-              <span className="block text-xs font-bold" style={{ color: "var(--accent)" }}>ログイン待ち</span>
+              <span className="block text-xs font-bold" style={{ color: "var(--accent)" }}>
+                {T.novel.authWaitList(waitEngineName(n.work_engine), n.work_engine === "gemini")}
+              </span>
             )}
             {n.work_status === "rate_wait" && (
               <span className="block text-xs font-bold" style={{ color: "var(--gold)" }}>
-                {n.work_resume_at ? T.novel.rateWaitList(formatNextRun(n.work_resume_at)) : "制限待ち"}
+                {T.novel.rateWaitList(n.work_resume_at ? formatNextRun(n.work_resume_at) : "", waitEngineName(n.work_engine))}
               </span>
             )}
             {n.needs_attention && (
@@ -997,7 +1055,7 @@ function NovelImportSheet({ onClose }: { onClose: () => void }) {
   };
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.novel.importTitle}>
-      <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="max-h-full w-full max-w-2xl overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.novel.importTitle} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.novel.importDesc}
@@ -1063,9 +1121,58 @@ function NovelImportSheet({ onClose }: { onClose: () => void }) {
 
 export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () => void }) {
   const queryClient = useQueryClient();
-  const home = useQuery({ queryKey: ["home"], queryFn: () => api.listHome({ device_key: readerDeviceKey() }) });
-  const characters: Home["characters"] = home.data?.characters ?? [];
-  const categories: Home["categories"] = home.data?.categories ?? [];
+  // キャラ選択の一覧は全件取得（listHome）を待たず、最終表示順のまま
+  // 小さな単位で取得して届いた分から表示する（個人タブと同じ方式）。
+  // 一覧のキャッシュが既にあればそれをそのまま使う。
+  const [characters, setCharacters] = useState<Home["characters"]>(() => {
+    const cached = queryClient.getQueryData<Home>(["home"]);
+    return cached?.characters ?? [];
+  });
+  const [categories, setCategories] = useState<Home["categories"]>(() => {
+    const cached = queryClient.getQueryData<Home>(["home"]);
+    return cached?.categories ?? [];
+  });
+  const [charactersComplete, setCharactersComplete] = useState(
+    () => queryClient.getQueryData<Home>(["home"]) != null,
+  );
+  const [charactersFailed, setCharactersFailed] = useState(false);
+  const [charactersSeq, setCharactersSeq] = useState(0);
+  useEffect(() => {
+    if (charactersComplete) return;
+    let cancelled = false;
+    void (async () => {
+      let items: Home["characters"] = [];
+      let offset = 0;
+      try {
+        for (;;) {
+          const res = await api.listHomeCharacters({
+            device_key: readerDeviceKey(),
+            offset,
+            limit: offset === 0 ? 20 : 30,
+            sort: "gojuon",
+          });
+          if (cancelled) return;
+          const seen = new Set(items.map((c) => c.id));
+          items = [...items, ...res.characters.filter((c) => !seen.has(c.id))];
+          offset = items.length;
+          setCharacters(items);
+          setCategories(res.categories);
+          if (items.length >= res.total || res.characters.length === 0) break;
+        }
+        if (!cancelled) {
+          setCharactersFailed(false);
+          setCharactersComplete(true);
+        }
+      } catch {
+        if (!cancelled) setCharactersFailed(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // charactersComplete は取得完了で true になり、再実行は不要。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [charactersSeq]);
   const [selected, setSelected] = useState<number[]>([]);
   const [search, setSearch] = useState("");
   // カテゴリ絞り込み（グループ作成など他のキャラ選択と同じ方式）: "all" = 全員 /
@@ -1079,11 +1186,14 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
   const [style, setStyle] = useState<StyleKey>("objective");
   const [viewpointId, setViewpointId] = useState<number | null>(null);
   const [person, setPerson] = useState<"first" | "third">("third");
+  // 生成間隔は既定で「都度生成」が選択済みのため、構想レビューを
+  // スキップしてもそのまま作成できる（押し直しを要求しない）。
   const [interval, setInterval] = useState<IntervalValue>({ kind: "immediate", minutes: 60, weekdays: [], time: "" });
-  const [intervalTouched, setIntervalTouched] = useState(false);
   const [skipReview, setSkipReview] = useState(false);
   const [engine, setEngine] = useState("");
   const [model, setModel] = useState("");
+  const [error, setError] = useState("");
+  const [step, setStep] = useState<1 | 2>(1);
   // 自由入力モデルの有効性と、実行可否の赤色警告用の全体設定。
   const [modelValid, setModelValid] = useState(true);
   const globalSettings = useQuery({
@@ -1092,8 +1202,168 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
     staleTime: 60000,
     refetchOnWindowFocus: false,
   });
-  const [error, setError] = useState("");
-  const [step, setStep] = useState<1 | 2>(1);
+
+  // ---- 入力途中の控え
+  // キャラ作成と同じ方式: 画面は即表示し、控えは裏で読み戻して
+  // 利用者がまだ触っていない項目だけ復帰する。読み戻しが終わるまでは
+  // 保存しないため、空の初期状態で控えを上書きすることはない。
+  // 作成が完了したら控えを消す（サーバ側でも一致する控えを消す）。
+  const touchedFieldsRef = useRef<Set<string>>(new Set());
+  const touch = (field: string) => {
+    touchedFieldsRef.current.add(field);
+  };
+  const [draftLoaded, setDraftLoaded] = useState(false);
+  const [draftSettled, setDraftSettled] = useState(false);
+  const [draftLoadError, setDraftLoadError] = useState(false);
+  const [draftLoadSeq, setDraftLoadSeq] = useState(0);
+  const [restored, setRestored] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const draftLoadedRef = useRef(false);
+  const draftHadContentRef = useRef(false);
+  const submittedRef = useRef(false);
+  const submittingRef = useRef(false);
+  // 最後に保存できた控えの文字列。読み戻し前は null で、その間は保存しない。
+  const lastSavedRef = useRef<string | null>(null);
+  const saveSeqRef = useRef(0);
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const queuedDraftJsonRef = useRef<string | null>(null);
+  const saveNow = (json: string) => {
+    if (lastSavedRef.current === null) return;
+    if (queuedDraftJsonRef.current === json) return;
+    if (queuedDraftJsonRef.current === null && lastSavedRef.current === json) return;
+    queuedDraftJsonRef.current = json;
+    const seq = ++saveSeqRef.current;
+    saveQueueRef.current = saveQueueRef.current.then(async () => {
+      try {
+        await api.saveNovelInputDraft({ draft_json: json });
+        lastSavedRef.current = json;
+        if (saveSeqRef.current === seq) queuedDraftJsonRef.current = null;
+      } catch {
+        // 保存できなくても入力は続けられる。次の入力・画面を離れる
+        // 時点で改めて保存を試みる。
+        if (saveSeqRef.current === seq) queuedDraftJsonRef.current = null;
+      }
+    });
+  };
+  const currentDraft: NovelInputDraft = {
+    step,
+    characterIds: selected,
+    tier,
+    targetChars,
+    theme,
+    seed,
+    styleSample,
+    style,
+    viewpointId,
+    person,
+    interval,
+    skipReview,
+    engine,
+    model,
+  };
+  const draftJson = serializeNovelInputDraft(currentDraft);
+  const draftJsonRef = useRef("");
+  draftJsonRef.current = draftJson;
+  useEffect(() => {
+    if (draftLoadedRef.current) return;
+    let cancelled = false;
+    setDraftLoadError(false);
+    api
+      .getNovelInputDraft({})
+      .then((data) => {
+        if (cancelled || draftLoadedRef.current) return;
+        draftLoadedRef.current = true;
+        const parsed = parseNovelInputDraft(data.draft_json);
+        const hasContent = novelInputDraftHasContent(parsed);
+        draftHadContentRef.current = hasContent;
+        lastSavedRef.current = data.draft_json;
+        if (hasContent) {
+          const touched = touchedFieldsRef.current;
+          if (!touched.has("step") && parsed.characterIds.length > 0) setStep(parsed.step);
+          if (!touched.has("selected")) setSelected(parsed.characterIds);
+          if (!touched.has("tier")) setTier(parsed.tier);
+          if (!touched.has("targetChars")) setTargetChars(parsed.targetChars);
+          if (!touched.has("theme")) setTheme(parsed.theme);
+          if (!touched.has("seed")) setSeed(parsed.seed);
+          if (!touched.has("styleSample")) setStyleSample(parsed.styleSample);
+          if (!touched.has("style")) setStyle(parsed.style);
+          if (!touched.has("viewpointId")) setViewpointId(parsed.viewpointId);
+          if (!touched.has("person")) setPerson(parsed.person);
+          if (!touched.has("interval")) setInterval(parsed.interval);
+          if (!touched.has("skipReview")) setSkipReview(parsed.skipReview);
+          if (!touched.has("engine")) setEngine(parsed.engine);
+          if (!touched.has("model")) setModel(parsed.model);
+          setRestored(true);
+        }
+        setDraftLoaded(true);
+        setDraftSettled(true);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setDraftLoadError(true);
+          setDraftSettled(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [draftLoadSeq]);
+  // 入力が変わったら少し待ってから保存する（打鍵のたびに送らない）。
+  useEffect(() => {
+    if (!draftLoaded || submittedRef.current || submittingRef.current) return;
+    if (queuedDraftJsonRef.current === null && draftJson === lastSavedRef.current) return;
+    const timer = window.setTimeout(() => {
+      if (!submittedRef.current && !submittingRef.current) saveNow(draftJsonRef.current);
+    }, 500);
+    return () => window.clearTimeout(timer);
+    // saveNow は ref 経由で最新の控えを読む。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftLoaded, draftJson]);
+  // アプリを離れる時（画面が隠れる・ページが閉じる）と、このページを
+  // 離れる時は、待ち時間なしでその時点の入力を保存する。
+  useEffect(() => {
+    const flush = () => {
+      if (!submittedRef.current && !submittingRef.current) saveNow(draftJsonRef.current);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", flush);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // 選択キャラが削除されていた場合は、キャラ一覧が揃った時点で外す
+  // （物語の種など他の入力はそのまま残す）。
+  useEffect(() => {
+    if (!charactersComplete) return;
+    const ids = new Set(characters.map((c) => c.id));
+    setSelected((prev) => {
+      const next = prev.filter((id) => ids.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+    setViewpointId((prev) => (prev != null && !ids.has(prev) ? null : prev));
+  }, [charactersComplete, characters]);
+
+  // 長さだけは前回作成した時に選んだ値を引き継ぐ（他の項目は初期値のまま）。
+  // 入力途中の控えがある時は控えの長さを優先し、利用者が長さを
+  // 変更していた場合もそちらを優先する。
+  const createDefaults = useQuery({
+    queryKey: ["novel-create-defaults"],
+    queryFn: () => api.getNovelCreateDefaults({}),
+    refetchOnWindowFocus: false,
+  });
+  const lengthTouchedRef = useRef(false);
+  useEffect(() => {
+    const data = createDefaults.data;
+    if (!data || !draftSettled || draftHadContentRef.current || lengthTouchedRef.current) return;
+    setTier(data.length_tier);
+    setTargetChars(data.target_chars != null ? String(data.target_chars) : "");
+  }, [createDefaults.data, draftSettled]);
 
   // ページ切り替え時はスクロールを一番上へ戻す。
   // 2ページ目へ進んだ時も、1ページ目へ戻った時も同じ。
@@ -1110,11 +1380,40 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
   }, [characters, categories, catFilter, search]);
 
   const toggle = (id: number) => {
+    touch("selected");
+    if (viewpointId === id && selected.includes(id)) setViewpointId(null);
     setSelected((prev) => {
       if (prev.includes(id)) return prev.filter((x) => x !== id);
       if (prev.length >= 16) return prev;
       return [...prev, id];
     });
+  };
+
+  const discardDraft = () => {
+    setConfirmDiscard(false);
+    setRestored(false);
+    touchedFieldsRef.current.clear();
+    lengthTouchedRef.current = false;
+    draftHadContentRef.current = false;
+    const empty = emptyNovelInputDraft();
+    setStep(1);
+    setSelected(empty.characterIds);
+    setTier(createDefaults.data?.length_tier ?? empty.tier);
+    setTargetChars(
+      createDefaults.data?.target_chars != null ? String(createDefaults.data.target_chars) : "",
+    );
+    setTheme(empty.theme);
+    setSeed(empty.seed);
+    setStyleSample(empty.styleSample);
+    setStyle(empty.style);
+    setViewpointId(empty.viewpointId);
+    setPerson(empty.person);
+    setInterval(empty.interval);
+    setSkipReview(empty.skipReview);
+    setEngine(empty.engine);
+    setModel(empty.model);
+    setError("");
+    saveNow("");
   };
 
   const create = useMutation({
@@ -1140,23 +1439,31 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
       });
     },
     onSuccess: (res) => {
+      // 作成が完了した入力は控えから消し、離れる時の保存でも戻さない。
+      submittedRef.current = true;
+      submittingRef.current = false;
+      saveNow("");
       queryClient.invalidateQueries({ queryKey: ["novels"] });
+      queryClient.invalidateQueries({ queryKey: ["novel-create-defaults"] });
       go({ kind: "novel", novelId: res.novel_id });
     },
-    onError: (e) => setError(errMsg(e, T.novel.createFailed)),
+    onError: (e) => {
+      submittingRef.current = false;
+      setError(errMsg(e, T.novel.createFailed));
+    },
   });
 
   const submit = () => {
     setError("");
-    if ((engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (!modelValid || (model !== "" && !isValidModelName(model)))) {
+    if ((engine === "antigravity" || engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (!modelValid || (model !== "" && !isValidModelName(model)))) {
       return setError(T.enginePicker.customRequired);
     }
     if (!selected.length) { setStep(1); return setError(T.novel.errNoCharacter); }
     if (selected.length > 16) return setError(T.novel.errTooManyCharacters);
-    if (skipReview && tier !== "scene" && !intervalTouched) return setError(T.novel.errIntervalRequired);
     if (tier !== "scene" && interval.kind === "weekly" && (!interval.weekdays.length || !interval.time)) {
       return setError(T.novel.errWeekly);
     }
+    submittingRef.current = true;
     create.mutate();
   };
 
@@ -1164,6 +1471,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
     setError("");
     if (!selected.length) return setError(T.novel.errNoCharacter);
     if (selected.length > 16) return setError(T.novel.errTooManyCharacters);
+    touch("step");
     setStep(2);
   };
 
@@ -1191,7 +1499,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
               title={T.novel.createTitle}
               stepLabel={`${T.common.stepIndicator(2, 2)} ${T.common.stepSettings}`}
               leftLabel={T.common.back}
-              onLeft={() => setStep(1)}
+              onLeft={() => { touch("step"); setStep(1); }}
               rightLabel={create.isPending ? T.novel.creating : T.novel.createSubmit}
               onRight={submit}
               rightDisabled={create.isPending}
@@ -1199,6 +1507,54 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
           )}
         </div>
       </div>
+
+      {/* 控えの読み戻し中・失敗時の表示。本文の先頭に置くと表示・
+          消滅のたびに画面が押し下がるため、画面最下部に固定して出す
+          （キャラ作成画面と同じ形）。 */}
+      {!draftLoaded && (
+        <div
+          className="fixed inset-x-0 bottom-0 z-40 px-4"
+          style={{ paddingBottom: "calc(0.75rem + var(--host-footer-bottom, 0px))" }}
+          role="status"
+        >
+          <div
+            className="mx-auto flex w-full max-w-2xl items-center gap-2 rounded-2xl px-3 py-2.5 shadow-lg"
+            style={{ background: "var(--surface-alt)", border: "1px solid var(--border)" }}
+          >
+            <p className="min-w-0 flex-1 text-sm" style={{ color: draftLoadError ? "var(--danger)" : "var(--dim)" }}>
+              {draftLoadError ? T.importSheet.draftLoadFailed : T.importSheet.draftLoading}
+            </p>
+            {draftLoadError && (
+              <button
+                type="button"
+                onClick={() => setDraftLoadSeq((seq) => seq + 1)}
+                className="shrink-0 rounded-full px-4 py-1.5 text-sm font-bold"
+                style={{ background: "var(--surface)", color: "var(--text)" }}
+              >
+                {T.common.reload}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {restored && (
+        <div
+          className="mt-4 flex items-center gap-2 rounded-2xl px-3 py-2.5"
+          style={{ background: "var(--accent-soft)", border: "1px solid var(--accent)" }}
+        >
+          <p className="min-w-0 flex-1 text-sm font-bold" style={{ color: "var(--accent)" }}>
+            {T.importSheet.restoredNotice}
+          </p>
+          <button
+            type="button"
+            onClick={() => setConfirmDiscard(true)}
+            className="shrink-0 rounded-full px-4 py-1.5 text-sm font-bold"
+            style={{ background: "var(--surface)", color: "var(--danger)" }}
+          >
+            {T.importSheet.discardInput}
+          </button>
+        </div>
+      )}
 
       <div className="mt-5 flex flex-col gap-6">
         {step === 1 ? (
@@ -1221,15 +1577,36 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
             style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
           />
           {categories.length > 0 && (
-            <div className="mt-3 flex flex-wrap items-center gap-2">
+            <div className="mt-3 flex flex-nowrap items-center gap-2">
               <CategoryFilterSelect id="novel-create-category-filter" categories={categories} value={catFilter} onChange={setCatFilter} />
             </div>
           )}
           <p className="mt-2 text-xs font-bold" style={{ color: "var(--dim)" }}>{T.novel.selectedCount(selected.length)}</p>
-          {characters.length === 0 ? (
+          {characters.length === 0 && !charactersComplete ? (
+            charactersFailed ? (
+              <div className="mt-2 flex items-center gap-2">
+                <p className="text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
+                <button
+                  type="button"
+                  onClick={() => { setCharactersFailed(false); setCharactersSeq((seq) => seq + 1); }}
+                  className="rounded-full px-4 py-1.5 text-sm font-bold"
+                  style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+                >
+                  {T.common.reload}
+                </button>
+              </div>
+            ) : (
+              <p className="mt-2 text-sm" style={{ color: "var(--dim)" }}>{T.novel.charactersLoading}</p>
+            )
+          ) : characters.length === 0 ? (
             <p className="mt-2 text-sm" style={{ color: "var(--dim)" }}>{T.novel.mainCharactersEmpty}</p>
           ) : (
-            <CharacterCheckList characters={filtered} selected={selected} onToggle={toggle} ariaLabel={(c) => c.display_name} />
+            <>
+              <CharacterCheckList characters={filtered} selected={selected} onToggle={toggle} ariaLabel={(c) => c.display_name} />
+              {!charactersComplete && (
+                <p className="mt-2 text-sm" role="status" style={{ color: "var(--dim)" }}>{T.novel.charactersLoading}</p>
+              )}
+            </>
           )}
           {error && (
             <p className="mt-3 text-sm font-bold" role="alert" style={{ color: "var(--danger)" }}>{error}</p>
@@ -1250,7 +1627,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
           <div className="mt-2 flex flex-col gap-2">
             {(Object.keys(T.novel.lengthTiers) as ("scene" | "short" | "medium" | "long")[]).map((k) => (
               <label key={k} className="flex items-center gap-2 text-sm font-bold" style={{ color: "var(--text)" }}>
-                <input type="radio" name="novel-tier" checked={tier === k} onChange={() => setTier(k)} className="h-5 w-5" />
+                <input type="radio" name="novel-tier" checked={tier === k} onChange={() => { lengthTouchedRef.current = true; touch("tier"); setTier(k); }} className="h-5 w-5" />
                 {T.novel.lengthTiers[k]}
                 <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>（{T.novel.lengthTierTargets[k]}）</span>
               </label>
@@ -1264,7 +1641,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
             {...FIELDS.createNovel.target_chars}
             inputMode="numeric"
             value={targetChars}
-            onChange={(e) => setTargetChars(e.target.value)}
+            onChange={(e) => { lengthTouchedRef.current = true; touch("targetChars"); setTargetChars(e.target.value); }}
             placeholder={T.novel.targetCharsPlaceholder}
             className="mt-1 w-44 rounded-full px-4 py-2 text-sm"
             style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
@@ -1276,7 +1653,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
           <select
             aria-label={T.novel.theme}
             value={theme}
-            onChange={(e) => setTheme(e.target.value)}
+            onChange={(e) => { touch("theme"); setTheme(e.target.value); }}
             className="mt-2 rounded-full px-3 py-2 text-sm font-bold"
             style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
           >
@@ -1293,7 +1670,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
             aria-label={T.novel.seed}
             {...FIELDS.createNovel.seed}
             value={seed}
-            onChange={(e) => setSeed(e.target.value)}
+            onChange={(e) => { touch("seed"); setSeed(e.target.value); }}
             placeholder={T.novel.seedPlaceholder}
             rows={4}
             className="mt-2 w-full rounded-3xl px-4 py-3 text-sm leading-relaxed"
@@ -1310,7 +1687,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
                 className="flex cursor-pointer items-start gap-2 rounded-3xl px-3 py-2.5"
                 style={{ background: style === k ? "var(--accent-soft)" : "var(--surface)", border: "1px solid var(--border)" }}
               >
-                <input type="radio" name="novel-style" checked={style === k} onChange={() => setStyle(k)} className="mt-0.5 h-5 w-5 shrink-0" />
+                <input type="radio" name="novel-style" checked={style === k} onChange={() => { touch("style"); setStyle(k); }} className="mt-0.5 h-5 w-5 shrink-0" />
                 <span>
                   <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>{stylePreset(k).label}</span>
                   <span className="mt-0.5 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{stylePreset(k).desc}</span>
@@ -1327,7 +1704,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
             aria-label={T.novel.styleSample}
             {...FIELDS.createNovel.style_sample}
             value={styleSample}
-            onChange={(e) => setStyleSample(e.target.value)}
+            onChange={(e) => { touch("styleSample"); setStyleSample(e.target.value); }}
             rows={5}
             placeholder={T.novel.styleSamplePlaceholder}
             className="mt-2 w-full rounded-3xl px-4 py-3 text-sm leading-relaxed"
@@ -1341,7 +1718,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
             <select
               aria-label={T.novel.viewpointCharacter}
               value={viewpointId == null ? "" : String(viewpointId)}
-              onChange={(e) => setViewpointId(e.target.value ? Number(e.target.value) : null)}
+              onChange={(e) => { touch("viewpointId"); setViewpointId(e.target.value ? Number(e.target.value) : null); }}
               className="rounded-full px-3 py-2 text-sm font-bold"
               style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
             >
@@ -1353,11 +1730,11 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
                 ))}
             </select>
             <label className="flex items-center gap-1.5 text-sm font-bold" style={{ color: "var(--text)" }}>
-              <input type="radio" name="novel-person" checked={person === "third"} onChange={() => setPerson("third")} className="h-5 w-5" />
+              <input type="radio" name="novel-person" checked={person === "third"} onChange={() => { touch("person"); setPerson("third"); }} className="h-5 w-5" />
               {T.novel.personThird}
             </label>
             <label className="flex items-center gap-1.5 text-sm font-bold" style={{ color: "var(--text)" }}>
-              <input type="radio" name="novel-person" checked={person === "first"} onChange={() => setPerson("first")} className="h-5 w-5" />
+              <input type="radio" name="novel-person" checked={person === "first"} onChange={() => { touch("person"); setPerson("first"); }} className="h-5 w-5" />
               {T.novel.personFirst}
             </label>
           </div>
@@ -1366,14 +1743,14 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
 
         <section>
           {fieldLabel(T.novel.interval)}
-          <div className="mt-2" onChange={() => setIntervalTouched(true)}>
-            <IntervalEditor value={interval} onChange={(v) => { setInterval(v); setIntervalTouched(true); }} tier={tier} />
+          <div className="mt-2">
+            <IntervalEditor value={interval} onChange={(v) => { touch("interval"); setInterval(v); }} tier={tier} />
           </div>
         </section>
 
         <section>
           <label className="flex cursor-pointer items-start gap-2">
-            <input type="checkbox" checked={skipReview} onChange={(e) => setSkipReview(e.target.checked)} className="mt-0.5 h-5 w-5 shrink-0" />
+            <input type="checkbox" checked={skipReview} onChange={(e) => { touch("skipReview"); setSkipReview(e.target.checked); }} className="mt-0.5 h-5 w-5 shrink-0" />
             <span>
               <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>{T.novel.skipReview}</span>
               <span className="mt-0.5 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.skipReviewDesc}</span>
@@ -1387,23 +1764,18 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
             <select
               aria-label={T.novel.aiSetting}
               value={engine}
-              onChange={(e) => { setEngine(e.target.value); setModel(e.target.value === "claude" ? "sonnet" : e.target.value === "copilot" || e.target.value === "codex" || e.target.value === "gemini" ? "auto" : ""); }}
+              onChange={(e) => { touch("engine"); touch("model"); setEngine(e.target.value); setModel(e.target.value === "claude" ? "sonnet" : e.target.value === "antigravity" || e.target.value === "copilot" || e.target.value === "codex" || e.target.value === "gemini" ? "auto" : ""); }}
               className="rounded-full px-3 py-2 text-sm font-bold"
               style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
             >
-              <option value="">{T.novel.aiFollowGlobal}</option>
-              <option value="muse">{T.novel.aiMuse}</option>
-              <option value="claude">{T.novel.aiClaude}</option>
-              <option value="codex">{T.novel.aiCodex}</option>
-              <option value="gemini">{T.novel.aiGemini}</option>
-              <option value="copilot">{T.novel.aiCopilot}</option>
+              <NovelAiEngineOptions />
             </select>
-            {(engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (
+            {(engine === "antigravity" || engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (
               <ModelPicker
-                engine={engine as "claude" | "copilot" | "codex" | "gemini"}
-                value={model || (engine === "copilot" || engine === "codex" || engine === "gemini" ? "auto" : "sonnet")}
+                engine={engine as "antigravity" | "claude" | "copilot" | "codex" | "gemini"}
+                value={model || (engine === "antigravity" || engine === "copilot" || engine === "codex" || engine === "gemini" ? "auto" : "sonnet")}
                 ariaLabel={T.enginePicker.modelLabel}
-                onChange={setModel}
+                onChange={(v) => { touch("model"); setModel(v); }}
                 onValidityChange={setModelValid}
                 selectClassName="rounded-full px-3 py-2 text-sm font-bold disabled:opacity-50"
                 selectStyle={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
@@ -1422,6 +1794,15 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
         </>
         )}
       </div>
+      {confirmDiscard && (
+        <ConfirmSheet
+          title={T.importSheet.discardInputConfirmTitle}
+          body={T.novel.discardInputConfirm}
+          confirmLabel={T.importSheet.discardInputDo}
+          onConfirm={discardDraft}
+          onCancel={() => setConfirmDiscard(false)}
+        />
+      )}
     </main>
   );
 }
@@ -1567,8 +1948,13 @@ function PlanDisplay({ plan, subSectionsOpen }: { plan: PlanOut; subSectionsOpen
               <span className="block text-xs" style={{ color: "var(--dim)" }}>{T.novel.scenePlaceTime(s.place_time)}</span>
               <span className="block text-xs" style={{ color: "var(--dim)" }}>{T.novel.sceneTurning(s.turning_point)}</span>
               <span className="block text-xs" style={{ color: "var(--dim)" }}>{T.novel.sceneTargetChars(s.target_chars)}</span>
+              {s.timeline && <span className="block text-xs" style={{ color: "var(--dim)" }}>{T.novel.sceneTimeline(s.timeline)}</span>}
+              {s.source_facts && <span className="block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.sceneSourceFacts(s.source_facts)}</span>}
               {s.narrator_belief && <span className="block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.sceneBelief(s.narrator_belief)}</span>}
               {s.pending_errand && <span className="block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.sceneErrand(s.pending_errand)}</span>}
+              {s.character_drive && <span className="block text-xs leading-relaxed">{T.novel.sceneDrive(s.character_drive)}</span>}
+              {s.relationship_shift && <span className="block text-xs leading-relaxed">{T.novel.sceneShift(s.relationship_shift)}</span>}
+              {s.pace && <span className="block text-xs leading-relaxed">{T.novel.scenePace(s.pace)}</span>}
               {s.present_surroundings && <span className="block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.sceneSurroundings(s.present_surroundings)}</span>}
             </li>
           ))}
@@ -1715,6 +2101,7 @@ function NovelWorkReviewSection({
   scenes: NovelPageDetail["scenes"];
   onChanged: () => void;
 }) {
+  const queryClient = useQueryClient();
   const [verdict, setVerdict] = useState<"good" | "bad" | null>(null);
   const [feedback, setFeedback] = useState("");
   const [characterId, setCharacterId] = useState("");
@@ -1737,6 +2124,10 @@ function NovelWorkReviewSection({
       setCharacterId("");
       setSceneId("");
       setLocalError("");
+      // キャラ設定の見直しが走る場合は、一覧上部の進行中セルへすぐ反映する。
+      if (res.linked_review_id != null) {
+        queryClient.invalidateQueries({ queryKey: ["pendingReviewApprovals"] });
+      }
       onChanged();
     },
     onError: (e) => setLocalError(errMsg(e, T.novel.actionFailed)),
@@ -2072,6 +2463,7 @@ function PolishBeforeBody({ novelId, recordId }: { novelId: number; recordId: nu
 
 export function NovelView({ novelId, back, go }: { novelId: number; back: () => void; go: (v: View) => void }) {
   const queryClient = useQueryClient();
+  useClearNovelCompletionNotice(novelId);
   // 段階表示: 上部（タイトル・本文への導線・
   // 表紙の枠）を軽い取得で先に表示して操作できるようにし、残り（構想・
   // 作品メモ・推敲・レビューなど）は並行して取得し、読み込み次第その下へ
@@ -2079,6 +2471,9 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
   const header = useQuery({
     queryKey: ["novel-header", novelId],
     queryFn: () => api.getNovelHeader({ novel_id: novelId }),
+    // 開くたびに取り直す。この取得が最終閲覧時刻の更新と完成通知の
+    // 消去を担うため、キャッシュで済ませると開いても消えない。
+    staleTime: 0,
     // 生成中は短く、執筆待ちなど状態が変わり得る間は15秒ごと。完成して
     // 生成中の仕事も無い間は取り直しても変わらないため止める。
     refetchInterval: (q) => {
@@ -2220,6 +2615,8 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
     },
     onError: mutationOpts.onError,
   });
+  const [includeDevelopment, setIncludeDevelopment] = useState(false);
+  useEffect(() => setIncludeDevelopment(false), [novelId]);
   const exportJsonM = useMutation({
     // 表紙が設定されている作品では、サーバが返した cover_url から画像を
     // 取得して base64 化し、JSON の cover フィールドへ埋め込んでから
@@ -2228,7 +2625,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
     // 表紙なしで保存せず、エラーとして知らせる。埋め込むかどうかは
     // 「JSONに表紙画像を埋め込む」チェックで選べる。
     mutationFn: async (includeCover: boolean) => {
-      const res = await api.exportNovelJson({ novel_id: novelId });
+      const res = await api.exportNovelJson({ novel_id: novelId, include_development: includeDevelopment });
       let content = res.content;
       if (includeCover && res.cover_url) {
         const r = await fetch(res.cover_url);
@@ -2366,7 +2763,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
               setTitleDraft(head.title);
               setEditingTitle(true);
             }}
-            className="shrink-0 rounded-full px-3 py-1.5 text-sm font-bold"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[22px] leading-none font-bold"
             style={{ background: "var(--surface-alt)", color: "var(--text)" }}
           >
             ✎
@@ -2514,9 +2911,9 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
       {data.work && (
         <p className="mt-3 rounded-2xl px-4 py-2.5 text-sm font-bold" style={{ background: "var(--info-soft)", color: "var(--info)" }} role="status">
           {data.work.status === "auth_wait"
-            ? T.novel.workAuthWait(novelWorkLabel(data.work))
+            ? T.novel.workAuthWait(novelWorkLabel(data.work), waitEngineName(data.work.engine), data.work.engine === "gemini")
             : data.work.status === "rate_wait"
-              ? T.novel.workRateWait(novelWorkLabel(data.work), data.work.resume_at ? formatNextRun(data.work.resume_at) : "")
+              ? T.novel.workRateWait(novelWorkLabel(data.work), data.work.resume_at ? formatNextRun(data.work.resume_at) : "", waitEngineName(data.work.engine))
               : data.work.status === "processing"
                 ? T.novel.workStatus(novelWorkLabel(data.work))
                 : T.novel.workPending(novelWorkLabel(data.work))}
@@ -2535,10 +2932,19 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
         </div>
       )}
       {!novel.needs_attention && novel.retry_wait && (
-        <p className="mt-3 rounded-2xl px-4 py-2.5 text-sm font-bold" style={{ background: "var(--accent-soft)", color: "var(--accent)" }} role="status">
-          {T.novel.retryWait}: {novel.fail_target}
-          {novel.next_run_at ? `（${formatNextRun(novel.next_run_at)}）` : ""}
-        </p>
+        <div className="mt-3 rounded-2xl px-4 py-3" style={{ background: "var(--accent-soft)" }} role="status">
+          <p className="text-sm font-bold" style={{ color: "var(--accent)" }}>
+            {T.novel.retryWait}: {novel.fail_target}
+            {novel.next_run_at ? `（${formatNextRun(novel.next_run_at)}）` : ""}
+          </p>
+          {/* 生成をキャンセルした時は、同じ工程から再開できるよう
+              再試行ボタンを出す（間隔待ちの再試行待ちには出さない）。 */}
+          {novel.fail_reason === "cancelled" && !data.work && (
+            <button type="button" onClick={() => retryM.mutate()} disabled={retryM.isPending} className="mt-2 rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50" style={{ background: "var(--accent-bg)" }}>
+              {T.novel.retryButton}
+            </button>
+          )}
+        </div>
       )}
       {data.missing_characters.length > 0 && (
         <div className="mt-3 rounded-2xl px-4 py-3" style={{ background: "var(--danger-soft)" }} role="alert">
@@ -2856,6 +3262,11 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
           見本で何を参考にして本文がどう変化するかと、目安の文字数を
           説明として併記する。編集は「作品の設定」から行い、完成後は
           変更できない。 */}
+      {novel.style_design && (
+        <CollapsibleSection title={T.novel.styleDesignHeading} defaultOpen={infoDefaultOpen}>
+          <p className="text-sm leading-relaxed whitespace-pre-wrap" style={{ color: "var(--text)" }}>{novel.style_design}</p>
+        </CollapsibleSection>
+      )}
       <CollapsibleSection title={T.novel.styleSampleHeading} defaultOpen={infoDefaultOpen}>
         <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.styleSampleDesc}</p>
         {novel.style_sample ? (
@@ -2956,9 +3367,9 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
             {data.work && (
               <p className="mt-2 text-xs leading-relaxed font-bold" role="status" style={{ color: "var(--info)" }}>
                 {data.work.status === "auth_wait"
-                  ? T.novel.rePolishBlockedAuthWait(novelWorkLabel(data.work))
+                  ? T.novel.rePolishBlockedAuthWait(novelWorkLabel(data.work), waitEngineName(data.work.engine), data.work.engine === "gemini")
                   : data.work.status === "rate_wait"
-                    ? T.novel.rePolishBlockedRateWait(novelWorkLabel(data.work), data.work.resume_at ? formatNextRun(data.work.resume_at) : "")
+                    ? T.novel.rePolishBlockedRateWait(novelWorkLabel(data.work), data.work.resume_at ? formatNextRun(data.work.resume_at) : "", waitEngineName(data.work.engine))
                     : T.novel.rePolishBlocked(novelWorkLabel(data.work))}
               </p>
             )}
@@ -3029,7 +3440,15 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
                     />
                     {T.novel.exportJsonIncludeCover}
                   </label>
-                  <p className="mt-1.5 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.exportJsonDesc}</p>
+                  <label className="mt-2 flex cursor-pointer items-center gap-2 text-sm font-bold" style={{ color: "var(--text)" }}>
+                    <input type="checkbox" checked={includeDevelopment}
+                      onChange={(e) => setIncludeDevelopment(e.target.checked)}
+                      className="h-5 w-5 shrink-0" style={{ accentColor: "var(--accent)" }} />
+                    {T.novel.exportJsonDevelopment}
+                  </label>
+                  <p className="mt-1.5 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+                    {includeDevelopment ? T.novel.exportJsonWarning : T.novel.exportJsonDesc}
+                  </p>
                 </>
               )}
             </div>
@@ -3237,7 +3656,11 @@ function useNovelReaderDetail(novelId: number) {
   return useQuery({
     queryKey: ["novel", novelId],
     queryFn: () => api.getNovel({ novel_id: novelId, device_key: readerDeviceKey() }),
-    refetchInterval: (q) => (q.state.data?.work ? 5000 : 15000),
+    refetchInterval: (q) => {
+      if (q.state.data?.work) return 5000;
+      if (q.state.data?.novel.status === "done") return false;
+      return 15000;
+    },
   });
 }
 
@@ -3258,6 +3681,7 @@ export function NovelTocView({
   backLabel: string;
   go: (v: View) => void;
 }) {
+  useClearNovelCompletionNotice(novelId);
   const detail = useNovelReaderDetail(novelId);
   const data = detail.data;
   const novel = data?.novel;
@@ -3366,9 +3790,9 @@ export function NovelTocView({
       {data.work && (
         <p className="mt-3 rounded-2xl px-4 py-2.5 text-sm font-bold" style={{ background: "var(--info-soft)", color: "var(--info)" }} role="status">
           {data.work.status === "auth_wait"
-            ? T.novel.workAuthWait(novelWorkLabel(data.work))
+            ? T.novel.workAuthWait(novelWorkLabel(data.work), waitEngineName(data.work.engine), data.work.engine === "gemini")
             : data.work.status === "rate_wait"
-              ? T.novel.workRateWait(novelWorkLabel(data.work), data.work.resume_at ? formatNextRun(data.work.resume_at) : "")
+              ? T.novel.workRateWait(novelWorkLabel(data.work), data.work.resume_at ? formatNextRun(data.work.resume_at) : "", waitEngineName(data.work.engine))
               : data.work.status === "processing"
                 ? T.novel.workStatus(novelWorkLabel(data.work))
                 : T.novel.workPending(novelWorkLabel(data.work))}
@@ -3491,18 +3915,122 @@ export function NovelTocView({
 /** 本文ページの文字の向き（横書き／縦書き）。 */
 type ReaderOrientation = NovelDetail["reader_orientation"];
 
-/** 本文ページのフォント（標準／ゴシック／明朝体／丸ゴシック）。小説の
- *  本文ページだけに効く。標準はフォント指定を入れる前と同じ元々の
- *  フォント（アプリ全体の継承）で、既定はこちら。丸ゴシックは見出し用の
- *  Zen Maru Gothic を使う。 */
+/** 本文ページのフォント（しっぽり明朝／BIZ UD明朝／クレー One／ゴシック／
+ *  丸ゴシック／標準）。小説の本文ページだけに効く。しっぽり明朝・
+ *  BIZ UD明朝・クレー One・丸ゴシック（Zen Maru Gothic）は Google Fonts
+ *  から選択時に遅延ロードし、初期起動時の再描画やアプリ容量の肥大化を
+ *  避ける。標準はアプリ全体の継承。 */
 type ReaderFont = NovelDetail["reader_typography"][ReaderOrientation]["font"];
 type ReaderTypography = NovelDetail["reader_typography"][ReaderOrientation];
 const READER_FONT_FAMILY: Record<ReaderFont, string> = {
+  shippori_mincho:
+    '"Shippori Mincho", "Hiragino Mincho ProN", "YuMincho", "Yu Mincho", "BIZ UDMincho", "Noto Serif JP", serif',
+  biz_ud_mincho:
+    '"BIZ UDMincho", "BIZ UDPMincho", "Hiragino Mincho ProN", "YuMincho", "Yu Mincho", "Noto Serif JP", serif',
+  klee_one:
+    '"Klee One", "Klee", "UD Digi Kyokasho N-R", "Hiragino Maru Gothic ProN", "YuMincho", serif',
+  gothic:
+    '"Hiragino Sans", "Hiragino Kaku Gothic ProN", "BIZ UDPGothic", "Yu Gothic", "Noto Sans JP", sans-serif',
+  maru:
+    '"Zen Maru Gothic", "Hiragino Maru Gothic ProN", "M PLUS Rounded 1c", "Yu Gothic", "Noto Sans JP", sans-serif',
   default: "inherit",
-  gothic: '"Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic", "Noto Sans JP", sans-serif',
-  mincho: '"Hiragino Mincho ProN", "YuMincho", "Yu Mincho", "Noto Serif JP", serif',
-  maru: '"Zen Maru Gothic", "Hiragino Maru Gothic ProN", sans-serif',
 };
+
+type ReaderWebFontSpec = {
+  cssFamily: string;
+  href: string;
+};
+
+const READER_WEB_FONT_SPECS: Partial<Record<ReaderFont, ReaderWebFontSpec>> = {
+  shippori_mincho: {
+    cssFamily: "Shippori Mincho",
+    href: "https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@400;700&display=swap",
+  },
+  biz_ud_mincho: {
+    cssFamily: "BIZ UDMincho",
+    href: "https://fonts.googleapis.com/css2?family=BIZ+UDMincho:wght@400;700&display=swap",
+  },
+  klee_one: {
+    cssFamily: "Klee One",
+    href: "https://fonts.googleapis.com/css2?family=Klee+One:wght@400;600&display=swap",
+  },
+  maru: {
+    cssFamily: "Zen Maru Gothic",
+    href: "https://fonts.googleapis.com/css2?family=Zen+Maru+Gothic:wght@400;700&display=swap",
+  },
+};
+
+const readerFontLoadPromises = new Map<ReaderFont, Promise<boolean>>();
+
+function ensureGoogleFontsPreconnect() {
+  if (typeof document === "undefined" || !document.head) return;
+  if (!document.head.querySelector('link[data-reader-font-preconnect="googleapis"]')) {
+    const link = document.createElement("link");
+    link.rel = "preconnect";
+    link.href = "https://fonts.googleapis.com";
+    link.dataset.readerFontPreconnect = "googleapis";
+    document.head.appendChild(link);
+  }
+  if (!document.head.querySelector('link[data-reader-font-preconnect="gstatic"]')) {
+    const link = document.createElement("link");
+    link.rel = "preconnect";
+    link.href = "https://fonts.gstatic.com";
+    link.crossOrigin = "";
+    link.dataset.readerFontPreconnect = "gstatic";
+    document.head.appendChild(link);
+  }
+}
+
+/** 選択された小説本文用Webフォントを遅延ロードする。読み込み完了で true を返す。 */
+function ensureReaderWebFontLoaded(font: ReaderFont): Promise<boolean> {
+  const spec = READER_WEB_FONT_SPECS[font];
+  if (!spec || typeof document === "undefined" || !document.head) {
+    return Promise.resolve(false);
+  }
+  const existing = readerFontLoadPromises.get(font);
+  if (existing) return existing;
+
+  const promise = new Promise<boolean>((resolve) => {
+    ensureGoogleFontsPreconnect();
+    const finish = () => {
+      if (!document.fonts?.load) {
+        resolve(true);
+        return;
+      }
+      document.fonts
+        .load(`400 16px "${spec.cssFamily}"`)
+        .then(() => resolve(true))
+        .catch(() => resolve(false));
+    };
+
+    const existingLink = document.head.querySelector<HTMLLinkElement>(
+      `link[data-reader-font="${font}"]`,
+    );
+    if (existingLink) {
+      finish();
+      return;
+    }
+
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = spec.href;
+    link.dataset.readerFont = font;
+    link.addEventListener("load", finish, { once: true });
+    link.addEventListener(
+      "error",
+      () => {
+        readerFontLoadPromises.delete(font);
+        link.remove();
+        resolve(false);
+      },
+      { once: true },
+    );
+    document.head.appendChild(link);
+  });
+
+  readerFontLoadPromises.set(font, promise);
+  return promise;
+}
 
 /** 読み込み中表示（ドット＋文言）。配置は呼び出し側の className / style で決める。
  *  登場・退出とも100msのフェード（LoadingIndicator と同じ）。 */
@@ -3540,6 +4068,9 @@ function ReaderLoading({ className, style }: { className: string; style?: CSSPro
  *  ページ／前章の最後のページを並べてスライドで見せる。先読みが
  *  終わっていない時は代わりにローディング表示を並べ、跨いだ後に
  *  組版する。作品全体の最初・最後ではそれ以上スライドさせない。
+ *  最後のページで次のページへ進む操作（端タップ・矢印キー）を
+ *  した時は、中央タップと完全に同じくメニューを出し入れする
+ *  （開いている時にもう一度押すと閉じる）。
  *  移り先の章の表示位置は呼び出し側が決める。前の章へ戻った時は
  *  startAtLast でその章の最後のページから表示する）。メニュー表示中は
  *  下部にページ移動スライダーをフェードで出し、スライドで一気に
@@ -3563,8 +4094,13 @@ function ReaderLoading({ className, style }: { className: string; style?: CSSPro
 type VerticalItem = { text: string; heading?: boolean; chapter?: boolean; blankBefore: number };
 
 /** 本文を行単位の項目に分ける。空行は次の項目の blankBefore（空ける
- *  列数）に変える。 */
-function verticalItemsFromText(text: string): VerticalItem[] {
+ *  列数）に変える。改行の空きの設定（blankLineMode）で、空行が無い
+ *  改行に空行を入れたり、1行の空行を詰めたりする（2行以上空いて
+ *  いる所はどの設定でもそのまま。reader-blank-lines.ts 参照）。 */
+function verticalItemsFromText(
+  text: string,
+  blankLineMode: ReaderBlankLineMode,
+): VerticalItem[] {
   const items: VerticalItem[] = [];
   let blank = 0;
   for (const line of text.split("\n")) {
@@ -3572,7 +4108,11 @@ function verticalItemsFromText(text: string): VerticalItem[] {
       blank += 1;
       continue;
     }
-    items.push({ text: line, blankBefore: items.length === 0 ? 0 : blank });
+    items.push({
+      text: line,
+      blankBefore:
+        items.length === 0 ? 0 : adjustedBlankBefore(blank, blankLineMode),
+    });
     blank = 0;
   }
   return items;
@@ -3588,7 +4128,11 @@ const NORMAL_SCENE_SEPARATOR = "\n\n\n";
  *  章の始まりには「第N章」の見出しを置く（縦書きの時だけ。横書きの本文には出さない）。見出しと本文の間は
  *  2列空ける。章が無い作品（全体で1単位）と、読める本文がまだ無い
  *  章では見出しを出さない（後者は空表示を出すため項目列も空にする）。 */
-function verticalItemsForUnit(unit: ReadUnit, displayMode: ReaderDisplayMode): VerticalItem[] {
+function verticalItemsForUnit(
+  unit: ReadUnit,
+  displayMode: ReaderDisplayMode,
+  blankLineMode: ReaderBlankLineMode,
+): VerticalItem[] {
   const doneScenes = unit.scenes.filter((s) => s.status === "done");
   if (doneScenes.length === 0) return [];
   const bodyItems =
@@ -3599,9 +4143,12 @@ function verticalItemsForUnit(unit: ReadUnit, displayMode: ReaderDisplayMode): V
             heading: true,
             blankBefore: i > 0 ? 1 : 0,
           },
-          ...verticalItemsFromText(sc.body),
+          ...verticalItemsFromText(sc.body, blankLineMode),
         ])
-      : verticalItemsFromText(doneScenes.map((s) => s.body).join(NORMAL_SCENE_SEPARATOR));
+      : verticalItemsFromText(
+          doneScenes.map((s) => s.body).join(NORMAL_SCENE_SEPARATOR),
+          blankLineMode,
+        );
   if (unit.chapterNo == null) return bodyItems;
   const first = bodyItems[0];
   if (first) bodyItems[0] = { ...first, blankBefore: Math.max(2, first.blankBefore) };
@@ -3738,7 +4285,7 @@ function segmentVerticalItems(items: VerticalItem[]): VerticalItem[][] {
  *  no-press はボタン共通の押下フィードバック（scale）の除外印
  *  （ページ送りは頻繁な操作のため動かさない）。 */
 const READER_TAP_CLASS =
-  "no-press absolute cursor-pointer touch-manipulation bg-transparent select-none outline-none hover:bg-transparent active:bg-transparent focus:bg-transparent focus-visible:outline-2 focus-visible:-outline-offset-2";
+  "reader-tap-area no-press absolute cursor-pointer touch-manipulation bg-transparent select-none outline-none hover:bg-transparent active:bg-transparent focus:bg-transparent focus-visible:outline-2 focus-visible:-outline-offset-2";
 
 /** 縦書き本文の上下の余白（px）。下はページ数表示（下端から約18px）と
  *  重ならない範囲でできるだけ詰め、本文を下まで表示する。
@@ -3854,25 +4401,47 @@ function measureVerticalLayout(
   return { key, starts, cols, totalCols: Math.max(cumulative, maxEnd) };
 }
 
+/** 縦書き表示でのみ半角記号を全角形へ置き換える対応表（本文データと
+ *  横書き表示は半角のまま）。半角記号は縦書きで横倒しになるため、
+ *  全角形にして正立させる。対象はASCII記号32文字と半角の約物・
+ *  円記号。英数字の並びの中にある記号（「3.14」「12:30」「50%」
+ *  「don't」など）は並びの一部として半角のまま正立させるため、
+ *  ここでは変換しない。 */
+const VERTICAL_FULLWIDTH_SYMBOLS: Record<string, string> = {
+  "!": "！", '"': "＂", "#": "＃", $: "＄", "%": "％", "&": "＆",
+  "'": "＇", "(": "（", ")": "）", "*": "＊", "+": "＋", ",": "，",
+  "-": "－", ".": "．", "/": "／", ":": "：", ";": "；", "<": "＜",
+  "=": "＝", ">": "＞", "?": "？", "@": "＠", "[": "［", "\\": "＼",
+  "]": "］", "^": "＾", _: "＿", "`": "｀", "{": "｛", "|": "｜",
+  "}": "｝", "~": "～",
+  "｡": "。", "｢": "「", "｣": "」", "､": "、", "･": "・", "¥": "￥",
+};
+
+function toVerticalFullwidth(text: string): string {
+  return text.replace(/[!-\/:-@\[-`{-~｡｢｣､･¥]/g, (ch) => VERTICAL_FULLWIDTH_SYMBOLS[ch] ?? ch);
+}
+
 /** 縦書き本文の1項目分の描画。半角のアルファベット・数字は、既定
  *  （text-orientation: mixed）では横倒しになるため、その並びだけを
  *  span で包んで1文字ずつ正立させる（章見出しの
  *  数字と同じく縦中横にはしない）。英数字の間にある . , : ; ' - / & と
  *  末尾の % は並びの一部として一緒に正立させ、「3.14」「12:30」
  *  「50%」のような表記で記号だけ横倒しにならないようにする。
+ *  並びの外にある半角記号は全角形へ置き換えて正立させる
+ *  （表示だけの変換で、本文データは変えない）。
  *  全角の英数字は既定でも正立するため対象にしない。本文全体へ
  *  text-orientation: upright を掛ける方法は、ーや括弧など日本語の
  *  約物の縦書き字形まで変わる恐れがあるため使わない。 */
 function renderVerticalText(text: string) {
   const parts = text.split(/([A-Za-z0-9]+(?:[.,:;'\-/&][A-Za-z0-9]+)*%?)/g);
-  if (parts.length === 1) return text;
+  if (parts.length === 1) return toVerticalFullwidth(text);
   return parts.map((part, i) =>
     i % 2 === 1 ? (
       <span key={i} style={{ textOrientation: "upright" }}>
         {part}
       </span>
     ) : (
-      part
+      toVerticalFullwidth(part)
     ),
   );
 }
@@ -3971,8 +4540,8 @@ type VerticalCountUnit = { unitKey: string; version: string; unit: ReadUnit };
  *  章の中でも実測用のまとまり（約4000文字）ごとに分けて測り、
  *  数え終わった章から呼び出し側へ知らせる。数え終わるまでは
  *  呼び出し側が文字数から見積もったページ数で表示する。
- *  文字サイズ・行間・フォント・表示オプション・枠の寸法が変わったら
- *  countKey が変わり、古い計測は捨てて同じく裏で数え直す。
+ *  文字サイズ・行間・フォント・表示オプション・改行の空き・枠の寸法が
+ *  変わったら countKey が変わり、古い計測は捨てて同じく裏で数え直す。
  *  スライダーを操作している間（paused）は新しい計測を始めず、
  *  総ページ数が操作の途中で変わらないようにする。
  *  測った列配置は組版キャッシュへも入れるため、その章を開いた時に
@@ -3982,6 +4551,7 @@ function VerticalPageCounter({
   countedKeys,
   countKey,
   displayMode,
+  blankLineMode,
   fontSize,
   fontFamily,
   lineHeight,
@@ -3998,6 +4568,7 @@ function VerticalPageCounter({
   /** 組版条件（表示オプション・文字サイズ等・枠寸法）のキー。 */
   countKey: string;
   displayMode: ReaderDisplayMode;
+  blankLineMode: ReaderBlankLineMode;
   fontSize: number;
   fontFamily: string;
   lineHeight: number;
@@ -4031,6 +4602,7 @@ function VerticalPageCounter({
     countedKeys,
     countKey,
     displayMode,
+    blankLineMode,
     fontSize,
     fontFamily,
     lineHeight,
@@ -4044,6 +4616,7 @@ function VerticalPageCounter({
     countedKeys,
     countKey,
     displayMode,
+    blankLineMode,
     fontSize,
     fontFamily,
     lineHeight,
@@ -4064,7 +4637,7 @@ function VerticalPageCounter({
       );
       if (!target) return;
       const key = `${p.countKey}|${target.version}`;
-      const items = verticalItemsForUnit(target.unit, p.displayMode);
+      const items = verticalItemsForUnit(target.unit, p.displayMode, p.blankLineMode);
       if (items.length === 0) {
         p.onCounted(target.unitKey, key, 1);
         return;
@@ -4174,6 +4747,7 @@ function VerticalReader({
   nextItems,
   fontSize,
   fontFamily,
+  fontEpoch: externalFontEpoch = 0,
   lineHeight,
   startAtLast,
   initialAnchor,
@@ -4186,6 +4760,7 @@ function VerticalReader({
   onPageInfoChange,
   jumpToPageRef,
   jumpToAnchorRef,
+  pageNavRef,
   emptyText,
   onNextChapter,
   onPrevChapter,
@@ -4197,6 +4772,7 @@ function VerticalReader({
   nextItems: VerticalItem[] | null;
   fontSize: number;
   fontFamily: string;
+  fontEpoch?: number;
   lineHeight: number;
   startAtLast: boolean;
   /** 開いた時に表示する読み位置の目印（横書きからの切り替え・
@@ -4218,6 +4794,9 @@ function VerticalReader({
    *  （横書きへ切り替えた時のスクロール先と、サーバへの記録用）。 */
   onAnchorChange?: (anchor: ReaderAnchor) => void;
   chromeVisible: boolean;
+  /** メニュー（ヘッダー等）の表示／非表示を切り替える。中央タップと、
+   *  作品全体の最後のページで次のページへ進もうとした時（端タップ・
+   *  矢印キー）の両方で、完全に同じ操作として使う。 */
   onToggleChrome: () => void;
   /** 章内の現在ページ・総ページ数を呼び出し側へ知らせる。呼び出し側は
    *  全章分のページ数と合わせて全章通しのページ数を求め、フッターの
@@ -4228,6 +4807,9 @@ function VerticalReader({
   /** 読み上げの再生位置へ追随するための受け渡し（目印のあるページへ
    *  即座に移る）。 */
   jumpToAnchorRef?: RefObject<((anchor: ReaderAnchor) => void) | null>;
+  /** メニュー表示で本文を縮小した時に生じる左右の余白から、端タップと
+   *  同じページ送り（末尾でのメニュー開閉含む）を行うための受け渡し。 */
+  pageNavRef?: RefObject<{ next: () => void; prev: () => void } | null>;
   emptyText?: string;
   onNextChapter?: () => void;
   onPrevChapter?: () => void;
@@ -4263,18 +4845,18 @@ function VerticalReader({
   // ドラッグで引ける上限もこの距離になる。
   const pageStep = pageWidth + pitch * VERTICAL_PAGE_GAP_COLS;
 
-  // Webフォント（丸ゴシック等）の読み込み完了後に列数が変わる事がある
-  // ため、完了したら測り直す。
-  const [fontEpoch, setFontEpoch] = useState(0);
+  // Webフォントの読み込み完了後に列数が変わる事があるため、完了したら測り直す。
+  const [localFontEpoch, setLocalFontEpoch] = useState(0);
   useEffect(() => {
     let cancelled = false;
     document.fonts?.ready.then(() => {
-      if (!cancelled) setFontEpoch(1);
+      if (!cancelled) setLocalFontEpoch(1);
     });
     return () => {
       cancelled = true;
     };
   }, []);
+  const fontEpoch = localFontEpoch + externalFontEpoch;
 
   // 列配置の実測。枠の高さ・文字サイズ・行間・フォント・本文が変わったら
   // 測り直す（枠の幅だけの変化では列配置は変わらないため測り直さず、
@@ -4564,11 +5146,19 @@ function VerticalReader({
   // direction: 1 = 次のページ（右へ送る）、-1 = 前のページ（左へ送る）。
   // 章の境界でも通常のページ送りと同じスライドで跨ぐ。隣には隣の章の端のページ（先読み未完了なら
   // ローディング表示）を並べてあり、スライドし切ってから章を
-  // 切り替える。作品全体の端では何も起きない。
+  // 切り替える。作品全体の最後のページで進もうとした時（端タップ・
+  // 矢印キー）は、中央タップと完全に同じくメニュー（ヘッダー等）を
+  // 出し入れする（開いている時にもう一度押すと閉じる）。
+  // 最初のページで戻ろうとした時は何も起きない。
   const goPage = (direction: 1 | -1) => {
     if (slideBusyRef.current) return;
     if (direction === 1) {
-      if (!canGoNext) return;
+      if (!canGoNext) {
+        // 組版・表示位置が確定する前は最後のページかどうか分からない
+        // ため切り替えない。
+        if (layout && pos != null) onToggleChrome();
+        return;
+      }
       if (page < totalPages - 1) animateSlide(pageStep, () => setPos(page + 1));
       else if (nextItems) animateSlide(pageStep, () => onNextChapter?.());
       else onNextChapter?.();
@@ -4581,6 +5171,18 @@ function VerticalReader({
   };
   const goNext = () => goPage(1);
   const goPrev = () => goPage(-1);
+  const pageNavLatestRef = useRef({ next: goNext, prev: goPrev });
+  pageNavLatestRef.current = { next: goNext, prev: goPrev };
+  useEffect(() => {
+    if (!pageNavRef) return;
+    pageNavRef.current = {
+      next: () => pageNavLatestRef.current.next(),
+      prev: () => pageNavLatestRef.current.prev(),
+    };
+    return () => {
+      pageNavRef.current = null;
+    };
+  }, [pageNavRef]);
   // ページ移動スライダーで一気に移動する（スライド中でも打ち切って
   // 指定ページへ即座に移る）。組版が終わる前に跳んだ場合は、ページ数が
   // 分かってから最後のページに丸めるため、ここでは下限だけ付ける。
@@ -4926,7 +5528,12 @@ function VerticalReader({
       />
       <button
         type="button"
-        aria-label={T.novel.readerNextPageAria}
+        aria-label={
+          layout && pos != null && !canGoNext
+            ? T.novel.readerChromeToggleAria(chromeVisible)
+            : T.novel.readerNextPageAria
+        }
+        aria-expanded={layout && pos != null && !canGoNext ? chromeVisible : undefined}
         onClick={goNext}
         className={`${READER_TAP_CLASS} inset-y-0 left-0 z-20`}
         style={{ ...tapStyle, width: "min(clamp(132px, 36vw, 216px), 42%)" }}
@@ -5286,6 +5893,7 @@ export function NovelReaderView({
   from,
   resume,
   atLast,
+  restoredOnLaunch,
   back,
   go,
 }: {
@@ -5302,11 +5910,17 @@ export function NovelReaderView({
   /** 縦書きでページ端・スライドで前の章へ戻った印。その章の最後の
    *  ページから開く（前の章ボタン・目次から選んだ時は付かず先頭から）。 */
   atLast?: boolean;
+  /** アプリ再開（再読み込み）直後の画面復元で本文へ戻ってきた印。
+   *  縦書きの時は、本文だけの表示ではなくヘッダーなど（メニュー）を
+   *  出した状態で開く。開いた直後の初期表示にだけ効き、章を移動
+   *  した後の開閉は従来の規則（章移動で本文だけに戻す等）に従う。 */
+  restoredOnLaunch?: boolean;
   back: () => void;
   go: (v: View) => void;
 }) {
   // 戻るボタンの読み上げ名は実際の戻り先に合わせる。
   const backAriaLabel = from === "footer" ? T.novel.backToList : T.novel.tocBackToToc;
+  useClearNovelCompletionNotice(novelId);
   const queryClient = useQueryClient();
   const detail = useNovelReaderDetail(novelId);
   const data = detail.data;
@@ -5362,8 +5976,31 @@ export function NovelReaderView({
       setOrientationError(T.novel.readerOrientationSaveFailed);
     },
   });
-  // changeDisplayMode / changeOrientation は、切り替え前の読み位置の
-  // 目印を取るために本文データが揃った後（下の方）で定義する。
+  // 改行の空き（そのまま／一行空ける／詰める）も同じくサーバ保存値が
+  // 正。向きによらず横書き・縦書きの両方に効く。
+  const [blankLineOverride, setBlankLineOverride] =
+    useState<ReaderBlankLineMode | null>(null);
+  const [blankLineError, setBlankLineError] = useState("");
+  const setBlankLineM = useMutation({
+    mutationFn: async (mode: ReaderBlankLineMode) =>
+      await api.setNovelReaderBlankLineMode({
+        mode,
+        device_key: readerDeviceKey(),
+      }),
+    onSuccess: (_res, mode) => {
+      setBlankLineError("");
+      queryClient.setQueryData<NovelDetail>(["novel", novelId], (prev) =>
+        prev ? { ...prev, reader_blank_line_mode: mode } : prev,
+      );
+    },
+    onError: () => {
+      setBlankLineOverride(null);
+      setBlankLineError(T.novel.readerBlankLineSaveFailed);
+    },
+  });
+  // changeDisplayMode / changeOrientation / changeBlankLineMode は、
+  // 切り替え前の読み位置の目印を取るために本文データが揃った後
+  // （下の方）で定義する。
   // フォント・文字サイズ・行間も同じくサーバ保存値が正（本文ページ
   // だけに効く）。横書き用と縦書き用で別々の値を保持し（デバイス×向き
   // の組み合わせごと）、設定シートで向きを
@@ -5375,7 +6012,9 @@ export function NovelReaderView({
   const displayMode: ReaderDisplayMode =
     displayOverride ?? data?.reader_display_mode ?? "normal";
   const orientation: ReaderOrientation =
-    orientationOverride ?? data?.reader_orientation ?? "horizontal";
+    orientationOverride ?? data?.reader_orientation ?? "vertical";
+  const blankLineMode: ReaderBlankLineMode =
+    blankLineOverride ?? data?.reader_blank_line_mode ?? "as_is";
   const setTypographyField = (
     orientation: ReaderOrientation,
     patch: Partial<ReaderTypography>,
@@ -5612,7 +6251,11 @@ export function NovelReaderView({
   // 出ている時に章一覧の吹き出しから章を選んだ場合は、移動先の章でも
   // ヘッダーを開いたままにする（対象は当時の
   // 前後の章ボタンから章一覧へ引き継いだ）。
-  const [chromeVisible, setChromeVisible] = useState(false);
+  // アプリ再開で本文へ復元された時だけは、最初からヘッダーなどを
+  // 出した状態で開く（どこを読んでいたか・戻り先がすぐ分かるように）。
+  // 向きは本文データ取得後に確定するが、横書きではヘッダーが常時
+  // 出ているため、この初期値が表示に影響するのは縦書きの時だけ。
+  const [chromeVisible, setChromeVisible] = useState(restoredOnLaunch ?? false);
   // 縦書きのヘッダーの章タイトルをタップすると出る章一覧の吹き出し。
   // 全章のタイトルが並び、今の章が中央に
   // 来る位置からスクロールできる。章を選ぶとその章の最初へ移動する。
@@ -5643,7 +6286,19 @@ export function NovelReaderView({
     },
     [],
   );
+  // 上の章移動時の開閉は、本文を開いた直後（章がまだ変わっていない
+  // 初回）には適用しない。適用すると、アプリ再開の復元で出した
+  // ヘッダーが開いた直後に閉じてしまうため。開いた時の章を控えて
+  // おき、実際に章が変わった時だけ開閉を決める。
+  const chromeChapterRef = useRef({ novelId, chapterNo });
   useEffect(() => {
+    if (
+      chromeChapterRef.current.novelId === novelId &&
+      chromeChapterRef.current.chapterNo === chapterNo
+    ) {
+      return;
+    }
+    chromeChapterRef.current = { novelId, chapterNo };
     setChapterListOpen(false);
     if (keepChromeRef.current === "show") {
       keepChromeRef.current = null;
@@ -5714,19 +6369,35 @@ export function NovelReaderView({
     },
     [],
   );
-  // Webフォントの読み込み完了で組版が変わり得るため、完了したら
-  // 全章の数え直し対象にする（VerticalReader 側の測り直しと合わせる）。
+  // Webフォントの遅延ロードと読み込み完了監視。完了・追加サブセット到着で
+  // 組版が変わり得るため、全章の数え直しと VerticalReader の測り直しを走らせる。
+  const activeReaderFont: ReaderFont | undefined =
+    typographyOverride[orientation]?.font ?? data?.reader_typography[orientation]?.font;
   const [readerFontEpoch, setReaderFontEpoch] = useState(0);
   useEffect(() => {
     let cancelled = false;
-    document.fonts?.ready.then(() => {
-      if (!cancelled) setReaderFontEpoch(1);
+    const bump = () => {
+      if (!cancelled) setReaderFontEpoch((n) => n + 1);
+    };
+    document.fonts?.ready.then(bump);
+    document.fonts?.addEventListener?.("loadingdone", bump);
+    return () => {
+      cancelled = true;
+      document.fonts?.removeEventListener?.("loadingdone", bump);
+    };
+  }, []);
+  useEffect(() => {
+    if (!activeReaderFont) return;
+    let cancelled = false;
+    void ensureReaderWebFontLoaded(activeReaderFont).then((loaded) => {
+      if (!cancelled && loaded) setReaderFontEpoch((n) => n + 1);
     });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [activeReaderFont]);
   const jumpToPageRef = useRef<((target: number) => void) | null>(null);
+  const pageNavRef = useRef<{ next: () => void; prev: () => void } | null>(null);
   const jumpToAnchorRef = useRef<((anchor: ReaderAnchor) => void) | null>(null);
   // ページ移動スライダーを押している間だけ、スライダーの上に今の
   // ページ数の吹き出しを出す。離したら消す。
@@ -5809,6 +6480,18 @@ export function NovelReaderView({
     setNovelNowPlayingSuppressed(immersiveVertical && !chromeVisible);
     return () => setNovelNowPlayingSuppressed(false);
   }, [immersiveVertical, chromeVisible]);
+  // アプリを離れて戻ってきた時（再読み込みされず画面が残っていた
+  // 場合）も、縦書きではヘッダーなどを出した状態にする。再読み込み
+  // されて画面復元で戻る場合は、開く時の初期値（restoredOnLaunch）
+  // で同じ状態になる。
+  useEffect(() => {
+    if (!immersiveVertical) return;
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") setChromeVisible(true);
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [immersiveVertical]);
   // 章単位再生の章の終わりでフッターの「次へ」を押し、次の章に
   // 音声が無い時は、再生を止めて本文表示だけ次の章へ移す。
   // 移動の受け口は本文ページ表示中
@@ -5888,7 +6571,8 @@ export function NovelReaderView({
     };
   }, [immersiveVertical]);
 
-  // 横書きへ切り替えた時（横書きのまま表示オプションを変えた時）は、
+  // 横書きへ切り替えた時（横書きのまま表示オプションや改行の空きを
+  // 変えた時）は、
   // 切り替え前の読み位置の目印の文が固定ヘッダーのすぐ下に来るよう
   // スクロールする。縦書きの時は
   // VerticalReader が目印のページから開くため、ここでは何もせず
@@ -5906,7 +6590,7 @@ export function NovelReaderView({
       const unitsNow = buildReadUnits(data);
       const unitNow = unitsNow.find((u) => u.chapterNo === chapterNo) ?? unitsNow[0];
       if (!unitNow) return;
-      const itemsNow = verticalItemsForUnit(unitNow, displayMode);
+      const itemsNow = verticalItemsForUnit(unitNow, displayMode, blankLineMode);
       const resolved = resolveReaderAnchor(itemsNow, anchor);
       if (!resolved) return;
       const els = Array.from(
@@ -5954,7 +6638,7 @@ export function NovelReaderView({
       setEntryAnchor(null);
     });
     return () => cancelAnimationFrame(raf);
-  }, [entryAnchor, data, orientation, displayMode, chapterNo]);
+  }, [entryAnchor, data, orientation, displayMode, blankLineMode, chapterNo]);
 
   // 章を移動したら先頭から読む（目次から開いた直後も含む）。
   useEffect(() => {
@@ -5970,22 +6654,25 @@ export function NovelReaderView({
   const nextUnitForItems =
     unitIndexForItems < units.length - 1 ? units[unitIndexForItems + 1] : undefined;
   const verticalItems = useMemo(
-    () => (unitForItems ? verticalItemsForUnit(unitForItems, displayMode) : []),
-    [unitForItems, displayMode],
+    () =>
+      unitForItems
+        ? verticalItemsForUnit(unitForItems, displayMode, blankLineMode)
+        : [],
+    [unitForItems, displayMode, blankLineMode],
   );
   const prevVerticalItems = useMemo(
     () =>
       prevUnitForItems && unitDoneCount(prevUnitForItems) > 0
-        ? verticalItemsForUnit(prevUnitForItems, displayMode)
+        ? verticalItemsForUnit(prevUnitForItems, displayMode, blankLineMode)
         : null,
-    [prevUnitForItems, displayMode],
+    [prevUnitForItems, displayMode, blankLineMode],
   );
   const nextVerticalItems = useMemo(
     () =>
       nextUnitForItems && unitDoneCount(nextUnitForItems) > 0
-        ? verticalItemsForUnit(nextUnitForItems, displayMode)
+        ? verticalItemsForUnit(nextUnitForItems, displayMode, blankLineMode)
         : null,
-    [nextUnitForItems, displayMode],
+    [nextUnitForItems, displayMode, blankLineMode],
   );
   const horizontalItems = useMemo(
     () =>
@@ -6172,6 +6859,19 @@ export function NovelReaderView({
     setOrientationOverride(nextOrientation);
     setOrientationError("");
     setOrientationM.mutate(nextOrientation);
+  };
+  const changeBlankLineMode = (mode: ReaderBlankLineMode) => {
+    if (mode !== blankLineMode) {
+      // 空きが変わるとページ分けも変わるため、スライダーの着地先の
+      // 控えは捨てる（全章のページ数は裏で数え直す）。読み位置は
+      // 切り替え前の目印から近い場所へ合わせる（縦書きは組版の
+      // 変化に追随して同じ文のページへ補正される）。
+      setPendingJump(null);
+      rememberEntryAnchor();
+    }
+    setBlankLineOverride(mode);
+    setBlankLineError("");
+    setBlankLineM.mutate(mode);
   };
   // 「続きから読む」の復帰先（記録済みのページ先頭の文）。同じ章の
   // 記録で、まだ使い終わっていない時だけ縦書きの開くページに使う。
@@ -6433,7 +7133,11 @@ export function NovelReaderView({
         className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full"
         style={{ background: "var(--surface)", color: "var(--text)" }}
       >
-        <GearIcon />
+        {/* 一覧（個人・グループタブ）の設定ボタンと同じ歯車アイコン。 */}
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3.2" />
+          <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.51 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9c.24.6.86 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1Z" />
+        </svg>
       </button>
     </div>
   );
@@ -6445,7 +7149,7 @@ export function NovelReaderView({
   );
   const settingsSheet = settingsOpen ? (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.novel.readerSettingsTitle}>
-      <div className="flex max-h-full w-full max-w-md flex-col rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="flex max-h-full w-full max-w-2xl flex-col rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.novel.readerSettingsTitle} closeAria={T.common.close} onClose={() => setSettingsOpen(false)} />
         <ReaderSettingSelect
           id="novel-reader-display-mode"
@@ -6475,6 +7179,21 @@ export function NovelReaderView({
           <option value="vertical">{T.novel.readerOrientationVertical}</option>
         </ReaderSettingSelect>
         <ReaderSettingSelect
+          id="novel-reader-blank-line"
+          label={T.novel.readerBlankLineOption}
+          ariaLabel={T.novel.readerBlankLineOption}
+          error={blankLineError}
+          value={blankLineMode}
+          // JSON表示は元データそのままのため、改行の空きは効かせない
+          // （保存済みの選択はそのまま残り、通常／詳細に戻すと戻る）。
+          disabled={setBlankLineM.isPending || displayMode === "json"}
+          onChange={(v) => changeBlankLineMode(v as ReaderBlankLineMode)}
+        >
+          <option value="as_is">{T.novel.readerBlankLineAsIs}</option>
+          <option value="spaced">{T.novel.readerBlankLineSpaced}</option>
+          <option value="compact">{T.novel.readerBlankLineCompact}</option>
+        </ReaderSettingSelect>
+        <ReaderSettingSelect
           id="novel-reader-font"
           label={`${T.novel.readerFontOption}${typographyForLabel}`}
           ariaLabel={T.novel.readerFontOption}
@@ -6483,10 +7202,12 @@ export function NovelReaderView({
           disabled={setFontM.isPending}
           onChange={(v) => changeFont(v as ReaderFont)}
         >
-          <option value="default">{T.novel.readerFontStandard}</option>
+          <option value="shippori_mincho">{T.novel.readerFontShipporiMincho}</option>
+          <option value="biz_ud_mincho">{T.novel.readerFontBizUdMincho}</option>
+          <option value="klee_one">{T.novel.readerFontKleeOne}</option>
           <option value="gothic">{T.novel.readerFontGothic}</option>
-          <option value="mincho">{T.novel.readerFontMincho}</option>
           <option value="maru">{T.novel.readerFontMaru}</option>
+          <option value="default">{T.novel.readerFontStandard}</option>
         </ReaderSettingSelect>
         <ReaderSettingSlider
           id="novel-reader-font-size"
@@ -6590,6 +7311,7 @@ export function NovelReaderView({
     const pageCountKey = [
       novelId,
       displayMode,
+      blankLineMode,
       readerFont,
       readerFontSize,
       readerLineHeight,
@@ -6787,6 +7509,7 @@ export function NovelReaderView({
             nextItems={nextVerticalItems}
             fontSize={readerFontSize}
             fontFamily={READER_FONT_FAMILY[readerFont]}
+            fontEpoch={readerFontEpoch}
             lineHeight={readerLineHeight}
             startAtLast={entryAtLast}
             initialAnchor={entryAnchor?.anchor ?? resumeAnchor}
@@ -6832,6 +7555,7 @@ export function NovelReaderView({
             }}
             jumpToPageRef={jumpToPageRef}
             jumpToAnchorRef={jumpToAnchorRef}
+            pageNavRef={pageNavRef}
             emptyText={doneScenes.length === 0 ? T.novel.bodyEmpty : undefined}
             onNextChapter={
               nextReadable && next
@@ -6845,6 +7569,43 @@ export function NovelReaderView({
             }
           />
         </div>
+        {/* メニュー表示中は本文が縮小して左右に余白が生じる。その余白は
+            本文枠の外のため端タップが届かなかった。余白の幅ちょうどの
+            タップ領域を左右に置き、通常時と同じ左右移動（左=次・
+            右=前、末尾ではメニュー開閉）にする。ヘッダーとスライダーの
+            高さ分は避け、それらの操作を妨げない。 */}
+        {chromeVisible &&
+          readerWrapH > chromeOverlayH + footerOverlayH &&
+          chromeOverlayH > 0 &&
+          readerScale > 0 &&
+          readerScale < 1 && (
+            <>
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={T.novel.readerNextPageAria}
+                onClick={() => pageNavRef.current?.next()}
+                className={`${READER_TAP_CLASS} left-0 z-[5]`}
+                style={{
+                  top: chromeOverlayH,
+                  bottom: footerOverlayH,
+                  width: `calc((100% - ${readerScale * 100}%) / 2)`,
+                }}
+              />
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={T.novel.readerPrevPageAria}
+                onClick={() => pageNavRef.current?.prev()}
+                className={`${READER_TAP_CLASS} right-0 z-[5]`}
+                style={{
+                  top: chromeOverlayH,
+                  bottom: footerOverlayH,
+                  width: `calc((100% - ${readerScale * 100}%) / 2)`,
+                }}
+              />
+            </>
+          )}
         {/* 全章のページ数を裏で少しずつ数える（表示はしない）。
             スライダー操作中は止め、総ページ数が途中で変わらないようにする。 */}
         <VerticalPageCounter
@@ -6852,6 +7613,7 @@ export function NovelReaderView({
           countedKeys={countedKeys}
           countKey={pageCountKey}
           displayMode={displayMode}
+          blankLineMode={blankLineMode}
           fontSize={readerFontSize}
           fontFamily={READER_FONT_FAMILY[readerFont]}
           lineHeight={readerLineHeight}
@@ -6915,7 +7677,7 @@ export function NovelReaderView({
               ref={chapterListPanelRef}
               role="dialog"
               aria-label={T.novel.readerChapterListTitle}
-              className="popover-menu absolute inset-x-3 z-[36] mx-auto max-w-md rounded-2xl shadow-xl"
+              className="popover-menu absolute inset-x-3 z-[36] mx-auto max-w-2xl rounded-2xl shadow-xl"
               style={{
                 top: (chromeOverlayH > 0 ? chromeOverlayH : 64) + 8,
                 transformOrigin: "top center",
@@ -7201,7 +7963,7 @@ function MemoEditSheet({
   });
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.novel.memoEditTitle}>
-      <div className="flex max-h-full w-full max-w-md flex-col rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="flex max-h-full w-full max-w-2xl flex-col rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.novel.memoEditTitle} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.memoEditDesc}</p>
         <div className="mt-3 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
@@ -7345,7 +8107,7 @@ function NovelSettingsSheet({
   };
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.novel.settingsTitle}>
-      <div className="flex max-h-full w-full max-w-md flex-col overflow-hidden rounded-3xl" style={{ background: "var(--surface)" }}>
+      <div className="flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-3xl" style={{ background: "var(--surface)" }}>
         {structuralEditable && step === 1 ? (
           <TopActionBar
             title={T.novel.settingsTitle}
@@ -7365,7 +8127,7 @@ function NovelSettingsSheet({
             onLeft={structuralEditable ? () => setStep(1) : onClose}
             rightLabel={T.novel.saveSettings}
             onRight={() => {
-              if ((engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (!modelValid || (model !== "" && !isValidModelName(model)))) {
+              if ((engine === "antigravity" || engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (!modelValid || (model !== "" && !isValidModelName(model)))) {
                 setError(T.enginePicker.customRequired);
                 return;
               }
@@ -7439,21 +8201,16 @@ function NovelSettingsSheet({
                 aria-label={T.novel.aiSetting}
                 value={engine}
                 disabled={completed}
-                onChange={(e) => { setEngine(e.target.value); setModel(e.target.value === "claude" ? "sonnet" : e.target.value === "copilot" || e.target.value === "codex" || e.target.value === "gemini" ? "auto" : ""); }}
+                onChange={(e) => { setEngine(e.target.value); setModel(e.target.value === "claude" ? "sonnet" : e.target.value === "antigravity" || e.target.value === "copilot" || e.target.value === "codex" || e.target.value === "gemini" ? "auto" : ""); }}
                 className="rounded-full px-3 py-2 text-sm font-bold disabled:opacity-50"
                 style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
               >
-                <option value="">{T.novel.aiFollowGlobal}</option>
-                <option value="muse">{T.novel.aiMuse}</option>
-                <option value="claude">{T.novel.aiClaude}</option>
-                <option value="codex">{T.novel.aiCodex}</option>
-                <option value="gemini">{T.novel.aiGemini}</option>
-                <option value="copilot">{T.novel.aiCopilot}</option>
+                <NovelAiEngineOptions />
               </select>
-              {(engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (
+              {(engine === "antigravity" || engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (
                 <ModelPicker
-                  engine={engine as "claude" | "copilot" | "codex" | "gemini"}
-                  value={model || (engine === "copilot" || engine === "codex" || engine === "gemini" ? "auto" : "sonnet")}
+                  engine={engine as "antigravity" | "claude" | "copilot" | "codex" | "gemini"}
+                  value={model || (engine === "antigravity" || engine === "copilot" || engine === "codex" || engine === "gemini" ? "auto" : "sonnet")}
                   disabled={completed}
                   ariaLabel={T.enginePicker.modelLabel}
                   onChange={setModel}
@@ -7581,7 +8338,7 @@ function NovelGenSettingsSheet({
     onError: (e) => setError(errMsg(e, T.novel.actionFailed)),
   });
   const submit = () => {
-    if ((engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (!modelValid || (model !== "" && !isValidModelName(model)))) {
+    if ((engine === "antigravity" || engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (!modelValid || (model !== "" && !isValidModelName(model)))) {
       setError(T.enginePicker.customRequired);
       return;
     }
@@ -7597,7 +8354,7 @@ function NovelGenSettingsSheet({
   );
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.novel.genSettingsTitle}>
-      <div className="flex max-h-full w-full max-w-md flex-col rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="flex max-h-full w-full max-w-2xl flex-col rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.novel.genSettingsTitle} closeAria={T.common.close} onClose={onClose} />
         <p className="mt-2 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
           {completed ? T.novel.completedSettingsNote : T.novel.genSettingsDesc}
@@ -7616,21 +8373,16 @@ function NovelGenSettingsSheet({
                 aria-label={T.novel.aiSetting}
                 value={engine}
                 disabled={completed}
-                onChange={(e) => { setEngine(e.target.value); setModel(e.target.value === "claude" ? "sonnet" : e.target.value === "copilot" || e.target.value === "codex" || e.target.value === "gemini" ? "auto" : ""); }}
+                onChange={(e) => { setEngine(e.target.value); setModel(e.target.value === "claude" ? "sonnet" : e.target.value === "antigravity" || e.target.value === "copilot" || e.target.value === "codex" || e.target.value === "gemini" ? "auto" : ""); }}
                 className="rounded-full px-3 py-2 text-sm font-bold disabled:opacity-50"
                 style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
               >
-                <option value="">{T.novel.aiFollowGlobal}</option>
-                <option value="muse">{T.novel.aiMuse}</option>
-                <option value="claude">{T.novel.aiClaude}</option>
-                <option value="codex">{T.novel.aiCodex}</option>
-                <option value="gemini">{T.novel.aiGemini}</option>
-                <option value="copilot">{T.novel.aiCopilot}</option>
+                <NovelAiEngineOptions />
               </select>
-              {(engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (
+              {(engine === "antigravity" || engine === "claude" || engine === "copilot" || engine === "codex" || engine === "gemini") && (
                 <ModelPicker
-                  engine={engine as "claude" | "copilot" | "codex" | "gemini"}
-                  value={model || (engine === "copilot" || engine === "codex" || engine === "gemini" ? "auto" : "sonnet")}
+                  engine={engine as "antigravity" | "claude" | "copilot" | "codex" | "gemini"}
+                  value={model || (engine === "antigravity" || engine === "copilot" || engine === "codex" || engine === "gemini" ? "auto" : "sonnet")}
                   disabled={completed}
                   ariaLabel={T.enginePicker.modelLabel}
                   onChange={setModel}
@@ -7693,6 +8445,11 @@ function NovelCoverSheet({
   // トリミング部品への参照（確定時に cropToBase64 で切り取る）。
   const [coverImg, setCoverImg] = useState<HTMLImageElement | null>(null);
   const coverCropRef = useRef<ImageCropHandle | null>(null);
+  useEffect(() => {
+    const src = coverImg?.src;
+    if (!src || !src.startsWith("blob:")) return;
+    return () => URL.revokeObjectURL(src);
+  }, [coverImg]);
   const uploadM = useMutation({
     mutationFn: async (img: { base64: string; mime: string }) =>
       await api.setNovelCover({ novel_id: novel.id, image_base64: img.base64, image_mime: img.mime }),
@@ -7760,7 +8517,7 @@ function NovelCoverSheet({
 
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.novel.coverSheetTitle}>
-      <div className="flex max-h-full w-full max-w-md flex-col rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+      <div className="flex max-h-full w-full max-w-2xl flex-col rounded-3xl p-5" style={{ background: "var(--surface)" }}>
         <SheetHeader title={T.novel.coverSheetTitle} closeAria={T.common.close} onClose={onClose} />
         <div className="mt-3 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto pr-1">
           <div className="flex justify-center">
@@ -7895,7 +8652,11 @@ function NovelCoverSheet({
                 </button>
                 {data.work != null && (
                   <p className="mt-1.5 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
-                    {T.novel.workPending(novelWorkLabel(data.work))}
+                    {data.work.status === "auth_wait"
+                      ? T.novel.workAuthWait(novelWorkLabel(data.work), waitEngineName(data.work.engine), data.work.engine === "gemini")
+                      : data.work.status === "rate_wait"
+                        ? T.novel.workRateWait(novelWorkLabel(data.work), data.work.resume_at ? formatNextRun(data.work.resume_at) : "", waitEngineName(data.work.engine))
+                        : T.novel.workPending(novelWorkLabel(data.work))}
                   </p>
                 )}
               </>

@@ -10,6 +10,10 @@ import { IMPORT_MESSAGE, buildSlugMessage } from "./mediator";
 // 実施中は二重起動しない。仲介は最後に reportImportResult で done /
 // failed と追加・更新・スキップ件数を含む note を記録する。
 // running のまま20分を超えたら時間切れとして failed に確定させる。
+// 結果表示を閉じたことは import_dismissed_finished_at に、その結果の
+// 終了時刻を記録する。画面側の状態だけに持たせると、画面を離れて
+// 戻る／再読み込みするたびに同じ結果が再表示されてしまうため。
+// 次の取り込みは終了時刻が変わるので、閉じた記録とは一致せず表示される。
 export const IMPORT_TIMEOUT_MS = 20 * 60 * 1000;
 const IMPORT_TIMEOUT_NOTE = "取り込みが20分以上終わらなかったため、時間切れとして終了しました。もう一度お試しください。";
 
@@ -26,16 +30,28 @@ export async function writeImportStatus(
   db: Db,
   state: "running" | "done" | "failed",
   note: string,
-  opts?: { startedAt?: number; clearFinished?: boolean },
+  opts?: { startedAt?: number; clearFinished?: boolean; finishedAt?: number },
 ) {
   await setMeta(db, "import_state", state);
   if (opts?.startedAt !== undefined) await setMeta(db, "import_started_at", String(opts.startedAt));
-  await setMeta(db, "import_finished_at", opts?.clearFinished ? "" : String(Date.now()));
+  await setMeta(
+    db,
+    "import_finished_at",
+    opts?.clearFinished ? "" : String(opts?.finishedAt ?? Date.now()),
+  );
   await setMeta(db, "import_note", note);
 }
 
-export async function readImportStatus(db: Db): Promise<ImportStatusData> {
-  const m = await getMetaMany(db, ["import_state", "import_started_at", "import_finished_at", "import_note"]);
+export async function readImportStatus(
+  db: Db,
+): Promise<ImportStatusData & { dismissed: boolean }> {
+  const m = await getMetaMany(db, [
+    "import_state",
+    "import_started_at",
+    "import_finished_at",
+    "import_note",
+    "import_dismissed_finished_at",
+  ]);
   const rawState = m.get("import_state") ?? "";
   const startedRaw = Number(m.get("import_started_at") || "0");
   const finishedRaw = Number(m.get("import_finished_at") || "0");
@@ -43,12 +59,16 @@ export async function readImportStatus(db: Db): Promise<ImportStatusData> {
   const state: ImportStatusData["state"] =
     rawState === "running" || rawState === "done" || rawState === "failed" ? rawState : "idle";
   if (state === "running" && startedRaw > 0 && Date.now() - startedRaw > IMPORT_TIMEOUT_MS) {
-    await writeImportStatus(db, "failed", IMPORT_TIMEOUT_NOTE);
+    // 返す終了時刻と記録する終了時刻を同じ値にする（ずれていると、
+    // この結果表示を閉じても閉じた記録と一致せず再表示されてしまう）。
+    const finishedAt = Date.now();
+    await writeImportStatus(db, "failed", IMPORT_TIMEOUT_NOTE, { finishedAt });
     return {
       state: "failed",
       started_at: new Date(startedRaw).toISOString(),
-      finished_at: new Date().toISOString(),
+      finished_at: new Date(finishedAt).toISOString(),
       note: IMPORT_TIMEOUT_NOTE,
+      dismissed: false,
     };
   }
   return {
@@ -56,7 +76,31 @@ export async function readImportStatus(db: Db): Promise<ImportStatusData> {
     started_at: startedRaw > 0 ? new Date(startedRaw).toISOString() : null,
     finished_at: finishedRaw > 0 ? new Date(finishedRaw).toISOString() : null,
     note: state === "idle" ? "" : note,
+    dismissed:
+      (state === "done" || state === "failed") &&
+      finishedRaw > 0 &&
+      m.get("import_dismissed_finished_at") === String(finishedRaw),
   };
+}
+
+/** 結果表示を閉じたことを記録する。finishedAt は閉じた表示の終了時刻
+ * （ISO文字列）で、現在の結果と一致する時だけ記録する。表示を見ている
+ * 間に次の取り込み結果へ変わっていたら、新しい結果は閉じない。 */
+export async function dismissImportStatus(db: Db, finishedAt: string): Promise<boolean> {
+  const current = await readImportStatus(db);
+  if (
+    (current.state !== "done" && current.state !== "failed") ||
+    !current.finished_at ||
+    current.finished_at !== finishedAt
+  ) {
+    return false;
+  }
+  await setMeta(
+    db,
+    "import_dismissed_finished_at",
+    String(new Date(current.finished_at).getTime()),
+  );
+  return true;
 }
 
 export async function kickImport(ctx: Ctx, db: Db): Promise<boolean> {

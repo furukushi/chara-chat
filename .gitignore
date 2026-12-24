@@ -26,6 +26,9 @@ __pycache__/
 server/.generated/
 *.voice.gguf
 *.gguf
+voices/
+models/
+tools/irodori-cpu
 copilot-home/
 codex-home/
 .env

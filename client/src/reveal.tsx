@@ -6,8 +6,10 @@
 // 先に再生すると、再生中セルの番号（m/n）が全体の数にならず、
 // まだ生成中の分へスキップもできないため。SE再生モード・自分のテキスト・
 // なりきり発言も対象に含める。声が無い発言・音声生成に失敗した発言は、
-// 同じバッチの音声生成が終わった後、その順番で高速文字送り
-// （60fpsで1フレームに1文字）で出す。
+// 同じバッチの音声生成が終わった後、読み上げ・SEのある発言と
+// 同じ再生キューへ無音の高速文字送り（60fpsで1フレームに1文字）
+// として入れ、その順番で出す。次が声の無い発言でも再生中セルに
+// 「次へ」が出て、押すとその発言へ進める。
 // 既に他の音声を再生中の場合は自動再生を行わず、音声生成が終わってから
 // 高速文字送りで出す（再生中の音声を優先する）。自動再生が自然に終われば
 // 次の新着へ進み、停止・失敗・別の再生への切り替えで終われば、
@@ -16,6 +18,14 @@
 // 保留対象かどうかはサーバ側でも判定し（voice_withheld_*）、未読でなくても
 // 生成中の最新バッチは入室・再入室時に伏せる。
 //
+// 自動再生で実際に音が鳴る並び（読み上げ・SEを含む）を始める前には、
+// 「再生確認画面を出さない」設定（デバイス別、既定OFF）がONでない限り
+// 「音声を再生しますか？」の確認画面を出す。はいならそのまま自動再生し、
+// いいえなら自動再生せず未表示分を全部そのまま表示する。確認画面の
+// 「今後は確認画面を出さずに再生する」をチェックして答えると設定がONに
+// なり、以降は確認せずに再生する。声が無い発言だけの並びは音が鳴らない
+// ため確認しない。手動の再生・連続再生では確認しない。
+//
 // 自動再生が無い場合（設定OFF・音声自動生成でないチャット等）でも、
 // チャットに滞在中に届いた新着は高速文字送りで一つずつ出す。
 // 開いた時点で既にあった未読は、自動再生の対象でなければ従来通り
@@ -23,15 +33,19 @@
 // 自分の発言は返信の自動再生の先頭に含める（吹き出しは出したまま、
 // 声だけ先に再生する）。
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
+import { deviceKey } from "./shared";
 import {
-  SeTypewriterText,
-  useVoicePlayer,
-  useVoiceSettings,
-  voicePlayItems,
-  type PlayChatInfo,
-  type VoiceItem,
-  type VoiceState,
+SeTypewriterText,
+useVoicePlayer,
+useVoiceSettings,
+voicePlayItems,
+voiceSilentPlayItem,
+type PlayChatInfo,
+type VoiceItem,
+type VoiceState,
 } from "./voice";
 
 // ------------------------------------------------------------ 高速文字送り
@@ -118,6 +132,60 @@ export function VoiceGeneratingBanner({ onShow }: { onShow: () => void }) {
       <button type="button" className="font-bold underline" onClick={onShow}>
         {T.requestBanner.showWithoutVoice}
       </button>
+    </div>
+  );
+}
+
+/**
+ * 自動再生の開始前の確認画面。「音声を再生しますか？」にはい／いいえで
+ * 答え、下のチェックボックスで今後の確認を止められる。閉じるボタンや
+ * 背景タップでは閉じず、必ずどちらかを選ぶ。
+ */
+export function AutoplayConfirmDialog({
+  onAnswer,
+}: {
+  onAnswer: (yes: boolean, neverAsk: boolean) => void;
+}) {
+  const [neverAsk, setNeverAsk] = useState(false);
+  return (
+    <div
+      className="sheet-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label={T.voice.autoplayConfirmTitle}
+    >
+      <div className="w-full max-w-lg rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+        <p className="text-center text-base font-bold" style={{ color: "var(--text)" }}>
+          {T.voice.autoplayConfirmTitle}
+        </p>
+        <div className="mt-4 flex gap-2">
+          <button
+            type="button"
+            onClick={() => onAnswer(false, neverAsk)}
+            className="flex-1 rounded-full px-4 py-2.5 font-bold"
+            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+          >
+            {T.voice.autoplayConfirmNo}
+          </button>
+          <button
+            type="button"
+            onClick={() => onAnswer(true, neverAsk)}
+            className="flex-1 rounded-full px-4 py-2.5 font-bold"
+            style={{ background: "var(--accent-bg)", color: "var(--on-accent)" }}
+          >
+            {T.voice.autoplayConfirmYes}
+          </button>
+        </div>
+        <label className="mt-4 flex items-center gap-2 text-sm" style={{ color: "var(--text)" }}>
+          <input
+            type="checkbox"
+            className="h-5 w-5 shrink-0"
+            checked={neverAsk}
+            onChange={(e) => setNeverAsk(e.target.checked)}
+          />
+          {T.voice.autoplayConfirmNeverAsk}
+        </label>
+      </div>
     </div>
   );
 }
@@ -231,6 +299,10 @@ export function useMessageReveal(args: {
    */
   voiceWithheld: boolean;
   showWithoutVoice: () => void;
+  /** 自動再生の開始前の確認画面を出すか。 */
+  autoplayConfirm: boolean;
+  /** 確認画面への回答。neverAsk なら「再生確認画面を出さない」をONにする。 */
+  answerAutoplayConfirm: (yes: boolean, neverAsk: boolean) => void;
   visibleCount: number;
   /** 既読にしてよい最大 seq。伏せている発言の手前で止める。 */
   visibleUptoSeq: number;
@@ -251,6 +323,8 @@ export function useMessageReveal(args: {
   const [waitingVoice, setWaitingVoice] = useState(false);
   const [voiceGenerating, setVoiceGenerating] = useState(false);
   const [baselineDone, setBaselineDone] = useState(false);
+  const [confirmPending, setConfirmPending] = useState(false);
+  const queryClient = useQueryClient();
   const [decisionTimedOut, setDecisionTimedOut] = useState(false);
 
   const mountTimeRef = useRef(Date.now());
@@ -264,15 +338,24 @@ export function useMessageReveal(args: {
     | { kind: "typewriter"; id: number }
     | { kind: "playing"; ids: number[] }
     | { kind: "waiting" }
+    | { kind: "confirm" }
     | null
   >(null);
   const sessionRef = useRef<{ keys: Set<string>; ids: number[]; preShown: Set<number> } | null>(null);
-  // 今の新着の並びで再生済みの音声の数。声が無い発言（高速文字送り）を
-  // 挟んで連続再生が分かれても、再生中セルの番号を全体の m/n にする
-  // ために使う。並びが終わったら 0 へ戻す。
+  // 今の新着の並びで再生済みの発言の数（声が無い発言の高速
+  // 文字送りも含む）。並びが分かれても再生中セルの番号を全体の
+  // m/n にするために使う。並びが終わったら 0 へ戻す。
   const autoplayPlayedCountRef = useRef(0);
   const typewriterRafRef = useRef<number | null>(null);
   const voiceRefetchRequestedRef = useRef(false);
+  // 確認画面を表示中か（state の鏡。tryAdvance から読むため）。
+  const confirmPendingRef = useRef(false);
+  // 確認画面で「はい」と答えた並びの再生を許可する印。並びが始まるか
+  // キューが空になったら消し、次の並びでは改めて確認する。
+  const confirmApprovedRef = useRef(false);
+  // 確認画面で「今後は確認画面を出さずに再生する」をチェックした後、
+  // 設定の保存・再取得が終わる前でもこの画面では確認を出さないための印。
+  const skipConfirmLocalRef = useRef(false);
   const lastEndSeqRef = useRef(player.playbackEnd?.seq ?? 0);
 
   // 最新の入力を ref でも持つ（非同期の続き・効果から読むため）。
@@ -282,6 +365,8 @@ export function useMessageReveal(args: {
   eligibleRef.current = eligible;
   const playerRef = useRef(player);
   playerRef.current = player;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
 
   const revealIds = useCallback((ids: number[]) => {
     if (!ids.length) return;
@@ -380,7 +465,11 @@ export function useMessageReveal(args: {
 
   const tryAdvance = useCallback(() => {
     const active = activeRef.current;
-    if (active && active.kind !== "waiting") return;
+    if (active && active.kind !== "waiting" && active.kind !== "confirm") return;
+    // 確認画面を表示中は回答を待つ（回答側が active を解除して呼び直す）。
+    // active が confirm で画面が出ていない場合は、設定の取得待ちから
+    // 戻ってきた時で、そのまま判定し直す。
+    if (active?.kind === "confirm" && confirmPendingRef.current) return;
     activeRef.current = null;
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     // 既に他の音声を再生中なら自動再生を行わず、残りを高速文字送りに
@@ -425,6 +514,7 @@ export function useMessageReveal(args: {
       const head = queueRef.current[0];
       if (!head) {
         autoplayPlayedCountRef.current = 0;
+        confirmApprovedRef.current = false;
         setWaiting(false);
         return;
       }
@@ -436,7 +526,8 @@ export function useMessageReveal(args: {
         setWaiting(true, item?.status === "queued" || item?.status === "running");
         return;
       }
-      if (cls === "voiceless") {
+      if (cls === "voiceless" && !head.autoplay) {
+        // 自動再生の対象でない新着は、従来通り高速文字送りで出す。
         queueRef.current.shift();
         if (head.alreadyShown) continue;
         revealIds([head.id]);
@@ -445,52 +536,103 @@ export function useMessageReveal(args: {
         startTypewriter(head);
         return;
       }
-      // playable: 続けて再生できる分をまとめて連続再生する。次の
-      // 吹き出しはその再生が始まる時に表示するため、ここでは先頭だけ出す。
-      // 番号は、声が無い発言を挟んで連続再生が分かれても全体の m/n に
-      // なるよう、再生済み分と残りの再生可能分から数える。
-      const playableTotal =
+      if (cls === "voiceless" && head.alreadyShown) {
+        // 自分の発言で声が無い分は既に表示済みのため、並びに入れない。
+        queueRef.current.shift();
+        continue;
+      }
+      // 音が鳴る並びを始める前は確認画面を出す（「再生確認画面を
+      // 出さない」がONの端末と、既に「はい」と答えた並びを除く）。
+      // 声が無い発言だけの並びは音が鳴らないため確認しない。
+      // 設定がまだ取れていない間は、確認が要るかどうか分かるまで
+      // 並びを始めずに待つ（設定取得後に判定し直す）。
+      if (!confirmApprovedRef.current && !skipConfirmLocalRef.current) {
+        const peek: RevealStep[] = [];
+        for (const step of queueRef.current) {
+          if (!step.autoplay) break;
+          const stepClass = classify(step);
+          if (stepClass === "waiting") break;
+          if (stepClass === "voiceless" && step.alreadyShown) continue;
+          peek.push(step);
+        }
+        if (peek.some((step) => classify(step) === "playable")) {
+          const settingsData = settingsRef.current.data;
+          if (!settingsData && !settingsRef.current.isError) {
+            activeRef.current = { kind: "confirm" };
+            setWaiting(false);
+            return;
+          }
+          if (!settingsData?.autoplay_skip_confirm) {
+            activeRef.current = { kind: "confirm" };
+            confirmPendingRef.current = true;
+            setConfirmPending(true);
+            setWaiting(false);
+            return;
+          }
+        }
+      }
+      // 自動再生の並びをまとめて連続再生する。声が無い発言・生成に
+      // 失敗した発言も無音の高速文字送りとして同じキューへ入れるため、
+      // 次が声の無い発言でも再生中セルに「次へ」が出て、押すと
+      // その発言へ進める。次の吹き出しはその再生が始まる時に表示する
+      // ため、ここでは先頭だけ出す。番号は声の無い発言も含めた
+      // 全体の m/n になるよう、再生済み分と残りの自動再生分から数える。
+      const sequenceTotal =
         autoplayPlayedCountRef.current +
-        queueRef.current.filter((step) => classify(step) === "playable").length;
+        queueRef.current.filter(
+          (step) =>
+            step.autoplay &&
+            !(step.alreadyShown && classify(step) === "voiceless"),
+        ).length;
       const run: RevealStep[] = [];
       while (queueRef.current.length) {
         const step = queueRef.current[0]!;
-        if (classify(step) !== "playable") break;
-        run.push(step);
+        if (!step.autoplay) break;
+        const stepClass = classify(step);
+        if (stepClass === "waiting") break;
         queueRef.current.shift();
+        // 自分の発言で声が無い分は既に表示済みのため飛ばす。
+        if (stepClass === "voiceless" && step.alreadyShown) continue;
+        run.push(step);
       }
-      const items = run
-        .map((step) => latestRef.current.voiceByMessage.get(step.id))
-        .filter((i): i is VoiceItem => !!i);
-      const bodies = new Map(run.map((step) => [step.id, step.body]));
-      const playItems = voicePlayItems(
-        targetKind,
-        targetId,
-        items,
-        bodies,
-        latestRef.current.chatInfo,
-      ).map((item, i) => ({
-        ...item,
-        position: {
-          index: autoplayPlayedCountRef.current + i + 1,
-          total: playableTotal,
-        },
-      }));
-      if (!playItems.length) {
-        // 組めなかった分は文字送りで出す（表示を止めない）。
-        for (const step of run) {
-          step.autoplay = false;
-          step.waitForVoice = false;
-        }
-        queueRef.current = [...run, ...queueRef.current];
-        continue;
-      }
+      if (!run.length) continue;
+      const playItems = run.map((step, i) => {
+        const item = latestRef.current.voiceByMessage.get(step.id);
+        const playable =
+          item && classify(step) === "playable"
+            ? voicePlayItems(
+                targetKind,
+                targetId,
+                [item],
+                new Map([[step.id, step.body]]),
+                latestRef.current.chatInfo,
+              )[0]
+            : undefined;
+        const playItem =
+          playable ??
+          voiceSilentPlayItem(
+            targetKind,
+            targetId,
+            step.id,
+            step.body,
+            latestRef.current.chatInfo,
+            item,
+          );
+        return {
+          ...playItem,
+          position: {
+            index: autoplayPlayedCountRef.current + i + 1,
+            total: sequenceTotal,
+          },
+        };
+      });
       sessionRef.current = {
         keys: new Set(run.map((step) => `${targetKind}:${targetId}:${step.id}`)),
         ids: run.map((step) => step.id),
         preShown: new Set(run.filter((step) => step.alreadyShown).map((step) => step.id)),
       };
       activeRef.current = { kind: "playing", ids: run.map((step) => step.id) };
+      confirmApprovedRef.current = false;
       autoplayPlayedCountRef.current += playItems.length;
       setWaiting(false);
       if (!run[0]!.alreadyShown) revealIds([run[0]!.id]);
@@ -522,6 +664,9 @@ export function useMessageReveal(args: {
     queueRef.current = remaining;
     sessionRef.current = null;
     autoplayPlayedCountRef.current = 0;
+    confirmApprovedRef.current = false;
+    confirmPendingRef.current = false;
+    setConfirmPending(false);
     if (remaining.length) {
       activeRef.current = { kind: "waiting" };
       setWaiting(true, true);
@@ -577,7 +722,13 @@ export function useMessageReveal(args: {
     }
     if (changed) {
       autoplayPlayedCountRef.current = 0;
-      if (activeRef.current?.kind === "waiting") tryAdvance();
+      confirmApprovedRef.current = false;
+      confirmPendingRef.current = false;
+      setConfirmPending(false);
+      if (activeRef.current?.kind === "waiting" || activeRef.current?.kind === "confirm") {
+        activeRef.current = null;
+        tryAdvance();
+      }
     }
   }, [player.currentKey, tryAdvance]);
 
@@ -592,6 +743,12 @@ export function useMessageReveal(args: {
     args.serverWithheldRequestIds,
     tryAdvance,
   ]);
+
+  // 確認が要るか判定するために音声設定の取得を待っていた場合は、
+  // 取れた時点で判定し直す（確認画面を表示中は回答を待つ）。
+  useEffect(() => {
+    if (activeRef.current?.kind === "confirm" && !confirmPendingRef.current) tryAdvance();
+  }, [settings.data, settings.isError, tryAdvance]);
 
   // 生成待ちの間は音声状態とチャット状態を取り直し続ける（項目がまだ
   // 無い場合の確定、生成完了とサーバ側の保留解除の検知のため）。
@@ -621,8 +778,19 @@ export function useMessageReveal(args: {
         changed = true;
       }
     }
-    if (changed) autoplayPlayedCountRef.current = 0;
-    if (changed && activeRef.current?.kind === "waiting") tryAdvance();
+    if (changed) {
+      autoplayPlayedCountRef.current = 0;
+      confirmApprovedRef.current = false;
+      confirmPendingRef.current = false;
+      setConfirmPending(false);
+    }
+    if (
+      changed &&
+      (activeRef.current?.kind === "waiting" || activeRef.current?.kind === "confirm")
+    ) {
+      activeRef.current = null;
+      tryAdvance();
+    }
   }, [
     eligible,
     args.serverEligible,
@@ -812,11 +980,45 @@ export function useMessageReveal(args: {
       if (!step.alreadyShown) ids.add(step.id);
     }
     queueRef.current = [];
-    if (activeRef.current?.kind === "waiting") activeRef.current = null;
+    if (activeRef.current?.kind === "waiting" || activeRef.current?.kind === "confirm") {
+      activeRef.current = null;
+    }
     autoplayPlayedCountRef.current = 0;
+    confirmApprovedRef.current = false;
+    confirmPendingRef.current = false;
+    setConfirmPending(false);
     setWaiting(false);
     revealIds([...ids]);
   }, [revealIds, setWaiting]);
+
+  // 確認画面への回答。はいならそのまま自動再生へ進み、いいえなら
+  // 自動再生せず未表示分を全部そのまま表示する（音声仕事は残すため
+  // 後から手動再生できる）。「今後は確認画面を出さずに再生する」が
+  // チェックされていたら、はい／いいえによらず設定をONにする。
+  const answerAutoplayConfirm = useCallback(
+    (yes: boolean, neverAsk: boolean) => {
+      confirmPendingRef.current = false;
+      setConfirmPending(false);
+      if (activeRef.current?.kind === "confirm") activeRef.current = null;
+      if (neverAsk) {
+        skipConfirmLocalRef.current = true;
+        void api
+          .saveVoiceSettings({ device_key: deviceKey(), autoplay_skip_confirm: true })
+          .then(() => queryClient.invalidateQueries({ queryKey: ["voice-settings"] }))
+          .catch(() => {
+            // 保存できなくてもこの画面では確認を出さない（次回開いた時に
+            // 改めて確認が出る）。
+          });
+      }
+      if (yes) {
+        confirmApprovedRef.current = true;
+        tryAdvanceRef.current();
+      } else {
+        showWithoutVoice();
+      }
+    },
+    [queryClient, showWithoutVoice],
+  );
 
   const effectiveHidden = new Set(hiddenIds);
   if (!baselineDone || eligible) {
@@ -850,7 +1052,9 @@ export function useMessageReveal(args: {
     hiddenIds: effectiveHidden,
     enteringIds,
     showTyping,
-    voiceGenerating: voiceGenerating || (baselineDone && eligible && withheldHidden && !sessionRef.current),
+    voiceGenerating:
+      !confirmPending &&
+      (voiceGenerating || (baselineDone && eligible && withheldHidden && !sessionRef.current)),
     // 送信禁止はバナーより広く取る。声の有無を判定している間
     // （waitingVoice）と、自動再生・文字送りの途中で後続バッチが
     // 音声自動生成中の間（withheldHidden）も、全文が見えていない
@@ -859,5 +1063,7 @@ export function useMessageReveal(args: {
     visibleCount,
     visibleUptoSeq: messagesLoaded ? visibleUptoSeq : 0,
     showWithoutVoice,
+    autoplayConfirm: confirmPending,
+    answerAutoplayConfirm,
   };
 }

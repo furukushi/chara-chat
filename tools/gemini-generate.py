@@ -12,7 +12,8 @@
   （ユーザープロンプトと連結しない）。
 - --web-search の時だけ Google 検索グラウンディング
   （tools: [{"google_search": {}}]）を付ける。付けない時はツール無し。
-- model が "auto" の時は既定モデル（gemini-3.8-flash）を使う。
+- model が "auto" の時は既定モデル（環境変数 CHARA_CHAT_GEMINI_DEFAULT_MODEL、
+  未設定時は gemini-3.8-flash）を使う。
 - 呼び出し経路は2つ。接続ヘルパー（--helper-path / 環境変数
   CHARA_CHAT_GEMINI_HELPER_PATH で指定。既定パスは無く、
   未指定時は直接API経路）が在る環境ではそれを優先し、stdin へ {"model","system","prompt"}
@@ -45,7 +46,10 @@ import sys
 import urllib.error
 import urllib.request
 
-DEFAULT_MODEL = "gemini-3.8-flash"
+DEFAULT_MODEL = (
+    os.environ.get("CHARA_CHAT_GEMINI_DEFAULT_MODEL", "").strip()
+    or "gemini-3.8-flash"
+)
 API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 DEFAULT_KEY_PATH = os.path.join(
     os.path.expanduser("~"), ".config", "chara-chat", "gemini-api-key"

@@ -4,12 +4,13 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import * as schema from "./schema";
 import { okResponse } from "./action-shared";
 import { addAppLog } from "./app-log";
-import { getDb, getCharacterOrThrow, findCharacter } from "./core";
+import { getDb, getCharacterOrThrow, findCharacter, parseJsonRecord } from "./core";
 import { parseAvatarProfile } from "./profile";
 import { sweepReviewTimeouts, reviewHistoryEntryOut, reviewHistoryEntry, applyProfileToCharacter, reviewKindLabelPrefix } from "./reviews";
-import { parseRevisionDiff } from "./diff";
+import { collectDiff, parseRevisionDiff, type DiffEntry } from "./diff";
 import { SETTINGS_GUIDE, TIDY_REVIEW_FEEDBACK } from "./settings-guide";
 import { runSignalAll } from "./signal";
+import { countGarbleInValue, garbleDetail, garbleRepairNote, isSmallGarble, repairGarbledValue } from "./json-fix";
 export const reviewActions = {
 
   submitReview: defineAction({
@@ -247,6 +248,11 @@ export const reviewActions = {
       }
       const profile = parseAvatarProfile(revision.afterJson);
       if (!profile) throw new Error("レビュー結果の設定JSONを読み取れませんでした");
+      // 文字化け対策の導入前に承認待ちになった結果等、化けた設定は
+      // そのまま適用しない（却下して見直しをやり直す）。
+      if (countGarbleInValue(profile).chars) {
+        throw new Error("レビュー結果の設定に文字化けが含まれているため、適用できません。却下して、もう一度レビューを実行してください。");
+      }
       // 先に条件付き更新で承認を確定させる（却下側と同じ形）。同時に
       // 承認・却下が走った場合は0件になり、設定へ触れずに中止する。
       const res = await db
@@ -327,29 +333,68 @@ export const reviewActions = {
   }),
 
   listPendingReviewApprovals: defineAction({
-    description: "承認待ちのレビュー結果（status=awaiting_approval）を古い順に全キャラ分返します。メインページのタブ下に「〇〇のレビュー結果の確認待ちです」のセルを表示し、押すと差分・改訂の意図を確認して approveReview で承認（適用）／ rejectReview で却下するための一覧です。各エントリの形はレビュー履歴（getReviewHistory）と同じで、character_name と差分（revision.diff）を含みます。",
+    description: "承認待ちのレビュー結果（status=awaiting_approval）を古い順に全キャラ分返します。メインページのタブ下に「〇〇のレビュー結果の確認待ちです」のセルを表示し、押すと差分・改訂の意図を確認して approveReview で承認（適用）／ rejectReview で却下するための一覧です。各エントリの形はレビュー履歴（getReviewHistory）と同じで、character_name と差分（revision.diff）を含みます。あわせて、進行中のレビュー（review_kind が manual / rereview / tidy で status が pending / processing / auth_wait / rate_wait。発言・設定全体・小説へのレビュー、再レビュー、「指示書に沿って整理」の全て）を in_progress として古い順に返し、メインページのタブ下に「「〇〇」をレビュー中です」「「〇〇」の設定全体をレビュー中です」「小説レビューで「〇〇」の設定を見直し中です」「「〇〇」を再レビュー中です」「「〇〇」の設定を指示書に沿って整理中です」のセル（ログイン待ち・制限待ちは理由添え）を出すために使います。in_progress の各エントリは id・character_id・character_name・review_kind・target_kind・status だけの軽い形です。自動レビュー（review_kind=auto、廃止済み）と自動作成の履歴（review_kind=auto_create）は進行中には含みません（自動作成の作成中・見直し中は listCharacterCreateDrafts 側のセルで出します）。",
     request: z.object({}),
-    response: z.object({ reviews: z.array(reviewHistoryEntryOut) }),
+    response: z.object({
+      reviews: z.array(reviewHistoryEntryOut),
+      in_progress: z.array(
+        z.object({
+          id: z.number(),
+          character_id: z.number(),
+          character_name: z.string(),
+          review_kind: z.string(),
+          target_kind: z.string(),
+          status: z.string(),
+        }),
+      ),
+    }),
     async handler(ctx) {
       const db = getDb(ctx);
+      // 見直し開始から10分を超えたレビューは失敗に確定させてから返す
+      // （終わっているのに進行中セルが残らないように）。
+      await sweepReviewTimeouts(db);
       const rows = await db
         .select()
         .from(schema.reviews)
         .where(eq(schema.reviews.status, "awaiting_approval"))
         .orderBy(asc(schema.reviews.id));
-      if (!rows.length) return { reviews: [] };
-      const charIds = [...new Set(rows.map((r) => r.characterId))];
-      const chars = await db.select().from(schema.characters).where(inArray(schema.characters.id, charIds));
-      const nameById = new Map(chars.map((c) => [c.id, c.displayName]));
-      const revRows = await db
+      // 進行中: 登録済みで見直しが終わっていないレビュー全種別
+      // （承認待ちの間待たされている pending も含む）。自動レビューは
+      // 廃止済みで実行されず、自動作成の履歴行は完了分だけのため除く。
+      const inProgressRows = await db
         .select()
-        .from(schema.settingRevisions)
-        .where(inArray(schema.settingRevisions.reviewId, rows.map((r) => r.id)));
+        .from(schema.reviews)
+        .where(
+          and(
+            inArray(schema.reviews.reviewKind, ["manual", "rereview", "tidy"]),
+            inArray(schema.reviews.status, ["pending", "processing", "auth_wait", "rate_wait"]),
+          ),
+        )
+        .orderBy(asc(schema.reviews.id));
+      const charIds = [...new Set([...rows, ...inProgressRows].map((r) => r.characterId))];
+      const chars = charIds.length
+        ? await db.select().from(schema.characters).where(inArray(schema.characters.id, charIds))
+        : [];
+      const nameById = new Map(chars.map((c) => [c.id, c.displayName]));
+      const revRows = rows.length
+        ? await db
+            .select()
+            .from(schema.settingRevisions)
+            .where(inArray(schema.settingRevisions.reviewId, rows.map((r) => r.id)))
+        : [];
       const revByReview = new Map(revRows.map((r) => [r.reviewId, r]));
       return {
         reviews: rows.map((r) =>
           reviewHistoryEntry(r, revByReview.get(r.id), nameById.get(r.characterId) ?? "（削除済みのキャラクター）"),
         ),
+        in_progress: inProgressRows.map((r) => ({
+          id: r.id,
+          character_id: r.characterId,
+          character_name: nameById.get(r.characterId) ?? "（削除済みのキャラクター）",
+          review_kind: r.reviewKind,
+          target_kind: r.targetKind,
+          status: r.status,
+        })),
       };
     },
   }),
@@ -494,6 +539,135 @@ export const reviewActions = {
       await addAppLog(db, "settings", `キャラ設定を変更: ${c.displayName}`, "レビューによる設定改訂を取り消し、変更前の設定に戻しました。", "character", c.id);
       ctx.invalidateQueries();
       return { ok: true };
+    },
+  }),
+
+  // 文字化け対策の導入前に確認待ちになった設定の後始末（導入時に1回だけ
+  // 実行する保守用）。少量の文字化けは元の設定から復元・除去して差分を
+  // 作り直し、承認待ちのまま正しい内容で確認できるようにする。多量の
+  // 文字化けは承認対象から外し、失敗として記録する（元の設定は壊さない）。
+  // 自動作成の下書きも同じ扱いで、多量なら失敗にして作り直しを促す。
+  // 何度実行しても、文字化けが無ければ何もしない。
+  repairGarbledPendingSettings: defineAction({
+    description: "保守用: 文字化け対策の導入前に確認待ちになったレビュー結果・自動作成下書きのうち、設定に文字化け（置換文字）を含むものを修復します。少量なら該当箇所だけ元の設定から復元または除去して差分を作り直し、多量なら承認対象から外して失敗として記録します。元のキャラクター設定は変更しません。結果は全体ログへ残ります。",
+    request: z.object({}),
+    response: z.object({ repaired: z.number(), failed: z.number() }),
+    async handler(ctx) {
+      const db = getDb(ctx);
+      let repaired = 0;
+      let failed = 0;
+      const pendingReviews = await db
+        .select()
+        .from(schema.reviews)
+        .where(eq(schema.reviews.status, "awaiting_approval"));
+      for (const rev of pendingReviews) {
+        const revRows = await db
+          .select()
+          .from(schema.settingRevisions)
+          .where(eq(schema.settingRevisions.reviewId, rev.id));
+        const revision = revRows[0];
+        if (!revision) continue;
+        const after = parseJsonRecord(revision.afterJson);
+        if (!after) continue;
+        const g = countGarbleInValue(after);
+        if (!g.chars) continue;
+        const c = await findCharacter(db, rev.characterId);
+        const name = c?.displayName ?? "（削除済みのキャラクター）";
+        if (isSmallGarble(g)) {
+          const before = parseJsonRecord(revision.beforeJson) ?? {};
+          const fixed = repairGarbledValue(after, before);
+          const diff: DiffEntry[] = [];
+          collectDiff("", before, fixed, diff);
+          const stillPending = await db
+            .select({ id: schema.reviews.id })
+            .from(schema.reviews)
+            .where(and(eq(schema.reviews.id, rev.id), eq(schema.reviews.status, "awaiting_approval")));
+          if (!stillPending.length) continue;
+          const revUpd = await db
+            .update(schema.settingRevisions)
+            .set({ afterJson: JSON.stringify(fixed, null, 2), diff: JSON.stringify(diff) })
+            .where(eq(schema.settingRevisions.id, revision.id))
+            .returning({ id: schema.settingRevisions.id });
+          if (!revUpd.length) continue;
+          if (!diff.length) {
+            await db
+              .update(schema.reviews)
+              .set({ status: "no_change", finishedAt: new Date() })
+              .where(and(eq(schema.reviews.id, rev.id), eq(schema.reviews.status, "awaiting_approval")));
+          }
+          await addAppLog(
+            db,
+            "review",
+            `レビュー結果: ${name}（文字化けを修復）`,
+            `結果: 確認待ちの設定に少量の文字化けがあったため、該当箇所だけを修復して差分を作り直しました。${diff.length ? "承認待ちのまま、正しい内容で確認できます。" : "修復の結果、設定の変更は無くなりました。"}${garbleRepairNote(g)}`,
+            "review",
+            rev.id,
+          );
+          repaired += 1;
+        } else {
+          const upd = await db
+            .update(schema.reviews)
+            .set({ status: "failed", failReason: "garbled", failDetail: garbleDetail(g), finishedAt: new Date() })
+            .where(and(eq(schema.reviews.id, rev.id), eq(schema.reviews.status, "awaiting_approval")))
+            .returning({ id: schema.reviews.id });
+          if (!upd.length) continue;
+          await addAppLog(
+            db,
+            "review",
+            `レビュー結果: ${name}（文字化け・失敗）`,
+            `結果: 確認待ちの設定に多量の文字化けがあったため、承認対象から外して失敗として記録しました。設定は変更されていません。もう一度レビューを実行してください。\n詳細: ${garbleDetail(g)}`,
+            "review",
+            rev.id,
+          );
+          failed += 1;
+        }
+      }
+      const pendingDrafts = await db
+        .select()
+        .from(schema.characterCreateDrafts)
+        .where(eq(schema.characterCreateDrafts.status, "awaiting_approval"));
+      for (const d of pendingDrafts) {
+        const profile = parseJsonRecord(d.profileJson);
+        if (!profile) continue;
+        const g = countGarbleInValue(profile);
+        if (!g.chars) continue;
+        if (isSmallGarble(g)) {
+          const fixed = repairGarbledValue(profile, {});
+          const upd = await db
+            .update(schema.characterCreateDrafts)
+            .set({ profileJson: JSON.stringify(fixed, null, 2) })
+            .where(and(eq(schema.characterCreateDrafts.id, d.id), eq(schema.characterCreateDrafts.status, "awaiting_approval")))
+            .returning({ id: schema.characterCreateDrafts.id });
+          if (!upd.length) continue;
+          await addAppLog(
+            db,
+            "settings",
+            `キャラクター自動作成: ${d.name}（文字化けを修復）`,
+            `結果: 確認待ちの設定に少量の文字化けがあったため、該当箇所だけを除去して修復しました。確認待ちのまま、正しい内容で確認できます。${garbleRepairNote(g)}`,
+            "character_create_draft",
+            d.id,
+          );
+          repaired += 1;
+        } else {
+          const upd = await db
+            .update(schema.characterCreateDrafts)
+            .set({ status: "failed", failReason: "garbled", failDetail: garbleDetail(g), finishedAt: new Date() })
+            .where(and(eq(schema.characterCreateDrafts.id, d.id), eq(schema.characterCreateDrafts.status, "awaiting_approval")))
+            .returning({ id: schema.characterCreateDrafts.id });
+          if (!upd.length) continue;
+          await addAppLog(
+            db,
+            "settings",
+            `キャラクター自動作成: ${d.name}（文字化け・失敗）`,
+            `結果: 確認待ちの設定に多量の文字化けがあったため、承認対象から外して失敗として記録しました。入力は残っています。作り直してください。\n詳細: ${garbleDetail(g)}`,
+            "character_create_draft",
+            d.id,
+          );
+          failed += 1;
+        }
+      }
+      if (repaired || failed) ctx.invalidateQueries();
+      return { repaired, failed };
     },
   }),
 };

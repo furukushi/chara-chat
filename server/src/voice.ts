@@ -12,7 +12,7 @@
 //   小説の空返し判定（getNovelWorkItems）は音声仕事を見ない（除外が正）。
 // - 環境差はホスト側アダプタ（tools/tts-adapter-irodori.py）の入出力契約で
 //   吸収する。同梱アダプタの実体は irodori-cpu 用。ツール無し環境はグレーアウト
-//   ＋「音声生成ツールが必要です」＋サーバ側拒否。
+//   ＋赤字の導入案内（Museへの頼み方付き）＋サーバ側拒否。
 // - 書き戻しは仲介が completeVoiceJob へファイルとして渡す直接転送
 //   （表紙画像の $file 経路と同じ。base64 を仲介の文脈に通さない）。
 // - キャラ声設定は characters.voice_profile_json（設定JSONに入れない）。
@@ -55,9 +55,11 @@ import { and, asc, desc, eq, gt, inArray, lt, or, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { getDeviceMeta, getMetaMany, objRec, parseJsonRecord, strVal } from "./core";
 import type { CharacterRow, Db, GroupRow } from "./core";
+import { addAppLog } from "./app-log";
 import { sha256Hex } from "./images-fetch";
 
-export const VOICE_TOOL_REQUIRED_MESSAGE = "音声生成ツールが必要です";
+export const VOICE_TOOL_REQUIRED_MESSAGE =
+  "音声生成ツールがこの環境に導入されていません。Museに「キャラクターチャットの音声読み上げに使えるよう、音声生成ツール（irodori-cpu）を導入して設定して」と頼んでください。";
 
 // ------------------------------------------------------- 全体設定（meta）
 
@@ -130,7 +132,9 @@ export interface VoiceSettings {
   // モブ・ナレーションの全体ON/OFFは無い。モブ・ナレーターの声が
   // 未設定なら読まず、設定されていれば
   // 読む（グループで「読まない」を明示した場合を除く）。
-  autoDefault: boolean;
+  /** デフォルトの音声設定（オフ／手動／自動）。チャット毎の音声設定が
+   * 「全体に従う」の時にこの値になる。 */
+  defaultMode: ResolvedVoiceMode;
   emotion: VoiceEmotionLevel;
   retentionDays: number;
   quotaMb: number;
@@ -141,7 +145,10 @@ export interface VoiceSettings {
 export const VOICE_META_KEYS = {
   enabled: "voice_ui_enabled",
   selfEnabled: "voice_self_enabled",
-  autoDefault: "voice_auto_generate_default",
+  // 旧「デフォルトで音声を自動生成する」ON/OFFと同じキーを使い続ける。
+  // 旧値の解釈: "1"（ON）→自動、"0"・未設定（OFF）→手動。
+  // 新値は "off" / "manual" / "auto" をそのまま保存する。
+  defaultMode: "voice_auto_generate_default",
   emotion: "voice_emotion_level",
   retentionDays: "voice_retention_days",
   quotaMb: "voice_quota_mb",
@@ -163,7 +170,11 @@ export async function readVoiceSettings(db: Db): Promise<VoiceSettings> {
   return {
     enabled: bool(VOICE_META_KEYS.enabled, false),
     selfEnabled: bool(VOICE_META_KEYS.selfEnabled, false),
-    autoDefault: bool(VOICE_META_KEYS.autoDefault, false),
+    defaultMode: ((): ResolvedVoiceMode => {
+      const v = m.get(VOICE_META_KEYS.defaultMode);
+      if (v === "off" || v === "manual" || v === "auto") return v;
+      return v === "1" ? "auto" : "manual";
+    })(),
     emotion: emotionRaw === "off" || emotionRaw === "standard" ? emotionRaw : "weak",
     retentionDays: num(VOICE_META_KEYS.retentionDays, 14),
     quotaMb: num(VOICE_META_KEYS.quotaMb, 500),
@@ -174,10 +185,10 @@ export async function readVoiceSettings(db: Db): Promise<VoiceSettings> {
   };
 }
 
-/** inherit の解決: 全体の自動生成既定が ON なら auto、OFF なら manual。 */
+/** inherit の解決: デフォルトの音声設定（オフ／手動／自動）に従う。 */
 export function resolveVoiceMode(settings: VoiceSettings, mode: VoiceMode): ResolvedVoiceMode {
   if (mode !== "inherit") return mode;
-  return settings.autoDefault ? "auto" : "manual";
+  return settings.defaultMode;
 }
 
 // ------------------------------------------------------- 自動再生の表示保留
@@ -609,6 +620,14 @@ export async function prepareVoiceSamples(
       });
       if (!r.ok || !r.audio_base64) {
         failed++;
+        // 失敗理由を残す（画面では再試行の案内だけのため、
+        // 原因調査は全体ログでできるようにする）。
+        await addAppLog(
+          db,
+          "settings",
+          `声サンプルの用意に失敗: ${voice.displayName}（id: ${voice.id}）`,
+          r.error || "理由不明",
+        ).catch(() => undefined);
         continue;
       }
       const bytes = new Uint8Array(Buffer.from(r.audio_base64, "base64"));
@@ -639,8 +658,14 @@ export async function prepareVoiceSamples(
         await db.insert(schema.voiceSamples).values(values);
       }
       prepared++;
-    } catch {
+    } catch (e) {
       failed++;
+      await addAppLog(
+        db,
+        "settings",
+        `声サンプルの用意に失敗: ${voice.displayName}（id: ${voice.id}）`,
+        e instanceof Error ? e.message : String(e),
+      ).catch(() => undefined);
     }
   }
   return { prepared, failed };
@@ -1060,6 +1085,8 @@ export async function ensureBuiltinSoundEffect(
         blobKey: BUILTIN_SE_BLOB_KEY,
         mime: "audio/wav",
         byteSize: bytes.length,
+        // 音声の重複再生の既定は重複なし（既存DBの列デフォルトに頼らない）。
+        overlapPlayback: 0,
       })
       .onConflictDoNothing({ target: schema.soundEffects.id });
     return;
@@ -1122,7 +1149,10 @@ export async function soundEffectsOut(ctx: Ctx, db: Db) {
       display_name: r.displayName,
       mime: r.mime,
       byte_size: r.byteSize,
-      // 内蔵SEは削除も名前の編集もできない。
+      // 音声の重複再生（SEごとの設定）。true なら間隔ごとに重ねて
+      // 鳴らし、false なら次のSEが始まる時に前のSEを停止する。
+      overlap: r.overlapPlayback === 1,
+      // 内蔵SEは削除も名前の編集もできない（重複再生は変更できる）。
       builtin: r.id === BUILTIN_SE_ID,
       url: await ctx.blobs.getUrl(r.blobKey).catch(() => null),
     })),

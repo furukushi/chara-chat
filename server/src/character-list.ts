@@ -7,9 +7,11 @@
 // 両側で食い違うと、逐次表示の途中で順番が入れ替わってチカつく。
 // カテゴリ木（category-tree.ts）と同じく、ここへ一本化する。
 
-export type CharSort = "added" | "gojuon" | "recent" | "category";
-// 並び順の向き: "asc" = 選んだ並び替えの通常順、"desc" = その逆順。
-export type CharSortDir = "asc" | "desc";
+// 個人タブの並び替えはこの5項目だけ（昇順／降順の向きは持たない）。
+// newest = 新しい順（作成が新しいキャラが上）、oldest = 古い順
+// （作成が古いキャラが上）、recent = 最近話した順（最後に発言があった
+// 時刻が新しいキャラが上）、gojuon = 五十音順、category = カテゴリ順。
+export type CharSort = "newest" | "oldest" | "recent" | "gojuon" | "category";
 
 /** 並び替えに必要な最小の項目。クライアントの応答形とサーバのDB行の
  * どちらからも写せるよう、項目名はここで定義した形にそろえる。 */
@@ -76,12 +78,9 @@ export function categorySectionOrder(categories: readonly CategorySortNode[]): n
  * 区画内はお気に入りを前に寄せ、その中は五十音順。
  * お気に入りを一覧全体の先頭へ寄せる他の並び替えと違い、区画の
  * まとまりを崩さないよう区画内でのみ前に寄せる。
- * dir が "desc" の時は出現列全体をそのまま逆順にする（区画の並びも
- * 区画内の並びも逆になり、未分類が先頭に来る）。
  */
 export function sortCharacterOccurrencesByCategory<T>(
   list: readonly T[],
-  dir: CharSortDir,
   keys: (item: T) => CharacterSortKeys,
   categories: readonly CategorySortNode[],
 ): CharacterOccurrence<T>[] {
@@ -106,16 +105,15 @@ export function sortCharacterOccurrencesByCategory<T>(
     const byName = ka.displayName.localeCompare(kb.displayName, "ja");
     return byName !== 0 ? byName : ka.id - kb.id;
   });
-  return dir === "desc" ? occurrences.reverse() : occurrences;
+  return occurrences;
 }
 
 /**
  * 選択中の並び替えでキャラ配列を並べ替える（一覧とグループ作成で共用）。
- * dir が "desc" の時は、選んだ並び替えの結果をそのまま逆順にする。
- * お気に入り: お気に入りのキャラは、どの並び替え・向きでも
+ * お気に入り: お気に入りのキャラは、どの並び替えでも
  * 非お気に入りより常に前に並ぶ。お気に入り同士・非お気に入り同士の中では
- * 選択中の並び替え（向きの反転を含む）に従うため、並べ替えと向き反転を
- * 済ませた列を、お気に入りかどうかで安定分割して前に寄せる。
+ * 選択中の並び替えに従うため、並べ替えた列を、お気に入りかどうかで
+ * 安定分割して前に寄せる。
  * カテゴリ順だけは区画のまとまりを優先し、お気に入りは区画内でのみ
  * 前に寄せる（sortCharacterOccurrencesByCategory）。この関数はキャラ
  * 1人につき1件だけ返すため、複数カテゴリのキャラは最初に現れる
@@ -125,14 +123,13 @@ export function sortCharacterOccurrencesByCategory<T>(
 export function sortCharacterLike<T>(
   list: readonly T[],
   sort: CharSort,
-  dir: CharSortDir,
   keys: (item: T) => CharacterSortKeys,
   categories: readonly CategorySortNode[] = [],
 ): T[] {
   if (sort === "category") {
     const seen = new Set<number>();
     const out: T[] = [];
-    for (const occ of sortCharacterOccurrencesByCategory(list, dir, keys, categories)) {
+    for (const occ of sortCharacterOccurrencesByCategory(list, keys, categories)) {
       const id = keys(occ.item).id;
       if (seen.has(id)) continue;
       seen.add(id);
@@ -148,7 +145,7 @@ export function sortCharacterLike<T>(
       return byName !== 0 ? byName : ka.id - kb.id;
     }
     if (sort === "recent") {
-      // 会話のあるキャラを最終発言時刻の新しい順に。会話が無いキャラは追加順で後ろ。
+      // 会話のあるキャラを最終発言時刻の新しい順に。会話が無いキャラは古い順で後ろ。
       if (ka.lastActivityAt && kb.lastActivityAt) {
         const byTime = kb.lastActivityAt.localeCompare(ka.lastActivityAt);
         return byTime !== 0 ? byTime : ka.id - kb.id;
@@ -157,12 +154,12 @@ export function sortCharacterLike<T>(
       if (kb.lastActivityAt) return 1;
       return ka.id - kb.id;
     }
-    return ka.id - kb.id; // 追加順（サーバも id 昇順で返す）
+    // 新しい順／古い順は作成順（id の大小が作成の新旧と一致する）。
+    return sort === "newest" ? kb.id - ka.id : ka.id - kb.id;
   });
-  const ordered = dir === "desc" ? sorted.reverse() : sorted;
   return [
-    ...ordered.filter((c) => keys(c).isFavorite),
-    ...ordered.filter((c) => !keys(c).isFavorite),
+    ...sorted.filter((c) => keys(c).isFavorite),
+    ...sorted.filter((c) => !keys(c).isFavorite),
   ];
 }
 

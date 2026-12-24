@@ -2,7 +2,8 @@
 //
 // categories: キャラのカテゴリ分類。1キャラに複数カテゴリを設定できる。
 // character_categories: キャラとカテゴリの多対多の中間テーブル。
-// characters: 取り込んだキャラクター。設定本文と「関係・呼び方」は分離して保持する。
+// characters: 取り込んだキャラクター。設定本文を保持し、「関係・呼び方」
+// （relation_text）はアバター管理互換の保持用に分離して残す（生成・表示には使わない）。
 // messages: 1対1の会話ログ。seq はキャラごとの単調増加連番（カウンタは characters.next_seq）。
 // groups / group_members / group_messages: グループチャットと掛け合いログ。
 // reply_requests: 合図（返信リクエスト）の状態機械。pending/processing/done/failed/cancelled。
@@ -41,8 +42,8 @@ const currentSegmentNoCol = () => integer("current_segment_no").notNull().defaul
 const webSearchEnabledCol = () => integer("web_search_enabled").notNull().default(0);
 // 音声読み上げ:
 // voice_mode はチャット／グループ毎の音声モード。inherit = 全体に従う
-// （既定。全体の「自動生成をオンにする」が ON なら自動（返信が生成された時に生成）、
-// OFF なら手動）/ off / manual / auto。characters / groups で共用する。
+// （既定。「デフォルトの音声設定」オフ／手動／自動に従う）/ off /
+// manual / auto。characters / groups で共用する。
 const voiceModeCol = () =>
   text("voice_mode", { enum: ["inherit", "off", "manual", "auto"] })
     .notNull()
@@ -122,8 +123,10 @@ export const characters = sqliteTable("characters", {
   // 「使う」へ戻しても境界は動かず、再度「使わない」にした時だけ更新される。
   historyBoundarySeq: historyBoundarySeqCol(),
   // 区間: 現在の区間番号。チャット作成時は 1 で、
-  // 「使わない」へ切り替えるたびに +1 され新しい区間が始まる（「使う」へ
-  // 戻しても区間は分かれない）。各発言は segment_no に所属区間を保持する。
+  // 「使わない」へ切り替えるたびと、履歴を使わずに生成が完了するたびに
+  // +1 され新しい区間が始まる（履歴オフのまま続けて生成しても、回ごとに
+  // 区切りの帯が出る。「使う」へ戻しても区間は分かれない）。
+  // 各発言は segment_no に所属区間を保持する。
   currentSegmentNo: currentSegmentNoCol(),
   // 旧カテゴリ分類: 単一カテゴリ時代のカラム。
   // 正は character_categories 側になった。読み側の旧カラムフォールバックと
@@ -417,11 +420,13 @@ export const replyRequests = sqliteTable("reply_requests", {
   // その生成が過去の履歴を含まない場合は 1 を記録する。completeRequest は
   // これを見て、保存する発言群の先頭に区切り線の印（no_history）を付ける。
   noHistory: noHistoryCol(),
-  // auth_wait: Claude のログイン切れ（auth_error）で保留中の
-  // 状態。失敗として確定せず、再ログイン後に自動で再開する。保留の開始
+  // auth_wait: 生成AI（Antigravity CLI / Claude / Codex CLI /
+  // Gemini / GitHub Copilot）のログイン切れ・APIキー未設定や無効
+  // （auth_error）で保留中の状態。失敗として確定せず、再ログイン・
+  // キー設定後に自動で再開する。保留の開始
   // 時刻は finished_at へ記録する（記録用。修正で再開は
   // 経過時間によらず signalAll のたびに行うため、判定には使わない）。
-  // rate_wait: Claude の使用量上限（rate_limited）で保留中の
+  // rate_wait: 生成AIの使用量上限（rate_limited）で保留中の
   // 状態。auth_wait と同じく失敗として確定せず、失敗の詳細から求めた
   // リセット時刻（再開予定時刻）を過ぎたら自動で再開する（rate-limit.ts）。
   status: text("status", {
@@ -499,7 +504,7 @@ export const reviews = sqliteTable("reviews", {
   // （承認待ち）で止め、利用者が差分と改訂の意図を確認して承認した時に
   // 初めて適用する（approveReview。却下は rejected）。
   // 差分が無ければ通常レビューと同じく no_change で終わる。
-  reviewKind: text("review_kind", { enum: ["manual", "auto", "rereview", "tidy"] }).notNull().default("manual"),
+  reviewKind: text("review_kind", { enum: ["manual", "auto", "rereview", "tidy", "auto_create"] }).notNull().default("manual"),
   // 再レビューの親レビュー（review_kind = "rereview" の時だけ意味を持つ）:
   // 元になったレビューのID。見直しの材料（レスポンス・意図・変更内容）は
   // 親レビューとその改訂行から組み立て時に引く。
@@ -888,6 +893,7 @@ export const novels = sqliteTable("novels", {
   // 文体見本（P2 文体アンカー）: 利用者が用意した文章を
   // シーン生成プロンプトにだけ「文体の手本」として渡す（先頭1,200字まで）。
   // 要約・構想・推敲のプロンプトには入れない。空欄が既定。
+  styleDesign: text("style_design").notNull().default(""),
   styleSample: text("style_sample").notNull().default(""),
   // 完成時に生成する紹介文（本の帯・裏表紙のような売り文句を兼ねた
   // あらすじ）。完成の直後に紹介文生成の仕事（kind = "blurb"）で作り、
@@ -942,11 +948,13 @@ export const novels = sqliteTable("novels", {
     .notNull()
     .$defaultFn(() => new Date()),
   finishedAt: finishedAtCol(),
-  // 完成通知の未表示の印。finishNovel で完成
+  // 完成通知の未消去の印。finishNovel で完成
   // した時に 1 にし、メインページの一覧上部に「小説「名前」が完成
-  // しました！」の通知セルを出す。セルを押して作品へ遷移した時、または
-  // 小説タブを一度開いた時に 0 へ戻し、その後は再表示しない。取り込みで
-  // 完成済みとして入った作品は 0 のまま（通知しない）。
+  // しました！」の通知セルを出す。その小説を開いた時（作品ページ・
+  // 目次・本文のいずれでも）か、通知セルの×ボタンを押した時に
+  // 0 へ戻し、その後は再表示しない。小説タブを開いただけでは
+  // 消えない。取り込みで完成済みとして入った作品は 0 のまま
+  // （通知しない）。
   completionNotice: integer("completion_notice").notNull().default(0),
   // 小説の読み上げ設定: 本文ページの設定から
   // 選ぶ声・話し方・速さ・seed・読み辞書・感情付けのJSON
@@ -1064,6 +1072,7 @@ export const novelChapters = sqliteTable("novel_chapters", {
 // シーン（構想確定時に plan から実体化する）。design_json はシーン設計の JSON。
 // memo_version / style_preset は生成時点の記録（推敲での検出用）。
 export const novelScenes = sqliteTable("novel_scenes", {
+  continuityJson: text("continuity_json").notNull().default(""),
   id: integer("id").primaryKey({ autoIncrement: true }),
   novelId: integer("novel_id").notNull(),
   planId: integer("plan_id").notNull(),
@@ -1171,6 +1180,9 @@ export const novelWorkItems = sqliteTable("novel_work_items", {
       "plan",
       "plan_chapter",
       "plan_review",
+      "plan_critique",
+      "style_design",
+      "continuity",
       "research",
       "material",
       "scene",
@@ -1191,6 +1203,11 @@ export const novelWorkItems = sqliteTable("novel_work_items", {
     .default("pending"),
   failReason: failReasonCol(),
   failDetail: failDetailCol(),
+  // ログイン待ち・制限待ちの理由表示用: その保留を作った生成エンジン
+  // （failNovelWork の engine）。保留でない時は空。列追加前の保留行は
+  // 空のままなので、表示側は fail_detail の接頭辞等から補う
+  // （reply-ai.ts の waitEngineOf）。
+  failEngine: text("fail_engine").notNull().default(""),
   kickCount: kickCountCol(),
   lastKickAt: lastKickAtCol(),
   createdAt: createdAtCol(),
@@ -1401,12 +1418,117 @@ export const voiceSpeedSamples = sqliteTable(
 // 追加は全体設定の音声で読み上げとは別枠で行い、実体ファイルは
 // blobs（sound-effect/<id>.<ext>）に置く（保持期限なし）。キャラ毎の
 // 指定（どのSEか・一回だけか台詞の文字数分か・SE同士の再生間隔）は
-// characters.voice_profile_json の mode / se に入る。
+// characters.voice_profile_json の mode / se に入る。音声の重複再生は
+// SEごとの設定で、overlap_playback=1 なら間隔ごとに重ねて鳴らし、
+// 0 なら次のSEが始まる時に前のSEを停止する（既定は重複なし）。
 export const soundEffects = sqliteTable("sound_effects", {
   id: text("id").primaryKey(),
   displayName: text("display_name").notNull(),
   blobKey: text("blob_key").notNull(),
   mime: text("mime").notNull().default("audio/mpeg"),
   byteSize: integer("byte_size").notNull().default(0),
+  overlapPlayback: integer("overlap_playback").notNull().default(0),
   createdAt: createdAtCol(),
 });
+
+// キャラクター自動作成の下書き: 「自動で作成する」で名前・説明・任意の
+// 画像を入れて「後はMuseに任せる」を押すと1件登録され、生成キューに
+// 入る。生成は常に仲介（Muse）自身が行い（画像を見て外見の特徴へ
+// 反映するため。全体設定「返信を考えるAI」には従わない）、生成後に
+// 全体設定「返信を考えるAI」が既存の設定見直し（設定全体レビューと
+// 同じ材料・出力形式）で下書き設定を見直してから確認待ちにする。
+// 状態は pending / processing / auth_wait / rate_wait /
+// awaiting_approval（完成・確認待ち）/ failed で、phase が生成
+// （create）と生成後の見直し（review）のどちらかを表す。見直しが
+// ログイン切れ・使用量上限で止まった場合は保留して自動再開し、
+// それ以外の失敗は同じ工程を1度だけ自動で再試行してから、それでも
+// 失敗した見直しでは生成直後の設定のまま確認待ちにして理由を残す
+// （確認画面から見直しだけ再実行もできる）。
+// 承認までは characters
+// 行を作らず、一覧・カテゴリ・グループ候補・スケジュール抽選のいずれ
+// にも出さない。承認時に characters 行を作り（カテゴリは未分類）、
+// 画像を blobs へ移し、作成・再レビューの履歴を reviews
+// （review_kind = "auto_create"）へ残して下書きは削除する。破棄・
+// キャンセルでも下書きごと削除する。失敗時は入力（名前・説明・画像）
+// を残し、再実行・入力を直して再投入・破棄ができる。
+// image_base64 はトリミング済み画像（JPEG）の base64。承認前は
+// blobs へ入れずここに持つ。生成時はサーバ側推論（ctx.inference の
+// 画像入力）で外見要点を抽出して image_appearance へ保存し、生成
+// プロンプトの材料にする（特権側・仲介側へファイルやURLでは画像を
+// 渡せない実測のため。privileged.ts 冒頭参照）。
+// history_json は作成・再レビューの往復の記録
+// （[{feedback, intent, status, created_at}]。feedback は初回が説明、
+// 再レビューが修正指示）。確認画面で辿れ、承認時にキャラ側の
+// レビュー履歴へ移す。
+export const characterCreateDrafts = sqliteTable("character_create_drafts", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // 「一から作り直す」の対象キャラID。null は新規の自動作成。
+  // 非null の下書きは、承認時に新規登録ではなく対象キャラの設定を
+  // 置き換える（承認までは旧設定が有効）。
+  targetCharacterId: integer("target_character_id"),
+  name: text("name").notNull(),
+  description: text("description").notNull().default(""),
+  imageBase64: text("image_base64").notNull().default(""),
+  imageMime: text("image_mime").notNull().default(""),
+  // 指定画像から抽出した外見要点（生成材料）。画像が差し替わったら空へ戻す。
+  imageAppearance: text("image_appearance").notNull().default(""),
+  status: text("status", {
+    enum: ["pending", "processing", "auth_wait", "rate_wait", "awaiting_approval", "failed", "approved"],
+  })
+    .notNull()
+    .default("pending"),
+  // 工程: create = 設定の生成（仲介自身）、review = 生成後の設定見直し
+  // （全体設定のAI）。生成が終わると review へ進み、見直しが終わって
+  // 初めて awaiting_approval になる。再レビュー・入力の直しでは
+  // create へ戻る。
+  phase: text("phase", { enum: ["create", "review"] }).notNull().default("create"),
+  // 今回の生成への修正指示（再レビュー時）。初回生成では空。見直しの
+  // 材料にも使うため、見直しが終わるまで保持してから消す。
+  feedback: text("feedback").notNull().default(""),
+  // 生成された設定JSON（avatar-profile）全文。確認待ちの間ここに保持し、
+  // 確認画面での手編集もここへ書き戻す。未生成・失敗時は前回の結果が
+  // あれば残る（再レビュー失敗時に入力と前回結果を失わないため）。
+  profileJson: text("profile_json").notNull().default(""),
+  // 作成の意図（生成出力の「===作成の意図===」以降）。
+  intent: text("intent").notNull().default(""),
+  // 見直しの意図（見直し出力の「===改訂の意図===」以降。変更なしの
+  // 場合は変更しなかった理由）。見直し前・見直し失敗時は空。
+  reviewIntent: text("review_intent").notNull().default(""),
+  historyJson: text("history_json").notNull().default("[]"),
+  // 生記録: 送ったプロンプト全文と返ってきたレスポンス全文
+  // （レビューの prompt_text / response_text と同じ考え方）。
+  promptText: text("prompt_text").notNull().default(""),
+  responseText: text("response_text").notNull().default(""),
+  // JSON形式の自動修正（reviews.json_fix_json と同じ）。
+  jsonFixJson: text("json_fix_json").notNull().default(""),
+  // 現在の工程（生成／見直し）での自動再試行の回数。形式修正後も
+  // 直らない・タイムアウト・通常の生成エラー等で失敗が確定する前に、
+  // 同じ工程を1度だけ自動で再試行するために数える。工程が進む時
+  // （生成→見直し）と、手動の再実行・再レビュー・入力の直し・
+  // 見直しの再実行では0へ戻す。ログイン待ち・制限待ちは数えない。
+  attemptId: text("attempt_id").notNull().default(""),
+  autoRetryCount: integer("auto_retry_count").notNull().default(0),
+  // 自動再試行の材料: 前回の失敗理由を次回のプロンプトへ伝えるための
+  // メモ（文字化け・形式違反などの再発防止）。工程が進む・手動で
+  // やり直す時は空へ戻す。失敗表示用の fail_reason とは別に持つ
+  // （fail_reason は確認待ちでの見直し再実行可否の判定に使うため）。
+  retryNote: text("retry_note").notNull().default(""),
+  failReason: failReasonCol(),
+  failDetail: failDetailCol(),
+  kickCount: kickCountCol(),
+  lastKickAt: lastKickAtCol(),
+  createdAt: createdAtCol(),
+  startedAt: startedAtCol(),
+  finishedAt: finishedAtCol(),
+});
+
+// workId が null の行はインポートした参照専用の履歴。実行キューとは独立。
+export const novelGeneration = sqliteTable("novel_generation", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  novelId: integer("novel_id").notNull(),
+  workId: integer("work_id"),
+  requestJson: text("request_json").notNull(),
+  response: text("response"),
+  startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull(),
+  finishedAt: integer("finished_at", { mode: "timestamp_ms" }),
+}, (t) => [index("novel_generation_work").on(t.novelId, t.workId)]);

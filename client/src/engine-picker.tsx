@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, InputHTMLAttributes } from "react";
-import { CLAUDE_MODEL_OPTIONS, CODEX_MODEL_OPTIONS, COPILOT_MODEL_OPTIONS, GEMINI_MODEL_OPTIONS, TEXTS as T } from "./display-texts";
+import { ANTIGRAVITY_MODEL_OPTIONS, CLAUDE_MODEL_OPTIONS, CODEX_MODEL_OPTIONS, COPILOT_MODEL_OPTIONS, GEMINI_MODEL_OPTIONS, TEXTS as T } from "./display-texts";
 import type { GlobalSettings } from "./shared";
 
 // -------------------------------------------------- 生成AIの選択部品
@@ -19,7 +19,7 @@ import type { GlobalSettings } from "./shared";
 // commitOn="blur"（全体設定）: 入力欄から離れた時／Enter で、
 // 有効な値だけを親へ渡す（親は即保存するため、打鍵ごとに保存しない）。
 
-export type EngineKey = "claude" | "muse" | "copilot" | "codex" | "gemini";
+export type EngineKey = "antigravity" | "claude" | "muse" | "copilot" | "codex" | "gemini";
 export type EngineStatus = GlobalSettings["engine_status"];
 
 const CUSTOM_VALUE = "__custom__";
@@ -36,6 +36,7 @@ function optionsForEngine(engine: EngineKey): { value: string; label: string }[]
   if (engine === "copilot") return COPILOT_MODEL_OPTIONS;
   if (engine === "codex") return CODEX_MODEL_OPTIONS;
   if (engine === "gemini") return GEMINI_MODEL_OPTIONS;
+  if (engine === "antigravity") return ANTIGRAVITY_MODEL_OPTIONS;
   return CLAUDE_MODEL_OPTIONS;
 }
 
@@ -198,7 +199,7 @@ export function EngineWarning({
   engine: string;
 }) {
   if (!status) return null;
-  if (engine !== "claude" && engine !== "copilot" && engine !== "codex" && engine !== "gemini") return null;
+  if (engine !== "antigravity" && engine !== "claude" && engine !== "copilot" && engine !== "codex" && engine !== "gemini") return null;
   const s = status[engine];
   if (s.available) return null;
   const name = T.enginePicker.engineNames[engine] ?? engine;

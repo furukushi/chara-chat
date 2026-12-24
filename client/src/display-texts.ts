@@ -19,6 +19,10 @@ const IMPORT_FAILED = "取り込みに失敗しました。";
 const GROUP_DELETE_DESC =
   "このグループを削除します。履歴に加え、生成・再生成記録、関連する全体ログ、レビュー履歴、関連する音声も消えます。元には戻せません。";
 const SCHEDULE_CREATE = "スケジュールを作成";
+// アバター管理連携の導線（一括取り込み・カテゴリ反映）を未連携時に
+// グレーアウト表示する時の理由文。連携OFFとツール無しで出し分ける。
+const AVATAR_LINK_OFF = "全体設定で「アバター管理との連携」をONにすると使えます";
+const AVATAR_TOOL_REQUIRED = "アバター管理ツールが必要です";
 // レビューまわりで名前空間をまたいで使う同一文言（通常レビュー・設定全体
 // レビュー・レビュー履歴・自動レビューの結果で共通）。
 const REVIEW_REGISTERED =
@@ -33,6 +37,8 @@ const REVIEW_NO_CHANGE_NOTE = "見直しの結果、設定の変更はありま�
 const REVIEW_FAILED_NOTE_SUFFIX = "（設定は変更されていません）";
 const REVIEW_INTENT_HEADING = "改訂の意図";
 const REVIEW_DIFF_HEADING = (n: number) => `設定の差分（${n}件）`;
+// 承認待ちの表示で、差分（完了後の設定）の下に置く折りたたみ群の見出し。
+const REVIEW_DETAIL_HEADING = "詳細";
 // グループ名の表示（スケジュール一覧と「自動」シートで共通）。
 const GROUP_TARGET_NAME = (name: string) => `グループ「${name}」`;
 // 「自動」の設定まわりの見出し（メニュー・シート・グループメニューで共通）。
@@ -61,6 +67,7 @@ export const CODEX_MODEL_OPTIONS: { value: string; label: string }[] = [
   { value: "auto", label: "自動（auto）" },
   { value: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
   { value: "gpt-6-astra", label: "GPT-6 Astra" },
+  { value: "gpt-6.3-astra", label: "GPT-6.3 Astra" },
   { value: "gpt-6.1-sol", label: "GPT-6.1 Sol" },
 ];
 
@@ -79,6 +86,23 @@ export const GEMINI_MODEL_OPTIONS: { value: string; label: string }[] = [
   { value: "gemini-3.5-flash", label: "Gemini 3.5 Flash" },
   { value: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite" },
   { value: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro Preview" },
+];
+
+// Antigravity CLI のモデル選択肢（全体設定・再生成・小説のAI指定で
+// 共用。サーバ側 reply-ai.ts の ANTIGRAVITY_MODEL_LABELS と値・
+// 表示名を揃えること。モデル名は努力量込みのスラッグで、契約で
+// 使えるモデルはプランにより異なる。「自動」は --model を付けず
+// CLI 側の既定モデルに任せる）。
+export const ANTIGRAVITY_MODEL_OPTIONS: { value: string; label: string }[] = [
+  { value: "auto", label: "自動（auto）" },
+  { value: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
+  { value: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)" },
+  { value: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)" },
+  { value: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)" },
+  { value: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)" },
+  { value: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)" },
+  { value: "gemini-helium-high", label: "Gemini Helium (High)" },
+  { value: "gemini-helium-medium", label: "Gemini Helium (Medium)" },
 ];
 
 // Claude のモデル選択肢（全体設定・再生成・小説のAI指定で共用。
@@ -123,7 +147,7 @@ export const TEXTS = {
     selectedCount: (n: number) => `選択中 ${n}人`,
     categoryEmpty: "このカテゴリのキャラクターはいません。",
     noCategoriesYet:
-      "まだカテゴリが登録されていません。「その他」メニューの「カテゴリ管理」からカテゴリを追加してください。",
+      "まだカテゴリが登録されていません。「設定」メニューの「カテゴリ管理」からカテゴリを追加してください。",
     categoryAria: (name: string) => `カテゴリ「${name}」`,
     categoryFilterGroupAria: "カテゴリの選択（複数選択可）",
     // キャラ選択を使う作成・編集画面のステップ分けと上部固定バー。
@@ -166,6 +190,7 @@ export const TEXTS = {
   status: {
     pending: "返信待ち",
     processing: "生成中",
+    polishing: "推敲中",
     voiceGenerating: "音声生成中",
     failed: "失敗",
     unreplied: (n: number) => `未返信 ${n}`,
@@ -230,16 +255,24 @@ export const TEXTS = {
     fetchedFromUrlName: "URLから取得した画像",
     fetchFromUrlFailed: "URLから画像を取得できませんでした。",
     urlEmpty: "画像URLを入力してください。",
-    cropAreaAria: "トリミング範囲。ドラッグで位置を調整できます",
+    cropAreaAria: "トリミング範囲。ドラッグで位置、二本指やマウスホイールで拡大・縮小できます",
     croppingAlt: "トリミング中の画像",
     zoom: "拡大・縮小",
-    previewNote: "ドラッグで位置を調整できます。",
+    previewNote: "ドラッグで位置、二本指やマウスホイールで拡大・縮小できます。",
     currentAlt: (name: string) => `${name}の現在の画像`,
     currentNote: "現在の画像です。新しい画像を選ぶと差し替わります。",
     saveCropped: "トリミングして保存",
     notImageFile: "画像ファイルを選んでください。",
     loadImageFailed: "画像を読み込めませんでした。別のファイルをお試しください。",
     processFailed: "画像の処理に失敗しました。",
+    cropTitle: "トリミング",
+    decideCrop: "この範囲で決定",
+    removeImage: "画像を取り外す",
+    selectedAlt: "選択中の画像",
+    // 作成フォームの画像選択欄: ボタン1つから別ウィンドウを開き、
+    // その中でファイル選択とURL入力・取得を行う。
+    specifyImage: "画像を指定する",
+    chooseFromFile: "ファイルから選ぶ",
   },
 
   // ------------------------------------------------------------ キャラ設定メニュー
@@ -265,7 +298,6 @@ export const TEXTS = {
     sourceProfileId: "取り込み元ID",
     createdAt: "登録日時",
     settingsTextHeading: "設定本文（生成に使われる内容）",
-    relationTextHeading: "関係・呼び方",
     reviewHeading: "設定全体へのレビュー",
     reviewDesc:
       "このキャラクターの設定全体に対する指摘を送れます。送信するとAIが設定全体を見直します。変更が出たら確認して承認すると適用されます。",
@@ -280,7 +312,7 @@ export const TEXTS = {
     // 指示書に沿って整理: 結果は他のレビューと同じく承認待ちにする。
     tidyHeading: "指示書に沿って整理",
     tidyDesc:
-      "設定の作り方の指示書に沿って、全欄の整理（不要な情報の削除・欄の移動・圧縮・重複の排除・関係の一元化）を行います。",
+      "設定の作り方の指示書に沿って、全欄の整理（不要な情報の削除・欄の移動・圧縮・重複の排除）を行います。",
     tidyGuideShow: "指示書を見る",
     tidyGuideHide: "指示書を閉じる",
     tidyButton: "整理を実行する",
@@ -308,39 +340,51 @@ export const TEXTS = {
     reviewBack: "設定の編集に戻る",
     reviewIntro: "ここでの変更は、この画面でそのまま保存されます。",
     nameRequired: "名前を入力してください。",
-    sectionBasic: "基本",
-    sectionBackground: "背景",
+    sectionBasic: "基本情報",
+    sectionBackground: "人物設定",
     sectionSpeech: "話し方",
-    sectionRelation: "相手との関係",
-    sectionAppearance: "見た目の要素",
-    sectionFlavor: "フレーバー",
-    sectionDetail: "詳細設定",
-    sectionMemo: "メモ",
-    hintMemo: "生成には使われない記録用です。",
-    hintAppearance: "生成に渡ります。伝えたい要点だけ書いてください。",
+    sectionAppearance: "外見の特徴",
+    sectionFlavor: "反応・振る舞い",
+    sectionDetail: "表示・参考資料",
+    tagNotForGeneration: "会話・小説生成対象外",
+    supplementExists: "補足あり",
+    appearanceNote: "会話や行動に関わる外見の特徴",
     foldCount: (n: number) => `${n}件`,
     labelName: "名前",
-    labelSummary: "概要",
+    placeholderName: "会話で使う名前",
+    labelSummary: "人物概要",
+    placeholderSummary: "何者で、どんな人物かを1〜2文で",
     labelGreeting: "挨拶の例",
-    labelAvatarMemory: "固有の記憶",
-    labelBackgroundText: "背景（本文）",
-    labelLinks: "関連リンク",
-    labelLinkSummary: "つながりの要約",
-    labelPortrayalFocus: "演じる姿・状況",
+    placeholderGreeting: "この人物らしい第一声を台詞で",
+    labelAvatarMemory: "過去の出来事・思い出",
+    placeholderAvatarMemory: "会話で振り返れる具体的なエピソード",
+    labelBackgroundText: "人物設定",
+    placeholderBackgroundText: "生い立ち、立場、価値観、現状、人間関係など。外見や話し方は別欄へ",
+    labelLinks: "参考リンク",
+    placeholderLinks: "設定の参考にしたページのURLを1行に1件",
+    labelLinkSummary: "参考リンクのまとめ",
+    placeholderLinkSummary: "参考リンク先の内容のまとめ",
+    labelPortrayalFocus: "演じる時期・状況",
     labelVideoUrls: "参考動画URL",
-    labelSpeechStyle: "話し方の説明",
+    placeholderVideoUrls: "口調や振る舞いの参考にした動画のURLを1行に1件",
+    labelSpeechStyle: "話し方",
+    placeholderSpeechStyle: "口調、語尾、特徴的な言い回しや、それが出る相手・場面",
     labelFirstPerson: "一人称",
-    labelSecondPerson: "二人称",
-    labelCatchphrase: "口癖",
-    labelSpeechMemo: "話し方",
+    placeholderFirstPerson: "例：私、僕、俺",
+    labelSecondPerson: "一般的な二人称",
+    placeholderSecondPerson: "相手全般への呼び方。例：あなた、君、お前",
+    labelSpeechMemo: "話し方の補足規則",
+    placeholderSpeechMemo: "話し方に書いていない言葉遣いのルール",
     labelThemeColor: "テーマカラー",
-    hintThemeColor: "アバターの枠色に使います。未設定なら通常の色です。",
+    themeColorNote: "アバターの枠色に使います。未設定時は通常色です。",
     themeColorUnset: "未設定",
     themeColorClear: "未設定に戻す",
     themeColorPickAria: "テーマカラーを選ぶ",
     themeColorHexAria: "テーマカラー（16進数）",
     themeColorInvalid: "テーマカラーは #rrggbb 形式で入力してください。",
-    labelFlavorLevel: "フレーバー全体の量",
+    labelFlavorLevel: "特徴の出やすさ",
+    flavorLevelNote: "頻度を個別に指定していない特徴に適用されます。",
+    traitsExampleNote: "例：褒められると照れて話題をそらす",
     flavorLevelDescriptions: [
       "出さない",
       "ここぞの場面だけ（ごく控えめ）",
@@ -349,36 +393,59 @@ export const TEXTS = {
       "頻繁に出す",
       "頻繁に出す（強め）",
     ] as readonly string[],
+    traitDisabled: "無効",
     traitFrequencyLabel: "頻度",
     traitFrequencyFollow: "全体に従う",
     traitFrequencyCustom: "全体に従わない",
-    traitFrequencyAria: (i: number, v: string) => `フレーバー特性${i + 1}の頻度を${v}にする`,
-    traitFrequencySliderAria: (i: number) => `フレーバー特性${i + 1}の頻度（0〜5）`,
+    traitFrequencyAria: (i: number, v: string) => `反応・振る舞いの特徴${i + 1}の頻度を${v}にする`,
+    traitFrequencySliderAria: (i: number) => `反応・振る舞いの特徴${i + 1}の頻度（0〜5）`,
     traitScenesLabel: "出る場面",
     traitSceneAria: (i: number, scene: string, active: boolean) =>
-      `フレーバー特性${i + 1}の出る場面「${scene}」を${active ? "外す" : "加える"}`,
+      `反応・振る舞いの特徴${i + 1}の出る場面「${scene}」を${active ? "外す" : "加える"}`,
     traitSceneInputPlaceholder: "場面を自由入力",
-    traitSceneInputAria: (i: number) => `フレーバー特性${i + 1}の出る場面を自由入力`,
+    traitSceneInputAria: (i: number) => `反応・振る舞いの特徴${i + 1}の出る場面を自由入力`,
     traitSceneAdd: "追加",
-    traitSceneAddAria: (i: number) => `フレーバー特性${i + 1}の出る場面を追加`,
+    traitSceneAddAria: (i: number) => `反応・振る舞いの特徴${i + 1}の出る場面を追加`,
     traitScenesLimit: "場面は10件までです。",
-    labelVideoNotes: "性格・態度",
-    labelUserRelationship: "相手との関係",
-    labelCallUserAs: "相手の呼び方",
-    hintOnePerLine: "1行に1件ずつ入力してください。",
-    hintPortrayalFocus: "このキャラクターを演じる前提の姿・状況です。空欄なら指定なしです。",
-    elementKeyAria: (i: number) => `見た目の要素${i + 1}の項目名`,
-    elementValueAria: (i: number) => `見た目の要素${i + 1}の内容`,
-    elementDeleteAria: (i: number) => `見た目の要素${i + 1}を削除`,
-    elementKeyPlaceholder: "項目名（例: 髪）",
+    labelVideoNotes: "行動・態度の補足",
+    placeholderVideoNotes: "他の欄に書いていない行動や態度の特徴",
+    placeholderPortrayalFocus: "例：学生時代、旅に出た直後（空欄なら指定なし）",
+    elementKeyAria: (i: number) => `外見の特徴${i + 1}の項目名`,
+    elementValueAria: (i: number) => `外見の特徴${i + 1}の内容`,
+    elementDeleteAria: (i: number) => `外見の特徴${i + 1}を削除`,
+    elementKeyPlaceholder: "項目名（例：髪）",
     elementValuePlaceholder: "内容",
-    addElement: "＋ 要素を追加",
-    traitNameAria: (i: number) => `フレーバー特性${i + 1}の名前`,
-    traitDeleteAria: (i: number) => `フレーバー特性${i + 1}を削除`,
-    traitNamePlaceholder: "特性の名前",
-    traitExamplesLabel: "例（1行に1件）",
-    traitEnabled: "この特性を有効にする",
-    addTrait: "＋ 特性を追加",
+    addElement: "＋ 特徴を追加",
+    sectionRelations: "他キャラとの関係",
+    relationsNote: "特定の相手に対する関係性・呼び方・接し方を設定します。既定では同席するグループチャットや小説でのみ反映されます。",
+    relationsGroupQuickLabel: "このグループの相手からすぐ追加",
+    relationsGroupOptgroup: "このグループの参加者",
+    relationsOtherOptgroup: "その他の登録キャラ",
+    relationsSelectPlaceholder: "登録キャラから選ぶ（または下で自由入力）",
+    relationsTargetNamePlaceholder: "相手の名前（自由入力も可）",
+    relationsTargetNameAria: (i: number) => `他キャラとの関係${i + 1}の相手名`,
+    relationsSelectAria: (i: number) => `他キャラとの関係${i + 1}の登録キャラ選択`,
+    relationsAttitudePlaceholder: "関係性・呼び方・接し方・口調の違い（例：敬愛する主君。「殿」と呼び、常に敬語で話す）",
+    relationsAttitudeAria: (i: number) => `他キャラとの関係${i + 1}の接し方`,
+    relationsAlwaysInclude: "相手が不在でも設定に含める（重要な相手）",
+    relationsAlwaysIncludeNote: "主君・家族・相棒など、その場に居なくても常に前提としたい相手向け",
+    // 承認画面・差分表示で使う短い表記（生成への入り方は同じ）。
+    relationsAlwaysIncludeShort: "不在でも常に含める",
+    relationsSameSeatOnly: "同席時のみ",
+    relationsTargetLabel: "相手",
+    relationsAttitudeLabel: "関係性・呼び方・接し方",
+    relationsUnlinkedNote: "名前で照合します",
+    relationsDeleteAria: (i: number) => `他キャラとの関係${i + 1}を削除`,
+    relationsMoveUpAria: (i: number) => `他キャラとの関係${i + 1}を上へ移動`,
+    relationsMoveDownAria: (i: number) => `他キャラとの関係${i + 1}を下へ移動`,
+    addRelation: "＋ 関係を追加",
+    traitNameAria: (i: number) => `反応・振る舞いの特徴${i + 1}の名前`,
+    traitDeleteAria: (i: number) => `反応・振る舞いの特徴${i + 1}を削除`,
+    traitNamePlaceholder: "特徴名",
+    traitExamplesLabel: "発話例（1行に1件）",
+    traitExamplesPlaceholder: "表れたときの台詞",
+    traitEnabled: "この特徴を有効にする",
+    addTrait: "＋ 特徴を追加",
   },
 
   // ------------------------------------------------------------ 表示名の変更シート
@@ -433,7 +500,7 @@ export const TEXTS = {
     running: "取り込み中…",
     runningBanner: (elapsed: string) =>
       elapsed ? `アバター管理から一括取り込み中です…（${elapsed}経過）` : "アバター管理から一括取り込み中です…",
-    runningNote: "取り込み中です。完了するまでしばらくお待ちください。このシートを閉じても取り込みは続きます。",
+    runningNote: "取り込み中です。完了するまでしばらくお待ちください。この画面を離れても取り込みは続きます。",
     doneBanner: (note: string) => (note ? `${IMPORT_DONE}${note}` : IMPORT_DONE),
     failedBanner: (note: string) => (note ? `${IMPORT_FAILED}${note}` : IMPORT_FAILED),
     doneNote: (note: string) => (note ? note : IMPORT_DONE),
@@ -445,6 +512,8 @@ export const TEXTS = {
   categoryPush: {
     button: "カテゴリをアバター管理へ反映",
     desc: "このアプリで登録したカテゴリ割り当てをアバター管理の同名プロファイルへ適用します。",
+    linkOff: AVATAR_LINK_OFF,
+    toolRequired: AVATAR_TOOL_REQUIRED,
     running: "反映中…",
     runningBanner: (elapsed: string) =>
       elapsed ? `カテゴリをアバター管理へ反映中です…（${elapsed}経過）` : "カテゴリをアバター管理へ反映中です…",
@@ -489,6 +558,7 @@ export const TEXTS = {
       name_mismatch: "見直し結果のキャラクター名が対象と一致しませんでした",
       id_mismatch: "見直し結果のプロファイルIDが元のものと変わっていました",
       invalid_profile: "見直し結果から設定を構築できませんでした",
+      garbled: "見直し結果に文字化けが含まれていました",
       no_source_json: "元の設定JSONが保持されていないため、見直しできませんでした",
       character_not_found: "キャラクターが見つかりませんでした",
     } as Record<string, string>,
@@ -586,9 +656,15 @@ export const TEXTS = {
     revertedNote: (date: string) => `${date} に取り消され、変更前の設定に戻っています。`,
     rereviewBadge: "再レビュー",
     tidyBadge: "指示書整理",
+    autoCreateBadge: "自動作成",
+    autoCreateFeedbackHeading: "説明・修正指示",
     tidyFeedbackHeading: "整理の内容",
     awaitingNote:
       "見直しが終わりました。差分と改訂の意図を確認して、承認すると設定に適用されます。",
+    // 承認待ちでは差分を一番上に出し、対象・指摘・改訂の意図・生成記録は
+    // この見出しの下に折りたたみ（初期状態は閉）で置く。
+    detailSectionHeading: REVIEW_DETAIL_HEADING,
+    promptResponseHeading: "生成記録",
     approveButton: "承認して適用",
     rejectButton: "却下",
     approveConfirm: "このレビュー結果を設定に適用しますか？",
@@ -630,6 +706,25 @@ export const TEXTS = {
   // ------------------------------------------------------------ レビュー結果の確認待ち（メインページ）
   reviewApproval: {
     cellText: (name: string) => `${name}のレビュー結果の確認待ちです`,
+    // 進行中レビュー（見直しが終わるまで）のセル。自動作成の作成中セルと
+    // 同じく青地で、承認待ちの赤セルと区別する。種別ごとに何をしているか
+    // を示し、ログイン待ち・制限待ちは理由を添える（自動作成セルと同じ
+    // 文面の形）。
+    reviewingCell: (name: string) => `「${name}」をレビュー中です`,
+    reviewingCellAuthWait: (name: string) => `「${name}」をレビュー中です（ログイン待ち）`,
+    reviewingCellRateWait: (name: string) => `「${name}」をレビュー中です（制限待ち）`,
+    settingsReviewingCell: (name: string) => `「${name}」の設定全体をレビュー中です`,
+    settingsReviewingCellAuthWait: (name: string) => `「${name}」の設定全体をレビュー中です（ログイン待ち）`,
+    settingsReviewingCellRateWait: (name: string) => `「${name}」の設定全体をレビュー中です（制限待ち）`,
+    novelReviewingCell: (name: string) => `小説レビューで「${name}」の設定を見直し中です`,
+    novelReviewingCellAuthWait: (name: string) => `小説レビューで「${name}」の設定を見直し中です（ログイン待ち）`,
+    novelReviewingCellRateWait: (name: string) => `小説レビューで「${name}」の設定を見直し中です（制限待ち）`,
+    rereviewingCell: (name: string) => `「${name}」を再レビュー中です`,
+    rereviewingCellAuthWait: (name: string) => `「${name}」を再レビュー中です（ログイン待ち）`,
+    rereviewingCellRateWait: (name: string) => `「${name}」を再レビュー中です（制限待ち）`,
+    tidyingCell: (name: string) => `「${name}」の設定を指示書に沿って整理中です`,
+    tidyingCellAuthWait: (name: string) => `「${name}」の設定を指示書に沿って整理中です（ログイン待ち）`,
+    tidyingCellRateWait: (name: string) => `「${name}」の設定を指示書に沿って整理中です（制限待ち）`,
     cellButton: "確認",
     cellAria: (name: string) => `${name}のレビュー結果を確認する`,
     sheetTitle: (name: string) => `${name}のレビュー結果`,
@@ -638,10 +733,10 @@ export const TEXTS = {
     note: "承認するとこの変更が設定に適用されます。",
     approveButton: "承認して適用",
     rejectButton: "却下",
-    // 承認・却下ボタンはウィンドウの上下に置くため、読み上げ名で区別する。
+    // 承認ボタンはウィンドウの上下に置くため、読み上げ名で区別する。
+    // 却下は下部にだけ置く。
     approveButtonTopAria: "承認して適用（上部）",
     approveButtonBottomAria: "承認して適用（下部）",
-    rejectButtonTopAria: "却下（上部）",
     rejectButtonBottomAria: "却下（下部）",
     approving: "適用中…",
     rejecting: "却下中…",
@@ -659,6 +754,7 @@ export const TEXTS = {
     cellText: (title: string) => `小説「${title}」が完成しました！`,
     cellButton: "開く",
     cellAria: (title: string) => `小説「${title}」を開く`,
+    dismissAria: (title: string) => `小説「${title}」の完成通知を閉じる`,
   },
 
   // ------------------------------------------------------------ 自動レビューの結果（会話画面）
@@ -709,6 +805,7 @@ export const TEXTS = {
     engineCopilot: "GitHub Copilot",
     engineCodex: "Codex CLI",
     engineGemini: "Gemini",
+    engineAntigravity: "Antigravity CLI",
     start: "生成",
     starting: "開始中…",
     startFailed: "再生成を開始できませんでした",
@@ -761,9 +858,9 @@ export const TEXTS = {
     charactersSectionAria: "個人チャット",
     charactersHeading: "個人チャット",
     addCharacter: "追加",
-    other: "その他",
-    otherMenuAria: "その他のメニュー",
-    otherMenuTitle: "その他",
+    other: "設定",
+    otherMenuAria: "設定メニュー",
+    otherMenuTitle: "設定",
     exportCharacters: "キャラ情報を出力",
     exportCharactersDesc: "キャラクターを選んで、設定JSONをファイルに書き出します",
     categoryManageDesc: "カテゴリの追加・名前変更・削除と、親子関係の設定をします",
@@ -771,25 +868,26 @@ export const TEXTS = {
     searchLabel: "キャラ名で検索",
     searchPlaceholder: "キャラ名で検索",
     searchEmpty: "検索に一致するキャラクターはいません。",
-    sortAdded: "追加順",
+    sortNewest: "新しい順",
+    sortOldest: "古い順",
+    sortRecent: "最近話した順",
     sortGojuon: "五十音順",
-    sortRecent: "最近使用した順",
     sortCategory: "カテゴリ順",
-    sortDirLabel: "並び順の向き",
-    sortAsc: "昇順",
-    sortDesc: "降順",
     openChatAria: (name: string, unread: number) =>
       `${name}とのチャットを開く${unread > 0 ? `（未読の返信${unread}件）` : ""}`,
     favoriteMarkAria: "お気に入り",
     settingsAria: (name: string) => `${name}の設定`,
     noCharacters:
-      "まだキャラクターがいません。アバター総合管理のプロファイルを取り込むか、書き出しJSONを貼って追加できます。",
+      "まだキャラクターがいません。「キャラクターを追加」から作成するか、アバター管理から一括取り込みできます。",
     bulkImport: "アバター管理から一括取り込み",
     bulkImportDesc: "アバター総合管理の現在のプロファイルをまとめて取り込みます（画像つき）",
+    bulkImportLinkOff: AVATAR_LINK_OFF,
+    bulkImportToolRequired: AVATAR_TOOL_REQUIRED,
     importStarted:
       "取り込みを開始しました。反映まで少し時間がかかります。この画面は自動で更新されます。",
     importStartedShort: "取り込みを開始しました。反映まで少し時間がかかります。",
-    addByJson: "書き出しJSONで追加",
+    // キャラが居ない時の大きな追加ボタン。行き先は見出しの「追加」と同じ。
+    addCharacterFull: "キャラクターを追加",
     categoryFilterEmpty:
       "このカテゴリのキャラクターはいません。キャラの設定メニュー「カテゴリを設定」から分類できます。",
     groupsSectionAria: "グループチャット",
@@ -823,12 +921,14 @@ export const TEXTS = {
     pageIndicator: (page: number, count: number, total: number) =>
       `${page} / ${count} ページ（全${total}件）`,
     footerNote:
-      "発言を送るとAIが自動で返信を書きます（数分かかることがあります）。生成に渡される履歴は直近20発言までです",
+      "発言を送るとAIが自動で返信を書きます（数分かかることがあります）。",
     globalSettingsAria: "全体設定",
     globalSettingsHeading: "全体設定",
     notifyReply: "返信が届いたらMuseに通知する",
     notifyReplyDesc:
       "ONにするとキャラからの返信が届いた時に、Museからメッセージが送られます。なおログイン切れで生成に失敗した場合はOFFでも通知されます。",
+    advanced: "上級者向け",
+    promptsButton: "プロンプトを見る",
     replyEngine: "返信を考えるAI",
     replyEngineDesc:
       "すべてのチャットの返信生成・小説の生成に使うAIです。自動の議題作成には影響しません。",
@@ -840,25 +940,35 @@ export const TEXTS = {
     engineCopilot: "GitHub Copilot",
     engineCodex: "Codex CLI",
     engineGemini: "Gemini",
+    engineAntigravity: "Antigravity CLI",
     claudeModel: "Claudeのモデル",
     copilotModel: "Copilotのモデル",
     codexModel: "Codexのモデル",
     geminiModel: "Geminiのモデル",
+    antigravityModel: "Antigravity CLIのモデル",
     engineClaudeCaution:
-      "Claudeの注意点: 生成にはClaudeの契約とログインが必要です。ログインが切れると返信が作れなくなります。生成は履歴とは完全に切り離されたヘッドレス実行で行われるため、普段の会話の記憶や人格がキャラの返信に混ざることはありません。キャラ設定と会話履歴だけを材料に返信を作ります。",
+      "Claudeの契約とClaude Codeへのログインが必要です。普段の会話とは別に、キャラ設定と会話履歴を分けて渡します。長文の生成では契約の利用枠を多く消費し、上限に達すると枠が回復するまで生成が止まります。",
     engineMuseCaution:
-      "Museの注意点: 生成は実行側のMuseがそのまま自分で考えて行います。実行側は生成専用ではなくエージェント側で要約されて渡ることもあるため、専用の生成プロセスで作るAIよりキャラの再現精度が落ちることがあります。",
+      "現在のMuseが直接生成するため、別のサービスへのログインやAPIキーの設定は不要です。キャラ設定や会話履歴が要約されて伝わる場合があり、細かな口調や関係性の再現に影響することがあります。",
     engineCopilotCaution:
-      "GitHub Copilotのメリット: 課金中のCopilot枠を使え、GPT・Claude・Geminiなどモデルを選べます。デメリット: システムプロンプトを分離して渡せないため、キャラ設定と会話履歴を連結して渡します。その分、履歴に引っ張られて設定から外れやすくなる可能性があります。また月次AIクレジットを消費し、小説のような長文生成は消費が重くなります。使うにはCopilot CLIへのログインが別途必要で、認証が切れたりクレジットを使い切ったりすると生成が止まります。",
+      "Copilot CLIにログインすると、契約に応じてGPT・Claude・Geminiなどを選べます。キャラ設定と会話履歴はまとめて渡します。長文の生成では月ごとのAIクレジットを多く消費します。",
     engineCodexCaution:
-      "Codex CLIのメリット: ChatGPTの契約枠（Plus等）でGPT系モデルを使えます。システムプロンプトを分離して渡せるため、キャラ設定が会話履歴に引っ張られにくくなります。デメリット: ChatGPTの使用量枠を消費し、小説のような長文生成は消費が重くなります。使うにはCodex CLIへのログインが別途必要で、認証が切れたり使用量上限に達したりすると生成が止まります。",
+      "Codex CLIにログインすると、ChatGPTの契約枠でGPT系モデルを使えます。キャラ設定と会話履歴は分けて渡します。長文の生成では利用枠を多く消費し、上限に達すると枠が回復するまで生成が止まります。",
+    engineAntigravityCaution:
+      "Antigravity CLIにログインすると、Google AI Proなどの契約枠でGemini系モデルを使えます。キャラ設定と会話履歴はまとめて渡します。利用枠は5時間ごとに回復し、週の上限もあります。超過分の有料クレジットは使いません。",
     engineGeminiCaution:
-      "Geminiのメリット: システムプロンプトを分離して渡せるためキャラ設定が会話履歴に引っ張られにくく、モデルも幅広く選べます。デメリット: トークン課金で、思考トークンも含まれるため長文生成は費用が積み上がります。無料枠は使えるモデルと上限が限られ、送信内容と返答が製品改善に使われます。使うにはGemini APIキーの設定が別途必要で、キーが無い・無効な場合や上限に達した場合は生成が止まります。Web検索はAPIキーを直接使う環境でのみ効き、接続ヘルパー経由の環境では検索なしで生成します。",
+      "Gemini APIへの接続設定が必要です。キャラ設定と会話履歴を分けて渡します。従量課金では思考トークンも料金に含まれ、無料枠では入力と返答が製品改善に使われる場合があります。Web検索はAPIキーを直接使う場合のみ有効です。",
     globalSettingsSaveFailed: "設定の保存に失敗しました。もう一度お試しください。",
     avatarLink: "アバター管理との連携",
     avatarLinkDesc:
-      "ONの時は、アバター管理からの一括取り込みとカテゴリの反映が使えます。OFFにするとそれらの導線が消え、連携先からの受け取りも止まります。書き出しJSONを貼る手動の取り込みはOFFでも使えます。",
-    avatarToolRequired: "アバター管理ツールが必要です",
+      "ONの時は、アバター管理からの一括取り込みとカテゴリの反映が使えます。OFFにするとそれらの導線はグレーアウトし、連携先からの受け取りも止まります。書き出しJSONを貼る手動の取り込みはOFFでも使えます。",
+    avatarToolRequired: AVATAR_TOOL_REQUIRED,
+    // 未接続時のMuseへの依頼文は全体設定のこの説明文だけに出す。
+    // 一括取り込み・カテゴリ反映など他の導線は短い理由文のまま。
+    // 依頼文は、そのままMuseへ送っても誤解されない形にする
+    // （連携先の特定と設定、見つからない場合の提案まで含める）。
+    avatarLinkToolRequired:
+      "アバター管理ツールがこの環境に接続されていません。Museに「キャラクターチャットのアバター管理との連携が使えるよう、この環境のアバター管理Spaceを特定して連携先として設定して。見つからない場合はどうすればよいか提案して」と頼んでください。",
     groupAutoDelete: "古いグループチャットを自動削除",
     groupRetention: "チャット保持期間",
     groupRetentionPeriod: "保持期間",
@@ -889,23 +999,28 @@ export const TEXTS = {
     customAria: "モデル名（自由入力）",
     customRequired: "モデル名を入力してください。",
     customInvalid: "使えるのは英数字と . _ - / : @ + だけです（100文字まで、先頭は英数字）。",
+    // 警告文の依頼文は、そのままMuseへ送っても誤解されない形にする。
+    // 「○○を設定して」だけだと、アプリ側でそのAIを選択する依頼と
+    // 取り違えられるため、何が足りないか（導入／ログイン／再ログイン／
+    // APIキー）と目的（キャラクターチャットの生成に使う）を明記する。
     engineNames: {
-      claude: "Claude",
-      copilot: "GitHub Copilot",
+      claude: "Claude Code",
+      copilot: "GitHub Copilot CLI",
       codex: "Codex CLI",
       gemini: "Gemini",
+      antigravity: "Antigravity CLI",
     } as Record<string, string>,
     notInstalled: (name: string) =>
-      `${name}は未設定です（見つかりません）。Museに「${name}を設定して」と頼んでください。`,
+      `${name}がこの環境に導入されていません。Museに「キャラクターチャットの生成に使えるよう、${name}を導入してログインまで済ませて」と頼んでください。`,
     notLoggedIn: (name: string) =>
-      `${name}は未設定です（ログインしていません）。Museに「${name}を設定して」と頼んでください。`,
+      `${name}にログインしていません。Museに「キャラクターチャットの生成に使えるよう、${name}へログインして設定して」と頼んでください。`,
     authExpired: (name: string) =>
-      `${name}のログインが切れています。Museに「${name}へ再ログインして」と頼んでください。`,
+      `${name}のログインが切れています。Museに「キャラクターチャットの生成に使えるよう、${name}へ再ログインして」と頼んでください。`,
     // Gemini はログインではなくAPIキー方式のため、警告文を分ける。
     geminiNotSet:
-      "Geminiは未設定です（APIキーがありません）。Museに「Geminiを設定して」と頼んでください。",
+      "Gemini APIキーが設定されていません。Museに「キャラクターチャットの生成に使えるよう、Gemini APIキーを設定して」と頼んでください。",
     geminiAuthExpired:
-      "GeminiのAPIキーが無効です。Museに「Geminiを設定し直して」と頼んでください。",
+      "Gemini APIキーが無効です。Museに「キャラクターチャットの生成に使えるよう、Gemini APIキーを設定し直して」と頼んでください。",
   },
 
   // ------------------------------------------------------------ スケジューリング
@@ -998,13 +1113,13 @@ export const TEXTS = {
     heading: "小説",
     createButton: "新規作成",
     sortLabel: "並び替え",
-    sortCreated: "作成順",
-    sortViewed: "閲覧順",
-    sortName: "名前順",
-    sortDirLabel: "並び順の向き",
-    sortAsc: "昇順",
-    sortDesc: "降順",
+    sortNewest: "新しい順",
+    sortOldest: "古い順",
+    sortRecentlyRead: "最近読んだ順",
+    sortGojuon: "五十音順",
     empty: "まだ作品がありません。「新規作成」から最初の作品を作れます。",
+    // キャラが居ない間は「新規作成」をグレーアウトするため、案内も差し替える。
+    emptyNoCharacters: "まだ作品がありません。先にキャラクターを追加してください。",
     listLoadFailed: "作品一覧の読み込みに失敗しました。",
     statusLabels: {
       planning: "構想中",
@@ -1019,8 +1134,12 @@ export const TEXTS = {
     workLabels: {
       plan: "構想生成",
       plan_chapter: "構想生成（章別シーン割り）",
+      plan_critique: "構想の批評",
+      style_design: "作品の文体設計",
+      continuity: "状態記録・整合性検査",
       plan_review: "構想の再生成",
       research: "リサーチ",
+      pre_research: "事前リサーチ",
       material: "執筆用資料の生成",
       scene: "シーン生成",
       summary: "要約生成",
@@ -1031,11 +1150,35 @@ export const TEXTS = {
       cover: "表紙画像の生成",
     } as Record<string, string>,
     workStatus: (label: string) => `生成中: ${label}`,
-    workAuthWait: (label: string) => `ログイン待ち: ${label}（再ログイン後に自動で再開します）`,
-    workRateWait: (label: string, when: string) =>
-      when ? `制限待ち: ${label}（${when}に自動で再開します）` : `制限待ち: ${label}（使用量上限のリセット後に自動で再開します）`,
+    // ログイン待ち・制限待ちは、止まっている理由（どのAIの認証／
+    // 使用量上限か）まで出す。Gemini はログインではなくAPIキー方式の
+    // ため「APIキー認証待ち」と言い分ける。engineName が空の時は
+    // 従来の汎用表示に倒す。
+    workAuthWait: (label: string, engineName: string, gemini: boolean) =>
+      gemini
+        ? `APIキー認証待ち: ${label}（GeminiのAPIキーを設定し直すと自動で再開します）`
+        : engineName
+          ? `ログイン待ち: ${label}（${engineName}へ再ログインすると自動で再開します）`
+          : `ログイン待ち: ${label}（再ログイン後に自動で再開します）`,
+    workRateWait: (label: string, when: string, engineName: string) =>
+      engineName
+        ? when
+          ? `制限待ち: ${label}（${engineName}の使用量上限のため、${when}に自動で再開します）`
+          : `制限待ち: ${label}（${engineName}の使用量上限のリセット後に自動で再開します）`
+        : when
+          ? `制限待ち: ${label}（${when}に自動で再開します）`
+          : `制限待ち: ${label}（使用量上限のリセット後に自動で再開します）`,
     workPending: (label: string) => `生成待ち: ${label}`,
-    rateWaitList: (when: string) => `制限待ち（${when} 再開予定）`,
+    authWaitList: (engineName: string, gemini: boolean) =>
+      gemini ? "Gemini APIキー認証待ち" : engineName ? `${engineName} ログイン待ち` : "ログイン待ち",
+    rateWaitList: (when: string, engineName: string) =>
+      engineName
+        ? when
+          ? `${engineName}の使用量上限で制限待ち（${when} 再開予定）`
+          : `${engineName}の使用量上限で制限待ち`
+        : when
+          ? `制限待ち（${when} 再開予定）`
+          : "制限待ち",
     progress: (done: number, total: number) => `${done} / ${total} シーン`,
     // 完成した作品では全シーンが揃っているため、進捗ではなくシーン数
     // だけを示す（一覧・作品ページの本文欄で使う）。
@@ -1059,6 +1202,8 @@ export const TEXTS = {
     mainCharacters: "メインの登場人物",
     mainCharactersDesc: "登録キャラクターから選びます（最大16人）。他に物語に必要な人物は、構想の時にAIが追加します。",
     mainCharactersEmpty: "キャラクターがまだ登録されていません。",
+    charactersLoading: "キャラクターを読み込み中…",
+    discardInputConfirm: "復帰した入力途中の内容をすべて消しますか？",
     selectedCount: (n: number) => `${n}人選択中（最大16人）`,
     searchCharacters: "キャラ名で検索",
     length: "長さ",
@@ -1115,11 +1260,11 @@ export const TEXTS = {
     aiCopilot: "GitHub Copilot",
     aiCodex: "Codex CLI",
     aiGemini: "Gemini",
+    aiAntigravity: "Antigravity CLI",
     createSubmit: "構想を作る",
     creating: "作成中…",
     errNoCharacter: "メインの登場人物を1人以上選んでください",
     errTooManyCharacters: "メインの登場人物は最大16人です",
-    errIntervalRequired: "構想レビューをスキップする場合は、生成間隔を指定してください",
     errWeekly: "曜日を1つ以上と時刻を指定してください",
     createFailed: "作成に失敗しました",
     // 作品画面
@@ -1173,8 +1318,14 @@ export const TEXTS = {
     scenePlaceTime: (p: string) => `場所と時間: ${p}`,
     sceneTurning: (p: string) => `転換点: ${p}`,
     sceneTargetChars: (n: number) => `目安 ${n}字`,
+    sceneTimeline: (s: string) => `時間軸: ${s}`,
+    sceneSourceFacts: (s: string) => `採用資料の事実: ${s}`,
     sceneBelief: (s: string) => `語り手が信じていること: ${s}`,
     sceneErrand: (s: string) => `まだ済んでいない用事: ${s}`,
+    styleDesignHeading: "作品の文体設計",
+    sceneDrive: (v: string) => `動機・葛藤：${v}`,
+    sceneShift: (v: string) => `感情や関係の変化：${v}`,
+    scenePace: (v: string) => `緩急：${v}`,
     sceneSurroundings: (s: string) => `今、目の前にあるもの: ${s}`,
     // シーン生成の対象範囲。
     sceneRange: (nos: number[]) =>
@@ -1199,7 +1350,7 @@ export const TEXTS = {
     revertConfirmTitle: "構想を前の版に戻しますか",
     revertConfirmBody: "戻した版が現在の構想になります。戻した版の不足情報について再リサーチを行います。",
     memoReviewHeading: "作品メモへの指摘（再リサーチ）",
-    memoReviewDesc: "不足や誤りがあれば、調べ直してほしい事を書いてください。AIがWeb検索で調べ直し、作品メモを更新します。執筆中の場合は、次のシーンの生成は再リサーチの完了まで待たせます。",
+    memoReviewDesc: "不足や誤りがあれば、調べ直してほしい事を書いてください。AIがWeb検索で調べ直し作品メモを更新します。執筆中の場合は、次のシーンの生成は再リサーチの完了まで待たせます。",
     memoReviewPlaceholder: "例: 舞台になる駅の構造を調べてほしい",
     memoReviewSubmit: "再リサーチを依頼する",
     memoHeading: "作品メモ",
@@ -1304,6 +1455,13 @@ export const TEXTS = {
     readerOrientationHorizontal: "横書き",
     readerOrientationVertical: "縦書き",
     readerOrientationSaveFailed: "文字の向きを保存できませんでした。",
+    // 改行時の空き（生成AIによる空行の有無を表示側でそろえる。
+    // 2行以上空いている所はどの選択でもそのまま）
+    readerBlankLineOption: "改行の空き",
+    readerBlankLineAsIs: "そのまま",
+    readerBlankLineSpaced: "一行空ける",
+    readerBlankLineCompact: "詰める",
+    readerBlankLineSaveFailed: "改行の空きを保存できませんでした。",
     readerNextPageAria: "次のページへ",
     readerPrevPageAria: "前のページへ",
     readerPageIndicator: (page: number, total: number) => `${page} / ${total}`,
@@ -1312,10 +1470,12 @@ export const TEXTS = {
     readerPageSliderAria: "ページ移動",
     readerFontOption: "フォント",
     readerTypographyFor: (orientationLabel: string) => `（${orientationLabel}用）`,
-    readerFontStandard: "標準",
+    readerFontShipporiMincho: "しっぽり明朝",
+    readerFontBizUdMincho: "BIZ UD明朝",
+    readerFontKleeOne: "クレー One",
     readerFontGothic: "ゴシック",
-    readerFontMincho: "明朝体",
     readerFontMaru: "丸ゴシック",
+    readerFontStandard: "標準",
     readerFontSaveFailed: "フォントを保存できませんでした。",
     readerFontSizeOption: "文字サイズ",
     readerFontSizeValue: (size: number) => `${size}px`,
@@ -1351,11 +1511,20 @@ export const TEXTS = {
     // 未完了の生成仕事がある間は再推敲を開始できない。その理由を
     // 再推敲フォームの中に表示する（ボタンも無効化する）。
     rePolishBlocked: (label: string) => `${label}中です。終わってから再推敲できます。`,
-    rePolishBlockedAuthWait: (label: string) => `${label}がログイン待ちです。再ログインして、その作業が終わってから再推敲できます。`,
-    rePolishBlockedRateWait: (label: string, when: string) =>
-      when
-        ? `${label}が制限待ちです。${when}に再開して、その作業が終わってから再推敲できます。`
-        : `${label}が制限待ちです。再開して、その作業が終わってから再推敲できます。`,
+    rePolishBlockedAuthWait: (label: string, engineName: string, gemini: boolean) =>
+      gemini
+        ? `${label}がGeminiのAPIキー認証待ちです。APIキーを設定し直して、その作業が終わってから再推敲できます。`
+        : engineName
+          ? `${label}が${engineName}のログイン待ちです。再ログインして、その作業が終わってから再推敲できます。`
+          : `${label}がログイン待ちです。再ログインして、その作業が終わってから再推敲できます。`,
+    rePolishBlockedRateWait: (label: string, when: string, engineName: string) =>
+      engineName
+        ? when
+          ? `${label}が${engineName}の使用量上限で制限待ちです。${when}に再開して、その作業が終わってから再推敲できます。`
+          : `${label}が${engineName}の使用量上限で制限待ちです。再開して、その作業が終わってから再推敲できます。`
+        : when
+          ? `${label}が制限待ちです。${when}に再開して、その作業が終わってから再推敲できます。`
+          : `${label}が制限待ちです。再開して、その作業が終わってから再推敲できます。`,
     // 完成作品へのレビュー（作品レビュー）
     workReviewHeading: "作品レビュー",
     workReviewDesc: "完成した作品へのレビューを残せます。これにより作品内容が書き換わる事はありません。",
@@ -1406,7 +1575,9 @@ export const TEXTS = {
     exportMd: "mdで出力",
     exportJson: "JSONで出力",
     exportJsonIncludeCover: "JSONに表紙画像を埋め込む",
-    exportJsonDesc: "作品設定・構想・作品メモ・紹介文・本文全文を含むJSONです。小説一覧から取り込めます。",
+    exportJsonDesc: "本文・設定・構想・作品メモなどを保存します。小説一覧から取り込めます。",
+    exportJsonDevelopment: "JSONに開発向け情報を含む",
+    exportJsonWarning: "プロンプト、キャラ設定、AIの応答、修正前の本文なども保存します。共有前に内容をご確認ください。",
     // 小説JSONの取り込み（一覧から）
     importButton: "作品を取り込む",
     importTitle: "小説JSONを取り込む",
@@ -1471,7 +1642,7 @@ export const TEXTS = {
   queue: {
     title: "生成待ちキュー",
     description:
-      "いま生成を待っている・生成の途中のものの一覧です。古い順に並びます。終わったものは自動で消えます。「ログイン待ち」は生成AIのログイン切れで止まっているもので、再ログイン後に自動で再開します。「制限待ち」は生成AIの使用量上限で止まっているもので、表示の時刻に自動で再開します。各項目はキャンセルできます。",
+      "いま生成を待っている・生成の途中のものの一覧です。古い順に並びます。終わったものは自動で消えます。「ログイン待ち」は生成AIのログイン切れで止まっているもので、再ログイン後に自動で再開します（GeminiはAPIキー方式のため「APIキー認証待ち」と出ます）。「制限待ち」は生成AIの使用量上限で止まっているもので、表示の時刻に自動で再開します。各項目はキャンセルできます。",
     empty: "いま生成待ちのものはありません。",
     kindLabels: {
       reply: "返信生成",
@@ -1480,6 +1651,7 @@ export const TEXTS = {
       topic: "議題作成",
       novel: "小説生成",
       voice: "音声生成",
+      character_create: "キャラ自動作成",
     } as Record<string, string>,
     statusLabels: {
       pending: "待機中",
@@ -1495,6 +1667,11 @@ export const TEXTS = {
     originLabel: (origin: string) => `由来: ${origin}`,
     queuedAtLabel: (when: string) => `投入: ${when}`,
     resumeAtLabel: (when: string) => `再開予定: ${when}`,
+    // ログイン待ち・制限待ちの理由（どのAIの認証／使用量上限か）。
+    authWaitBadgeGemini: "APIキー認証待ち",
+    authWaitReason: (engineName: string, gemini: boolean) =>
+      gemini ? "GeminiのAPIキー認証待ち" : `${engineName}のログイン待ち`,
+    rateWaitReason: (engineName: string) => `${engineName}の使用量上限`,
     scheduleDetail: (name: string) => `スケジュール「${name}」`,
     polishDetail: "推敲中",
     polishScheduleDetail: (name: string) => `推敲中・スケジュール「${name}」`,
@@ -1510,11 +1687,16 @@ export const TEXTS = {
     cancelConfirmBack: "戻る",
   },
 
-  // ------------------------------------------------------------ キャラ取り込みシート
+  // ------------------------------------------------------------ キャラクターを追加ページ
   importSheet: {
     title: "キャラクターを追加",
+    autoButton: "自動で作成する",
+    autoButtonNote: "簡単な説明を入れるだけで、Museが設定を作ります。",
+    manualButton: "手動で作成する",
+    manualButtonNote: "設定の項目を自分で入力して作成します。",
+    importHeading: "取り込んで作成",
     description:
-      "書き出しJSONを貼るか、端末の .json ファイルを選ぶとキャラクターを追加できます。複数人分が入ったファイルもそのまま取り込めます。",
+      "書き出しJSONを貼るか、端末の .json ファイルを選ぶとキャラクターを追加できます。ファイルは複数選べます。",
     jsonLabel: "書き出しJSON",
     addedNotice: (name: string) => `「${name}」を追加しました。`,
     updatedNotice: (name: string) =>
@@ -1522,7 +1704,7 @@ export const TEXTS = {
     importFailed: "取り込みに失敗しました",
     jsonRequired: "JSONを貼ってください。",
     importButton: "取り込む",
-    fileButton: "ファイルから選ぶ（.json）",
+    fileButton: "ファイルから選ぶ（.json・複数可）",
     fileImporting: "ファイルを取り込んでいます…",
     fileReadFailed: "ファイルを読み取れませんでした。",
     fileNoCharacters: "ファイルに取り込めるキャラクターが含まれていません。",
@@ -1530,28 +1712,194 @@ export const TEXTS = {
       `ファイルから取り込みました（追加 ${added}件・更新 ${updated}件）。`,
     multiPartial: (added: number, updated: number, failedNames: string[]) =>
       `追加 ${added}件・更新 ${updated}件を取り込みましたが、${failedNames.length}件は取り込めませんでした（${failedNames.join("、")}）。`,
-    createNewButton: "一から作成する",
-    // 生成用プロンプトのコピー: 指示書＋形式説明を外部AIへ
-    // 貼って設定JSONを作らせるためのもの。
-    generationPromptButton: "AI生成用プロンプトをコピー",
-    generationPromptNote:
-      "外部AIに貼ると、設定の指示書に沿った設定JSONを作らせられます。末尾に対象キャラを書いてください。",
-    generationPromptCopied: "コピーしました。",
-    generationPromptFailed:
-      "コピーできませんでした。下のテキストを長押し（または全選択）してコピーしてください。",
-    generationPromptLoadFailed:
-      "プロンプトを取得できませんでした。もう一度お試しください。",
-    generationPromptTextAria: "AI生成用プロンプトの本文",
+    // 入力途中の控えの復帰
+    restoredNotice: "前回の入力を復帰しました。",
+    draftLoading: "入力途中の控えを確認しています…",
+    draftLoadFailed: "入力途中の控えを読み込めませんでした。読み込めるまで、入力は保存されません。",
+    discardInput: "入力を消す",
+    discardInputConfirmTitle: "入力を消す",
+    discardInputSectionNames: {
+      auto: "自動作成",
+      manual: "手動作成",
+      importJson: "取り込みJSON",
+    },
+    discardInputConfirm: (sectionName: string) =>
+      `${sectionName}の入力途中の内容を消しますか？`,
+    discardInputDo: "消す",
   },
 
-  // ------------------------------------------------------------ キャラ新規作成シート
+  // ------------------------------------------------------------ キャラ手動作成
   createCharacter: {
-    title: "キャラクターを作成",
-    sheetAria: "キャラクターを一から作成する",
+    title: "手動で作成する",
+    sheetAria: "キャラクターを手動で作成する",
     intro:
-      "名前だけ必須で、他の項目は空でも作成できます。作成したキャラクターは、取り込んだキャラクターと同じようにチャット・カテゴリ・レビューの対象になり、キャラ情報の出力でJSONも書き出せます。",
+      "名前だけ必須で他は全て埋める必要はありません。入力した内容に応じて喋り方が変化します",
     submit: "作成する",
     submitting: "作成中…",
+    imageHeading: "画像",
+    imageNote: "選ぶと、作成と同時にキャラクターの画像になります。",
+  },
+
+  // ------------------------------------------------------------ キャラ自動作成
+  characterAutoCreate: {
+    title: "自動で作成する",
+    intro:
+      "名前と説明を入れると、Museがキャラクター設定を作ります。終わったら内容を見て承認してください。",
+    nameLabel: "名前",
+    namePlaceholder: "キャラクター名",
+    nameRequired: "名前を入力してください。",
+    descriptionLabel: "説明",
+    descriptionPlaceholder:
+      "どんなキャラクターか書いてください。性格・口調・特徴など、思いつく限りで構いません。",
+    descriptionRequired: "説明を入力してください。",
+    // 見出しに「関係性」は含めない（関係・呼び方項目は廃止済み）。
+    tipsButton: "入力のコツ",
+    tipsTitle: "入力のコツ",
+    tipsCloseAria: "入力のコツを閉じる",
+    tipsIntro:
+      "名前と説明を手掛かりに、性格・話し方・特徴などの細かい設定を組み立てます。作品名だけでも、調べて補います。作り込みたい時は次のポイントを参考にしてください。",
+    tipsItems: [
+      {
+        heading: "1. 箇条書き・メモ書きでOK",
+        body: "きれいな文章に整える必要はありません。思いついた要素を箇条書きで並べるだけで良いです",
+      },
+      {
+        heading: "2. 口調・セリフ例があると精度が上がる",
+        body: "一人称や喋り方(敬語・タメ語など)に加えて、具体的なセリフ例を入れると話し方がぶれにくくなります。性格は「優しい」だけでなく「困っている人を見ると放っておけない」のように行動で書くと特徴が活きます。",
+      },
+      {
+        heading: "3. 足りない設定はAIが補う",
+        body: "作品名など手掛かりがあれば調べて補い、オリジナルでも方向性に沿って不足を考えます。決めてほしい部分や変えてほしくない部分は明記してください。\nまた作成後に内容をレビューして直してもらう事も出来ます。",
+      },
+      {
+        heading: "4. 設定資料や参考URLがあれば貼る",
+        body: "手元に設定メモやプロフィール資料、参考になるページのURLなどがある場合は、そのまま貼り付けると具体的な情報を拾いやすくなります。",
+      },
+      {
+        heading: "5. 画像を入れる",
+        body: "画像を指定すると、髪型や服装など見た目の特徴も読み取って設定へ反映されます。",
+      },
+    ],
+    tipsExamplesHeading: "記入例",
+    tipsExamples: [
+      {
+        label: "AIにおまかせする例",
+        body: "バスケ部主将の男子高校生。身長は191cmで明るく隔ての無い性格。\nだが一度怒ると殺戮衝動に目覚め、止められなくなる。\n後は適当に考えといて。",
+      },
+      {
+        label: "具体的に書く例",
+        body: "文芸部に所属する物静かな女子高校生。普段は無口でミステリアスな雰囲気を持つが、自分の好きな本の事になると夢中になって喋り続ける一面を持つ。\n一人称は「わたし」。喋りは端的で短い言葉で喋る「……何？」「……用が無いなら話しかけないで」\n実は無口なのはただ恥ずかしがり屋なだけであり、家族に対しては明るく接している。",
+      },
+      {
+        label: "参考資料を添える例",
+        body: "以下の資料を参考にキャラ付けを行う。\n参考資料URL: https:……\n",
+      },
+    ],
+    imageHeading: "画像（任意）",
+    imageNote: "入れると、見た目のヒントとして作成に使われ、承認後はキャラクターの画像になります。",
+    submit: "後はMuseに任せる",
+    submitting: "登録中…",
+    submittingNote: "完了するまでこの画面を離れないでください。",
+    submitFailed: "登録に失敗しました",
+    // 一覧上部の状態セル
+    creatingCell: (name: string) => `「${name}」を作成中です`,
+    creatingCellAuthWait: (name: string) => `「${name}」を作成中です（ログイン待ち）`,
+    creatingCellRateWait: (name: string) => `「${name}」を作成中です（制限待ち）`,
+    reviewingCell: (name: string) => `「${name}」の設定を見直し中です`,
+    reviewingCellAuthWait: (name: string) => `「${name}」の設定を見直し中です（ログイン待ち）`,
+    reviewingCellRateWait: (name: string) => `「${name}」の設定を見直し中です（制限待ち）`,
+    readyCell: (name: string) => `「${name}」が完成しました。確認待ちです`,
+    failedCell: (name: string) => `「${name}」の作成に失敗しました`,
+    cellButton: "確認",
+    cellAria: (name: string) => `「${name}」の自動作成を確認する`,
+    // 詳細・確認画面
+    sheetTitle: (name: string) => `「${name}」の自動作成`,
+    sheetAria: (name: string) => `「${name}」の自動作成の確認`,
+    closeAria: "自動作成の確認を閉じる",
+    statusCreating: "作成中です。生成後に設定を見直してから、確認待ちになります。",
+    statusReviewing: "生成が終わり、全体設定のAIが設定を見直しています。終わると確認待ちになります。",
+    statusAuthWait: "ログイン待ちです。再ログイン後に自動で再開します。",
+    statusRateWait: (when: string) => `制限待ちです。${when}に自動で再開します。`,
+    statusReady: "完成しました。内容を確認して承認すると、キャラ一覧へ登録されます。",
+    statusFailed: "作成に失敗しました。入力は残っているので、再実行するか、入力を直して再投入できます。",
+    inputHeading: "入力した内容",
+    descriptionHeading: "説明",
+    intentHeading: "作成の意図",
+    reviewIntentHeading: "見直しの意図",
+    reviewFailedNote: (reason: string) =>
+      `設定の見直しに失敗したため、生成直後の設定で確認待ちにしています（理由: ${reason}）。見直しだけやり直すか、再レビューで作り直せます。`,
+    reviewRetryButton: "見直しを再実行",
+    reviewRetrySending: "見直しの再実行を登録中…",
+    reviewRetryFailed: "見直しの再実行に失敗しました",
+    detailHeading: "キャラクター設定",
+    backgroundTextTruncatedNote: "人物設定は生成時、先頭4,000字までが使われます。",
+    detailSectionHeading: "詳細",
+    historyHeading: "作成・再レビューの履歴",
+    historyDone: "生成完了",
+    historyFailed: "生成失敗",
+    approveButton: "承認して登録",
+    approveButtonTopAria: "承認して登録（上部）",
+    approveButtonBottomAria: "承認して登録（下部）",
+    approving: "登録中…",
+    approveFailed: "承認に失敗しました",
+    discardButton: "破棄",
+    discardConfirm: "この下書きを破棄しますか？入力と生成結果は削除され、キャラクターは登録されません。",
+    discardDo: "破棄する",
+    discardCancel: "やめる",
+    discardFailed: "破棄に失敗しました",
+    cancelButton: "作成をキャンセル",
+    cancelConfirm: "作成をキャンセルしますか？入力と画像は削除されます。",
+    cancelDo: "キャンセルする",
+    editButton: "手で直す",
+    editTitle: (name: string) => `「${name}」を手で直す`,
+    editSave: "下書きへ保存",
+    editSaving: "保存中…",
+    editSaved: "下書きへ保存しました。承認するとこの設定で登録されます。",
+    editFailed: "保存に失敗しました",
+    rereviewHeading: "再レビュー",
+    rereviewDesc: "違っている所があれば、修正指示を書いて作り直せます。",
+    rereviewLabel: "どう直してほしいか",
+    rereviewPlaceholder: "例: 一人称は「オレ」のはずが「ボク」になっている",
+    rereviewRequired: "修正指示を入力してください。",
+    rereviewSubmit: "再レビューを送る",
+    rereviewSending: "送信中…",
+    rereviewFailed: "再レビューの登録に失敗しました",
+    retryButton: "再実行する",
+    retryFailed: "再実行に失敗しました",
+    editInputButton: "入力を直して再投入",
+    editInputSubmit: "直して再投入する",
+    editInputFailed: "再投入に失敗しました",
+    failReasonLabel: (reason: string) => `理由: ${reason}`,
+    loadFailed: "読み込みに失敗しました。",
+    // 作成直後の続けて作成ウィンドウ（手動は登録完了、自動は作成受付）
+    registeredTitle: (name: string) => `「${name}」を登録しました！`,
+    submittedTitle: (name: string) => `「${name}」の作成を受け付けました！`,
+    registeredContinue: "続けて作成",
+    // 一から作り直す
+    rebuildButton: "一から作り直す",
+    rebuildTitle: "一から作り直す",
+    rebuildIntro:
+      "名前・説明・画像だけから設定を作り直します。今の設定は使いません。承認するまで今の設定のままで、承認すると新しい設定に置き換わります。",
+    rebuildSubmitFailed: "作り直しの登録に失敗しました",
+    rebuildingCell: (name: string) => `「${name}」を作り直し中です`,
+    rebuildingCellAuthWait: (name: string) => `「${name}」を作り直し中です（ログイン待ち）`,
+    rebuildingCellRateWait: (name: string) => `「${name}」を作り直し中です（制限待ち）`,
+    rebuildReviewingCell: (name: string) => `「${name}」の作り直した設定を見直し中です`,
+    rebuildReviewingCellAuthWait: (name: string) => `「${name}」の作り直した設定を見直し中です（ログイン待ち）`,
+    rebuildReviewingCellRateWait: (name: string) => `「${name}」の作り直した設定を見直し中です（制限待ち）`,
+    rebuildReadyCell: (name: string) => `「${name}」の作り直しが完成しました。確認待ちです`,
+    rebuildFailedCell: (name: string) => `「${name}」の作り直しに失敗しました`,
+    rebuildCellAria: (name: string) => `「${name}」の作り直しを確認する`,
+    rebuildSheetTitle: (name: string) => `「${name}」の作り直し`,
+    rebuildSheetAria: (name: string) => `「${name}」の作り直しの確認`,
+    rebuildStatusReady: "完成しました。内容を確認して承認すると、今の設定が新しい設定に置き換わります。",
+    rebuildStatusFailed: "作り直しに失敗しました。入力は残っているので、再実行するか、入力を直して再投入できます。今の設定はそのままです。",
+    rebuildApproveButton: "承認して置き換える",
+    rebuildApproveButtonTopAria: "承認して置き換える（上部）",
+    rebuildApproveButtonBottomAria: "承認して置き換える（下部）",
+    rebuildDiscardConfirm: "この下書きを破棄しますか？入力と生成結果は削除され、今の設定はそのままです。",
+    rebuildCancelButton: "作り直しをキャンセル",
+    rebuildCancelConfirm: "作り直しをキャンセルしますか？入力と画像は削除され、今の設定はそのままです。",
   },
 
   // ------------------------------------------------------------ キャラ情報の出力シート
@@ -1970,13 +2318,17 @@ export const TEXTS = {
   voice: {
     heading: "音声読み上げ",
     settingsPageButton: "音声設定",
+    groupVoice: "音声設定",
+    groupPlayback: "再生方法",
+    groupDetail: "細かい設定",
     backToGlobalSettings: "全体設定に戻る",
     enabled: "音声読み上げを使う",
     enabledDesc: "吹き出しごとに音声を生成して読み上げます。オフの間は何も表示しません。",
-    toolRequired: "音声生成ツールが必要です",
-    autoDefault: "自動生成をオンにする",
-    autoDefaultDesc:
-      "音声モードが有効なチャットで、返信が生成された時に音声を自動で生成します。",
+    toolRequired:
+      "音声生成ツールがこの環境に導入されていません。Museに「キャラクターチャットの音声読み上げに使えるよう、音声生成ツール（irodori-cpu）を導入して設定して」と頼んでください。",
+    defaultMode: "デフォルトの音声設定",
+    defaultModeDesc:
+      "チャット毎の音声設定が「全体に従う」の時にこの設定になります。自動では、返信が生成された時に音声を自動で生成します。",
     autoTiming: "自動生成のタイミング: 返信が生成された時",
     autoTargetCount: (n: number) => `自動生成の対象になるチャット: ${n}件`,
     emotion: "感情付け",
@@ -1988,9 +2340,14 @@ export const TEXTS = {
     periodPause: (sec: string) => `句点の間: ${sec}秒`,
     periodPauseAria: "句点の間",
     pauseDesc: "次に生成する音声から反映されます。",
-    retention: (days: number) => `保持期間: ${days}日`,
     autoplay: "新しい返信を自動再生する",
     autoplayDesc: "この端末で、音声を自動生成するチャットの新しい返信を自動再生しながら表示します。声が無い発言は文字送りで表示します。",
+    autoplaySkipConfirm: "再生確認画面を出さない",
+    autoplaySkipConfirmDesc: "自動再生の前に「音声を再生しますか？」を確認しません。",
+    autoplayConfirmTitle: "音声を再生しますか？",
+    autoplayConfirmYes: "はい",
+    autoplayConfirmNo: "いいえ",
+    autoplayConfirmNeverAsk: "今後は確認画面を出さずに再生する",
     novelPlaybackUnit: "小説の再生表示",
     novelPlaybackUnitDesc: "番号と「次へ」の単位です。",
     novelPlaybackScene: "シーン分け",
@@ -2052,7 +2409,6 @@ export const TEXTS = {
     stale: "設定変更あり・再生成できます",
     failed: "音声の生成に失敗しました",
     noVoice: "使える声がありません",
-    voiceMissing: "声ファイルがありません",
     seMissing: "SEがありません",
     generateAria: (name: string) => `${name}の音声を生成`,
     playAria: (name: string) => `${name}の音声を再生`,
@@ -2133,7 +2489,7 @@ export const TEXTS = {
     seFileLabel: "SEの音声ファイル（MP3・WAV・M4A・AAC・OGG）",
     seFileChoose: "ファイルを選ぶ",
     sePlayAria: (name: string) => `${name}を再生`,
-    seEditAria: (name: string) => `${name}の名前を編集`,
+    seEditAria: (name: string) => `${name}の設定を編集`,
     seDeleteAria: (name: string) => `${name}を削除`,
     seAddFailed: "SEを追加できませんでした",
     seEditHeading: "トリミングとピッチ",
@@ -2199,6 +2555,10 @@ export const TEXTS = {
     seThin: (n: number) =>
       n === 0 ? "間引く文字数: 0（全文）" : `間引く文字数: ${n}（${n + 1}文字ごとに鳴らす）`,
     seThinAria: "間引く文字数",
+    seOverlap: "音声の重複再生",
+    seOverlapOn: "重複あり",
+    seOverlapOff: "重複なし",
+    seOverlapAria: (name: string) => `${name}の音声の重複再生`,
     sePreviewSoundCount: (n: number) => `SE: ${n}回`,
     sePreviewTextLabel: "確認用の台詞",
     sePreviewDefault: "これは、テストのセリフです。",
@@ -2206,5 +2566,17 @@ export const TEXTS = {
     sePreviewPlay: "実際に再生して確認",
     sePreviewAria: "設定したSE再生を実際に再生して確認",
     queueSection: (n: number) => `音声生成 ${n}件`,
+  },
+
+  // ------------------------------------------------------------ プロンプト確認ページ
+  // 全体設定の「上級者向け」から開く。項目名・説明・条件の文言は
+  // サーバ側カタログ（prompt-catalog.ts）が返し、ここにはページの
+  // 固定文だけを置く。
+  prompts: {
+    title: "プロンプト確認",
+    note: "〈…〉は回ごとに変わる材料です。条件を付け替えると、その条件で実際に渡る形に切り替わります。",
+    loading: "読み込んでいます…",
+    loadFailed: "読み込みに失敗しました。",
+    retry: "再読み込み",
   },
 } as const;

@@ -1,3 +1,4 @@
+import { exportGeneration } from "./novel-generation";
 import { defineAction, z } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
 import { and, asc, desc, eq, gt, inArray, isNotNull, or, sql } from "drizzle-orm";
@@ -32,12 +33,13 @@ parseJsonObjectSafe,
 planDataFromRow,
 resolveNovelAi,
 splitSourceFromBody,
+startPreResearch,
 startResearchOrAdvance,
 unfinishedWork,
 updateNovel,
 } from "./novel";
-import type { MemoItem, NovelRow } from "./novel";
-import { MODEL_NAME_MAX, MODEL_NAME_PATTERN, normalizeReplyAi, replyAiLabel, sanitizeNovelAi } from "./reply-ai";
+import type { MemoItem, NovelRow, NovelWorkRow } from "./novel";
+import { MODEL_NAME_MAX, MODEL_NAME_PATTERN, isReplyEngine, normalizeReplyAi, readReplyAiSettings, replyAiLabel, sanitizeNovelAi, waitEngineOf } from "./reply-ai";
 import { runSignalAll } from "./signal";
 import { rateLimitResumeAt } from "./rate-limit";
 import { validImageMime } from "./images-fetch";
@@ -60,8 +62,8 @@ const novelModelSchema = z.union([
 
 const novelIdArg = z.number().int().positive();
 
-// 本文ページの読み方設定（表示オプション・文字の向き・フォント・
-// 文字サイズ・行間）の保存先（meta）。デバイスごとに別々の値を保持する
+// 本文ページの読み方設定（表示オプション・文字の向き・改行の空き・
+// フォント・文字サイズ・行間）の保存先（meta）。デバイスごとに別々の値を保持する
 // （PCとスマホで別々に）。localStorage は埋め込み
 // 表示で保持されないため、端末側で作ったデバイス識別子のハッシュ
 // （device_key。端末の種類・画面寸法などから作り、個人を特定する値は
@@ -73,11 +75,15 @@ const novelIdArg = z.number().int().positive();
 // ごと）。向き別の値がまだ無い組み合わせは、向き分け前の値（デバイス別
 // →全体共通の順）を両向きの初期値として引き継ぎ、その向きで変更した
 // 時から向き別の値として保存される（もう一方の向きには影響しない）。
-// 未設定は通常・横書き・標準（元々のフォント）・16px・行間2.0。
+// 改行の空きは向きによらない（横書き・縦書きの両方に同じ方法を効かせる）。
+// 未設定は通常・縦書き・そのまま。フォント・文字サイズ・行間の未設定時の
+// 既定値は向きごとに異なり、縦書きはしっぽり明朝・18px・行間1.8、
+// 横書きは標準・16px・行間1.6（DEFAULT_READER_TYPOGRAPHY）。
 // フォントの保存キーは既定をゴシックから標準へ戻す際に切り替えた
 // （従来キーの選択は引き継がず、全員いったん標準から始まる）。
 const READER_DISPLAY_META_KEY = "pref_novel_reader_display";
 const READER_ORIENTATION_META_KEY = "pref_novel_reader_orientation";
+const READER_BLANK_LINE_META_KEY = "pref_novel_reader_blank_line";
 const READER_FONT_META_KEY = "pref_novel_reader_font_v2";
 const READER_FONT_SIZE_META_KEY = "pref_novel_reader_font_size";
 const READER_LINE_HEIGHT_META_KEY = "pref_novel_reader_line_height";
@@ -91,11 +97,42 @@ const READER_TYPOGRAPHY_META_KEYS = [
 // フォールバック判定もここを参照する。
 const READER_DISPLAY_MODES = ["normal", "detail", "json"] as const;
 const READER_ORIENTATIONS = ["horizontal", "vertical"] as const;
-const READER_FONTS = ["default", "gothic", "mincho", "maru"] as const;
+// 改行時の空きの表示方法。生成AIによって段落の改行ごとに空行を
+// 入れる場合と入れない場合があるため、表示側でそろえる
+// （as_is=そのまま／spaced=空行が無い改行に空行を1行入れる／
+// compact=1行の空行を詰める。2行以上空いている所はどの方法でも
+// そのまま。本文データ自体は変えない）。
+const READER_BLANK_LINE_MODES = ["as_is", "spaced", "compact"] as const;
+const READER_FONTS = [
+  "shippori_mincho",
+  "biz_ud_mincho",
+  "klee_one",
+  "gothic",
+  "maru",
+  "default",
+] as const;
 type ReaderDisplayMode = (typeof READER_DISPLAY_MODES)[number];
 type ReaderOrientation = (typeof READER_ORIENTATIONS)[number];
+type ReaderBlankLineMode = (typeof READER_BLANK_LINE_MODES)[number];
 type ReaderFont = (typeof READER_FONTS)[number];
 type ReaderTypography = { font: ReaderFont; font_size: number; line_height: number };
+/** 文字の向きの既定値（未設定のデバイスは縦書きで開く）。 */
+const DEFAULT_READER_ORIENTATION: ReaderOrientation = "vertical";
+/** フォント・文字サイズ・行間の既定値（向きごと。保存値が無い向きに使う）。 */
+const DEFAULT_READER_TYPOGRAPHY: Record<ReaderOrientation, ReaderTypography> = {
+  vertical: { font: "shippori_mincho", font_size: 18, line_height: 1.8 },
+  horizontal: { font: "default", font_size: 16, line_height: 1.6 },
+};
+const LEGACY_READER_FONT_MAP: Record<string, ReaderFont> = {
+  mincho: "shippori_mincho",
+};
+
+function resolveReaderFont(savedFont: string, orientation: ReaderOrientation): ReaderFont {
+  if ((READER_FONTS as readonly string[]).includes(savedFont)) {
+    return savedFont as ReaderFont;
+  }
+  return LEGACY_READER_FONT_MAP[savedFont] ?? DEFAULT_READER_TYPOGRAPHY[orientation].font;
+}
 const readerOrientationArg = z.enum(READER_ORIENTATIONS).optional();
 const readerTypographyOutSchema = z.object({
   font: z.enum(READER_FONTS),
@@ -145,33 +182,38 @@ function pickReaderMeta(values: Map<string, string>, keys: string[]): string {
   return "";
 }
 
-/** 指定した向きのフォント・文字サイズ・行間（未設定は標準・16px・2.0）。 */
+/**
+ * 指定した向きのフォント・文字サイズ・行間。保存値が無い項目は向きごとの
+ * 既定値（縦書き: しっぽり明朝・18px・1.8／横書き: 標準・16px・1.6）。
+ */
 function readerTypographyFromMeta(
   values: Map<string, string>,
   orientation: ReaderOrientation,
   deviceKey: string | undefined,
 ): ReaderTypography {
+  const defaults = DEFAULT_READER_TYPOGRAPHY[orientation];
   const saved = (base: string) =>
     pickReaderMeta(values, readerTypographyMetaKeys(base, orientation, deviceKey));
   const savedFont = saved(READER_FONT_META_KEY);
   const savedSize = Number(saved(READER_FONT_SIZE_META_KEY));
   const savedLineHeight = Number(saved(READER_LINE_HEIGHT_META_KEY));
   return {
-    font: (READER_FONTS as readonly string[]).includes(savedFont)
-      ? (savedFont as ReaderFont)
-      : "default",
+    font: resolveReaderFont(savedFont, orientation),
     font_size:
-      Number.isInteger(savedSize) && savedSize >= 12 && savedSize <= 24 ? savedSize : 16,
+      Number.isInteger(savedSize) && savedSize >= 12 && savedSize <= 24
+        ? savedSize
+        : defaults.font_size,
     line_height:
       Number.isFinite(savedLineHeight) && savedLineHeight >= 1.4 && savedLineHeight <= 2.6
         ? Math.round(savedLineHeight * 10) / 10
-        : 2,
+        : defaults.line_height,
   };
 }
 
 /**
- * 本文ページの読み方設定一式（表示オプション・文字の向き・両向き分の
- * フォント・文字サイズ・行間）を、meta の1回の取得でまとめて読む。
+ * 本文ページの読み方設定一式（表示オプション・文字の向き・改行の空き・
+ * 両向き分のフォント・文字サイズ・行間）を、meta の1回の取得で
+ * まとめて読む。
  */
 async function getReaderSettings(
   db: Db,
@@ -179,12 +221,14 @@ async function getReaderSettings(
 ): Promise<{
   displayMode: ReaderDisplayMode;
   orientation: ReaderOrientation;
+  blankLineMode: ReaderBlankLineMode;
   typography: Record<ReaderOrientation, ReaderTypography>;
 }> {
   const keys = [
     ...new Set([
       ...readerMetaKeys(READER_DISPLAY_META_KEY, deviceKey),
       ...readerMetaKeys(READER_ORIENTATION_META_KEY, deviceKey),
+      ...readerMetaKeys(READER_BLANK_LINE_META_KEY, deviceKey),
       ...READER_ORIENTATIONS.flatMap((orientation) =>
         READER_TYPOGRAPHY_META_KEYS.flatMap((base) =>
           readerTypographyMetaKeys(base, orientation, deviceKey),
@@ -198,9 +242,20 @@ async function getReaderSettings(
     values,
     readerMetaKeys(READER_ORIENTATION_META_KEY, deviceKey),
   );
+  const savedBlankLine = pickReaderMeta(
+    values,
+    readerMetaKeys(READER_BLANK_LINE_META_KEY, deviceKey),
+  );
   return {
     displayMode: savedDisplay === "detail" || savedDisplay === "json" ? savedDisplay : "normal",
-    orientation: savedOrientation === "vertical" ? "vertical" : "horizontal",
+    orientation:
+      savedOrientation === "horizontal" || savedOrientation === "vertical"
+        ? savedOrientation
+        : DEFAULT_READER_ORIENTATION,
+    blankLineMode:
+      savedBlankLine === "spaced" || savedBlankLine === "compact"
+        ? savedBlankLine
+        : "as_is",
     typography: {
       horizontal: readerTypographyFromMeta(values, "horizontal", deviceKey),
       vertical: readerTypographyFromMeta(values, "vertical", deviceKey),
@@ -307,7 +362,12 @@ turning_point: z.string(),
 target_chars: z.number(),
 narrator_belief: z.string(),
 pending_errand: z.string(),
+timeline: z.string().optional(),
+source_facts: z.string().optional(),
 present_surroundings: z.string(),
+character_drive: z.string(),
+relationship_shift: z.string(),
+pace: z.string(),
 }),
 ),
 characters: z.array(
@@ -368,7 +428,10 @@ async function mainCharactersOut(db: Db, novelId: number) {
 }
 
 /** 未完了の仕事（表示用）。payload は対象シーン番号、fail_detail は
- *  制限待ちの再開時刻の解釈にだけ使う。 */
+ *  制限待ちの再開時刻の解釈と、保留エンジン（engine）の補完にだけ使う。
+ *  engine はログイン待ち・制限待ちの理由表示用で、その保留を作った
+ *  生成エンジン（記録が無い旧行は失敗詳細の接頭辞、次に作品指定・
+ *  全体設定のエンジンで補う）。保留でない時は空。 */
 async function workOut(db: Db, novelId: number) {
   const rows = await db
     .select({
@@ -376,7 +439,8 @@ async function workOut(db: Db, novelId: number) {
       kind: schema.novelWorkItems.kind,
       status: schema.novelWorkItems.status,
       payloadJson: schema.novelWorkItems.payloadJson,
-      failDetail: sql<string>`case when ${schema.novelWorkItems.status} = 'rate_wait' then ${schema.novelWorkItems.failDetail} else '' end`,
+      failDetail: sql<string>`case when ${schema.novelWorkItems.status} in ('auth_wait', 'rate_wait') then ${schema.novelWorkItems.failDetail} else '' end`,
+      failEngine: schema.novelWorkItems.failEngine,
       createdAt: schema.novelWorkItems.createdAt,
       finishedAt: schema.novelWorkItems.finishedAt,
     })
@@ -392,10 +456,25 @@ async function workOut(db: Db, novelId: number) {
   const work = rows[0];
   if (!work) return null;
   const payload = parseJsonObjectSafe(work.payloadJson);
+  let engine = "";
+  if (work.status === "auth_wait" || work.status === "rate_wait") {
+    engine = waitEngineOf(work.failEngine, work.failDetail);
+    if (!engine) {
+      const novelRows = await db
+        .select({ engine: schema.novels.engine })
+        .from(schema.novels)
+        .where(eq(schema.novels.id, novelId));
+      const novelEngine = novelRows[0]?.engine ?? "";
+      const fallback = isReplyEngine(novelEngine) ? novelEngine : (await readReplyAiSettings(db)).engine;
+      engine = fallback === "muse" ? "" : fallback;
+    }
+  }
   return {
     id: work.id,
-    kind: work.kind,
+    // 構想前の事前リサーチは表示上だけ分ける（仕事の kind は research）。
+    kind: work.kind === "research" && payload.phase === "pre_plan" ? "pre_research" : work.kind,
     status: work.status,
+    engine,
     created_at: work.createdAt.toISOString(),
     scene_nos: Array.isArray(payload.scene_nos)
       ? payload.scene_nos.filter((x): x is number => typeof x === "number")
@@ -412,6 +491,8 @@ const workShape = z
     id: z.number(),
     kind: z.string(),
     status: z.string(),
+    // ログイン待ち・制限待ちの理由表示用エンジン（保留でない時は空）。
+    engine: z.string(),
     created_at: z.string(),
     resume_at: z.string(),
     scene_nos: z.array(z.number()),
@@ -788,6 +869,33 @@ async function lastReadProgressPercent(
   return Math.min(100, Math.max(0, percent));
 }
 
+// 新規作成で最後に選んだ長さ（長さ区分＋目標文字数）の控え（meta）。
+// 次の新規作成では長さだけをこの値から引き継ぎ、他の項目は従来通り
+// 初期値に戻す。取り込み・複製・作品設定での長さ変更では更新しない
+// （「作成した時に選んだ長さ」だけを覚える）。
+const NOVEL_LAST_CREATE_LENGTH_KEY = "novel_last_create_length";
+
+// 小説の新規作成画面の入力途中の控え（meta、全体で1件）。
+// キャラ作成の控えと同じ方式で、中身の組み立てと検証は画面側
+// （client/src/novel-input-draft.ts）が行い、サーバでは JSON 文字列の
+// まま保持する。作成が確定した時は、控えが今回の作成内容
+// （選択キャラと物語の種）と一致する場合だけ消す。
+const NOVEL_INPUT_DRAFT_META_KEY = "novel_input_draft";
+const NOVEL_LENGTH_TIERS = ["scene", "short", "medium", "long"] as const;
+type NovelLengthTier = (typeof NOVEL_LENGTH_TIERS)[number];
+
+function parseNovelLengthTier(value: unknown): NovelLengthTier | null {
+  return typeof value === "string" && (NOVEL_LENGTH_TIERS as readonly string[]).includes(value)
+    ? (value as NovelLengthTier)
+    : null;
+}
+
+function parseNovelTargetChars(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 10000000
+    ? value
+    : null;
+}
+
 export const novelActions = {
 getLastReadNovel: defineAction({
   description:
@@ -862,7 +970,7 @@ dismissLastReadNovel: defineAction({
 
 listNovelCompletionNotices: defineAction({
 description:
-"完成通知が未表示の小説（completion_notice=1）を完成した順に返します。メインページの一覧上部に「小説「名前」が完成しました！」の通知セルを出すための一覧で、セルを押して作品へ遷移した時、または小説タブを一度開いた時に dismissNovelCompletionNotices で消し、その後は再表示しません。取り込みで完成済みとして入った作品は含まれません。",
+"完成通知が未消去の小説（completion_notice=1）を完成した順に返します。メインページの一覧上部に「小説「名前」が完成しました！」の通知セルを出すための一覧で、その小説を開く（作品ページ・目次・本文のいずれでも）か、通知セルの×ボタンを押して dismissNovelCompletionNotices で消すまで表示し続けます。小説タブを開いただけでは消えません。取り込みで完成済みとして入った作品は含まれません。",
 request: z.object({}),
 response: z.object({
 notices: z.array(z.object({ novel_id: z.number(), title: z.string() })),
@@ -880,7 +988,7 @@ return { notices: rows.map((r) => ({ novel_id: r.id, title: r.title })) };
 
 dismissNovelCompletionNotices: defineAction({
 description:
-"指定した小説の完成通知を表示済みにして消します。通知セルを押して作品へ遷移した時と、小説タブを一度開いた時に画面側が呼びます。消した通知は再表示されません（再推敲で再完成した時は改めて表示されます）。",
+"指定した小説の完成通知を消します。通知セルの×ボタンを押した時と、通知セルを押して作品へ遷移した時に画面側が呼びます（通知セル以外からその小説を開いた場合は、作品ページ・目次・本文の取得側で消えます）。消した通知は再表示されません（再推敲で再完成した時は改めて表示されます）。",
 request: z.object({ novel_ids: z.array(novelIdArg).max(100) }),
 response: okResponse,
 async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
@@ -898,10 +1006,9 @@ return { ok: true };
 
 listNovels: defineAction({
 description:
-"小説の作品一覧を、一覧表示に必要な項目だけ返します（本文・構想・メモ・紹介文などは含みません。作品の詳細は getNovel で取ります）。各作品に状態・進捗（生成済みシーン数／全シーン数）・次回生成予定・お気に入り・要対応や再試行待ちの印が付きます。構想が出来上がって利用者の確認待ちの作品（status=reviewing で未完了の仕事が無く要対応でもない）には awaiting_confirmation が付きます。cover_url は一覧表示用の表紙URLで、縮小版があれば縮小版（cover_has_thumb=true）、無ければ原寸を指します。並び替えは作成順（created）／閲覧順（viewed）／名前順（name、タイトルの五十音順）で、sort_dir=desc の時は選んだ並び替えを逆順にします。お気に入りは向きによらず常に前に並びます。",
+"小説の作品一覧を、一覧表示に必要な項目だけ返します（本文・構想・メモ・紹介文などは含みません。作品の詳細は getNovel で取ります）。各作品に状態・進捗（生成済みシーン数／全シーン数）・次回生成予定・お気に入り・要対応や再試行待ちの印が付きます。生成仕事がログイン待ち（auth_wait。GeminiはAPIキー認証待ち）・制限待ち（rate_wait）の時は work_status と、その保留を作ったエンジン work_engine（理由表示用）と、制限待ちの再開予定 work_resume_at が付きます。構想が出来上がって利用者の確認待ちの作品（status=reviewing で未完了の仕事が無く要対応でもない）には awaiting_confirmation が付きます。cover_url は一覧表示用の表紙URLで、縮小版があれば縮小版（cover_has_thumb=true）、無ければ原寸を指します。並び替えは新しい順（newest、作成が新しい作品が上）／古い順（oldest、作成が古い作品が上）／最近読んだ順（recently_read、最後に開いた作品が上）／五十音順（gojuon、タイトルの五十音順）で、既定は新しい順です。お気に入りは並び替えによらず常に前に並びます。",
 request: z.object({
-sort: z.enum(["created", "viewed", "name"]).default("created"),
-sort_dir: z.enum(["asc", "desc"]).default("asc"),
+sort: z.enum(["newest", "oldest", "recently_read", "gojuon"]).default("newest"),
 }),
 response: z.object({
 novels: z.array(
@@ -919,12 +1026,16 @@ needs_attention: z.boolean(),
 retry_wait: z.boolean(),
 awaiting_confirmation: z.boolean(),
 work_status: z.string(),
+work_engine: z.string(),
 work_resume_at: z.string(),
 cover_url: z.string().nullable(),
 cover_has_thumb: z.boolean(),
 main_character_names: z.array(z.string()),
 }),
 ),
+// 登録キャラクターが1人以上いるか（小説タブの「新規作成」の
+// 有効判定用。一覧表示のためにキャラ全件取得を待たせない）。
+has_characters: z.boolean(),
 }),
 async handler(ctx, args) {
 const db = getDb(ctx);
@@ -941,7 +1052,7 @@ const db = getDb(ctx);
 // 出す列だけを読む（seed・執筆用資料・文体見本・紹介文・推敲データ等の
 // 重い列は読まない）。表紙は縮小版があればそちらを返し、原寸（生成表紙
 // は数MB）は一覧では読ませない。
-const [rows, sceneAgg, mainRows, workRows] = await Promise.all([
+const [rows, sceneAgg, mainRows, workRows, charCountRows] = await Promise.all([
 db
 .select({
 id: schema.novels.id,
@@ -952,6 +1063,7 @@ isFavorite: schema.novels.isFavorite,
 nextRunAt: schema.novels.nextRunAt,
 needsAttention: schema.novels.needsAttention,
 failStage: schema.novels.failStage,
+engine: schema.novels.engine,
 coverBlobKey: schema.novels.coverBlobKey,
 coverThumbBlobKey: schema.novels.coverThumbBlobKey,
 createdAt: schema.novels.createdAt,
@@ -976,15 +1088,17 @@ db
 .select({
 novelId: schema.novelWorkItems.novelId,
 status: schema.novelWorkItems.status,
-// fail_detail は制限待ちの再開時刻の解釈にだけ使う。エラー出力の末尾が
-// 入る列なので、それ以外の状態では読まない。
-failDetail: sql<string>`case when ${schema.novelWorkItems.status} = 'rate_wait' then ${schema.novelWorkItems.failDetail} else '' end`,
+// fail_detail は制限待ちの再開時刻の解釈と保留エンジンの補完にだけ
+// 使う。エラー出力の末尾が入る列なので、それ以外の状態では読まない。
+failDetail: sql<string>`case when ${schema.novelWorkItems.status} in ('auth_wait', 'rate_wait') then ${schema.novelWorkItems.failDetail} else '' end`,
+failEngine: schema.novelWorkItems.failEngine,
 finishedAt: schema.novelWorkItems.finishedAt,
 createdAt: schema.novelWorkItems.createdAt,
 })
 .from(schema.novelWorkItems)
 .where(inArray(schema.novelWorkItems.status, ["pending", "processing", "auth_wait", "rate_wait"]))
 .orderBy(asc(schema.novelWorkItems.id)),
+db.select({ n: sql<number>`count(*)` }).from(schema.characters),
 ]);
 const sceneByNovel = new Map(sceneAgg.map((s) => [s.novelId, s]));
 // 未完了の仕事は作品ごとに最初の1件（unfinishedWork と同じ規則）。
@@ -1014,10 +1128,20 @@ const key = n.coverThumbBlobKey ?? n.coverBlobKey;
 return key ? ctx.blobs.getUrl(key).catch(() => null) : Promise.resolve(null);
 }),
 );
+// ログイン待ち・制限待ちの理由表示用エンジンの補完先（全体設定）。
+// 保留行に記録が無い旧行だけが使うため、保留がある時だけ読む。
+const globalEngine = workRows.some((w) => w.status === "auth_wait" || w.status === "rate_wait")
+? (await readReplyAiSettings(db)).engine
+: "";
 const out = rows.map((n, i) => {
 const scenes = sceneByNovel.get(n.id);
 const doneScenes = scenes?.done ?? 0;
 const work = workByNovel.get(n.id) ?? null;
+const workEngine =
+work && (work.status === "auth_wait" || work.status === "rate_wait")
+? waitEngineOf(work.failEngine, work.failDetail) ||
+(isReplyEngine(n.engine) && n.engine !== "muse" ? n.engine : globalEngine === "muse" ? "" : globalEngine)
+: "";
 return {
 id: n.id,
 title: n.title,
@@ -1031,14 +1155,17 @@ total_scenes: scenes?.total ?? 0,
 body_chars: scenes?.bodyChars ?? 0,
 next_run_at: n.nextRunAt ? n.nextRunAt.toISOString() : null,
 needs_attention: n.needsAttention === 1,
-retry_wait: n.needsAttention === 0 && n.failStage !== "",
+retry_wait: !work && n.needsAttention === 0 && n.failStage !== "",
 // 確認待ち: 構想が出来上がってレビュー中（reviewing）で、生成中の
 // 仕事が無く、要対応でもない時だけ true。生成中（未完了の仕事あり）
 // の作品には付けない。
 awaiting_confirmation: n.status === "reviewing" && !work && n.needsAttention === 0,
 work_status: work ? work.status : "",
-// 制限待ち（rate_wait）の再開予定時刻。一覧で「制限待ち（◯/◯ ◯:◯◯
-// 再開予定）」と示すために返す。それ以外の状態では空。
+// ログイン待ち・制限待ちの理由表示用エンジン（保留でない時は空）。
+work_engine: workEngine,
+// 制限待ち（rate_wait）の再開予定時刻。一覧で「◯◯の使用量上限で
+// 制限待ち（◯/◯ ◯:◯◯ 再開予定）」と示すために返す。それ以外の
+// 状態では空。
 work_resume_at:
 work && work.status === "rate_wait"
 ? new Date(rateLimitResumeAt(work.failDetail, (work.finishedAt ?? work.createdAt).getTime())).toISOString()
@@ -1051,28 +1178,104 @@ _created: n.createdAt.getTime(),
 _viewed: n.lastViewedAt?.getTime() ?? 0,
 };
 });
-// 並び替え: まず選んだ並び替えの通常順（作成順・閲覧順は新しい順、
-// 名前順はタイトルの五十音順）に並べ、desc の時はその列を逆順にする。
-// お気に入りは向きによらず常に前に寄せる（キャラ一覧の sortCharactersBy
-// と同じ規則: 並べ替えと向き反転を済ませた列を、お気に入りかどうかで
-// 安定分割して前に寄せる）。
+// 並び替え: 新しい順は作成時刻の新しい順、最近読んだ順は最終閲覧時刻の
+// 新しい順、五十音順はタイトルの五十音順。古い順は新しい順の列を
+// そのまま逆順にする（作成時刻が同じ作品同士の並びも逆になる、
+// 従来の作成順・降順と同じ）。お気に入りは並び替えによらず常に前に
+// 寄せる（キャラ一覧の sortCharactersBy と同じ規則: 並べ替えた列を、
+// お気に入りかどうかで安定分割して前に寄せる）。
 out.sort((a, b) => {
-if (args.sort === "name") {
+if (args.sort === "gojuon") {
 const byName = a.title.localeCompare(b.title, "ja");
 return byName !== 0 ? byName : b._created - a._created;
 }
-if (args.sort === "viewed") return b._viewed - a._viewed || b._created - a._created;
+if (args.sort === "recently_read") return b._viewed - a._viewed || b._created - a._created;
 return b._created - a._created;
 });
-if (args.sort_dir === "desc") out.reverse();
+if (args.sort === "oldest") out.reverse();
 const ordered = [...out.filter((n) => n._fav === 1), ...out.filter((n) => n._fav !== 1)];
-return { novels: ordered.map(({ _fav, _created, _viewed, ...rest }) => rest) };
+return { novels: ordered.map(({ _fav, _created, _viewed, ...rest }) => rest), has_characters: (charCountRows[0]?.n ?? 0) > 0 };
 },
 }),
 
+saveNovelInputDraft: defineAction({
+  description:
+    "小説の新規作成画面の入力途中の内容（選択キャラクター・長さ・テーマ・物語の種・文体・文体見本・視点・生成間隔・AI指定など）を控えとして保存します。入力中にアプリを離れても、次に開いた時に続きから入力できるようにするためのもので、小説の作成は行いません。空文字を保存すると控えを消します。",
+  request: z.object({
+    draft_json: z.string().max(200_000),
+  }),
+  response: z.object({ ok: z.literal(true) }),
+  async handler(ctx, args): Promise<{ ok: true }> {
+    if (args.draft_json) {
+      // 壊れた控えを残さないよう、JSONオブジェクトであることだけ確認する。
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(args.draft_json);
+      } catch {
+        throw new Error("入力の控えを保存できませんでした");
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("入力の控えを保存できませんでした");
+      }
+    }
+    const db = getDb(ctx);
+    await setMeta(db, NOVEL_INPUT_DRAFT_META_KEY, args.draft_json);
+    return { ok: true };
+  },
+}),
+
+getNovelInputDraft: defineAction({
+  description:
+    "saveNovelInputDraft で保存した小説の新規作成画面の入力途中の控えを返します。控えが無い場合は draft_json が空文字です。",
+  request: z.object({}),
+  response: z.object({
+    draft_json: z.string(),
+  }),
+  async handler(ctx) {
+    const db = getDb(ctx);
+    return { draft_json: await getMeta(db, NOVEL_INPUT_DRAFT_META_KEY) };
+  },
+}),
+
+getNovelCreateDefaults: defineAction({
+  description:
+    "小説の新規作成画面で長さの初期値に使う、前回作成した時に選んだ長さ（length_tier = 長さ区分、target_chars = 目標文字数。未指定なら null）を返します。まだ一度も作成していない場合は、既存の最新作品の長さ、それも無ければ短編・目標文字数なしを返します。長さ以外の項目は引き継ぎません。",
+  request: z.object({}),
+  response: z.object({
+    length_tier: z.enum(NOVEL_LENGTH_TIERS),
+    target_chars: z.number().nullable(),
+  }),
+  async handler(ctx) {
+    const db = getDb(ctx);
+    const saved = await getMeta(db, NOVEL_LAST_CREATE_LENGTH_KEY);
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved) as { length_tier?: unknown; target_chars?: unknown };
+        const tier = parseNovelLengthTier(parsed.length_tier);
+        if (tier) return { length_tier: tier, target_chars: parseNovelTargetChars(parsed.target_chars) };
+      } catch {
+        // 控えが壊れていれば既存作品からの推定へ落とす。
+      }
+    }
+    // この控えを入れる前に作成した作品しか無い環境でも、直近に作成した
+    // 作品の長さを引き継げるようにする。
+    const latest = await db
+      .select({ lengthTier: schema.novels.lengthTier, targetChars: schema.novels.targetChars })
+      .from(schema.novels)
+      .orderBy(desc(schema.novels.id))
+      .limit(1);
+    const row = latest[0];
+    const tier = row ? parseNovelLengthTier(row.lengthTier) : null;
+    if (row && tier) return { length_tier: tier, target_chars: parseNovelTargetChars(row.targetChars) };
+    return { length_tier: "short" as const, target_chars: null };
+  },
+}),
+
 createNovel: defineAction({
+// 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
+privileged: [privileged.resolveMediatorPaths],
 description:
-"小説を新規作成し、構想生成を開始します。メインキャラは登録キャラクターから最大16人。engine / model で作品ごとのAI指定ができます（engine = claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。",
+"小説を新規作成し、構想前の事前リサーチ（テーマ・物語の種・メインキャラから物語の前提になる現実の事実をWeb検索し、作品メモへ入れる）から開始して、続けて構想生成、構想後の不足情報リサーチと構想批評へ進みます。Web検索は、検索が可能なエンジン（Muse / Antigravity CLI / Claude / Codex CLI / Gemini）ではそのエンジンで有効化され、GitHub Copilot の時だけ仲介が検索します。メインキャラは登録キャラクターから最大16人。engine / model で作品ごとのAI指定ができます（engine = antigravity / claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。作成時に選んだ長さ（length_tier と target_chars）だけは覚え、次回の新規作成画面の長さの初期値に引き継ぎます（getNovelCreateDefaults）。",
 request: z.object({
 character_ids: z.array(z.number().int().positive()).min(1).max(16),
 length_tier: z.enum(["scene", "short", "medium", "long"]),
@@ -1130,13 +1333,47 @@ weeklyTime: args.weekly_time,
 })
 .returning({ id: schema.novels.id});
 const novelId = ins[0]!.id;
+// 次回の新規作成で長さだけを引き継ぐため、今回選んだ長さを覚える。
+await setMeta(
+  db,
+  NOVEL_LAST_CREATE_LENGTH_KEY,
+  JSON.stringify({ length_tier: args.length_tier, target_chars: args.target_chars }),
+);
+// 入力途中の控えが今回の作成内容（選択キャラと物語の種）と一致する
+// 場合は、送信済みの入力として控えを消す。作成の応答が画面へ届か
+// ないまま生成が始まっても、入力画面へ戻った時に送信済みの内容が
+// 残って「送れたのか分からない」状態にならないようにするため。
+// 一致しない控え（画面以外からの作成など）は消さない。
+{
+  const rawDraft = await getMeta(db, NOVEL_INPUT_DRAFT_META_KEY);
+  if (rawDraft) {
+    try {
+      const draft = JSON.parse(rawDraft) as { characterIds?: unknown; seed?: unknown };
+      const draftIds = Array.isArray(draft.characterIds)
+        ? draft.characterIds.filter((v): v is number => typeof v === "number")
+        : [];
+      const sameIds =
+        draftIds.length === args.character_ids.length &&
+        [...draftIds].sort((a, b) => a - b).every((id, i) => id === [...args.character_ids].sort((a, b) => a - b)[i]);
+      if (sameIds && typeof draft.seed === "string" && draft.seed.trim() === args.seed.trim()) {
+        await setMeta(db, NOVEL_INPUT_DRAFT_META_KEY, "");
+      }
+    } catch {
+      // 壊れた控えはそのままにする（読み戻し側で空として扱う）。
+    }
+  }
+}
 for (let i = 0; i < args.character_ids.length; i++) {
 await db
 .insert(schema.novelMainCharacters)
 .values({ novelId, characterId: args.character_ids[i]!, sortOrder: i});
 }
-await enqueueNovelWork(db, novelId, "plan", {});
+// 二段構えの前段: 構想生成の前に事前リサーチを入れ、結果を作品メモに
+// 入れてから構想生成へ進む（finishResearch の pre_plan）。
+await startPreResearch(db, novelId);
 ctx.invalidateQueries();
+// 事前リサーチの開始は投入時点で仲介を起こす（予備の巡回待ちにしない）。
+await runSignalAll(ctx, db);
 return { novel_id: novelId};
 },
 }),
@@ -1152,7 +1389,7 @@ return { novel_id: novelId};
 // は従来通り getNovel（本文込み）を使う。
 getNovelHeader: defineAction({
   description:
-    "小説の作品ページ上部だけを返します（タイトル・状態・長さ区分／テーマ／文体・メインキャラ名・進捗と本文文字数・最後に読んだ章・表紙URL・生成中の仕事の種類）。作品ページを開いた直後の表示用で、構想・メモ・本文などは含みません（残りは getNovelDetail）。開いた作品は閲覧順の並び替えに使うため、最終閲覧時刻を更新します。",
+    "小説の作品ページ上部だけを返します（タイトル・状態・長さ区分／テーマ／文体・メインキャラ名・進捗と本文文字数・最後に読んだ章・表紙URL・生成中の仕事の種類）。作品ページを開いた直後の表示用で、構想・メモ・本文などは含みません（残りは getNovelDetail）。開いた作品は最近読んだ順の並び替えに使うため最終閲覧時刻を更新し、あわせてその作品の完成通知（あれば）を消します。",
   request: z.object({ novel_id: novelIdArg }),
   response: z.object({
     novel: z.object({
@@ -1200,7 +1437,9 @@ getNovelHeader: defineAction({
     const novel = rows[0];
     if (!novel) throw new Error("作品が見つかりません");
     const [, sceneAgg, mains, chapterRows, workRows, coverUrl, coverThumbUrl] = await Promise.all([
-      updateNovel(db, novel.id, { lastViewedAt: new Date() }),
+      // 作品ページを開いたら完成通知は消す（×ボタンでも消せる。
+      // それまでは小説タブを開いても通知は残る）。
+      updateNovel(db, novel.id, { lastViewedAt: new Date(), completionNotice: 0 }),
       // 進捗と本文文字数は集計だけ（カバリング索引で済み、本文は読まない）。
       db
         .select({
@@ -1293,6 +1532,7 @@ getNovelDetail: defineAction({
       polish_stage: z.string(),
       material_text: z.string(),
       style_sample: z.string(),
+      style_design: z.string(),
       blurb: z.string(),
       cover_url: z.string().nullable(),
       cover_thumb_url: z.string().nullable(),
@@ -1404,6 +1644,7 @@ getNovelDetail: defineAction({
         polishStage: schema.novels.polishStage,
         materialText: schema.novels.materialText,
         styleSample: schema.novels.styleSample,
+        styleDesign: schema.novels.styleDesign,
         blurb: schema.novels.blurb,
         coverBlobKey: schema.novels.coverBlobKey,
         coverThumbBlobKey: schema.novels.coverThumbBlobKey,
@@ -1600,10 +1841,11 @@ getNovelDetail: defineAction({
         fail_reason: novel.failReason,
         fail_detail: novel.failDetail,
         needs_attention: novel.needsAttention === 1,
-        retry_wait: novel.needsAttention === 0 && novel.failStage !== "",
+        retry_wait: !work && novel.needsAttention === 0 && novel.failStage !== "",
         polish_stage: novel.polishStage,
         material_text: novel.materialText,
         style_sample: novel.styleSample,
+        style_design: novel.styleDesign,
         blurb: novel.blurb,
         cover_url: coverUrl,
         cover_thumb_url: coverThumbUrl,
@@ -1712,7 +1954,7 @@ getNovelPolishBeforeBody: defineAction({
 
 getNovel: defineAction({
 description:
-"小説の作品詳細を返します。作品情報（完成時の紹介文 blurb を含む）・現在の構想（版・登場キャラ一覧・シーン割り）・構想の版一覧・レビュー履歴・作品メモ（最新版と履歴）・章とシーン（本文と要約）・推敲履歴・生成条件スナップショット・失敗の記録・削除されたキャラの一覧を含みます。あわせて、完成作品へのレビュー履歴（work_reviews）と、作品レビューで選べる登場登録キャラ（reviewable_characters。この小説限りの未登録キャラは含みません）も返します。開いた作品は閲覧順の並び替えに使うため、最終閲覧時刻を更新します。本文ページの表示オプション（reader_display_mode: normal / detail / json）と文字の向き（reader_orientation: horizontal / vertical）とフォント・文字サイズ（px）・行間（文字サイズに対する倍率）も返します。フォント・文字サイズ・行間は文字の向き（横書き／縦書き）ごとに別々に保持され、reader_typography.horizontal / reader_typography.vertical に両向き分が入ります（reader_font / reader_font_size / reader_line_height は現在の向きの値です）。これらはデバイスごとに保持されるため、device_key（端末側で作るデバイス識別子のハッシュ）を渡すとそのデバイスの値を返し、デバイス別の値が無い端末では従来の全体共通の値を返します。向き別の値が無い組み合わせでは、向き分け前の値を両向きの初期値として返します。あわせて、最後に読んだ章（novel.last_read_chapter_no）・最後に本文ページを開いた時刻（novel.last_read_at。未読は null）・縦書きで最後に見ていたページの位置（novel.last_read_anchor。ページ先頭の文の記録で、目次の「続きから読む」の復帰先に使う。未記録は null）も返します。",
+"小説の作品詳細を返します。作品情報（完成時の紹介文 blurb を含む）・現在の構想（版・登場キャラ一覧・シーン割り）・構想の版一覧・レビュー履歴・作品メモ（最新版と履歴）・章とシーン（本文と要約）・推敲履歴・生成条件スナップショット・失敗の記録・削除されたキャラの一覧を含みます。あわせて、完成作品へのレビュー履歴（work_reviews）と、作品レビューで選べる登場登録キャラ（reviewable_characters。この小説限りの未登録キャラは含みません）も返します。開いた作品は最近読んだ順の並び替えに使うため最終閲覧時刻を更新し、あわせてその作品の完成通知（あれば）を消します。本文ページの表示オプション（reader_display_mode: normal / detail / json）と文字の向き（reader_orientation: horizontal / vertical）と改行の空き（reader_blank_line_mode: as_is=そのまま / spaced=空行が無い改行に空行を1行入れる / compact=1行の空行を詰める。2行以上空いている所はどの方法でもそのまま）とフォント・文字サイズ（px）・行間（文字サイズに対する倍率）も返します。フォント・文字サイズ・行間は文字の向き（横書き／縦書き）ごとに別々に保持され、reader_typography.horizontal / reader_typography.vertical に両向き分が入ります（reader_font / reader_font_size / reader_line_height は現在の向きの値です）。これらはデバイスごとに保持されるため、device_key（端末側で作るデバイス識別子のハッシュ）を渡すとそのデバイスの値を返し、デバイス別の値が無い端末では従来の全体共通の値を返します。向き別の値が無い組み合わせでは、向き分け前の値を両向きの初期値として返します。未設定のデバイスでは向きは縦書き、改行の空きはそのまま、フォント・文字サイズ・行間は縦書き用がしっぽり明朝・18px・1.8、横書き用が標準・16px・1.6 です。あわせて、最後に読んだ章（novel.last_read_chapter_no）・最後に本文ページを開いた時刻（novel.last_read_at。未読は null）・縦書きで最後に見ていたページの位置（novel.last_read_anchor。ページ先頭の文の記録で、目次の「続きから読む」の復帰先に使う。未記録は null）も返します。",
 request: z.object({ novel_id: novelIdArg, device_key: deviceKeyArg}),
 response: z.object({
 novel: z.object({
@@ -1747,6 +1989,7 @@ retry_wait: z.boolean(),
 polish_stage: z.string(),
 material_text: z.string(),
 style_sample: z.string(),
+style_design: z.string(),
 blurb: z.string(),
 cover_url: z.string().nullable(),
 cover_thumb_url: z.string().nullable(),
@@ -1826,7 +2069,12 @@ turning_point: z.string(),
 target_chars: z.number(),
 narrator_belief: z.string(),
 pending_errand: z.string(),
+timeline: z.string().optional(),
+source_facts: z.string().optional(),
 present_surroundings: z.string(),
+character_drive: z.string(),
+relationship_shift: z.string(),
+pace: z.string(),
 body: z.string(),
 summary: z.string(),
 status: z.string(),
@@ -1865,23 +2113,17 @@ created_at: z.string(),
 reviewable_characters: z.array(
 z.object({ character_id: z.number(), name: z.string(), kind: z.string()}),
 ),
-work: z
-.object({
-id: z.number(),
-kind: z.string(),
-status: z.string(),
-created_at: z.string(),
-resume_at: z.string(),
-// シーン生成の対象シーン番号（まとまりの範囲表示用）。
-scene_nos: z.array(z.number()),
-})
-.nullable(),
+work: workShape,
 snapshot: z.object({ engine_label: z.string(), character_names: z.array(z.string())}).nullable(),
 // 本文ページの表示オプション（保存済みの選択。未設定は normal）。
 reader_display_mode: z.enum(READER_DISPLAY_MODES),
-// 本文ページの文字の向き（保存済みの選択。未設定は horizontal）。
+// 本文ページの文字の向き（保存済みの選択。未設定は vertical）。
 reader_orientation: z.enum(READER_ORIENTATIONS),
-// 本文ページのフォント・文字サイズ・行間（保存済みの選択。未設定は default / 16 / 2.0）。
+// 本文ページの改行の空き（保存済みの選択。未設定は as_is）。
+reader_blank_line_mode: z.enum(READER_BLANK_LINE_MODES),
+// 本文ページのフォント・文字サイズ・行間（現在の向きの値。未設定時の
+// 既定値は向きごとで、縦書きは shippori_mincho / 18 / 1.8、
+// 横書きは default / 16 / 1.6）。
 reader_font: z.enum(READER_FONTS),
 reader_font_size: z.number().int().min(12).max(24),
 reader_line_height: z.number().min(1.4).max(2.6),
@@ -1894,7 +2136,9 @@ vertical: readerTypographyOutSchema,
 async handler(ctx, args) {
 const db = getDb(ctx);
 const novel = await getNovelOrThrow(db, args.novel_id);
-await updateNovel(db, novel.id, { lastViewedAt: new Date()});
+// 目次・本文ページを開いたら完成通知は消す（×ボタンでも消せる。
+// それまでは小説タブを開いても通知は残る）。
+await updateNovel(db, novel.id, { lastViewedAt: new Date(), completionNotice: 0});
 const mains = await novelMainCharacters(db, novel.id);
 const mainOut = [];
 for (const m of mains) {
@@ -1943,6 +2187,7 @@ const preset = STYLE_PRESETS[novel.stylePreset as keyof typeof STYLE_PRESETS]?? 
 const readerSettings = await getReaderSettings(db, args.device_key);
 const readerDisplayMode = readerSettings.displayMode;
 const readerOrientation = readerSettings.orientation;
+const readerBlankLineMode = readerSettings.blankLineMode;
 const readerTypography = readerSettings.typography;
 const currentTypography = readerTypography[readerOrientation];
 const readerFont = currentTypography.font;
@@ -1977,10 +2222,11 @@ fail_target: novel.failTarget,
 fail_reason: novel.failReason,
 fail_detail: novel.failDetail,
 needs_attention: novel.needsAttention === 1,
-retry_wait: novel.needsAttention === 0 && novel.failStage!== "",
+retry_wait: !work && novel.needsAttention === 0 && novel.failStage!== "",
 polish_stage: novel.polishStage,
 material_text: novel.materialText,
 style_sample: novel.styleSample,
+style_design: novel.styleDesign,
 blurb: novel.blurb,
 // cover_url は原寸（端末への保存・JSON書き出し用）。画面表示は
 // cover_thumb_url（縮小版）があればそちらを使う。
@@ -2058,8 +2304,13 @@ place_time: typeof design.place_time === "string"? design.place_time: "",
 turning_point: typeof design.turning_point === "string"? design.turning_point: "",
 target_chars: typeof design.target_chars === "number"? design.target_chars: 0,
 narrator_belief: typeof design.narrator_belief === "string"? design.narrator_belief: "",
+timeline: strVal(design.timeline),
+source_facts: strVal(design.source_facts),
 pending_errand: typeof design.pending_errand === "string"? design.pending_errand: "",
 present_surroundings: typeof design.present_surroundings === "string"? design.present_surroundings: "",
+character_drive: typeof design.character_drive === "string"? design.character_drive: "",
+relationship_shift: typeof design.relationship_shift === "string"? design.relationship_shift: "",
+pace: typeof design.pace === "string"? design.pace: "",
 body: s.body,
 summary: s.summary,
 status: s.status,
@@ -2115,8 +2366,19 @@ reviewable_characters: await reviewableCharacters(db, novel),
 work: work
 ? {
 id: work.id,
-kind: work.kind,
+kind:
+work.kind === "research" && parseJsonObjectSafe(work.payloadJson).phase === "pre_plan"
+? "pre_research"
+: work.kind,
 status: work.status,
+// ログイン待ち・制限待ちの理由表示用エンジン（workOut と同じ補完）。
+engine:
+work.status === "auth_wait" || work.status === "rate_wait"
+? waitEngineOf(work.failEngine, work.failDetail) ||
+(isReplyEngine(novel.engine) && novel.engine !== "muse"
+? novel.engine
+: await readReplyAiSettings(db).then((s) => (s.engine === "muse" ? "" : s.engine)))
+: "",
 created_at: work.createdAt.toISOString(),
 scene_nos: (() => {
 const payload = parseJsonObjectSafe(work.payloadJson);
@@ -2138,6 +2400,7 @@ character_names: parseJsonArraySafe<{ name: string}>(snap.settingsJson).map((s) 
 : null,
 reader_display_mode: readerDisplayMode,
 reader_orientation: readerOrientation,
+reader_blank_line_mode: readerBlankLineMode,
 reader_font: readerFont,
 reader_font_size: readerFontSize,
 reader_line_height: readerLineHeight,
@@ -2294,8 +2557,19 @@ return { ok: true};
 },
 }),
 
+setNovelReaderBlankLineMode: defineAction({
+description: "小説の本文ページの改行の空き（as_is=そのまま／spaced=空行が無い改行に空行を1行入れて一行空ける／compact=1行の空行を詰める。原文で2行以上空いている所はどの選択でもそのまま）の選択を、device_key で指定されたデバイス用としてサーバ側に保存し、そのデバイスで次に本文ページを開いた時も同じ表示にします（横書き・縦書きの両方に効きます。他のデバイスには影響しません。本文データ自体は変えません）。",
+request: z.object({ mode: z.enum(READER_BLANK_LINE_MODES), device_key: deviceKeyArg}),
+response: okResponse,
+async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+const db = getDb(ctx);
+await setMeta(db, deviceMetaKey(READER_BLANK_LINE_META_KEY, args.device_key), args.mode);
+return { ok: true};
+},
+}),
+
 setNovelReaderFont: defineAction({
-description: "小説の本文ページのフォント（default=標準（元々のフォント）／gothic=ゴシック／mincho=明朝体／maru=丸ゴシック）の選択を、device_key で指定されたデバイス・orientation で指定された文字の向き（horizontal=横書き／vertical=縦書き）用としてサーバ側に保存し、そのデバイスで次に本文ページを開いた時も同じ向きでは同じフォントにします（他のデバイス・もう一方の向きには影響しません。orientation を省略すると両向きに同じ値を保存します）。小説の本文ページだけに効く設定です。",
+description: "小説の本文ページのフォント（shippori_mincho=しっぽり明朝／biz_ud_mincho=BIZ UD明朝／klee_one=クレー One／gothic=ゴシック／maru=丸ゴシック／default=標準）の選択を、device_key で指定されたデバイス・orientation で指定された文字の向き（horizontal=横書き／vertical=縦書き）用としてサーバ側に保存し、そのデバイスで次に本文ページを開いた時も同じ向きでは同じフォントにします（他のデバイス・もう一方の向きには影響しません。orientation を省略すると両向きに同じ値を保存します）。小説の本文ページだけに効く設定です。",
 request: z.object({ font: z.enum(READER_FONTS), orientation: readerOrientationArg, device_key: deviceKeyArg}),
 response: okResponse,
 async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
@@ -2328,8 +2602,9 @@ return { ok: true};
 }),
 
 updateNovelSettings: defineAction({
+privileged: [privileged.resolveMediatorPaths],
 description:
-"小説の作品設定を変更します。生成間隔と文体と文体見本と作品ごとのAI指定（engine = claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）は変更できます（間隔は次回予定を変更時刻から数え直し、文体と文体見本は次のシーン生成から反映）。文体見本は完成した作品でも変更できます。長さ・テーマ・物語の種・メインキャラの変更はレビュー中のみで、構想を作り直します。確定前にキャラが削除されて要対応になった作品では、状態によらずメインキャラを外す／差し替えることができ、その場合も構想を作り直します。",
+"小説の作品設定を変更します。生成間隔と文体と文体見本と作品ごとのAI指定（engine = antigravity / claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）は変更できます（間隔は次回予定を変更時刻から数え直し、文体と文体見本は次のシーン生成から反映）。文体見本は完成した作品でも変更できます。長さ・テーマ・物語の種・メインキャラの変更はレビュー中のみで、事前リサーチから構想を作り直します。確定前にキャラが削除されて要対応になった作品では、状態によらずメインキャラを外す／差し替えることができ、その場合も事前リサーチから構想を作り直します。",
 request: z.object({
 novel_id: novelIdArg,
 interval_kind: z.enum(["immediate", "minutes", "weekly"]).optional(),
@@ -2374,6 +2649,8 @@ patch.nextRunAt = next? new Date(next): null;
 if (merged.interval_kind === "immediate") patch.status = "writing";
 }
 }
+if ((args.style_preset !== undefined && args.style_preset !== novel.stylePreset) ||
+    (args.style_sample !== undefined && args.style_sample !== novel.styleSample)) patch.styleDesign = "";
 if (args.style_preset!== undefined) patch.stylePreset = args.style_preset;
 if (args.style_sample!== undefined) {
 // 文体見本は完成した作品でも変更できる。変更は次のシーン生成・再推敲から反映される。
@@ -2433,14 +2710,21 @@ patch.status = "planning";
 patch.currentPlanId = novel.currentPlanId;
 await updateNovel(db, novel.id, patch);
 await clearNovelFail(db, novel.id);
-await enqueueNovelWork(db, novel.id, "plan", {});
+// 条件変更での作り直しも、構想の前に事前リサーチから始める。
+await startPreResearch(db, novel.id);
 ctx.invalidateQueries();
+// 構想の作り直しも投入時点で仲介を起こす。
+await runSignalAll(ctx, db);
 return { ok: true};
 }
 await updateNovel(db, novel.id, patch);
 const fresh = await getNovelOrThrow(db, novel.id);
 if (fresh.status === "writing" && args.interval_kind === "immediate") {
 await kickWriting(db, fresh);
+ctx.invalidateQueries();
+// 都度生成へ切り替えた直後の続きも投入時点で仲介を起こす。
+await runSignalAll(ctx, db);
+return { ok: true};
 }
 ctx.invalidateQueries();
 return { ok: true};
@@ -2448,6 +2732,7 @@ return { ok: true};
 }),
 
 submitPlanReview: defineAction({
+privileged: [privileged.resolveMediatorPaths],
 description:
 "構想レビュー: 構想への指摘を送り、AIに構想全体を練り直させます。修正の意図と項目単位の変更差分はレビュー履歴に残ります。再生成の実行中は送信できません。",
 request: z.object({ novel_id: novelIdArg, feedback: z.string().trim().min(1).max(4000)}),
@@ -2465,11 +2750,13 @@ const ins = await db
 .returning({ id: schema.novelPlanReviews.id});
 await enqueueNovelWork(db, novel.id, "plan_review", { feedback: args.feedback, review_id: ins[0]!.id});
 ctx.invalidateQueries();
+await runSignalAll(ctx, db);
 return { ok: true};
 },
 }),
 
 revertPlanVersion: defineAction({
+privileged: [privileged.resolveMediatorPaths],
 description:
 "構想を前の版へ戻します。復帰の操作自体もレビュー履歴に残し、後の版も履歴からは消しません。戻した版の不足情報については再リサーチを行い、作品メモを追従させます。再生成・リサーチの実行中は戻せません。",
 request: z.object({ novel_id: novelIdArg, version: z.number().int().positive()}),
@@ -2501,11 +2788,14 @@ const fresh = await getNovelOrThrow(db, novel.id);
 // 戻した版の不足情報について再リサーチし、作品メモを追従させる。
 await startResearchOrAdvance(db, fresh, { phase: "revert"});
 ctx.invalidateQueries();
+// 再リサーチの仕事が入った場合は投入時点で仲介を起こす。
+await runSignalAll(ctx, db);
 return { ok: true};
 },
 }),
 
 confirmPlan: defineAction({
+privileged: [privileged.resolveMediatorPaths],
 description:
 "構想を確定します。確定時にキャラクター設定と生成エンジン・モデルをスナップショット保存し、章・シーンを実体化して、初回シーンの生成を直ちに開始します。確定前にメインキャラやAI追加キャラの登録キャラクターが削除されている場合は確定できません。",
 request: z.object({ novel_id: novelIdArg}),
@@ -2523,6 +2813,8 @@ throw new Error(
 }
 await confirmPlan(db, novel);
 ctx.invalidateQueries();
+// 初回シーン等の仕事が入った場合は投入時点で仲介を起こす。
+await runSignalAll(ctx, db);
 return { ok: true};
 },
 }),
@@ -2552,6 +2844,7 @@ return { ok: true};
 }),
 
 resumeNovel: defineAction({
+privileged: [privileged.resolveMediatorPaths],
 description:
 "一時停止した小説を再開します。次回予定は再開時刻から数え直します（都度生成・推敲は直ちに続きを始めます）。",
 request: z.object({ novel_id: novelIdArg}),
@@ -2579,13 +2872,18 @@ status: "waiting",
 pausedFrom: "",
 nextRunAt: next? new Date(next): null,
 });
+ctx.invalidateQueries();
+return { ok: true};
 }
 ctx.invalidateQueries();
+// 直ちに続きを始める再開は、仕事の投入時点で仲介を起こす。
+await runSignalAll(ctx, db);
 return { ok: true};
 },
 }),
 
 generateNextSceneNow: defineAction({
+privileged: [privileged.resolveMediatorPaths],
 description:
 "続き（次のまとまり。同じ章の中で最大3シーン）を今すぐ生成します。その作品の未完了の仕事がキューにある間と、一時停止中は実行できません。生成後は、次回予定をその完了時刻から間隔分を数え直します。",
 request: z.object({ novel_id: novelIdArg}),
@@ -2600,13 +2898,14 @@ if (await unfinishedWork(db, novel.id)) throw new Error("生成中です");
 await updateNovel(db, novel.id, { status: "writing", nextRunAt: null});
 await kickWriting(db, await getNovelOrThrow(db, novel.id));
 ctx.invalidateQueries();
+await runSignalAll(ctx, db);
 return { ok: true};
 },
 }),
 
 retryNovel: defineAction({
 description:
-"失敗して手動待ち（要対応）になった小説の工程を再試行します。生成の失敗は最大5回まで自動で再生成され、それでも失敗した時だけ要対応になります。試行回数と自動再生成の回数は0に戻します。確定前のキャラ削除による停止は、作品の設定からキャラを外す／差し替えることで復帰します（この再試行では直りません）。",
+"失敗して手動待ち（要対応）になった小説の工程と、生成をキャンセルして再試行待ちになった工程を再試行します（キャンセルした工程から再開します）。生成の失敗は最大5回まで自動で再生成され、それでも失敗した時だけ要対応になります。試行回数と自動再生成の回数は0に戻します。確定前のキャラ削除による停止は、作品の設定からキャラを外す／差し替えることで復帰します（この再試行では直りません）。",
 request: z.object({ novel_id: novelIdArg}),
 response: okResponse,
 // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
@@ -2619,33 +2918,51 @@ throw new Error("削除されたキャラクターが含まれています。作
 }
 if (await unfinishedWork(db, novel.id)) throw new Error("生成中です");
 const stage = novel.failStage;
-await clearNovelFail(db, novel.id);
-if (stage === "plan" || stage === "plan_chapter") {
-await updateNovel(db, novel.id, { status: "planning"});
-await enqueueNovelWork(db, novel.id, "plan", {});
-} else if (stage === "plan_review") {
-const failed = await db
+// 失敗・キャンセルした仕事の材料（指摘内容・章番号・要望文など）を
+// 引き継ぐ。JSON形式の修正状態・自動再生成の回数・条件変更の指示は
+// 引き継がない（手動の再試行は新規生成から数え直す）。
+const lastPayload = async (kind: NovelWorkRow["kind"]): Promise<Record<string, unknown>> => {
+const rows = await db
 .select()
 .from(schema.novelWorkItems)
 .where(
 and(
 eq(schema.novelWorkItems.novelId, novel.id),
-eq(schema.novelWorkItems.kind, "plan_review"),
-eq(schema.novelWorkItems.status, "failed"),
+eq(schema.novelWorkItems.kind, kind),
+inArray(schema.novelWorkItems.status, ["failed", "cancelled"]),
 ),
 )
 .orderBy(asc(schema.novelWorkItems.id));
-const last = failed[failed.length - 1];
-if (last) {
-// 失敗した仕事の指摘内容は引き継ぐが、JSON形式の修正状態と自動
-// 再生成の回数は引き継がない（手動の再試行は新規生成からで、
-// 自動再生成の上限も改めて数え直す）。
+const last = rows[rows.length - 1];
+if (!last) return {};
+try {
 const payload = JSON.parse(last.payloadJson || "{}") as Record<string, unknown>;
 delete payload.json_fix;
 delete payload.auto_retry;
-await enqueueNovelWork(db, novel.id, "plan_review", payload);
+delete payload.retry_feedback;
+return payload;
+} catch {
+return {};
 }
-} else if (stage === "scene" || stage === "material" || stage === "summary") {
+};
+await clearNovelFail(db, novel.id);
+if (stage === "plan") {
+await updateNovel(db, novel.id, { status: "planning"});
+await enqueueNovelWork(db, novel.id, "plan", {});
+} else if (stage === "plan_chapter") {
+// 章別シーン割りは、キャンセル／失敗した章から再開する（構想全体を
+// 作り直さない）。
+await updateNovel(db, novel.id, { status: "planning"});
+await enqueueNovelWork(db, novel.id, "plan_chapter", await lastPayload("plan_chapter"));
+} else if (stage === "research") {
+await enqueueNovelWork(db, novel.id, "research", await lastPayload("research"));
+} else if (stage === "plan_critique" || stage === "style_design") {
+await enqueueNovelWork(db, novel.id, stage, {});
+} else if (stage === "plan_review") {
+await enqueueNovelWork(db, novel.id, "plan_review", await lastPayload("plan_review"));
+} else if (stage === "continuity" || stage === "summary") {
+await kickWriting(db, await getNovelOrThrow(db, novel.id));
+} else if (stage === "scene" || stage === "material") {
 await db
 .update(schema.novelScenes)
 .set({ attempts: 0})
@@ -2659,35 +2976,21 @@ await kickWriting(db, await getNovelOrThrow(db, novel.id));
 // 紹介文の作り直し。作品は完成（done）のまま、紹介文の仕事だけ入れ直す。
 await enqueueNovelWork(db, novel.id, "blurb", {});
 } else if (stage === "cover") {
-// 表紙の作り直し。失敗した仕事の要望文を引き継いで入れ直す。
-const failed = await db
-.select()
-.from(schema.novelWorkItems)
-.where(
-and(
-eq(schema.novelWorkItems.novelId, novel.id),
-eq(schema.novelWorkItems.kind, "cover"),
-eq(schema.novelWorkItems.status, "failed"),
-),
-)
-.orderBy(asc(schema.novelWorkItems.id));
-const last = failed[failed.length - 1];
-const payload = last? (JSON.parse(last.payloadJson || "{}") as Record<string, unknown>): {};
-delete payload.json_fix;
-delete payload.auto_retry;
-await enqueueNovelWork(db, novel.id, "cover", payload);
-// 表紙の入れ直しも、投入しただけでは仲介が拾うのは定期 sweep 任せに
-// なるため、共通経路で即時に合図する（requestNovelCover と同じ対策。表紙放置事象への対策）。
-await runSignalAll(ctx, db);
+// 表紙の作り直し。失敗／キャンセルした仕事の要望文を引き継いで入れ直す。
+await enqueueNovelWork(db, novel.id, "cover", await lastPayload("cover"));
 } else {
 throw new Error("再試行できる失敗がありません");
 }
 ctx.invalidateQueries();
+// 再試行の仕事は工程によらず投入時点で仲介を起こす
+// （投入だけでは仲介が拾うのが予備の巡回任せになるため）。
+await runSignalAll(ctx, db);
 return { ok: true};
 },
 }),
 
 generateBlurb: defineAction({
+privileged: [privileged.resolveMediatorPaths],
 description:
 "完成した作品の紹介文（本の帯・裏表紙のような、売り文句を兼ねた読む前の説明）を生成します。完成時に自動で生成されますが、それより前に完成した作品など、紹介文が未生成の完成作品のために手動で生成を依頼できます。紹介文がある作品・完成していない作品・生成中の作品では実行できません。",
 request: z.object({ novel_id: novelIdArg}),
@@ -2700,6 +3003,7 @@ if (novel.blurb) throw new Error("紹介文は既に生成されています");
 if (await unfinishedWork(db, novel.id)) throw new Error("生成中です");
 await enqueueNovelWork(db, novel.id, "blurb", {});
 ctx.invalidateQueries();
+await runSignalAll(ctx, db);
 return { ok: true};
 },
 }),
@@ -2750,7 +3054,7 @@ status: "polishing",
 polishStage: "",
 polishData: JSON.stringify({
 problems: [],
-overall_chapters_done: [],
+research_topics: [],
 fix_queue: [],
 research_done: false,
 user_instruction: instruction,
@@ -2857,7 +3161,7 @@ const db = getDb(ctx);
 const novel = await getNovelOrThrow(db, args.novel_id);
 if (await unfinishedWork(db, novel.id)) throw new Error("生成中です。終わってから依頼してください");
 await enqueueNovelWork(db, novel.id, "cover", { request_text: args.request_text});
-// 投入しただけでは仲介への合図が1分間隔の定期 sweep 任せになり、その
+// 投入しただけでは仲介への合図が予備の巡回任せになり、その
 // 通常キックは処理中の仲介タスクへの重複排除で吸収されると、見張りの
 // 強制キック（3分経過後）まで pending のまま残ることがある（ある作品の表紙生成では作成から開始まで約5分半かかった）。他の生成開始と同じく
 // 共通経路（runSignalAll）で即時に合図し、拾われる機会を増やす。
@@ -2905,6 +3209,7 @@ return { revived};
 }),
 
 requestReResearch: defineAction({
+privileged: [privileged.resolveMediatorPaths],
 description:
 "作品メモへの指摘として再リサーチを依頼します。AIがWeb検索で調べ直し、作品メモを新しい版に更新します。執筆中の場合は、次のシーンの生成を再リサーチの完了まで待たせます。一時停止中は依頼できません。",
 request: z.object({ novel_id: novelIdArg, text: z.string().trim().min(1).max(2000)}),
@@ -2930,11 +3235,13 @@ topics: [args.text],
 phase: confirmed? "reresearch": "review_memo",
 });
 ctx.invalidateQueries();
+await runSignalAll(ctx, db);
 return { ok: true};
 },
 }),
 
 editNovelMemo: defineAction({
+privileged: [privileged.resolveMediatorPaths],
 description:
 "作品メモを直接編集します。各項目は本文と出典欄（source）を別々に持ちます。出典欄は作品ページで確認できるだけで、執筆用資料の作成や生成プロンプトなど AI へのインプットには一切含めません。編集内容は作品メモの新しい版として記録され、執筆用資料は次の生成前に作り直されます。見出しが一致する項目は出どころ（リサーチ由来など）を引き継ぎ、新しい見出しは「直接編集」の項目になります。出典欄が送られなかった項目は、見出しが一致する既存項目の出典欄を引き継ぎます。",
 request: z.object({
@@ -2974,13 +3281,17 @@ id: existing?.id?? newMemoItemId(),
 heading: i.heading,
 body: i.body,
 source: i.source!== undefined? i.source: (existing?.source?? ""),
-origin: existing? existing.origin: "user",
+origin: existing && existing.body === i.body && (i.source === undefined || i.source === existing.source) ? existing.origin : "user",
 };
 });
 await createMemoVersion(db, novel.id, items, "user", "ユーザーが作品メモを直接編集した", "直接編集");
 const fresh = await getNovelOrThrow(db, novel.id);
 if (fresh.confirmedPlanId!= null && (fresh.status === "writing" || fresh.status === "waiting")) {
 await kickWriting(db, fresh);
+ctx.invalidateQueries();
+// 執筆用資料の作り直し等の仕事が入った場合は投入時点で仲介を起こす。
+await runSignalAll(ctx, db);
+return { ok: true};
 }
 ctx.invalidateQueries();
 return { ok: true};
@@ -3071,6 +3382,7 @@ autoConfirmDisabled: 1,
 polishStage: "",
 polishData: "{}",
 materialText: "",
+styleDesign: "",
 materialMemoVersion: 0,
 nextRunAt: null,
 pausedFrom: "",
@@ -3120,6 +3432,7 @@ currentPlanId: null,
 confirmedPlanId: null,
 // 執筆後の情報は引き継がない: 執筆用資料・紹介文・推敲の進み具合は空にする。
 materialText: "",
+styleDesign: "",
 materialMemoVersion: 0,
 blurb: "",
 polishStage: "",
@@ -3290,8 +3603,8 @@ return { filename: `${safeTitle}.${args.format}`, content: parts.join("\n")};
 
 exportNovelJson: defineAction({
 description:
-"完成した作品を、設定・構想・作品メモ（出典欄を含む。確定後メモは memo、確定時に凍結した確定前メモは memo_pre として区別して保持）・紹介文・本文全文（章・シーン構成と本文・要約）をすべて含むJSON（形式識別子 chara-chat-novel/1.0）で返します。ファイル出力用で、importNovelJson でそのまま取り込んで作品を再現できます。完成した作品だけが出力できます。表紙画像の実体はサーバからは読み出せない（blobs に読み取りAPIが無い）ため、表紙が設定されている作品では cover_url（表紙画像のURL）もあわせて返します。画面側はこのURLから画像を取得して base64 化し、JSON の cover フィールド（mime / data_base64）へ埋め込んでから保存します。表紙が無い作品では cover_url は null で、JSON に cover は含まれません。",
-request: z.object({ novel_id: novelIdArg}),
+"完成した作品を、設定・構想・作品メモ（出典欄を含む。確定後メモは memo、確定時に凍結した確定前メモは memo_pre として区別して保持）・紹介文・本文全文（章・シーン構成と本文・要約）をすべて含むJSON（形式識別子 chara-chat-novel/1.0）で返します。ファイル出力用で、importNovelJson でそのまま取り込んで作品を再現できます。完成した作品だけが出力できます。表紙画像の実体はサーバからは読み出せない（blobs に読み取りAPIが無い）ため、表紙が設定されている作品では cover_url（表紙画像のURL）もあわせて返します。画面側はこのURLから画像を取得して base64 化し、JSON の cover フィールド（mime / data_base64）へ埋め込んでから保存します。表紙が無い作品では cover_url は null で、JSON に cover は含まれません。include_development=true の時だけプロンプト・応答と生成履歴を generation に追加します。",
+request: z.object({ novel_id: novelIdArg, include_development: z.boolean().optional() }),
 response: z.object({ filename: z.string(), content: z.string(), cover_url: z.string().nullable()}),
 async handler(ctx, args) {
 const db = getDb(ctx);
@@ -3324,6 +3637,7 @@ const sceneRows = await db
 .orderBy(asc(schema.novelScenes.sceneNo));
 const payload = {
 format: NOVEL_JSON_FORMAT,
+...(args.include_development === true ? { generation: await exportGeneration(db, novel.id, sceneRows) } : {}),
 exported_at: new Date().toISOString(),
 novel: {
 title: novel.title,
@@ -3344,6 +3658,7 @@ weekly_time: novel.weeklyTime,
 blurb: novel.blurb,
 material_text: novel.materialText,
 style_sample: novel.styleSample,
+style_design: novel.styleDesign,
 finished_at: novel.finishedAt ? novel.finishedAt.toISOString() : null,
 },
 main_characters: mainOut,
@@ -3387,7 +3702,12 @@ turning_point: typeof design.turning_point === "string" ? design.turning_point :
 target_chars: typeof design.target_chars === "number" ? design.target_chars : 0,
 narrator_belief: typeof design.narrator_belief === "string" ? design.narrator_belief : "",
 pending_errand: typeof design.pending_errand === "string" ? design.pending_errand : "",
+...(design.timeline ? { timeline: strVal(design.timeline) } : {}),
+...(design.source_facts ? { source_facts: strVal(design.source_facts) } : {}),
 present_surroundings: typeof design.present_surroundings === "string" ? design.present_surroundings : "",
+character_drive: typeof design.character_drive === "string" ? design.character_drive : "",
+relationship_shift: typeof design.relationship_shift === "string" ? design.relationship_shift : "",
+pace: typeof design.pace === "string" ? design.pace : "",
 body: s.body,
 summary: s.summary,
 status: s.status,
@@ -3407,7 +3727,7 @@ cover_url: novel.coverBlobKey? await ctx.blobs.getUrl(novel.coverBlobKey).catch(
 importNovelJson: defineAction({
 description:
 "exportNovelJson が出力した小説JSON（形式識別子 chara-chat-novel/1.0）を取り込み、完成済みの作品として再現します。作品設定・構想・作品メモ（出典欄を含む。確定前メモ memo_pre と確定後メモ memo の区別も保ち、確定前メモは凍結した状態で復元する。区別の無い旧形式では現在のメモを両方に設定する）・紹介文・本文全文（章・シーン構成と本文・要約）を復元し、本文・目次・紹介文・メモまで読める状態にします。JSON に表紙画像（cover: { mime, data_base64 }。data URL形式や base64 / image_mime キーでも可）が含まれていれば、検証を通った場合に表紙もそのまま復元します。表紙データが壊れている場合は表紙なしで取り込みます（作品自体の取り込みは失敗させません）。メインキャラと構想の登場キャラは登録キャラと対応付けます（書き出し時のIDが実在し名前も一致する場合にそのIDで、そうでなければ名前の完全一致で照合）。対応付けられなかった登録キャラは unmatched_characters に名前を返し、その作品限りの登場人物として（登録キャラとは紐付けずに）残します。",
-request: z.object({ json: z.string().min(1).max(30_000_000) }),
+request: z.object({ json: z.string().min(1).max(120_000_000) }),
 response: z.object({
 novel_id: z.number(),
 title: z.string(),
@@ -3559,6 +3879,7 @@ weeklyTime: strVal(n.weekly_time),
 blurb: strVal(n.blurb),
 materialText: strVal(n.material_text),
 styleSample: strVal(n.style_sample),
+styleDesign: strVal(n.style_design),
 polishStage: "done",
 finishedAt: Number.isNaN(finishedAt.getTime()) ? new Date() : finishedAt,
 })
@@ -3629,6 +3950,11 @@ target_chars: typeof s.target_chars === "number" ? s.target_chars : 0,
 narrator_belief: strVal(s.narrator_belief),
 pending_errand: strVal(s.pending_errand),
 present_surroundings: strVal(s.present_surroundings),
+timeline: strVal(s.timeline).trim(),
+source_facts: strVal(s.source_facts),
+character_drive: strVal(s.character_drive),
+relationship_shift: strVal(s.relationship_shift),
+pace: strVal(s.pace),
 };
 });
 // 構想がJSONに無い・空の場合は、章・シーンの実体から最小限の構想を補う。
@@ -3651,6 +3977,11 @@ target_chars: typeof s.target_chars === "number" ? s.target_chars : 0,
 narrator_belief: strVal(s.narrator_belief),
 pending_errand: strVal(s.pending_errand),
 present_surroundings: strVal(s.present_surroundings),
+timeline: strVal(s.timeline).trim(),
+source_facts: strVal(s.source_facts),
+character_drive: strVal(s.character_drive),
+relationship_shift: strVal(s.relationship_shift),
+pace: strVal(s.pace),
 }));
 let effChars: ImportedChar[] = planChars;
 if (effChars.length === 0) {
@@ -3744,6 +4075,11 @@ target_chars: typeof s.target_chars === "number" ? s.target_chars : 0,
 narrator_belief: strVal(s.narrator_belief),
 pending_errand: strVal(s.pending_errand),
 present_surroundings: strVal(s.present_surroundings),
+timeline: strVal(s.timeline).trim(),
+source_facts: strVal(s.source_facts),
+character_drive: strVal(s.character_drive),
+relationship_shift: strVal(s.relationship_shift),
+pace: strVal(s.pace),
 };
 await db.insert(schema.novelScenes).values({
 novelId,
@@ -3773,7 +4109,7 @@ settings.push({
 character_id: row.id,
 name: row.displayName,
 settings_text: row.settingsText,
-relation_text: row.relationText,
+relation_text: "", // 関係・呼び方は生成に使わない（旧スナップショットの形だけ残す）
 });
 }
 }
@@ -3783,6 +4119,14 @@ settingsJson: JSON.stringify(settings),
 engine: ai.engine,
 model: ai.model,
 });
+// 生成履歴は参照専用。取り込んだ仕事や指示を実行することはない。
+// 開発向け履歴（generation）が含まれている場合だけ保存する。
+const importedGeneration = objRec(root.generation);
+if (Object.keys(importedGeneration).length > 0) {
+await db.insert(schema.novelGeneration).values({
+novelId, requestJson: JSON.stringify(importedGeneration), startedAt: new Date(),
+});
+}
 // ---- 表紙画像（JSON の cover フィールドに base64 で含まれていれば復元する。
 // 形式が対応外・データが壊れている場合は表紙なしで取り込む）。
 let coverRestored = false;
@@ -3959,6 +4303,7 @@ db.delete(schema.novelMemos).where(eq(schema.novelMemos.novelId, novel.id)),
 db.delete(schema.novelPolishRecords).where(eq(schema.novelPolishRecords.novelId, novel.id)),
 db.delete(schema.novelDiscards).where(eq(schema.novelDiscards.novelId, novel.id)),
 db.delete(schema.novelSnapshots).where(eq(schema.novelSnapshots.novelId, novel.id)),
+db.delete(schema.novelGeneration).where(eq(schema.novelGeneration.novelId, novel.id)),
 db.delete(schema.novelWorkItems).where(eq(schema.novelWorkItems.novelId, novel.id)),
 db.delete(schema.novels).where(eq(schema.novels.id, novel.id)),
 ];
