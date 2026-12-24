@@ -1508,6 +1508,11 @@ export const characterCreateDrafts = sqliteTable("character_create_drafts", {
   // 見直しの再実行では0へ戻す。ログイン待ち・制限待ちは数えない。
   attemptId: text("attempt_id").notNull().default(""),
   autoRetryCount: integer("auto_retry_count").notNull().default(0),
+  // 自動再試行の材料: 前回の失敗理由を次回のプロンプトへ伝えるための
+  // メモ（文字化け・形式違反などの再発防止）。工程が進む・手動で
+  // やり直す時は空へ戻す。失敗表示用の fail_reason とは別に持つ
+  // （fail_reason は確認待ちでの見直し再実行可否の判定に使うため）。
+  retryNote: text("retry_note").notNull().default(""),
   failReason: failReasonCol(),
   failDetail: failDetailCol(),
   kickCount: kickCountCol(),

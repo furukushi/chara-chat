@@ -12,6 +12,7 @@ import { preserveCharacterRelationsIfAbsent } from "./character-relations";
 import type { ProfileParts } from "./profile";
 import { applyProfileToCharacter } from "./reviews";
 import { applyProfileCategories } from "./state-builders";
+import { countGarbleInValue } from "./json-fix";
 
 
 /**
@@ -289,6 +290,11 @@ export async function importOneProfile(
     profile = JSON.parse(opts.json) as Record<string, unknown>;
   } catch {
     throw new Error("JSONとして読み取れませんでした");
+  }
+  // 文字化けした設定JSONは取り込まない（既存キャラの設定を壊さない）。
+  const garble = countGarbleInValue(profile);
+  if (garble.chars) {
+    throw new Error(`取り込むJSONに文字化け（�）が${garble.runs}箇所（${garble.chars}文字）含まれているため、取り込みませんでした`);
   }
   const ver = profile["format_version"];
   if (ver !== undefined && ver !== "1.0") throw new Error(`未知の形式バージョンです: ${String(ver)}`);

@@ -221,7 +221,7 @@ test("preserveRelationFields は既存値を戻し、clearRelationFields は空�
 });
 
 test("指示書と自動作成プロンプトは関係・呼び方を書かせない", () => {
-  assert.match(SETTINGS_GUIDE, /background\.user_relationship／call_user_as（アバター管理の関係・呼び方）: このアプリでは使わないため、新規に書かない。既存設定にある値は、アバター管理との互換のため変更・削除せずそのまま保持する/);
+  assert.match(SETTINGS_GUIDE, /background\.user_relationship／call_user_as（アバター管理の関係・呼び方）: このアプリでは使わない。アバター管理との互換用の既存値はアプリが別途保持するため、新規生成・レビューとも出力不要/);
   assert.doesNotMatch(SETTINGS_GUIDE, /あなたとの関係|あなたの呼び方/);
   const { systemPrompt } = buildCharacterCreatePrompt({
     name: "テストキャラ",

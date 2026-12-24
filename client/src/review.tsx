@@ -9,6 +9,8 @@ import { SheetHeader } from "./sheets";
 import { CollapsibleFrame } from "./widgets";
 import { splitPromptResponseLog } from "./log-split";
 import type { SplitLogBody } from "./log-split";
+import { dedupeProcessingReviews, processingReviewCategory } from "./review-processing";
+import type { ProcessingReview } from "./review-processing";
 
 
 // ------------------------------------------------------------------ review
@@ -328,19 +330,100 @@ export function ReviewOutcome({
   );
 }
 
-/** 設定の差分一覧（見出し＋各差分のパスと変更前後）。差分が無ければ何も出さない。 */
+/** 差分のJSONパス（character_relations[0].attitude 等）を、設定フォームの
+ * 項目名で読める表記にする。生成プロンプトに入る項目の変更が、承認画面で
+ * どの欄の変更か分かるようにするため（他キャラとの関係・特徴の出やすさ等）。
+ * 未知のパスは null（生パスだけを出す）。 */
+function diffPathLabel(path: string): string | null {
+  const E = T.settingsEdit;
+  const exact: Record<string, string> = {
+    name: E.labelName,
+    summary: E.labelSummary,
+    greeting: E.labelGreeting,
+    avatar_memory: E.labelAvatarMemory,
+    theme_color: E.labelThemeColor,
+    "background.text": E.labelBackgroundText,
+    "background.portrayal_focus": E.labelPortrayalFocus,
+    "background.links": E.labelLinks,
+    "background.link_summary": E.labelLinkSummary,
+    "background.video_urls": E.labelVideoUrls,
+    "background.video_notes": E.labelVideoNotes,
+    "speech.style": E.labelSpeechStyle,
+    "speech.structured.first_person": E.labelFirstPerson,
+    "speech.structured.second_person": E.labelSecondPerson,
+    "speech.structured.memo": E.labelSpeechMemo,
+    "flavor.level": E.labelFlavorLevel,
+  };
+  if (exact[path]) return exact[path];
+  const relation = path.match(/^character_relations\[(\d+)\](?:\.(.+))?$/);
+  if (relation) {
+    const head = `${E.sectionRelations}${Number(relation[1]) + 1}`;
+    const sub: Record<string, string> = {
+      target_name: E.relationsTargetLabel,
+      attitude: E.relationsAttitudeLabel,
+      always_include: E.relationsAlwaysIncludeShort,
+    };
+    return relation[2] && sub[relation[2]] ? `${head}・${sub[relation[2]]}` : head;
+  }
+  const trait = path.match(/^flavor\.traits\[(\d+)\](?:\.(.+))?$/);
+  if (trait) {
+    const head = `${E.sectionFlavor}${Number(trait[1]) + 1}`;
+    const sub: Record<string, string> = {
+      label: "特徴名",
+      examples: "発話例",
+      scenes: E.traitScenesLabel,
+      frequency: E.traitFrequencyLabel,
+      enabled: E.traitEnabled,
+    };
+    return trait[2] && sub[trait[2]] ? `${head}・${sub[trait[2]]}` : head;
+  }
+  const element = path.match(/^image_base\.elements\.(.+)$/);
+  if (element) return `${E.sectionAppearance}「${element[1]}」`;
+  if (path === "image_base.elements") return E.sectionAppearance;
+  if (path === "character_relations") return E.sectionRelations;
+  if (path === "flavor.traits") return E.sectionFlavor;
+  return null;
+}
+
+/** 真偽値の差分は項目に合わせて読める表記にする（それ以外はそのまま）。 */
+function diffDisplayText(path: string, value: string): string {
+  if (path.endsWith(".always_include")) {
+    if (value === "true") return T.settingsEdit.relationsAlwaysIncludeShort;
+    if (value === "false") return T.settingsEdit.relationsSameSeatOnly;
+  }
+  if (path.endsWith(".enabled")) {
+    if (value === "true") return "有効";
+    if (value === "false") return T.settingsEdit.traitDisabled;
+  }
+  return value;
+}
+
+/** 設定の差分一覧（見出し＋各差分の項目名と変更前後）。差分が無ければ何も出さない。
+ * レビュー・再レビュー・指示書に沿って整理の承認画面と履歴で共用し、
+ * 生成対象項目（他キャラとの関係を含む）の変更は項目名で表示する。 */
 export function DiffList({ diff }: { diff: ReviewDiffEntry[] }) {
   if (diff.length === 0) return null;
   return (
     <>
       <p className="mt-3 text-xs font-bold" style={{ color: "var(--dim)" }}>{T.reviewHistory.diffHeading(diff.length)}</p>
       <div className="mt-1 flex flex-col gap-2">
-        {diff.map((d, i) => (
-          <div key={i} className="rounded-xl p-2.5" style={{ background: "var(--surface)" }}>
-            <p className="text-xs font-bold break-all" style={{ color: "var(--gold)" }}>{d.path}</p>
-            <DiffValuePair before={d.before} after={d.after} />
-          </div>
-        ))}
+        {diff.map((d, i) => {
+          const label = diffPathLabel(d.path);
+          return (
+            <div key={i} className="rounded-xl p-2.5" style={{ background: "var(--surface)" }}>
+              <p className="text-xs font-bold break-all" style={{ color: "var(--gold)" }}>
+                {label ?? d.path}
+                {label && (
+                  <span className="ml-1.5 font-normal" style={{ color: "var(--dim)" }}>{d.path}</span>
+                )}
+              </p>
+              <DiffValuePair
+                before={diffDisplayText(d.path, d.before)}
+                after={diffDisplayText(d.path, d.after)}
+              />
+            </div>
+          );
+        })}
       </div>
     </>
   );
@@ -641,7 +724,8 @@ function ReviewHistoryEntry({ r, showCharacterName = false }: { r: ReviewHistory
           {/* 承認待ちはキャラ自動作成の確認画面と同じ並びにする:
               完了後の設定（差分）を一番上に出し、対象・指摘・改訂の
               意図・生成記録は下の「詳細」に折りたたみで閉じておく。
-              承認・却下ボタンは詳細の下に置く。 */}
+              承認・却下ボタンは詳細の下に置き、却下は承認の下に
+              別置きにする（差分ウィンドウ・キャラ自動作成と同じ形）。 */}
           <p className="mt-2 text-sm font-bold" style={{ color: "var(--gold)" }}>{T.reviewHistory.awaitingNote}</p>
           {approvalError && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{approvalError}</p>}
           {revertError && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{revertError}</p>}
@@ -694,11 +778,11 @@ function ReviewHistoryEntry({ r, showCharacterName = false }: { r: ReviewHistory
                 </div>
               </div>
             ) : (
-              <div className="mt-4 flex gap-2">
+              <div className="mt-4">
                 <button
                   type="button"
                   onClick={() => { setConfirmApproval("approve"); setApprovalError(""); }}
-                  className="flex-1 rounded-full px-4 py-2 text-sm font-bold text-white"
+                  className="w-full rounded-full px-4 py-2.5 text-sm font-bold text-white"
                   style={{ background: "var(--accent-bg)" }}
                 >
                   {T.reviewHistory.approveButton}
@@ -706,7 +790,7 @@ function ReviewHistoryEntry({ r, showCharacterName = false }: { r: ReviewHistory
                 <button
                   type="button"
                   onClick={() => { setConfirmApproval("reject"); setApprovalError(""); }}
-                  className="rounded-full px-4 py-2 text-sm font-bold"
+                  className="mt-2 w-full rounded-full px-4 py-2.5 text-sm font-bold"
                   style={{ background: "var(--surface)", color: "var(--danger)" }}
                 >
                   {T.reviewHistory.rejectButton}
@@ -846,8 +930,9 @@ type PendingApprovalEntry = PendingApprovalData["reviews"][number];
  * 一番上に出し、対象の発言・指摘・改訂の意図は下の「詳細」に
  * 折りたたみ（初期状態は閉）で置く。
  * 承認ボタンはウィンドウの上と下に2つ置く（差分が長くても、読み
- * 終えた位置と開いた直後のどちらからでも押せるように。却下も同じ
- * 並びで上下に置く）。承認すると設定へ適用されてセルごと消える。
+ * 終えた位置と開いた直後のどちらからでも押せるように）。却下は
+ * キャラ自動作成の確認画面と同じく上部には出さず、下部の承認
+ * ボタンの下にだけ置く。承認すると設定へ適用されてセルごと消える。
  * 下余白はキャラ設定・レビュー画面と同じく Muse のフッター分を
  * 避ける（theme.css の sheet-overlay 参照）。 */
 function ReviewApprovalSheet({ entry, onClose }: { entry: PendingApprovalEntry; onClose: () => void }) {
@@ -871,30 +956,19 @@ function ReviewApprovalSheet({ entry, onClose }: { entry: PendingApprovalEntry; 
     onError: (e) => setError(errMsg(e, T.reviewApproval.rejectFailed)),
   });
   const busy = approve.isPending || reject.isPending;
-  // 上下2か所に置くため、読み上げ名（aria-label）で区別する。
-  const actionButtons = (position: "top" | "bottom") => (
-    <div className="flex gap-2">
-      <button
-        type="button"
-        aria-label={position === "top" ? T.reviewApproval.approveButtonTopAria : T.reviewApproval.approveButtonBottomAria}
-        disabled={busy}
-        onClick={() => { setError(""); approve.mutate(); }}
-        className="flex-1 rounded-full px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"
-        style={{ background: "var(--accent-bg)" }}
-      >
-        {approve.isPending ? T.reviewApproval.approving : T.reviewApproval.approveButton}
-      </button>
-      <button
-        type="button"
-        aria-label={position === "top" ? T.reviewApproval.rejectButtonTopAria : T.reviewApproval.rejectButtonBottomAria}
-        disabled={busy}
-        onClick={() => { setError(""); reject.mutate(); }}
-        className="rounded-full px-4 py-2.5 text-sm font-bold disabled:opacity-50"
-        style={{ background: "var(--surface-alt)", color: "var(--danger)" }}
-      >
-        {reject.isPending ? T.reviewApproval.rejecting : T.reviewApproval.rejectButton}
-      </button>
-    </div>
+  // 承認ボタンは上下2か所に置くため、読み上げ名（aria-label）で区別する。
+  // 却下はキャラ自動作成の破棄ボタンと同じく下部にだけ置く。
+  const approveButton = (position: "top" | "bottom") => (
+    <button
+      type="button"
+      aria-label={position === "top" ? T.reviewApproval.approveButtonTopAria : T.reviewApproval.approveButtonBottomAria}
+      disabled={busy}
+      onClick={() => { setError(""); approve.mutate(); }}
+      className="w-full rounded-full px-4 py-3 font-bold text-white disabled:opacity-50"
+      style={{ background: "var(--accent-bg)" }}
+    >
+      {approve.isPending ? T.reviewApproval.approving : T.reviewApproval.approveButton}
+    </button>
   );
   const isTidy = entry.review_kind === "tidy";
   return (
@@ -904,7 +978,7 @@ function ReviewApprovalSheet({ entry, onClose }: { entry: PendingApprovalEntry; 
         <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
           {T.reviewApproval.note}
         </p>
-        <div className="mt-3">{actionButtons("top")}</div>
+        <div className="mt-3">{approveButton("top")}</div>
         {error && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }} role="alert">{error}</p>}
         <div className="mt-4 rounded-2xl p-3" style={{ background: "var(--surface-alt)" }}>
           <div className="flex flex-wrap items-center gap-2">
@@ -952,25 +1026,55 @@ function ReviewApprovalSheet({ entry, onClose }: { entry: PendingApprovalEntry; 
           </ApprovalDetailSection>
         </div>
         {error && <p className="mt-3 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
-        <div className="mt-4">{actionButtons("bottom")}</div>
+        <div className="mt-4">{approveButton("bottom")}</div>
+        <button
+          type="button"
+          aria-label={T.reviewApproval.rejectButtonBottomAria}
+          disabled={busy}
+          onClick={() => { setError(""); reject.mutate(); }}
+          className="mt-3 w-full rounded-full px-4 py-2.5 font-bold disabled:opacity-50"
+          style={{ background: "var(--surface-alt)", color: "var(--danger)" }}
+        >
+          {reject.isPending ? T.reviewApproval.rejecting : T.reviewApproval.rejectButton}
+        </button>
       </div>
     </div>
   );
 }
 
+/** 進行中レビューのセル文面。種別ごとに何をしているかを示し、
+ * ログイン待ち・制限待ちは理由を添える。 */
+function processingReviewText(r: ProcessingReview): string {
+  const A = T.reviewApproval;
+  const name = r.character_name;
+  const wait = r.status === "auth_wait" ? "auth" : r.status === "rate_wait" ? "rate" : null;
+  switch (processingReviewCategory(r)) {
+    case "tidy":
+      return wait === "auth" ? A.tidyingCellAuthWait(name) : wait === "rate" ? A.tidyingCellRateWait(name) : A.tidyingCell(name);
+    case "rereview":
+      return wait === "auth" ? A.rereviewingCellAuthWait(name) : wait === "rate" ? A.rereviewingCellRateWait(name) : A.rereviewingCell(name);
+    case "settings":
+      return wait === "auth" ? A.settingsReviewingCellAuthWait(name) : wait === "rate" ? A.settingsReviewingCellRateWait(name) : A.settingsReviewingCell(name);
+    case "novel":
+      return wait === "auth" ? A.novelReviewingCellAuthWait(name) : wait === "rate" ? A.novelReviewingCellRateWait(name) : A.novelReviewingCell(name);
+    default:
+      return wait === "auth" ? A.reviewingCellAuthWait(name) : wait === "rate" ? A.reviewingCellRateWait(name) : A.reviewingCell(name);
+  }
+}
+
 /** メインページのタブ下に出す、承認待ちレビュー結果の確認待ちセルと
- * 再レビュー中のセル。
+ * 進行中レビューのセル。
  * 承認待ちごとに「〇〇のレビュー結果の確認待ちです」
  * と赤字で表示し、押すと差分ウィンドウが開く。セルだけではタップ
  * できるか分かりにくいため、右端に「確認」ボタンも表示する
  * （本文側のタップも従来通り有効）。承認・却下するとセルは消える。
- * 再レビュー中（見直しが終わるまで）は、自動作成の作成中セルと同じ
- * 青地で「「〇〇」を再レビュー中です」と表示する（ログイン待ち・
- * 制限待ちは理由添え）。終わって差分が出れば上の確認待ちセルに
- * 切り替わる。同じキャラで再レビューが重なっている時は、同じ文面の
- * セルが並ばないようキャラごとに1つだけ出す（ログイン待ち・
- * 制限待ちがあればそちらを優先する）。
- * 承認待ちも再レビュー中も無ければ何も表示しない。 */
+ * 進行中（発言・設定全体・小説へのレビュー、再レビュー、指示書に
+ * 沿って整理。見直しが終わるまで）は、自動作成の作成中セルと同じ
+ * 青地で種別ごとの文面を表示する（ログイン待ち・制限待ちは理由添え）。
+ * 終わって差分が出れば上の確認待ちセルに切り替わる。同じキャラ・
+ * 同じ種別で重なっている時は、同じ文面のセルが並ばないよう1つだけ
+ * 出す（ログイン待ち・制限待ちがあればそちらを優先する）。
+ * 承認待ちも進行中も無ければ何も表示しない。 */
 export function ReviewApprovalCells() {
   const approvals = useQuery({
     queryKey: ["pendingReviewApprovals"],
@@ -981,21 +1085,8 @@ export function ReviewApprovalCells() {
   const [openId, setOpenId] = useState<number | null>(null);
   const entries = approvals.data?.reviews ?? [];
   const openEntry = entries.find((e) => e.id === openId) ?? null;
-  const rereviewingByCharacter = new Map<number, NonNullable<typeof approvals.data>["rereviewing"][number]>();
-  for (const r of approvals.data?.rereviewing ?? []) {
-    const existing = rereviewingByCharacter.get(r.character_id);
-    if (!existing || (existing.status !== "auth_wait" && existing.status !== "rate_wait")) {
-      rereviewingByCharacter.set(r.character_id, r);
-    }
-  }
-  const rereviewing = [...rereviewingByCharacter.values()];
-  if (entries.length === 0 && rereviewing.length === 0) return null;
-  const rereviewingText = (r: (typeof rereviewing)[number]) =>
-    r.status === "auth_wait"
-      ? T.reviewApproval.rereviewingCellAuthWait(r.character_name)
-      : r.status === "rate_wait"
-        ? T.reviewApproval.rereviewingCellRateWait(r.character_name)
-        : T.reviewApproval.rereviewingCell(r.character_name);
+  const inProgress = dedupeProcessingReviews(approvals.data?.in_progress ?? []);
+  if (entries.length === 0 && inProgress.length === 0) return null;
   return (
     <>
       <div className="mt-3 flex flex-col gap-2">
@@ -1026,15 +1117,15 @@ export function ReviewApprovalCells() {
             </button>
           </div>
         ))}
-        {rereviewing.map((r) => (
+        {inProgress.map((r) => (
           <div
-            key={r.id}
+            key={`${r.character_id}:${processingReviewCategory(r)}`}
             className="flex w-full items-center gap-3 rounded-2xl px-4 py-3"
             style={{ background: "var(--accent-soft)", border: "1px solid var(--accent)" }}
             role="status"
           >
             <p className="min-w-0 flex-1 text-sm font-bold" style={{ color: "var(--accent)" }}>
-              {rereviewingText(r)}
+              {processingReviewText(r)}
             </p>
           </div>
         ))}

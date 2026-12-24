@@ -134,6 +134,9 @@ export async function retryCharacterCreateDraftOnce(
           : draft.promptText,
       jsonFixJson: "",
       autoRetryCount: draft.autoRetryCount + 1,
+      // 失敗理由を次回の生成へ伝える（同じ条件で黙って繰り返さない）。
+      // getCharacterCreateWorkItems がプロンプト末尾へ添える。
+      retryNote: `前回の${draft.phase === "review" ? "見直し" : "生成"}は失敗しました（理由: ${reason}${safeDetail ? `、詳細: ${safeDetail}` : ""}）。同じ失敗を繰り返さないこと。特に文字化け（�）や途中で切れた文章を出力に含めないこと。`,
       failReason: "",
       failDetail: "",
       kickCount: 0,

@@ -559,6 +559,8 @@ function SettingsReviewSection({ characterId, characterName }: { characterId: nu
       setTidyError("");
       setTidyDone(true);
       queryClient.invalidateQueries({ queryKey: ["reviewHistory", characterId] });
+      // 一覧上部の進行中セル（整理中）へすぐ反映する。
+      queryClient.invalidateQueries({ queryKey: ["pendingReviewApprovals"] });
     },
     onError: (e) => {
       setTidyDone(false);
@@ -572,6 +574,8 @@ function SettingsReviewSection({ characterId, characterName }: { characterId: nu
       setReviewError("");
       setReviewDone(true);
       queryClient.invalidateQueries({ queryKey: ["reviewHistory", characterId] });
+      // 一覧上部の進行中セル（レビュー中）へすぐ反映する。
+      queryClient.invalidateQueries({ queryKey: ["pendingReviewApprovals"] });
     },
     onError: (e) => {
       setReviewDone(false);

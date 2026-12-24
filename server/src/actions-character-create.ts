@@ -26,7 +26,7 @@ import { getCharacterOrThrow, getDb, getMeta, invalidateGenerationQueries, parse
 import type { Db } from "./core";
 import { fetchImageBytesDetailed, sha256Hex, validImageMime } from "./images-fetch";
 import { insertCharacterFromParts, replaceCharacterImage } from "./import-profile";
-import { buildJsonFixPrompt, parseJsonFixState } from "./json-fix";
+import { buildJsonFixPrompt, countGarbleInText, countGarbleInValue, garbleDetail, garbleRepairNote, isSmallGarble, parseJsonFixState, repairGarbledText, repairGarbledValue } from "./json-fix";
 import { kickMediator } from "./mediator";
 import { buildExportProfileJson, clearRelationFields, normalizeThemeColor, parseAvatarProfile, preserveRelationFields, profileToParts, themeColorCandidateFromAppearance, uniqueDisplayName } from "./profile";
 import { rateLimitResumeAt } from "./rate-limit";
@@ -480,6 +480,7 @@ export const characterCreateActions = {
           reviewIntent: "",
           jsonFixJson: "",
           autoRetryCount: 0,
+          retryNote: "",
           failReason: "",
           failDetail: "",
           kickCount: 0,
@@ -528,6 +529,7 @@ export const characterCreateActions = {
           reviewIntent: "",
           jsonFixJson: "",
           autoRetryCount: 0,
+          retryNote: "",
           failReason: "",
           failDetail: "",
           kickCount: 0,
@@ -583,6 +585,7 @@ export const characterCreateActions = {
           reviewIntent: "",
           jsonFixJson: "",
           autoRetryCount: 0,
+          retryNote: "",
           failReason: "",
           failDetail: "",
           kickCount: 0,
@@ -671,6 +674,7 @@ export const characterCreateActions = {
           feedback: args.feedback,
           jsonFixJson: "",
           autoRetryCount: 0,
+          retryNote: "",
           failReason: "",
           failDetail: "",
           kickCount: 0,
@@ -753,6 +757,11 @@ export const characterCreateActions = {
       }
       const profile = parseAvatarProfile(d.profileJson);
       if (!profile) throw new Error("生成された設定JSONを読み取れなかったため、承認できません");
+      // 文字化け対策の導入前に確認待ちになった下書き等、化けた設定は
+      // そのまま登録・置き換えしない（見直しの再実行か破棄で直す）。
+      if (countGarbleInValue(profile).chars) {
+        throw new Error("生成された設定に文字化けが含まれているため、承認できません。見直しを再実行するか、下書きを破棄して作り直してください。");
+      }
       const parts = profileToParts(profile);
       // 先に条件付き更新で承認を確定させる（破棄側と競合したら中止する）。
       const claim = await db
@@ -1092,13 +1101,17 @@ export const characterCreateActions = {
           // 生成後の設定見直し: 既存の設定全体レビューと同じ組み立て。
           // 画像は渡さない（外見の特徴は生成時に設定へ反映済みで、
           // 見直しのエンジンが画像を見られるとは限らないため）。
-          const { systemPrompt, userPrompt } = buildAutoCreateReviewPrompt({
+          const built = buildAutoCreateReviewPrompt({
             name: d.name,
             description: d.description,
             feedback: d.feedback,
             intent: d.intent,
             sourceJson: d.profileJson,
           });
+          const systemPrompt = built.systemPrompt;
+          const userPrompt = d.retryNote
+            ? `${built.userPrompt}\n\n--- 前回の失敗 ---\n${d.retryNote}`
+            : built.userPrompt;
           if (!d.promptText.includes("--- 生成後の設定見直し ---")) {
             const promptText = `${d.promptText}${d.promptText ? "\n\n" : ""}--- 生成後の設定見直し ---\n--- システムプロンプト ---\n${systemPrompt}\n\n--- ユーザープロンプト ---\n${userPrompt}`;
             await db
@@ -1142,7 +1155,8 @@ export const characterCreateActions = {
           currentProfileJson: d.profileJson,
           feedback: d.feedback,
         });
-        const fullUserPrompt = userPrompt + imageNote;
+        const fullUserPrompt =
+          userPrompt + imageNote + (d.retryNote ? `\n\n--- 前回の失敗 ---\n${d.retryNote}` : "");
         const promptText = `--- システムプロンプト ---\n${systemPrompt}\n\n--- ユーザープロンプト ---\n${fullUserPrompt}`;
         if (promptText !== d.promptText) {
           await db
@@ -1197,7 +1211,7 @@ export const characterCreateActions = {
 
   completeCharacterCreate: defineAction({
     description:
-      "仲介用: キャラクター自動作成の結果を書き戻します。工程（phase）で出力の形が変わります。phase=create（生成）は「設定JSON全文＋「===作成の意図===」以降の作成の意図」で、JSONが avatar-profile 形式で名前が入力と一致し、テーマカラー（theme_color、#rrggbb形式。画像の特徴的な色、または設定・人物像から判別した色）が指定されている場合のみ有効とし（欠けている場合は現在の下書きの色・画像のテーマカラー候補で補い、それも無ければ形式違反として扱います。見直し工程では生成時に決めたテーマカラーを保ちます）、確認待ちにはせず生成後の設定見直し（phase=review、全体設定のAI）へ進めます（outcome は review_pending。getCharacterCreateWorkItems を取得し直して見直しも処理してください）。phase=review（見直し）は既存のレビューと同じ形で、変更がある場合は「修正後設定JSON全文＋「===改訂の意図===」以降の改訂の意図」、変更が無い場合は「===変更なし===」の行＋「===改訂の意図===」以降の理由を受け付け、見直し後の設定で完成・確認待ち（awaiting_approval）として記録します（キャラ一覧への登録は利用者の承認後）。どちらの工程も processing の下書きにだけ受理されます。形式違反の場合は失敗として確定せず、その出力を材料に形式だけを直す修正指示（json_fix=true の item）を自動で1回だけ追加実行し、outcome は json_fix_pending を返します。修正後も形式違反なら、失敗として確定する前に同じ工程そのものを1度だけ自動で再試行し（outcome は auto_retry_pending。getCharacterCreateWorkItems を取得し直して再試行の item も処理してください。再試行で形式違反が再び出れば形式修正も改めて1回入ります）、再試行でも形式違反なら、生成工程は失敗として記録して入力が残り、見直し工程は生成直後の設定のまま確認待ちにして理由を残します（outcome は review_failed_awaiting_approval。確認画面から見直しだけ再実行できます）。",
+      "仲介用: キャラクター自動作成の結果を書き戻します。工程（phase）で出力の形が変わります。phase=create（生成）は「設定JSON全文＋「===作成の意図===」以降の作成の意図」で、JSONが avatar-profile 形式で名前が入力と一致し、テーマカラー（theme_color、#rrggbb形式。画像の特徴的な色、または設定・人物像から判別した色）が指定されている場合のみ有効とし（欠けている場合は現在の下書きの色・画像のテーマカラー候補で補い、それも無ければ形式違反として扱います。見直し工程では生成時に決めたテーマカラーを保ちます）、確認待ちにはせず生成後の設定見直し（phase=review、全体設定のAI）へ進めます（outcome は review_pending。getCharacterCreateWorkItems を取得し直して見直しも処理してください）。phase=review（見直し）は既存のレビューと同じ形で、変更がある場合は「修正後設定JSON全文＋「===改訂の意図===」以降の改訂の意図」、変更が無い場合は「===変更なし===」の行＋「===改訂の意図===」以降の理由を受け付け、見直し後の設定で完成・確認待ち（awaiting_approval）として記録します（キャラ一覧への登録は利用者の承認後）。どちらの工程も processing の下書きにだけ受理されます。形式違反の場合は失敗として確定せず、その出力を材料に形式だけを直す修正指示（json_fix=true の item）を自動で1回だけ追加実行し、outcome は json_fix_pending を返します。修正後も形式違反なら、失敗として確定する前に同じ工程そのものを1度だけ自動で再試行し（outcome は auto_retry_pending。getCharacterCreateWorkItems を取得し直して再試行の item も処理してください。再試行で形式違反が再び出れば形式修正も改めて1回入ります）、再試行でも形式違反なら、生成工程は失敗として記録して入力が残り、見直し工程は生成直後の設定のまま確認待ちにして理由を残します（outcome は review_failed_awaiting_approval。確認画面から見直しだけ再実行できます）。文字化け（置換文字）も形式違反と同じ扱いで、少量なら該当箇所だけ現在の下書き設定から復元または除去して部分採用し（全体ログに記録）、多量なら文字化け箇所だけを直す修正指示を1回実行します。自動再試行では前回の失敗理由を次回のプロンプトへ伝えます。文字化けした設定をそのまま確認待ちには出しません。",
     request: z.object({ attempt_id: z.string().min(1), draft_id: draftIdField, output: z.string().max(200_000) }),
     response: z.object({ accepted: z.boolean(), outcome: z.string() }),
     privileged: [privileged.resolveMediatorPaths],
@@ -1228,7 +1242,7 @@ export const characterCreateActions = {
           eq(schema.characterCreateDrafts.status, "processing"),
         ));
       const failWith = async (reason: string, detail = "") => {
-        const jsonFormatReasons = ["invalid_json", "invalid_format", "name_mismatch", "invalid_profile"];
+        const jsonFormatReasons = ["invalid_json", "invalid_format", "name_mismatch", "invalid_profile", "garbled"];
         if (jsonFormatReasons.includes(reason) && !parseJsonFixState(draft.jsonFixJson)) {
           const res = await db
             .update(schema.characterCreateDrafts)
@@ -1255,8 +1269,8 @@ export const characterCreateActions = {
             await addAppLog(
               db,
               "settings",
-              `キャラクター自動作成: ${draft.name}（JSON形式違反・修正指示を自動実行）`,
-              `説明: ${draft.description}\n結果: ${isReview ? "見直し" : "生成"}結果がJSON形式違反（理由: ${reason}）だったため、失敗として確定せず、形式だけを直す修正指示を自動で1回実行します。${detail ? `\n詳細: ${detail}` : ""}\n--- 違反した出力 ---\n${args.output}`,
+              `キャラクター自動作成: ${draft.name}（${reason === "garbled" ? "文字化け" : "JSON形式違反"}・修正指示を自動実行）`,
+              `説明: ${draft.description}\n結果: ${isReview ? "見直し" : "生成"}結果が${reason === "garbled" ? "多量の文字化け" : "JSON形式違反"}（理由: ${reason}）だったため、失敗として確定せず、${reason === "garbled" ? "文字化け箇所だけを直す" : "形式だけを直す"}修正指示を自動で1回実行します。${detail ? `\n詳細: ${detail}` : ""}\n--- 違反した出力 ---\n${args.output}`,
               "character_create_draft",
               draft.id,
             );
@@ -1312,6 +1326,9 @@ export const characterCreateActions = {
         if (text.endsWith("```")) text = text.slice(0, -3);
         text = text.trim();
       }
+      // 文字化け対策（json-fix.ts）: 少量なら該当箇所だけ復元・除去して
+      // 部分採用し、その旨を全体ログへ残す。多量なら採用せず修正指示へ。
+      let garbleNote = "";
       // 見直しの「変更なし」応答（completeReview と同じ判定）:
       // 生成直後の設定のまま、理由を見直しの意図として確認待ちにする。
       const finishReview = async (profileJson: string, reviewIntent: string, diffPaths: string) => {
@@ -1323,6 +1340,7 @@ export const characterCreateActions = {
             reviewIntent,
             feedback: "",
             jsonFixJson: "",
+            retryNote: "",
             failReason: "",
             failDetail: "",
             finishedAt: new Date(),
@@ -1346,7 +1364,7 @@ export const characterCreateActions = {
           db,
           "settings",
           `キャラクター自動作成: ${draft.name}（見直し完了・確認待ち）`,
-          `説明: ${draft.description}\n結果: 生成後の設定見直しが終わり、確認待ちです。メインページの確認待ちセルで詳細と作成・見直しの意図を確認して承認すると、キャラ一覧へ登録されます。${diffPaths ? `変更項目: ${diffPaths}` : "設定の変更はありませんでした。"}${reviewIntent ? `\n見直しの意図: ${reviewIntent}` : ""}\n${draft.promptText}\n\n--- 生レスポンス ---\n${args.output}`,
+          `説明: ${draft.description}\n結果: 生成後の設定見直しが終わり、確認待ちです。メインページの確認待ちセルで詳細と作成・見直しの意図を確認して承認すると、キャラ一覧へ登録されます。${diffPaths ? `変更項目: ${diffPaths}` : "設定の変更はありませんでした。"}${reviewIntent ? `\n見直しの意図: ${reviewIntent}` : ""}${garbleNote}\n${draft.promptText}\n\n--- 生レスポンス ---\n${args.output}`,
           "character_create_draft",
           draft.id,
         );
@@ -1358,6 +1376,12 @@ export const characterCreateActions = {
         text.split("\n").some((l) => l.trim() === NO_CHANGE_MARKER) &&
         !text.includes("{")
       ) {
+        const g = countGarbleInText(intent);
+        if (g.chars && !isSmallGarble(g)) return failWith("garbled", garbleDetail(g));
+        if (g.chars) {
+          intent = repairGarbledText(intent, undefined);
+          garbleNote = garbleRepairNote(g);
+        }
         return finishReview(draft.profileJson, intent, "");
       }
       try {
@@ -1365,8 +1389,22 @@ export const characterCreateActions = {
       } catch {
         return failWith("invalid_json", `${isReview ? "見直し" : "生成"}結果をJSONとして解釈できませんでした。出力の先頭: ${text.slice(0, 300)}`);
       }
-      const parsed = parseJsonRecord(text);
+      let parsed = parseJsonRecord(text);
       if (!parsed) return failWith("invalid_json", `${isReview ? "見直し" : "生成"}結果がJSONオブジェクトではありませんでした。`);
+      // 文字化け対策: 設定JSONと意図を合わせて数える。多量なら確認待ちに
+      // 出さず修正指示へ回し、少量なら現在の下書き設定の同じ欄から復元
+      // できる箇所は復元し、残りは除去して部分採用する。
+      {
+        const gJson = countGarbleInValue(parsed);
+        const gIntent = countGarbleInText(intent);
+        const g = { chars: gJson.chars + gIntent.chars, runs: gJson.runs + gIntent.runs };
+        if (g.chars && !isSmallGarble(g)) return failWith("garbled", garbleDetail(g));
+        if (g.chars) {
+          parsed = repairGarbledValue(parsed, parseJsonRecord(draft.profileJson) ?? {});
+          intent = repairGarbledText(intent, undefined);
+          garbleNote = garbleRepairNote(g);
+        }
+      }
       if (parsed["format"] !== "avatar-profile") {
         return failWith(
           "invalid_format",
@@ -1448,6 +1486,7 @@ export const characterCreateActions = {
           intent,
           reviewIntent: "",
           jsonFixJson: "",
+          retryNote: "",
           autoRetryCount: 0,
           failReason: "",
           failDetail: "",
@@ -1475,7 +1514,7 @@ export const characterCreateActions = {
         db,
         "settings",
         `キャラクター自動作成: ${draft.name}（生成完了・見直しへ）`,
-        `${draft.feedback ? `修正指示: ${draft.feedback}` : `説明: ${draft.description}`}\n結果: キャラクター設定の生成が終わりました。全体設定のAIが設定を見直してから確認待ちになります。${intent ? `\n作成の意図: ${intent}` : ""}\n${draft.promptText}\n\n--- 生レスポンス ---\n${args.output}`,
+        `${draft.feedback ? `修正指示: ${draft.feedback}` : `説明: ${draft.description}`}\n結果: キャラクター設定の生成が終わりました。全体設定のAIが設定を見直してから確認待ちになります。${intent ? `\n作成の意図: ${intent}` : ""}${garbleNote}\n${draft.promptText}\n\n--- 生レスポンス ---\n${args.output}`,
         "character_create_draft",
         draft.id,
       );

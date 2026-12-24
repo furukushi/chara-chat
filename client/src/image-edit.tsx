@@ -530,11 +530,11 @@ export function ImageEditSheet({
 }
 
 /** 作成フォーム用の画像選択欄。欄には「画像を指定する」ボタン1つだけを
- * 置き、押すと吹き出しで「ファイルから選ぶ」「URLから取得する」
- * （選択済みの時は「画像を取り外す」も）を選ぶ。ファイルはそのまま
- * 選択画面へ、URLはURL入力欄が出て取得する。選んだ画像のトリミングは
- * 別ウィンドウで決めさせる（フォーム内に置くと、決定前に「後はMuseに
- * 任せる」等を誤って押せてしまうため）。決定したトリミング済み画像
+ * 置き、押すと別ウィンドウを開いて、その中で「ファイルから選ぶ」と
+ * URL入力・取得（選択済みの時は「画像を取り外す」も）を行う。
+ * 吹き出しだと背後の「後はMuseに任せる」等と重なって誤タップを
+ * 誘うため、ウィンドウで完結させる。選んだ画像のトリミングも
+ * 別ウィンドウで決めさせる。決定したトリミング済み画像
  * （JPEG base64）を親へ渡す。自動作成・手動作成で共用。URL取得は
  * キャラに紐付かない fetchCreateImageFromUrl を使う。 */
 export type SelectedImage = { image_base64: string; image_mime: string };
@@ -548,15 +548,13 @@ export function ImageSelectField({
   value: SelectedImage | null;
   onChange: (v: SelectedImage | null) => void;
   /** URL入力欄の文字（入力途中の控え用に呼び出し側が持つ場合）。
-   * 渡された時はその値で開き、URL欄も開いた状態から始める。 */
+   * 渡された時はウィンドウ内のURL欄にその値が入った状態で開く。 */
   urlInput?: string;
   onUrlInputChange?: (v: string) => void;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
-  const urlInputRef = useRef<HTMLInputElement>(null);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [urlOpen, setUrlOpen] = useState(() => !!urlInputProp);
+  const urlInputId = useId();
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [img, setImg] = useState<HTMLImageElement | null>(null);
   const [imgName, setImgName] = useState("");
   const [error, setError] = useState("");
@@ -574,28 +572,15 @@ export function ImageSelectField({
     return () => URL.revokeObjectURL(src);
   }, [img]);
 
-  // 吹き出しは外側を押すか Escape で閉じる。
+  // 指定ウィンドウは Escape でも閉じる（背景タップは useBackdropClose）。
   useEffect(() => {
-    if (!menuOpen) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (e.target instanceof Node && rootRef.current?.contains(e.target)) return;
-      setMenuOpen(false);
-    };
+    if (!pickerOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenuOpen(false);
+      if (e.key === "Escape") setPickerOpen(false);
     };
-    document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown, true);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [menuOpen]);
-
-  // URL入力欄が出たら、そのまま打てるようフォーカスする。
-  useEffect(() => {
-    if (urlOpen) urlInputRef.current?.focus();
-  }, [urlOpen]);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [pickerOpen]);
 
   const applyFetchedImage = (data: { image_base64: string; image_mime: string }, name: string) => {
     const image = new Image();
@@ -603,7 +588,7 @@ export function ImageSelectField({
       setImg(image);
       setImgName(name);
       setError("");
-      setUrlOpen(false);
+      setPickerOpen(false);
       // 取得できたらURLの文字は役目を終える（控えには画像自体が残る）。
       setUrlInput("");
     };
@@ -639,7 +624,7 @@ export function ImageSelectField({
       setImg(image);
       setImgName(file.name);
       setError("");
-      setUrlOpen(false);
+      setPickerOpen(false);
       setUrlInput("");
     };
     image.onerror = () => {
@@ -682,10 +667,10 @@ export function ImageSelectField({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [img]);
 
-  const menuItemClass = "popover-menu-item flex w-full items-center rounded-xl px-3 py-2.5 text-left text-sm font-bold";
+  const pickerBackdrop = useBackdropClose(() => setPickerOpen(false));
 
   return (
-    <div ref={rootRef}>
+    <div>
       {value && !img && (
         <img
           src={`data:${value.image_mime};base64,${value.image_base64}`}
@@ -708,112 +693,110 @@ export function ImageSelectField({
           e.target.value = "";
         }}
       />
-      <div className="relative mt-3">
-        <button
-          type="button"
-          aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          onClick={() => setMenuOpen((open) => !open)}
-          className="w-full rounded-full px-4 py-2.5 font-bold"
-          style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+      <button
+        type="button"
+        aria-haspopup="dialog"
+        aria-expanded={pickerOpen}
+        onClick={() => {
+          setError("");
+          setPickerOpen(true);
+        }}
+        className="mt-3 w-full rounded-full px-4 py-2.5 font-bold"
+        style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+      >
+        {T.imageEdit.specifyImage}
+      </button>
+      {/* 画像の指定は別ウィンドウで完結させる。吹き出しだと背後の
+          「後はMuseに任せる」等と重なり誤タップを誘うため。ファイル
+          選択・URL入力と取得・取り外しは全てこの中にある。 */}
+      {pickerOpen && (
+        <div
+          className="sheet-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label={T.imageEdit.specifyImage}
+          {...pickerBackdrop}
         >
-          {T.imageEdit.specifyImage}
-        </button>
-        {menuOpen && (
           <div
-            role="menu"
-            aria-label={T.imageEdit.specifyImageMenuAria}
-            className="popover-menu absolute inset-x-0 top-full z-30 mt-2 rounded-2xl p-1.5 shadow-xl"
-            style={{
-              background: "var(--surface)",
-              border: "1px solid var(--border)",
-              color: "var(--text)",
-              transformOrigin: "top center",
-            }}
+            className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5"
+            style={{ background: "var(--surface)", color: "var(--text)" }}
+            onClick={(e) => e.stopPropagation()}
           >
+            <SheetHeader
+              title={T.imageEdit.specifyImage}
+              closeAria={T.common.close}
+              onClose={() => setPickerOpen(false)}
+            />
             <button
               type="button"
-              role="menuitem"
-              className={menuItemClass}
-              onClick={() => {
-                setMenuOpen(false);
-                fileRef.current?.click();
-              }}
+              onClick={() => fileRef.current?.click()}
+              className="mt-4 w-full rounded-full px-4 py-2.5 font-bold"
+              style={{ background: "var(--surface-alt)", color: "var(--text)" }}
             >
               {T.imageEdit.chooseFromFile}
             </button>
+            <div className="mt-4">
+              <label className="block text-sm font-bold" htmlFor={urlInputId}>
+                {T.imageEdit.urlLabel}
+              </label>
+              <input
+                id={urlInputId}
+                type="url"
+                inputMode="url"
+                autoComplete="off"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+                placeholder={T.imageEdit.urlPlaceholder}
+                aria-label={T.imageEdit.urlInputAria}
+                {...FIELDS.fetchCreateImageFromUrl.url}
+                value={urlInput}
+                onChange={(e) => setUrlInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    if (!fetchFromUrl.isPending) doFetchFromUrl();
+                  }
+                }}
+                className="mt-1 w-full rounded-xl px-3 py-2.5 text-sm"
+                style={{ background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }}
+              />
+              <button
+                type="button"
+                disabled={fetchFromUrl.isPending}
+                onClick={doFetchFromUrl}
+                className="mt-2 w-full rounded-full px-4 py-2.5 font-bold disabled:opacity-50"
+                style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+              >
+                {fetchFromUrl.isPending ? T.imageEdit.fetchingFromUrl : T.imageEdit.fetchFromUrl}
+              </button>
+            </div>
+            {error && <p className="mt-3 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
+            {value && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPickerOpen(false);
+                  onChange(null);
+                }}
+                className="mt-4 w-full rounded-full px-4 py-2.5 font-bold"
+                style={{ background: "var(--danger-soft)", color: "var(--danger)" }}
+              >
+                {T.imageEdit.removeImage}
+              </button>
+            )}
             <button
               type="button"
-              role="menuitem"
-              className={menuItemClass}
-              onClick={() => {
-                setMenuOpen(false);
-                setError("");
-                setUrlOpen(true);
-              }}
+              onClick={() => setPickerOpen(false)}
+              className="mt-3 w-full rounded-full px-4 py-2.5 font-bold"
+              style={{ background: "var(--surface-alt)", color: "var(--text)" }}
             >
-              {T.imageEdit.chooseFromUrl}
+              {T.common.cancel}
             </button>
-            {value && (
-              <>
-                <div aria-hidden="true" className="mx-2 my-1.5 border-t" style={{ borderColor: "var(--border)" }} />
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={menuItemClass}
-                  style={{ color: "var(--danger)" }}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onChange(null);
-                  }}
-                >
-                  {T.imageEdit.removeImage}
-                </button>
-              </>
-            )}
           </div>
-        )}
-      </div>
-      {urlOpen && (
-        <div className="mt-3">
-          <label className="block text-sm font-bold" style={{ color: "var(--text)" }} htmlFor="create-image-url-input">
-            {T.imageEdit.urlLabel}
-          </label>
-          <input
-            ref={urlInputRef}
-            id="create-image-url-input"
-            type="url"
-            inputMode="url"
-            autoComplete="off"
-            autoCapitalize="off"
-            autoCorrect="off"
-            spellCheck={false}
-            placeholder={T.imageEdit.urlPlaceholder}
-            aria-label={T.imageEdit.urlInputAria}
-            {...FIELDS.fetchCreateImageFromUrl.url}
-            value={urlInput}
-            onChange={(e) => setUrlInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                if (!fetchFromUrl.isPending) doFetchFromUrl();
-              }
-            }}
-            className="mt-1 w-full rounded-xl px-3 py-2.5 text-sm"
-            style={{ background: "var(--surface-alt)", color: "var(--text)", border: "1px solid var(--border)" }}
-          />
-          <button
-            type="button"
-            disabled={fetchFromUrl.isPending}
-            onClick={doFetchFromUrl}
-            className="mt-2 w-full rounded-full px-4 py-2.5 font-bold disabled:opacity-50"
-            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-          >
-            {fetchFromUrl.isPending ? T.imageEdit.fetchingFromUrl : T.imageEdit.fetchFromUrl}
-          </button>
         </div>
       )}
-      {error && !img && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
+      {error && !img && !pickerOpen && <p className="mt-2 text-sm" style={{ color: "var(--danger)" }}>{error}</p>}
       {/* トリミングは別ウィンドウで決めさせる。ウィンドウが画面全体を
           覆うため、決定（またはキャンセル）するまで背後のフォーム
           （「後はMuseに任せる」等）は押せない。 */}

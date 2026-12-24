@@ -115,28 +115,37 @@ function DetailRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-/** 生成された設定の詳細（空でない項目だけ、見出し付きで全文）。 */
+/** 生成された設定の詳細（空でない項目だけ、見出し付きで全文）。
+ * 生成プロンプト（AI入力）に入る項目は全て出す: 名前・人物概要・
+ * 演じる時期・状況・人物設定・過去の出来事・思い出・外見の特徴・
+ * 一人称・一般的な二人称・話し方・話し方の補足規則・挨拶の例・
+ * 他キャラとの関係・特徴の出やすさ・反応・振る舞いの特徴・
+ * 行動・態度の補足（profile.ts の設定本文＋character-relations.ts の
+ * 関係節と対応）。生成対象外（テーマカラー・参考リンク・
+ * 参考リンクのまとめ・参考動画URL）は末尾に「表示・参考資料」と
+ * 区別して出す。関係が無いキャラでは関係の欄自体を出さない。 */
 function DraftProfileDetail({ form }: { form: NonNullable<DraftDetail["form"]> }) {
   const E = T.settingsEdit;
+  const relations = (form.character_relations ?? []).filter(
+    (r) => r.target_name.trim() && r.attitude.trim(),
+  );
+  const traits = form.traits.filter((tr) => tr.label.trim());
+  const hasReference =
+    !!form.theme_color ||
+    form.background_links.some((l) => l.trim()) ||
+    !!form.link_summary.trim() ||
+    form.video_urls.some((l) => l.trim());
   return (
     <div>
       <DetailRow label={E.labelName} value={form.name} />
-      {form.theme_color && (
-        <div className="mt-3">
-          <p className="text-xs font-bold" style={{ color: "var(--dim)" }}>{E.labelThemeColor}</p>
-          <p className="mt-0.5 flex items-center gap-2 text-sm" style={{ color: "var(--text)" }}>
-            <span
-              aria-hidden="true"
-              className="inline-block h-4 w-4 shrink-0 rounded-full"
-              style={{ background: form.theme_color, border: "1px solid var(--border)" }}
-            />
-            {form.theme_color}
-          </p>
-        </div>
-      )}
       <DetailRow label={E.labelSummary} value={form.summary} />
       <DetailRow label={E.labelPortrayalFocus} value={form.portrayal_focus} />
       <DetailRow label={E.labelBackgroundText} value={form.background_text} />
+      {form.background_text.length > 4000 && (
+        <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>
+          {T.characterAutoCreate.backgroundTextTruncatedNote}
+        </p>
+      )}
       <DetailRow label={E.labelAvatarMemory} value={form.avatar_memory} />
       {form.elements.filter((el) => el.value.trim()).length > 0 && (
         <div className="mt-3">
@@ -153,10 +162,37 @@ function DraftProfileDetail({ form }: { form: NonNullable<DraftDetail["form"]> }
       <DetailRow label={E.labelSpeechStyle} value={form.speech_style} />
       <DetailRow label={E.labelSpeechMemo} value={form.speech_memo} />
       <DetailRow label={E.labelGreeting} value={form.greeting} />
-      {form.traits.filter((tr) => tr.label.trim()).length > 0 && (
+      {relations.length > 0 && (
+        <div className="mt-3">
+          <p className="text-xs font-bold" style={{ color: "var(--dim)" }}>{E.sectionRelations}</p>
+          <p className="mt-0.5 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+            {E.relationsNote}
+          </p>
+          {relations.map((r, i) => (
+            <div key={i} className="mt-1.5">
+              <p className="text-sm font-bold" style={{ color: "var(--text)" }}>
+                {r.target_name}
+                <span className="ml-2 text-xs font-bold" style={{ color: "var(--dim)" }}>
+                  {r.always_include ? E.relationsAlwaysIncludeShort : E.relationsSameSeatOnly}
+                </span>
+              </p>
+              <p className="whitespace-pre-wrap text-sm" style={{ color: "var(--text)" }}>{r.attitude}</p>
+            </div>
+          ))}
+        </div>
+      )}
+      {traits.length > 0 && (
         <div className="mt-3">
           <p className="text-xs font-bold" style={{ color: "var(--dim)" }}>{E.sectionFlavor}</p>
-          {form.traits.filter((tr) => tr.label.trim()).map((tr) => (
+          <p className="mt-0.5 text-sm" style={{ color: "var(--text)" }}>
+            {E.labelFlavorLevel} {form.flavor_level}/5
+            {E.flavorLevelDescriptions[form.flavor_level] && (
+              <span style={{ color: "var(--dim)" }}>
+                （{E.flavorLevelDescriptions[form.flavor_level]}）
+              </span>
+            )}
+          </p>
+          {traits.map((tr) => (
             <div key={tr.id} className="mt-1">
               <p className="text-sm font-bold" style={{ color: "var(--text)" }}>
                 {tr.label}{tr.enabled ? "" : `（${E.traitDisabled}）`}
@@ -174,9 +210,35 @@ function DraftProfileDetail({ form }: { form: NonNullable<DraftDetail["form"]> }
         </div>
       )}
       <DetailRow label={E.labelVideoNotes} value={form.video_notes} />
-      <DetailRow label={E.labelLinks} value={form.background_links.join("\n")} />
-      <DetailRow label={E.labelLinkSummary} value={form.link_summary} />
-      <DetailRow label={E.labelVideoUrls} value={form.video_urls.join("\n")} />
+      {hasReference && (
+        <div className="mt-5">
+          <p className="text-xs font-bold" style={{ color: "var(--dim)" }}>
+            {E.sectionDetail}
+            <span
+              className="ml-2 inline-block rounded-full px-2 py-0.5 align-middle text-[11px] font-bold"
+              style={{ background: "var(--surface-alt)", color: "var(--dim)" }}
+            >
+              {E.tagNotForGeneration}
+            </span>
+          </p>
+          {form.theme_color && (
+            <div className="mt-3">
+              <p className="text-xs font-bold" style={{ color: "var(--dim)" }}>{E.labelThemeColor}</p>
+              <p className="mt-0.5 flex items-center gap-2 text-sm" style={{ color: "var(--text)" }}>
+                <span
+                  aria-hidden="true"
+                  className="inline-block h-4 w-4 shrink-0 rounded-full"
+                  style={{ background: form.theme_color, border: "1px solid var(--border)" }}
+                />
+                {form.theme_color}
+              </p>
+            </div>
+          )}
+          <DetailRow label={E.labelLinks} value={form.background_links.join("\n")} />
+          <DetailRow label={E.labelLinkSummary} value={form.link_summary} />
+          <DetailRow label={E.labelVideoUrls} value={form.video_urls.join("\n")} />
+        </div>
+      )}
     </div>
   );
 }
@@ -229,7 +291,8 @@ function CharacterCreateDraftSheet({
     mutationFn: () => api.approveCharacterCreateDraft({ draft_id: draftId }),
     onSuccess: (res) => {
       invalidate();
-      const targetId = q.data?.target_character_id ?? res?.character_id;
+      // 承認応答のキャラIDは id。
+      const targetId = q.data?.target_character_id ?? res?.id;
       if (targetId != null) {
         void queryClient.invalidateQueries({ queryKey: ["character-settings", targetId] });
         void queryClient.invalidateQueries({ queryKey: ["character-settings-form", targetId] });

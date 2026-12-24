@@ -14,7 +14,7 @@ import { CharacterIconMenu } from "./character-icon-menu";
 import { useLockBodyScroll, errMsg, formatClock, loudBubbleClass, FIELDS, isTouchPrimary, CHAT_BOTTOM_PADDING, deviceKey } from "./shared";
 import type { ChatState } from "./shared";
 import { groupIntoSegments, SegmentBand, NewMessageDivider, ExportSheet, ConfirmSheet } from "./sheets";
-import { Avatar, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice, LoadingIndicator } from "./widgets";
+import { Avatar, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice, LoadingIndicator, SendAutoButton } from "./widgets";
 import { ChatVoiceSettingsSheet, VoiceAllPlayBar, VoiceBatchBar, VoiceBubbleButton, useVoiceState } from "./voice";
 import { AutoplayConfirmDialog, RevealBodyText, TypingIndicator, VoiceGeneratingBanner, useMessageReveal } from "./reveal";
 
@@ -34,7 +34,7 @@ function ChatComposer({
   onSubmit,
   onError,
 }: {
-  serverDraft: string | undefined;
+  serverDraft: { body: string; fail_reason: string } | null | undefined;
   clearSignal: number;
   restoredDraft: { seq: number; text: string } | null;
   waiting: boolean;
@@ -63,18 +63,14 @@ function ChatComposer({
     if (!draft.trim()) { onError(T.chat.emptyMessageError); return; }
     onSubmit(draft.trim());
   };
+  // 送信ボタンは、未入力で送信可能な時だけ「自動」ボタンになる
+  // （生成中など送信できない時は送信ボタンのまま無効表示）。
+  // 何か入力されると送信ボタンへ戻る。自動の間、議題の投下待ち・
+  // 送信中は押せない（入力すれば送信ボタンとして使える）。
+  const sendable = !postBusy && !waiting && !voiceWithheld;
+  const autoMode = draft === "" && sendable;
   return (
     <div className="flex items-end gap-2 pb-2">
-      <button
-        type="button"
-        disabled={waiting || voiceWithheld || topicPending || topicBusy}
-        onClick={onTopic}
-        aria-label={T.autoTopic.buttonAria}
-        className="shrink-0 rounded-full px-3 py-2.5 text-sm font-bold disabled:opacity-50"
-        style={{ background: "var(--surface)", color: "var(--accent)", border: "1.5px solid var(--accent)" }}
-      >
-        {T.autoTopic.buttonLabel}
-      </button>
       <label className="sr-only" htmlFor="chat-input">{T.chat.inputLabel}</label>
       <textarea
         id="chat-input"
@@ -84,10 +80,11 @@ function ChatComposer({
         onKeyDown={(e) => {
           // PC では Enter で送信、Shift+Enter で改行。スマホでは Enter は
           // 改行（既定動作）にし、送信は送信ボタンで行う。日本語入力の
-          // 変換確定 Enter では送信しない。
+          // 変換確定 Enter では送信しない。「自動」の間は Enter では
+          // 何も起きない（自動はボタンを押した時だけ）。
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !isTouchPrimary()) {
             e.preventDefault();
-            submitDraft();
+            if (!autoMode) submitDraft();
           }
         }}
         rows={2}
@@ -95,15 +92,13 @@ function ChatComposer({
         className="min-w-0 flex-1 rounded-3xl px-4 py-2.5 text-base"
         style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
       />
-      <button
-        type="button"
-        disabled={postBusy || waiting || voiceWithheld}
-        onClick={submitDraft}
-        className="shrink-0 rounded-full px-5 py-2.5 font-bold text-white disabled:opacity-50"
-        style={{ background: "var(--accent-bg)" }}
-      >
-        {T.chat.send}
-      </button>
+      <SendAutoButton
+        auto={autoMode}
+        sendLabel={T.chat.send}
+        disabled={autoMode ? topicPending || topicBusy : !sendable}
+        onAuto={onTopic}
+        onSend={submitDraft}
+      />
     </div>
   );
 }
@@ -282,6 +277,8 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
       setReviewError("");
       setReviewNotice(args.verdict === "good" ? T.review.goodRegisteredNotice : T.review.registeredNotice);
       queryClient.invalidateQueries({ queryKey: ["reviewHistory", characterId] });
+      // 一覧上部の進行中セル（レビュー中）へすぐ反映する。
+      queryClient.invalidateQueries({ queryKey: ["pendingReviewApprovals"] });
     },
     onError: (e) => setReviewError(errMsg(e, T.review.submitFailed)),
   });

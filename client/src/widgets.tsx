@@ -542,6 +542,40 @@ export function CancelSendButton({
   );
 }
 
+/** 入力欄の送信／自動ボタン（1対1／グループ共用）。未入力で送信可能な
+ *  時は「自動」（オレンジ、押すと議題を投下）、入力がある時は送信
+ *  （従来の青）になる。色は theme.css の .send-auto-btn が背景色を
+ *  徐々に変化させて切り替え、ラベルは重ねてクロスフェードする。 */
+export function SendAutoButton({
+  auto,
+  sendLabel,
+  disabled,
+  onAuto,
+  onSend,
+}: {
+  auto: boolean;
+  sendLabel: string;
+  disabled: boolean;
+  onAuto: () => void;
+  onSend: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      data-mode={auto ? "auto" : "send"}
+      disabled={disabled}
+      onClick={auto ? onAuto : onSend}
+      aria-label={auto ? T.autoTopic.buttonAria : sendLabel}
+      className="send-auto-btn shrink-0 rounded-full px-5 py-2.5 font-bold text-white disabled:opacity-50"
+    >
+      <span className="send-auto-labels" aria-hidden="true">
+        <span className="send-auto-label-auto">{T.autoTopic.buttonLabel}</span>
+        <span className="send-auto-label-send">{sendLabel}</span>
+      </span>
+    </button>
+  );
+}
+
 /** 選択中キャラのアイコン列（キャラ選択ステップの見出しの下に置き、
  * 誰を選んでいるか一目で分かるようにする。キャラ選択を使う各画面で共用。
  * 設定ステップ（2ページ目）でも同じ列を表示する）。

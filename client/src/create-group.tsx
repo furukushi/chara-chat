@@ -172,9 +172,9 @@ export function GroupCreateView({ back, go }: { back: () => void; go: (v: View) 
               <p className="text-sm font-bold" style={{ color: "var(--text)" }}>{T.createGroup.membersHeading}</p>
               <SelectedCharacterIcons characters={selectedCharacters} />
               {categories.length > 0 && (
-                <div className="mt-3 flex flex-wrap items-center gap-2">
+                <div className="mt-3 flex flex-nowrap items-center gap-2">
                   <CategoryFilterSelect id="group-create-category-filter" categories={categories} value={catFilter} onChange={setCatFilter} />
-                  <span className="text-xs" style={{ color: "var(--dim)" }}>{T.common.selectedCount(selected.length)}</span>
+                  <span className="shrink-0 text-xs whitespace-nowrap" style={{ color: "var(--dim)" }}>{T.common.selectedCount(selected.length)}</span>
                 </div>
               )}
               {categories.length === 0 && (

@@ -645,6 +645,13 @@
       "when": 1798091885685,
       "tag": "0092_character_create_attempt",
       "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "6",
+      "when": 1798109917361,
+      "tag": "0093_add_retry_note_to_character_create_drafts",
+      "breakpoints": true
     }
   ]
 }

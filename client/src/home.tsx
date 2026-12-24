@@ -120,7 +120,7 @@ function GroupListMenuPopover({
   );
 }
 
-/** 個人タブの「その他」メニュー。項目は今後ここへ追加していく。
+/** 個人タブの「設定」メニュー（旧「その他」）。項目は今後ここへ追加していく。
  * テーマカラーはここから開く。
  * アバター管理からの一括取り込みはここには置かず、「追加」→
  * 「取り込んで作成」の展開の中に置く（キャラが居ない時の一覧の
@@ -136,8 +136,8 @@ function OtherMenuSheet({ onClose, onExportCharacters, onCategoryManage, onTheme
   );
 }
 
-/** グループタブの「その他」シート。
- * 個人タブの「その他」と同じ形のボタンから開く。保存先は従来通り
+/** グループタブの「設定」シート。
+ * 個人タブの「設定」と同じ形のボタンから開く。保存先は従来通り
  * 全体設定（saveGlobalSettings）の group_auto_delete_enabled /
  * group_retention_days で、削除の判定・除外（お気に入り等）も従来通り。 */
 function GroupOtherSheet({ autoDelete, retentionDays, disabled, saveFailed, onChangeAutoDelete, onChangeRetention, onClose }: { autoDelete: boolean; retentionDays: GlobalSettings["group_retention_days"]; disabled: boolean; saveFailed: boolean; onChangeAutoDelete: (v: boolean) => void; onChangeRetention: (v: GlobalSettings["group_retention_days"]) => void; onClose: () => void }) {
@@ -200,7 +200,7 @@ function GroupOtherSheet({ autoDelete, retentionDays, disabled, saveFailed, onCh
   );
 }
 
-/** テーマカラーの選択シート（個人タブ「その他」→「テーマカラー」）。
+/** テーマカラーの選択シート（個人タブ「設定」→「テーマカラー」）。
  * 選んだ瞬間にアプリ全体へ反映され、選択はサーバに保存される。 */
 function ThemeColorSheet({
   value,
@@ -437,7 +437,7 @@ function CharacterExportSheet({ characters, categories, sort, onClose }: { chara
                 <span className="text-xs" style={{ color: "var(--dim)" }}>{T.common.selectedCount(selected.length)}</span>
               </div>
               {categories.length > 0 && (
-                <div className="mt-3 flex flex-wrap items-center gap-2">
+                <div className="mt-3 flex flex-nowrap items-center gap-2">
                   <CategoryFilterSelect id="char-export-category-filter" categories={categories} value={catFilter} onChange={setCatFilter} />
                 </div>
               )}
@@ -1066,11 +1066,10 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       ))}
     </div>
   );
-  // 一覧見出しのボタン列: 個人・グループ両タブ
-  // とも「その他」「お気に入りのみ表示」「追加」の順に並べる。
-  // スマホ幅では見出し＋「その他」の行の下に、
-  // 「お気に入りのみ表示」と追加ボタンを横並びで右寄せにする
-  // （お気に入りが追加ボタンの左、という並びを保つため）。
+  // 一覧見出しのボタン列: 個人・グループ両タブとも見出しと同じ行に
+  // 「設定」「お気に入りのみ」「追加」を並べ、追加を一番右に置く。
+  // 設定とお気に入りのみはアイコンだけにして一行に収める
+  // （名前は aria-label / title で示す）。
   // 追加ボタンは両タブとも「追加」に統一し、文字色は小説タブの
   // 「新規作成」と同じ白にする。
   const otherButton = (onClick: () => void, disabled: boolean = false) => (
@@ -1078,19 +1077,26 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className="shrink-0 rounded-full px-3 py-2 text-sm font-bold disabled:opacity-50"
+      aria-label={T.home.other}
+      title={T.home.other}
+      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full disabled:opacity-50"
       style={{ background: "var(--surface-alt)", color: "var(--text)" }}
     >
-      {T.home.other}
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="3.2" />
+        <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.51 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9c.24.6.86 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1Z" />
+      </svg>
     </button>
   );
   const favoritesOnlyButton = (active: boolean, onClick: () => void, disabled: boolean = false) => (
     <button
       type="button"
       aria-pressed={active}
+      aria-label={T.home.favoritesOnly}
+      title={T.home.favoritesOnly}
       disabled={disabled}
       onClick={onClick}
-      className="shrink-0 rounded-full px-3 py-1.5 text-sm font-bold disabled:opacity-50"
+      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-lg leading-none disabled:opacity-50"
       style={
         active
           ? { background: "var(--accent-soft)", color: "var(--text)", border: "2px solid var(--accent)" }
@@ -1100,8 +1106,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       {/* 有効化されている時は黄色い★、OFFの時は灰色の☆。 */}
       <span aria-hidden="true" style={{ color: active ? "var(--gold)" : "var(--dim)" }}>
         {active ? "★" : "☆"}
-      </span>{" "}
-      {T.home.favoritesOnly}
+      </span>
     </button>
   );
   const addButton = (label: string, onClick: () => void, disabled: boolean = false) => (
@@ -1116,26 +1121,22 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     </button>
   );
   const groupControls = (opts: { disabled: boolean; showFavorites: boolean; createDisabled: boolean }) => (
-    <div className="mt-4 flex flex-wrap items-center gap-2">
-      <h2 className="font-display mr-auto shrink-0 text-xl font-black" style={{ color: "var(--text)" }}>{T.home.groupsHeading}</h2>
+    <div className="mt-4 flex flex-nowrap items-center gap-2">
+      <h2 className="font-display mr-auto min-w-0 truncate text-xl font-black" style={{ color: "var(--text)" }}>{T.home.groupsHeading}</h2>
       {otherButton(() => setShowGroupOtherMenu(true))}
-      <div className="flex w-full items-center justify-end gap-2 sm:w-auto">
-        {opts.showFavorites &&
-          favoritesOnlyButton(groupFavoritesOnly, () => changeGroupFavoritesOnly(!groupFavoritesOnly), opts.disabled)}
-        {addButton(T.home.createGroup, () => go({ kind: "group-create" }), opts.createDisabled)}
-      </div>
+      {opts.showFavorites &&
+        favoritesOnlyButton(groupFavoritesOnly, () => changeGroupFavoritesOnly(!groupFavoritesOnly), opts.disabled)}
+      {addButton(T.home.createGroup, () => go({ kind: "group-create" }), opts.createDisabled)}
     </div>
   );
   const personalControls = (disabled: boolean, cats: CategoryItem[], showFilters: boolean) => (
     <>
-      <div className="mt-4 flex flex-wrap items-center gap-2">
-        <h2 className="font-display mr-auto shrink-0 text-xl font-black" style={{ color: "var(--text)" }}>{T.home.charactersHeading}</h2>
+      <div className="mt-4 flex flex-nowrap items-center gap-2">
+        <h2 className="font-display mr-auto min-w-0 truncate text-xl font-black" style={{ color: "var(--text)" }}>{T.home.charactersHeading}</h2>
         {otherButton(() => setShowOtherMenu(true), disabled)}
-        <div className="flex w-full items-center justify-end gap-2 sm:w-auto">
-          {showFilters &&
-            favoritesOnlyButton(charFavoritesOnly, () => changeCharFavoritesOnly(!charFavoritesOnly), disabled)}
-          {addButton(T.home.addCharacter, () => go({ kind: "character-add" }), disabled)}
-        </div>
+        {showFilters &&
+          favoritesOnlyButton(charFavoritesOnly, () => changeCharFavoritesOnly(!charFavoritesOnly), disabled)}
+        {addButton(T.home.addCharacter, () => go({ kind: "character-add" }), disabled)}
       </div>
       {showFilters && (
         <div className="mt-3">
@@ -1153,15 +1154,17 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           />
         </div>
       )}
+      {/* 並び替え・カテゴリの操作行はスマホ幅でも折り返さず一行に収める。
+          幅が足りない分はカテゴリ側が縮み、長いカテゴリ名は省略表示になる。 */}
       {showFilters && (
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <label className="text-xs font-bold" style={{ color: "var(--dim)" }} htmlFor="char-sort">{T.home.sortLabel}</label>
+        <div className="mt-3 flex flex-nowrap items-center gap-2">
+          <label className="shrink-0 text-xs font-bold whitespace-nowrap" style={{ color: "var(--dim)" }} htmlFor="char-sort">{T.home.sortLabel}</label>
           <select
             id="char-sort"
             disabled={disabled}
             value={sort}
             onChange={(e) => changeSort(e.target.value as CharSort)}
-            className="rounded-full px-3 py-1.5 text-sm font-bold disabled:opacity-50"
+            className="shrink-0 rounded-full px-3 py-1.5 text-sm font-bold disabled:opacity-50"
             style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
           >
             <option value="newest">{T.home.sortNewest}</option>

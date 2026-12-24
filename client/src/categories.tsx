@@ -92,9 +92,11 @@ export function charMatchesFilter(c: CharacterItem, categories: CategoryItem[], 
 
 /**
  * カテゴリ絞り込みセレクト（ラベル＋セレクト）。値の相互変換もここで担う。
- * fixedWidth の時は幅を固定し、読み込み前（選択肢がまだ無い状態）から
- * 読み込み完了後まで、周りのコントロールの位置がずれないようにする
- * （ホームの個人タブで使う）。
+ * fixedWidth の時は幅を基準値として固定し、読み込み前（選択肢がまだ
+ * 無い状態）から読み込み完了後まで、周りのコントロールの位置が
+ * ずれないようにする（ホームの個人タブで使う）。
+ * ただしスマホ幅で操作行が折り返さないよう、幅が足りない時は
+ * セレクト側が縮み、長いカテゴリ名は省略表示になる。
  */
 export function CategoryFilterSelect({
   id,
@@ -113,7 +115,7 @@ export function CategoryFilterSelect({
 }) {
   return (
     <>
-      <label className="text-xs font-bold" style={{ color: "var(--dim)" }} htmlFor={id}>{T.common.category}</label>
+      <label className="shrink-0 text-xs font-bold whitespace-nowrap" style={{ color: "var(--dim)" }} htmlFor={id}>{T.common.category}</label>
       <select
         id={id}
         value={value === "all" ? "all" : value === "none" ? "none" : String(value)}
@@ -122,7 +124,7 @@ export function CategoryFilterSelect({
           const v = e.target.value;
           onChange(v === "all" ? "all" : v === "none" ? "none" : Number(v));
         }}
-        className={`rounded-full px-3 py-1.5 text-sm font-bold ${fixedWidth ? "w-36 shrink-0" : ""}`}
+        className={`min-w-0 max-w-full truncate rounded-full px-3 py-1.5 text-sm font-bold ${fixedWidth ? "w-36" : ""}`}
         style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
       >
         <option value="all">{T.common.all}</option>

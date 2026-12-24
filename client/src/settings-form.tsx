@@ -463,6 +463,18 @@ function CharacterSettingsEditForm({
   ]);
   const updateRelation = (idx: number, patch: Partial<RelationDraft>) =>
     setRelations((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+  // 関係欄の並び替え（↑↓）。配列の順序がそのまま保存・生成への
+  // 反映順になるため、隣と入れ替えるだけでよい。
+  const moveRelation = (idx: number, direction: -1 | 1) =>
+    setRelations((prev) => {
+      const target = idx + direction;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(idx, 1);
+      if (!moved) return prev;
+      next.splice(target, 0, moved);
+      return next;
+    });
   const addGroupMemberRelation = (member: { id: number; display_name: string }) => {
     setRelations((prev) => [
       ...prev,
@@ -891,6 +903,26 @@ function CharacterSettingsEditForm({
                         </optgroup>
                       )}
                     </select>
+                    <button
+                      type="button"
+                      aria-label={T.settingsEdit.relationsMoveUpAria(i)}
+                      disabled={i === 0}
+                      onClick={() => moveRelation(i, -1)}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-base font-bold disabled:opacity-30"
+                      style={{ background: "var(--surface)", color: "var(--text)" }}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={T.settingsEdit.relationsMoveDownAria(i)}
+                      disabled={i === relations.length - 1}
+                      onClick={() => moveRelation(i, 1)}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-base font-bold disabled:opacity-30"
+                      style={{ background: "var(--surface)", color: "var(--text)" }}
+                    >
+                      ↓
+                    </button>
                     <button
                       type="button"
                       aria-label={T.settingsEdit.relationsDeleteAria(i)}

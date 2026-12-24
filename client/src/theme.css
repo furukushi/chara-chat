@@ -104,6 +104,9 @@
   /* 再生中セルのシークバーの赤。YouTube の赤（#ff0000）の彩度を
      ほんの少しだけ落とした色で、テーマカラーによらず同じにする。 */
   --seek-red: #f20d0d;
+  /* 入力欄の「自動」ボタンのオレンジ（送信は従来の青 --accent-bg）。
+     テーマカラーによらず同じにする。 */
+  --auto-bg: #cf6200;
   /* 区間フレーム（履歴の区切り）: 区間の地は通常の背景色（--bg）と同一にし、
      区間の区別は区切りの帯の裏に敷く更に暗い色（--segment-band）だけで行う。
      --segment-band は --bg から color-mix で作るため、ダークモードでも
@@ -407,6 +410,25 @@ label[data-hatch-focus-visible="1"],
   background-image: none;
 }
 
+/* 小説縦書き本文のタップ領域（左右端・中央）と小説一覧のセル。
+   押した時に土台の button:hover / :active の背景色が出ないよう、
+   レイヤー外の専用クラスで透明に固定する（Tailwind の
+   hover:bg-transparent では打ち消せない。章タイトルと同じ理由）。
+   小説一覧セルは押下アニメーション（scale）は従来通り残し、
+   色の変化だけを無くす。 */
+.reader-tap-area,
+.reader-tap-area:hover,
+.reader-tap-area:active,
+.reader-tap-area:focus,
+.novel-list-cell,
+.novel-list-cell:hover,
+.novel-list-cell:active,
+.novel-list-cell:focus {
+  background-color: transparent;
+  background-image: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
 /* 縦書きのページ移動スライダー。右端が最初のページで左へ進むほど
    後のページになるため、色の染まりも右から左へ進む向きに自前で描く
    （標準の range は左から染まるため使えない）。
@@ -514,6 +536,48 @@ label[data-hatch-focus-visible="1"],
 .now-playing-seek:hover::-moz-range-progress,
 .now-playing-seek:active::-moz-range-progress {
   background: var(--seek-red);
+}
+
+/* 入力欄の送信／自動ボタン。未入力で送信可能な時は「自動」（オレンジ）、
+   入力がある時は送信（従来の青）。色の切り替えは背景色そのものを
+   徐々に変化させる（background-color の transition）。急な切り替わりを
+   和らげるため280ms・easeOutSine（cubic-bezier(0.61, 1, 0.88, 1)）にし、
+   途中で切り替わっても現在の色から滑らかに逆戻りする。ラベルは重ねて
+   クロスフェードし、色の変化と釣り合うよう190ms・同じイージングにする。
+   動きを減らす設定では押下 scale を止め、色の変化も短くする。 */
+.send-auto-btn {
+  background-color: var(--auto-bg);
+  transition:
+    background-color 280ms cubic-bezier(0.61, 1, 0.88, 1),
+    transform 160ms var(--ease-out);
+}
+.send-auto-btn[data-mode="send"] {
+  background-color: var(--accent-bg);
+}
+.send-auto-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.send-auto-labels {
+  display: grid;
+}
+.send-auto-labels > span {
+  grid-area: 1 / 1;
+  transition: opacity 190ms cubic-bezier(0.61, 1, 0.88, 1);
+}
+.send-auto-btn[data-mode="auto"] .send-auto-label-send,
+.send-auto-btn[data-mode="send"] .send-auto-label-auto {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .send-auto-btn {
+    transition: background-color 120ms var(--ease-out);
+  }
+  .send-auto-btn:active:not(:disabled) {
+    transform: none;
+  }
+  .send-auto-labels > span {
+    transition-duration: 120ms;
+  }
 }
 
 /* メインページのタブ（個人／グループ／小説）の選択表示スライド。

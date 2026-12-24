@@ -27,7 +27,7 @@ import { readReplyAiSettings, REPLY_ENGINES, recordEngineAuthError, clearEngineA
 import { activeRequest, closeOutAutoRequest } from "./requests";
 import { sweepReviewTimeouts, INTENT_MARKER, NO_CHANGE_MARKER, reviewKindLabelPrefix } from "./reviews";
 import { runSignalAll, finishPost } from "./signal";
-import { buildJsonFixPrompt, parseJsonFixState } from "./json-fix";
+import { buildJsonFixPrompt, countGarbleInText, countGarbleInValue, garbleDetail, garbleRepairNote, isSmallGarble, parseJsonFixState, repairGarbledText, repairGarbledValue } from "./json-fix";
 import { kickMediator } from "./mediator";
 import { createAutoVoiceJobsForReply, readVoiceSettings, resolveVoiceMode } from "./voice";
 import { groupMemberRows, groupMessageLine, lastDoneUpto, chatRequestTargets, historyRange, groupRequestTargets } from "./state-builders";
@@ -1845,7 +1845,7 @@ export const mediatorActions = {
   }),
 
   completeReview: defineAction({
-    description: "仲介用: 見直し結果を書き戻します。変更がある場合は「修正後設定JSON全文＋「===改訂の意図===」以降の改訂の意図」、変更が無い場合は「===変更なし===」の行＋「===改訂の意図===」以降の変更しなかった理由（設定JSONは含めない）を受け付けます。processing のレビューにだけ受理され、JSONが返された場合は、JSONとして解釈でき・形式が avatar-profile で・名前とプロファイルIDが対象キャラと一致する場合のみ有効とします。意図はJSONから分離してレビューに保存し、履歴で差分・生データと並べて表示します。再レビュー・指示書に沿って整理では、受け取った出力全文を検証より前にそのレビューの生記録（response_text）として原文のまま保存します。差分があれば経路によらず自動適用せず、承認待ち（status=awaiting_approval、outcome は awaiting_approval）として記録し、利用者の承認（approveReview）で初めて適用します。差分が無ければ「変更なし」と記録します。検証が形式違反（JSONとして解釈できない・avatar-profile形式でない・名前／IDの不一致など）だった場合は、失敗として確定せず、その出力を材料に形式だけを直す修正指示（json_fix=true の item）を自動で1回だけ追加実行し、outcome は json_fix_pending を返します。修正後も形式違反なら「失敗」として記録し設定は変更しません。",
+    description: "仲介用: 見直し結果を書き戻します。変更がある場合は「修正後設定JSON全文＋「===改訂の意図===」以降の改訂の意図」、変更が無い場合は「===変更なし===」の行＋「===改訂の意図===」以降の変更しなかった理由（設定JSONは含めない）を受け付けます。processing のレビューにだけ受理され、JSONが返された場合は、JSONとして解釈でき・形式が avatar-profile で・名前とプロファイルIDが対象キャラと一致する場合のみ有効とします。意図はJSONから分離してレビューに保存し、履歴で差分・生データと並べて表示します。再レビュー・指示書に沿って整理では、受け取った出力全文を検証より前にそのレビューの生記録（response_text）として原文のまま保存します。差分があれば経路によらず自動適用せず、承認待ち（status=awaiting_approval、outcome は awaiting_approval）として記録し、利用者の承認（approveReview）で初めて適用します。差分が無ければ「変更なし」と記録します。検証が形式違反（JSONとして解釈できない・avatar-profile形式でない・名前／IDの不一致など）だった場合は、失敗として確定せず、その出力を材料に形式だけを直す修正指示（json_fix=true の item）を自動で1回だけ追加実行し、outcome は json_fix_pending を返します。修正後も形式違反なら「失敗」として記録し設定は変更しません。文字化け（置換文字）も同じ扱いで、少量なら該当箇所だけ元の設定から復元または除去して部分採用し（全体ログに記録）、多量なら文字化け箇所だけを直す修正指示を1回実行して、それでも直らなければ失敗として記録します。文字化けした設定をそのまま承認待ちには出しません。",
     request: z.object({ review_id: z.number().int().positive(), output: z.string().max(200_000) }),
     response: z.object({ accepted: z.boolean(), outcome: z.string() }),
     // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
@@ -1874,7 +1874,7 @@ export const mediatorActions = {
         // 出力と理由を保持してレビューを pending へ戻し、形式だけを直す
         // 修正指示を1回だけ自動実行する。修正後も形式違反なら、修正状態が
         // 保持されているためここへは入らず、従来通り failed に確定する。
-        const jsonFormatReasons = ["invalid_json", "invalid_format", "name_mismatch", "id_mismatch", "invalid_profile"];
+        const jsonFormatReasons = ["invalid_json", "invalid_format", "name_mismatch", "id_mismatch", "invalid_profile", "garbled"];
         if (jsonFormatReasons.includes(reason) && !parseJsonFixState(rev.jsonFixJson)) {
           const c0 = await findCharacter(db, rev.characterId);
           const res = await db
@@ -1895,8 +1895,8 @@ export const mediatorActions = {
             await addAppLog(
               db,
               "review",
-              `レビュー結果: ${c0?.displayName ?? "（削除済みのキャラクター）"}（JSON形式違反・修正指示を自動実行）`,
-              `指摘: ${rev.feedback}\n結果: 見直し結果がJSON形式違反（理由: ${reason}）だったため、失敗として確定せず、形式だけを直す修正指示を自動で1回実行します。設定は変更されていません。${detail ? `\n詳細: ${detail}` : ""}\n--- 違反した出力 ---\n${args.output}`,
+              `レビュー結果: ${c0?.displayName ?? "（削除済みのキャラクター）"}（${reason === "garbled" ? "文字化け" : "JSON形式違反"}・修正指示を自動実行）`,
+              `指摘: ${rev.feedback}\n結果: 見直し結果が${reason === "garbled" ? "多量の文字化け" : "JSON形式違反"}（理由: ${reason}）だったため、失敗として確定せず、${reason === "garbled" ? "文字化け箇所だけを直す" : "形式だけを直す"}修正指示を自動で1回実行します。設定は変更されていません。${detail ? `\n詳細: ${detail}` : ""}\n--- 違反した出力 ---\n${args.output}`,
               "review",
               rev.id,
             );
@@ -1935,6 +1935,9 @@ export const mediatorActions = {
         if (text.endsWith("```")) text = text.slice(0, -3);
         text = text.trim();
       }
+      // 文字化け対策（json-fix.ts）: 少量なら該当箇所だけ復元・除去して
+      // 部分採用し、その旨を全体ログへ残す。多量なら採用せず修正指示へ。
+      let garbleNote = "";
       // 「変更なし」の記録（変更なしマーカー形式と、JSONが返ったが差分が
       // 無い従来形式で共通）。設定は現在のまま、差分なしで記録する。
       const recordNoChange = async () => {
@@ -1943,7 +1946,7 @@ export const mediatorActions = {
           db,
           "review",
           `レビュー結果: ${c.displayName}（変更なし）`,
-          `指摘: ${rev.feedback}\n結果: 見直しの結果、設定の変更はありませんでした。${intent ? `\n改訂の意図: ${intent}` : ""}`,
+          `指摘: ${rev.feedback}\n結果: 見直しの結果、設定の変更はありませんでした。${intent ? `\n改訂の意図: ${intent}` : ""}${garbleNote}`,
           // 結果ログはレビューIDへ紐付ける（getAppLogBody が改訂の差分・値を引くため）。
           "review",
           rev.id,
@@ -1957,20 +1960,42 @@ export const mediatorActions = {
       // （マーカー行だけでは変更なしと確定しない）。
       const declaresNoChange =
         text.split("\n").some((l) => l.trim() === NO_CHANGE_MARKER) && !text.includes("{");
-      if (declaresNoChange) return recordNoChange();
+      if (declaresNoChange) {
+        const g = countGarbleInText(intent);
+        if (g.chars && !isSmallGarble(g)) return failWith("garbled", garbleDetail(g));
+        if (g.chars) {
+          intent = repairGarbledText(intent, undefined);
+          garbleNote = garbleRepairNote(g);
+        }
+        return recordNoChange();
+      }
       try {
         JSON.parse(text);
       } catch {
         return failWith("invalid_json", `生成結果をJSONとして解釈できませんでした。出力の先頭: ${text.slice(0, 300)}`);
       }
-      const parsed = parseJsonRecord(text);
+      let parsed = parseJsonRecord(text);
       if (!parsed) return failWith("invalid_json", "生成結果がJSONオブジェクトではありませんでした。");
+      // 文字化け対策: 設定JSONと意図を合わせて数える。多量なら承認待ちに
+      // 出さず修正指示へ回し、少量なら元の設定の同じ欄から復元できる
+      // 箇所は復元し、残りは除去して部分採用する（元の設定は壊さない）。
+      const beforeParsed = parseJsonRecord(c.sourceJson) ?? {};
+      {
+        const gJson = countGarbleInValue(parsed);
+        const gIntent = countGarbleInText(intent);
+        const g = { chars: gJson.chars + gIntent.chars, runs: gJson.runs + gIntent.runs };
+        if (g.chars && !isSmallGarble(g)) return failWith("garbled", garbleDetail(g));
+        if (g.chars) {
+          parsed = repairGarbledValue(parsed, beforeParsed);
+          intent = repairGarbledText(intent, undefined);
+          garbleNote = garbleRepairNote(g);
+        }
+      }
       if (parsed["format"] !== "avatar-profile") return failWith("invalid_format", `生成結果の format が avatar-profile ではありませんでした（実際: ${String(parsed["format"] ?? "")}）。`);
       const outName = typeof parsed["name"] === "string" ? parsed["name"].trim() : "";
       if (!outName || outName !== c.name.trim()) return failWith("name_mismatch", `生成結果のキャラクター名「${outName}」が対象「${c.name.trim()}」と一致しませんでした。`);
       if (c.sourceProfileId && parsed["id"] !== c.sourceProfileId) return failWith("id_mismatch", "生成結果のプロファイルIDが元のものと一致しませんでした。");
       removeCatchphrase(parsed);
-      const beforeParsed = parseJsonRecord(c.sourceJson) ?? {};
       removeCatchphrase(beforeParsed);
       // 関係・呼び方はアバター管理互換の保持項目で、レビューでは
       // 変更・削除させない（既存値をそのまま戻して差分にも出さない）。
@@ -2020,7 +2045,7 @@ export const mediatorActions = {
         db,
         "review",
         `レビュー結果: ${c.displayName}（${kindLabel}承認待ち）`,
-        `指摘: ${rev.feedback}\n結果: 見直しが終わり、承認待ちです。メインページの確認待ちセルかレビュー履歴で差分と改訂の意図を確認して承認すると適用されます。変更項目: ${diffPaths}${intent ? `\n改訂の意図: ${intent}` : ""}`,
+        `指摘: ${rev.feedback}\n結果: 見直しが終わり、承認待ちです。メインページの確認待ちセルかレビュー履歴で差分と改訂の意図を確認して承認すると適用されます。変更項目: ${diffPaths}${intent ? `\n改訂の意図: ${intent}` : ""}${garbleNote}`,
         // 結果ログはレビューIDへ紐付ける（getAppLogBody が改訂の差分・値を引くため）。
         "review",
         rev.id,

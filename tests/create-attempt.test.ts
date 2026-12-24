@@ -9,7 +9,7 @@ import { failCharacterCreateDraft, retryCharacterCreateDraftOnce } from "../serv
 test("既存下書きの試行IDを移行し、旧試行の失敗・再試行を拒否する", async () => {
   const sqlite = new Database(":memory:");
   try {
-    for (const name of readdirSync("drizzle").sort().filter(n => /^00(82|83|87|90|91|92)_/.test(n))) {
+    for (const name of readdirSync("drizzle").sort().filter(n => /^00(82|83|87|90|91|92|93)_/.test(n))) {
       if (name.startsWith("0092")) {
         sqlite.exec("INSERT INTO character_create_drafts(name,created_at,status) VALUES ('A',0,'processing'),('B',0,'pending')");
       }

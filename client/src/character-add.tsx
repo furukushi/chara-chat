@@ -469,26 +469,32 @@ export function CharacterAddView({
 
   // 控えの読み戻し中・失敗時の小さな表示。画面自体は即表示し、
   // 読み戻しが終わるまでは保存しない（控えを空で上書きしないため）。
-  // 失敗した時は再読み込みで読み直せる。
+  // 失敗した時は再読み込みで読み直せる。本文の先頭に置くと表示・
+  // 消滅のたびに画面が押し下がるため、画面最下部に固定して出す。
   const draftStatus = !draftLoaded && (
     <div
-      className="flex items-center gap-2 rounded-2xl px-3 py-2.5"
-      style={{ background: "var(--surface-alt)" }}
+      className="fixed inset-x-0 bottom-0 z-40 px-4"
+      style={{ paddingBottom: "calc(0.75rem + var(--host-footer-bottom, 0px))" }}
       role="status"
     >
-      <p className="min-w-0 flex-1 text-sm" style={{ color: draftLoadError ? "var(--danger)" : "var(--dim)" }}>
-        {draftLoadError ? T.importSheet.draftLoadFailed : T.importSheet.draftLoading}
-      </p>
-      {draftLoadError && (
-        <button
-          type="button"
-          onClick={() => setDraftLoadSeq((seq) => seq + 1)}
-          className="shrink-0 rounded-full px-4 py-1.5 text-sm font-bold"
-          style={{ background: "var(--surface)", color: "var(--text)" }}
-        >
-          {T.common.reload}
-        </button>
-      )}
+      <div
+        className="mx-auto flex w-full max-w-2xl items-center gap-2 rounded-2xl px-3 py-2.5 shadow-lg"
+        style={{ background: "var(--surface-alt)", border: "1px solid var(--border)" }}
+      >
+        <p className="min-w-0 flex-1 text-sm" style={{ color: draftLoadError ? "var(--danger)" : "var(--dim)" }}>
+          {draftLoadError ? T.importSheet.draftLoadFailed : T.importSheet.draftLoading}
+        </p>
+        {draftLoadError && (
+          <button
+            type="button"
+            onClick={() => setDraftLoadSeq((seq) => seq + 1)}
+            className="shrink-0 rounded-full px-4 py-1.5 text-sm font-bold"
+            style={{ background: "var(--surface)", color: "var(--text)" }}
+          >
+            {T.common.reload}
+          </button>
+        )}
+      </div>
     </div>
   );
 

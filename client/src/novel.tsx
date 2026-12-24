@@ -20,7 +20,6 @@ import type { NovelInputDraft } from "./novel-input-draft";
 import { EngineWarning, ModelPicker, isValidModelName } from "./engine-picker";
 import { formatDateTime } from "./review";
 import { ConfirmSheet, SheetHeader, TopActionBar, useBackdropClose } from "./sheets";
-import { GearIcon } from "./character-menu";
 import { charMatchesFilter, CategoryFilterSelect } from "./categories";
 import type { CategoryFilter } from "./categories";
 import { deviceKey as readerDeviceKey, errMsg, FIELDS, saveFile, scrollToPageTop, sortCharactersBy, useScrollToTopOnMount, type View } from "./shared";
@@ -907,13 +906,13 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
         </div>
       </div>
       {showImport && <NovelImportSheet onClose={() => setShowImport(false)} />}
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <label className="text-sm font-bold" style={{ color: "var(--dim)" }} htmlFor="novel-sort">{T.novel.sortLabel}</label>
+      <div className="mt-3 flex flex-nowrap items-center gap-2">
+        <label className="shrink-0 text-sm font-bold whitespace-nowrap" style={{ color: "var(--dim)" }} htmlFor="novel-sort">{T.novel.sortLabel}</label>
         <select
           id="novel-sort"
           value={sort}
           onChange={(e) => { setSort(e.target.value as "newest" | "oldest" | "recently_read" | "gojuon"); resetNovelPage(); }}
-          className="rounded-full px-3 py-1.5 text-sm font-bold"
+          className="min-w-0 shrink truncate rounded-full px-3 py-1.5 text-sm font-bold"
           style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
         >
           <option value="newest">{T.novel.sortNewest}</option>
@@ -947,7 +946,9 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
               // 直行せず、必ず作品ページを開く。
               go({ kind: "novel", novelId: n.id })
             }
-            className="relative min-w-0 text-left"
+            // novel-list-cell: タップ時の色変化だけ無くす（押下
+            // アニメーションは従来通り。theme.css 参照）。
+            className="novel-list-cell relative min-w-0 text-left"
             aria-label={T.novel.openNovelAria(n.title || T.novel.untitled, n.awaiting_confirmation)}
           >
             <span className="relative block">
@@ -1504,25 +1505,33 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
         </div>
       </div>
 
+      {/* 控えの読み戻し中・失敗時の表示。本文の先頭に置くと表示・
+          消滅のたびに画面が押し下がるため、画面最下部に固定して出す
+          （キャラ作成画面と同じ形）。 */}
       {!draftLoaded && (
         <div
-          className="mt-4 flex items-center gap-2 rounded-2xl px-3 py-2.5"
-          style={{ background: "var(--surface-alt)" }}
+          className="fixed inset-x-0 bottom-0 z-40 px-4"
+          style={{ paddingBottom: "calc(0.75rem + var(--host-footer-bottom, 0px))" }}
           role="status"
         >
-          <p className="min-w-0 flex-1 text-sm" style={{ color: draftLoadError ? "var(--danger)" : "var(--dim)" }}>
-            {draftLoadError ? T.importSheet.draftLoadFailed : T.importSheet.draftLoading}
-          </p>
-          {draftLoadError && (
-            <button
-              type="button"
-              onClick={() => setDraftLoadSeq((seq) => seq + 1)}
-              className="shrink-0 rounded-full px-4 py-1.5 text-sm font-bold"
-              style={{ background: "var(--surface)", color: "var(--text)" }}
-            >
-              {T.common.reload}
-            </button>
-          )}
+          <div
+            className="mx-auto flex w-full max-w-2xl items-center gap-2 rounded-2xl px-3 py-2.5 shadow-lg"
+            style={{ background: "var(--surface-alt)", border: "1px solid var(--border)" }}
+          >
+            <p className="min-w-0 flex-1 text-sm" style={{ color: draftLoadError ? "var(--danger)" : "var(--dim)" }}>
+              {draftLoadError ? T.importSheet.draftLoadFailed : T.importSheet.draftLoading}
+            </p>
+            {draftLoadError && (
+              <button
+                type="button"
+                onClick={() => setDraftLoadSeq((seq) => seq + 1)}
+                className="shrink-0 rounded-full px-4 py-1.5 text-sm font-bold"
+                style={{ background: "var(--surface)", color: "var(--text)" }}
+              >
+                {T.common.reload}
+              </button>
+            )}
+          </div>
         </div>
       )}
       {restored && (
@@ -1565,7 +1574,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
             style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
           />
           {categories.length > 0 && (
-            <div className="mt-3 flex flex-wrap items-center gap-2">
+            <div className="mt-3 flex flex-nowrap items-center gap-2">
               <CategoryFilterSelect id="novel-create-category-filter" categories={categories} value={catFilter} onChange={setCatFilter} />
             </div>
           )}
@@ -2089,6 +2098,7 @@ function NovelWorkReviewSection({
   scenes: NovelPageDetail["scenes"];
   onChanged: () => void;
 }) {
+  const queryClient = useQueryClient();
   const [verdict, setVerdict] = useState<"good" | "bad" | null>(null);
   const [feedback, setFeedback] = useState("");
   const [characterId, setCharacterId] = useState("");
@@ -2111,6 +2121,10 @@ function NovelWorkReviewSection({
       setCharacterId("");
       setSceneId("");
       setLocalError("");
+      // キャラ設定の見直しが走る場合は、一覧上部の進行中セルへすぐ反映する。
+      if (res.linked_review_id != null) {
+        queryClient.invalidateQueries({ queryKey: ["pendingReviewApprovals"] });
+      }
       onChanged();
     },
     onError: (e) => setLocalError(errMsg(e, T.novel.actionFailed)),
@@ -2746,7 +2760,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
               setTitleDraft(head.title);
               setEditingTitle(true);
             }}
-            className="shrink-0 rounded-full px-3 py-1.5 text-sm font-bold"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[22px] leading-none font-bold"
             style={{ background: "var(--surface-alt)", color: "var(--text)" }}
           >
             ✎
@@ -4268,7 +4282,7 @@ function segmentVerticalItems(items: VerticalItem[]): VerticalItem[][] {
  *  no-press はボタン共通の押下フィードバック（scale）の除外印
  *  （ページ送りは頻繁な操作のため動かさない）。 */
 const READER_TAP_CLASS =
-  "no-press absolute cursor-pointer touch-manipulation bg-transparent select-none outline-none hover:bg-transparent active:bg-transparent focus:bg-transparent focus-visible:outline-2 focus-visible:-outline-offset-2";
+  "reader-tap-area no-press absolute cursor-pointer touch-manipulation bg-transparent select-none outline-none hover:bg-transparent active:bg-transparent focus:bg-transparent focus-visible:outline-2 focus-visible:-outline-offset-2";
 
 /** 縦書き本文の上下の余白（px）。下はページ数表示（下端から約18px）と
  *  重ならない範囲でできるだけ詰め、本文を下まで表示する。
@@ -4743,6 +4757,7 @@ function VerticalReader({
   onPageInfoChange,
   jumpToPageRef,
   jumpToAnchorRef,
+  pageNavRef,
   emptyText,
   onNextChapter,
   onPrevChapter,
@@ -4789,6 +4804,9 @@ function VerticalReader({
   /** 読み上げの再生位置へ追随するための受け渡し（目印のあるページへ
    *  即座に移る）。 */
   jumpToAnchorRef?: RefObject<((anchor: ReaderAnchor) => void) | null>;
+  /** メニュー表示で本文を縮小した時に生じる左右の余白から、端タップと
+   *  同じページ送り（末尾でのメニュー開閉含む）を行うための受け渡し。 */
+  pageNavRef?: RefObject<{ next: () => void; prev: () => void } | null>;
   emptyText?: string;
   onNextChapter?: () => void;
   onPrevChapter?: () => void;
@@ -5150,6 +5168,7 @@ function VerticalReader({
   };
   const goNext = () => goPage(1);
   const goPrev = () => goPage(-1);
+  if (pageNavRef) pageNavRef.current = { next: goNext, prev: goPrev };
   // ページ移動スライダーで一気に移動する（スライド中でも打ち切って
   // 指定ページへ即座に移る）。組版が終わる前に跳んだ場合は、ページ数が
   // 分かってから最後のページに丸めるため、ここでは下限だけ付ける。
@@ -6364,6 +6383,7 @@ export function NovelReaderView({
     };
   }, [activeReaderFont]);
   const jumpToPageRef = useRef<((target: number) => void) | null>(null);
+  const pageNavRef = useRef<{ next: () => void; prev: () => void } | null>(null);
   const jumpToAnchorRef = useRef<((anchor: ReaderAnchor) => void) | null>(null);
   // ページ移動スライダーを押している間だけ、スライダーの上に今の
   // ページ数の吹き出しを出す。離したら消す。
@@ -7099,7 +7119,11 @@ export function NovelReaderView({
         className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full"
         style={{ background: "var(--surface)", color: "var(--text)" }}
       >
-        <GearIcon />
+        {/* 一覧（個人・グループタブ）の設定ボタンと同じ歯車アイコン。 */}
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3.2" />
+          <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.51 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9c.24.6.86 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1Z" />
+        </svg>
       </button>
     </div>
   );
@@ -7517,6 +7541,7 @@ export function NovelReaderView({
             }}
             jumpToPageRef={jumpToPageRef}
             jumpToAnchorRef={jumpToAnchorRef}
+            pageNavRef={pageNavRef}
             emptyText={doneScenes.length === 0 ? T.novel.bodyEmpty : undefined}
             onNextChapter={
               nextReadable && next
@@ -7530,6 +7555,43 @@ export function NovelReaderView({
             }
           />
         </div>
+        {/* メニュー表示中は本文が縮小して左右に余白が生じる。その余白は
+            本文枠の外のため端タップが届かなかった。余白の幅ちょうどの
+            タップ領域を左右に置き、通常時と同じ左右移動（左=次・
+            右=前、末尾ではメニュー開閉）にする。ヘッダーとスライダーの
+            高さ分は避け、それらの操作を妨げない。 */}
+        {chromeVisible &&
+          readerWrapH > chromeOverlayH + footerOverlayH &&
+          chromeOverlayH > 0 &&
+          readerScale > 0 &&
+          readerScale < 1 && (
+            <>
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={T.novel.readerNextPageAria}
+                onClick={() => pageNavRef.current?.next()}
+                className={`${READER_TAP_CLASS} left-0 z-[5]`}
+                style={{
+                  top: chromeOverlayH,
+                  bottom: footerOverlayH,
+                  width: `calc((100% - ${readerScale * 100}%) / 2)`,
+                }}
+              />
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={T.novel.readerPrevPageAria}
+                onClick={() => pageNavRef.current?.prev()}
+                className={`${READER_TAP_CLASS} right-0 z-[5]`}
+                style={{
+                  top: chromeOverlayH,
+                  bottom: footerOverlayH,
+                  width: `calc((100% - ${readerScale * 100}%) / 2)`,
+                }}
+              />
+            </>
+          )}
         {/* 全章のページ数を裏で少しずつ数える（表示はしない）。
             スライダー操作中は止め、総ページ数が途中で変わらないようにする。 */}
         <VerticalPageCounter

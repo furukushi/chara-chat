@@ -147,7 +147,7 @@ export const TEXTS = {
     selectedCount: (n: number) => `選択中 ${n}人`,
     categoryEmpty: "このカテゴリのキャラクターはいません。",
     noCategoriesYet:
-      "まだカテゴリが登録されていません。「その他」メニューの「カテゴリ管理」からカテゴリを追加してください。",
+      "まだカテゴリが登録されていません。「設定」メニューの「カテゴリ管理」からカテゴリを追加してください。",
     categoryAria: (name: string) => `カテゴリ「${name}」`,
     categoryFilterGroupAria: "カテゴリの選択（複数選択可）",
     // キャラ選択を使う作成・編集画面のステップ分けと上部固定バー。
@@ -269,11 +269,10 @@ export const TEXTS = {
     decideCrop: "この範囲で決定",
     removeImage: "画像を取り外す",
     selectedAlt: "選択中の画像",
-    // 作成フォームの画像選択欄: ボタン1つから吹き出しで選び方を選ぶ。
+    // 作成フォームの画像選択欄: ボタン1つから別ウィンドウを開き、
+    // その中でファイル選択とURL入力・取得を行う。
     specifyImage: "画像を指定する",
-    specifyImageMenuAria: "画像の指定方法",
     chooseFromFile: "ファイルから選ぶ",
-    chooseFromUrl: "URLから取得する",
   },
 
   // ------------------------------------------------------------ キャラ設定メニュー
@@ -430,8 +429,15 @@ export const TEXTS = {
     relationsAttitudeAria: (i: number) => `他キャラとの関係${i + 1}の接し方`,
     relationsAlwaysInclude: "相手が不在でも設定に含める（重要な相手）",
     relationsAlwaysIncludeNote: "主君・家族・相棒など、その場に居なくても常に前提としたい相手向け",
+    // 承認画面・差分表示で使う短い表記（生成への入り方は同じ）。
+    relationsAlwaysIncludeShort: "不在でも常に含める",
+    relationsSameSeatOnly: "同席時のみ",
+    relationsTargetLabel: "相手",
+    relationsAttitudeLabel: "関係性・呼び方・接し方",
     relationsUnlinkedNote: "名前で照合します",
     relationsDeleteAria: (i: number) => `他キャラとの関係${i + 1}を削除`,
+    relationsMoveUpAria: (i: number) => `他キャラとの関係${i + 1}を上へ移動`,
+    relationsMoveDownAria: (i: number) => `他キャラとの関係${i + 1}を下へ移動`,
     addRelation: "＋ 関係を追加",
     traitNameAria: (i: number) => `反応・振る舞いの特徴${i + 1}の名前`,
     traitDeleteAria: (i: number) => `反応・振る舞いの特徴${i + 1}を削除`,
@@ -552,6 +558,7 @@ export const TEXTS = {
       name_mismatch: "見直し結果のキャラクター名が対象と一致しませんでした",
       id_mismatch: "見直し結果のプロファイルIDが元のものと変わっていました",
       invalid_profile: "見直し結果から設定を構築できませんでした",
+      garbled: "見直し結果に文字化けが含まれていました",
       no_source_json: "元の設定JSONが保持されていないため、見直しできませんでした",
       character_not_found: "キャラクターが見つかりませんでした",
     } as Record<string, string>,
@@ -699,12 +706,25 @@ export const TEXTS = {
   // ------------------------------------------------------------ レビュー結果の確認待ち（メインページ）
   reviewApproval: {
     cellText: (name: string) => `${name}のレビュー結果の確認待ちです`,
-    // 再レビュー中（見直しが終わるまで）のセル。自動作成の作成中セルと
-    // 同じく青地で、承認待ちの赤セルと区別する。ログイン待ち・制限待ちは
-    // 理由を添える（自動作成セルと同じ文面の形）。
+    // 進行中レビュー（見直しが終わるまで）のセル。自動作成の作成中セルと
+    // 同じく青地で、承認待ちの赤セルと区別する。種別ごとに何をしているか
+    // を示し、ログイン待ち・制限待ちは理由を添える（自動作成セルと同じ
+    // 文面の形）。
+    reviewingCell: (name: string) => `「${name}」をレビュー中です`,
+    reviewingCellAuthWait: (name: string) => `「${name}」をレビュー中です（ログイン待ち）`,
+    reviewingCellRateWait: (name: string) => `「${name}」をレビュー中です（制限待ち）`,
+    settingsReviewingCell: (name: string) => `「${name}」の設定全体をレビュー中です`,
+    settingsReviewingCellAuthWait: (name: string) => `「${name}」の設定全体をレビュー中です（ログイン待ち）`,
+    settingsReviewingCellRateWait: (name: string) => `「${name}」の設定全体をレビュー中です（制限待ち）`,
+    novelReviewingCell: (name: string) => `小説レビューで「${name}」の設定を見直し中です`,
+    novelReviewingCellAuthWait: (name: string) => `小説レビューで「${name}」の設定を見直し中です（ログイン待ち）`,
+    novelReviewingCellRateWait: (name: string) => `小説レビューで「${name}」の設定を見直し中です（制限待ち）`,
     rereviewingCell: (name: string) => `「${name}」を再レビュー中です`,
     rereviewingCellAuthWait: (name: string) => `「${name}」を再レビュー中です（ログイン待ち）`,
     rereviewingCellRateWait: (name: string) => `「${name}」を再レビュー中です（制限待ち）`,
+    tidyingCell: (name: string) => `「${name}」の設定を指示書に沿って整理中です`,
+    tidyingCellAuthWait: (name: string) => `「${name}」の設定を指示書に沿って整理中です（ログイン待ち）`,
+    tidyingCellRateWait: (name: string) => `「${name}」の設定を指示書に沿って整理中です（制限待ち）`,
     cellButton: "確認",
     cellAria: (name: string) => `${name}のレビュー結果を確認する`,
     sheetTitle: (name: string) => `${name}のレビュー結果`,
@@ -713,10 +733,10 @@ export const TEXTS = {
     note: "承認するとこの変更が設定に適用されます。",
     approveButton: "承認して適用",
     rejectButton: "却下",
-    // 承認・却下ボタンはウィンドウの上下に置くため、読み上げ名で区別する。
+    // 承認ボタンはウィンドウの上下に置くため、読み上げ名で区別する。
+    // 却下は下部にだけ置く。
     approveButtonTopAria: "承認して適用（上部）",
     approveButtonBottomAria: "承認して適用（下部）",
-    rejectButtonTopAria: "却下（上部）",
     rejectButtonBottomAria: "却下（下部）",
     approving: "適用中…",
     rejecting: "却下中…",
@@ -838,9 +858,9 @@ export const TEXTS = {
     charactersSectionAria: "個人チャット",
     charactersHeading: "個人チャット",
     addCharacter: "追加",
-    other: "その他",
-    otherMenuAria: "その他のメニュー",
-    otherMenuTitle: "その他",
+    other: "設定",
+    otherMenuAria: "設定メニュー",
+    otherMenuTitle: "設定",
     exportCharacters: "キャラ情報を出力",
     exportCharactersDesc: "キャラクターを選んで、設定JSONをファイルに書き出します",
     categoryManageDesc: "カテゴリの追加・名前変更・削除と、親子関係の設定をします",
@@ -1732,8 +1752,7 @@ export const TEXTS = {
     descriptionPlaceholder:
       "どんなキャラクターか書いてください。性格・口調・特徴など、思いつく限りで構いません。",
     descriptionRequired: "説明を入力してください。",
-    // 「入力のコツ」はPR #25から取り込み。見出しの「関係性」だけ、
-    // 関係・呼び方項目の廃止に合わせて外してある。
+    // 見出しに「関係性」は含めない（関係・呼び方項目は廃止済み）。
     tipsButton: "入力のコツ",
     tipsTitle: "入力のコツ",
     tipsCloseAria: "入力のコツを閉じる",
@@ -1813,6 +1832,7 @@ export const TEXTS = {
     reviewRetrySending: "見直しの再実行を登録中…",
     reviewRetryFailed: "見直しの再実行に失敗しました",
     detailHeading: "キャラクター設定",
+    backgroundTextTruncatedNote: "人物設定は生成時、先頭4,000字までが使われます。",
     detailSectionHeading: "詳細",
     historyHeading: "作成・再レビューの履歴",
     historyDone: "生成完了",
