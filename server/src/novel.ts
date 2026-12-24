@@ -634,7 +634,7 @@ const heldAt = (w.finishedAt ?? w.createdAt).getTime();
 if (now < rateLimitResumeAt(w.failDetail, heldAt)) continue;
 const res = await db
 .update(schema.novelWorkItems)
-.set({ status: "pending", startedAt: null})
+.set({ status: "pending", startedAt: null, kickCount: 0, lastKickAt: new Date(now), failEngine: "" })
 .where(and(eq(schema.novelWorkItems.id, w.id), eq(schema.novelWorkItems.status, "rate_wait")))
 .returning({ id: schema.novelWorkItems.id});
 released += res.length;

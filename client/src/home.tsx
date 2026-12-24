@@ -663,7 +663,9 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     if (prev && prev.params === chunkParams && (prev.done || prev.failed)) return;
     let cancelled = false;
     void (async () => {
+      const chunkItemKey = (c: CharacterItem) => `${c.category_section_id ?? "none"}:${c.id}`;
       let items: CharacterItem[] = resumable ? [...resumable.items] : [];
+      let fetchedCount = items.length;
       let total: number | null = resumable?.total ?? null;
       // 2単位目以降は、最初の応答で分かった実効の並び替えを明示して
       // 条件を固定する（途中で保存設定が変わっても順番を崩さない）。
@@ -673,15 +675,15 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       const pageTarget = () =>
         total === null ? null : Math.max(0, Math.min(CHAR_PAGE_SIZE, total - pageStart));
       try {
-        while (!cancelled && (total === null || items.length < (pageTarget() ?? 0))) {
+        while (!cancelled && (total === null || fetchedCount < (pageTarget() ?? 0))) {
           const target = pageTarget();
           const limit = Math.min(
-            items.length === 0 ? CHAR_CHUNK_FIRST : CHAR_CHUNK_STEP,
-            target === null ? CHAR_PAGE_SIZE : target - items.length,
+            fetchedCount === 0 ? CHAR_CHUNK_FIRST : CHAR_CHUNK_STEP,
+            target === null ? CHAR_PAGE_SIZE : target - fetchedCount,
           );
           const res = await api.listHomeCharacters({
             device_key: deviceKey(),
-            offset: pageStart + items.length,
+            offset: pageStart + fetchedCount,
             limit,
             sort: effectiveSort,
             search: chunkParams.search,
@@ -700,9 +702,11 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
             setChunkParams((prev) => ({ ...prev, page: lastPage }));
             return;
           }
-          const seen = new Set(items.map((c) => c.id));
-          items = [...items, ...res.characters.filter((c) => !seen.has(c.id))];
-          const done = items.length >= (pageTarget() ?? 0);
+          const seen = new Set(items.map(chunkItemKey));
+          const added = res.characters.filter((c) => !seen.has(chunkItemKey(c)));
+          items = [...items, ...added];
+          fetchedCount += res.characters.length;
+          const done = fetchedCount >= (pageTarget() ?? 0);
           setChunkLoad({
             params: chunkParams,
             items,
@@ -714,7 +718,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
             failed: false,
           });
           if (done) return;
-          if (res.characters.length === 0) break;
+          if (res.characters.length === 0 || added.length === 0) break;
         }
         // 総数に届かないまま空の単位が返った場合も、全件取得へ切り替える。
         if (!cancelled) setFullHomeWanted(true);
@@ -1554,376 +1558,8 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     </>
   );
 
-  // 全件データがまだ無い間: 個人タブは逐次取得で届いた分を上から表示し、
-  // グループタブは表示中ページ分を先に表示し、小説タブはそのまま
-  // 一覧を出す。タブ・検索・並び替え・カテゴリ・追加ボタンは
-  // 読み込みを待たず操作できる（条件変更で取り直す）。
-  if (!home.data) {
-    const chunkItems = chunkLoad?.items ?? [];
-    const chunkCategories = chunkLoad?.categories ?? [];
-    // カテゴリ順かどうかは、届いた項目の実効の並び替え（prefs）が正。
-    // 条件変更直後、取り直しが届くまでは前の並びの項目が出ているため。
-    const chunkGrouped = (chunkLoad?.prefs?.sort ?? sort) === "category";
-    const chunkEmpty =
-      chunkLoad != null &&
-      chunkLoad.total === 0 &&
-      chunkLoad.totalCharacters != null &&
-      chunkLoad.totalCharacters > 0;
-    // 逐次表示中のページ送り。総数は最初の単位の応答で分かるため、
-    // それ以降は100人を超えていればグループ一覧と同じ形で出す。
-    // 表示中の項目が属するページは chunkLoad.params.page が正
-    // （ページ送り直後、取り直しの最初の単位が届くまでは前のページの
-    // 項目が出ているため）。
-    const chunkTotal = chunkLoad?.total ?? 0;
-    const chunkPageCount = Math.max(1, Math.ceil(chunkTotal / CHAR_PAGE_SIZE));
-    const chunkPage = Math.min(chunkLoad?.params.page ?? charPage, chunkPageCount - 1);
-    const loadErrorBlock = (
-      <div className="px-4 py-12 text-center">
-        <p className="text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
-        <button
-          type="button"
-          onClick={() => {
-            // 逐次取得と全件取得の両方をやり直す。
-            setChunkLoad(null);
-            setChunkParams((prev) => ({ ...prev }));
-            setFullHomeWanted(true);
-            void home.refetch();
-          }}
-          className="mt-3 rounded-full px-5 py-2 font-bold"
-          style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-        >
-          {T.common.reload}
-        </button>
-      </div>
-    );
-    return (
-      <main className="mx-auto w-full max-w-2xl px-4 pb-10">
-        {tabBar}
-        {importBanners}
-        <NovelCompletionNotices go={go} />
-        <ReviewApprovalCells />
-        <CharacterCreateCells />
-        {homeTab === "personal" && (
-          <section aria-label={T.home.charactersSectionAria}>
-            {personalControls(
-              false,
-              chunkCategories,
-              chunkLoad?.totalCharacters == null || chunkLoad.totalCharacters > 0,
-            )}
-            {home.error && chunkItems.length === 0 ? (
-              loadErrorBlock
-            ) : chunkEmpty ? (
-              <p className="mt-4 rounded-3xl p-5 text-sm" style={{ background: "var(--surface)", color: "var(--dim)" }}>
-                {searchQuery.trim() !== ""
-                  ? T.home.searchEmpty
-                  : charFavoritesOnly && categoryFilter === "all"
-                    ? T.home.favoritesOnlyEmptyCharacters
-                    : T.home.categoryFilterEmpty}
-              </p>
-            ) : chunkItems.length > 0 ? (
-              <>
-                {renderCharacterList(
-                  chunkItems.map((c) => ({ item: c, sectionId: c.category_section_id })),
-                  chunkCategories,
-                  chunkGrouped,
-                )}
-                {!chunkLoad?.done && (
-                  <p className="mt-4 text-center text-sm" role="status" style={{ color: "var(--dim)" }}>
-                    {T.common.loading}
-                  </p>
-                )}
-                <PageNav page={chunkPage} pageCount={chunkPageCount} total={chunkTotal} onChange={changeCharPage} />
-                {home.error && (
-                  <div className="mt-4 text-center">
-                    <p className="text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
-                    <button
-                      type="button"
-                      onClick={() => void home.refetch()}
-                      className="mt-2 rounded-full px-5 py-2 font-bold"
-                      style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-                    >
-                      {T.common.reload}
-                    </button>
-                  </div>
-                )}
-              </>
-            ) : (
-              homeLoadingBlock
-            )}
-          </section>
-        )}
-        {homeTab === "group" && (
-          <>
-          <section aria-label={T.home.groupsSectionAria}>
-            {groupControls({
-              disabled: false,
-              showFavorites: true,
-              createDisabled: groupChunk?.totalCharacters === 0,
-            })}
-            {deleteGroupError && (
-              <p className="mt-3 text-sm" role="alert" style={{ color: "var(--danger)" }}>{deleteGroupError}</p>
-            )}
-            {groupChunk ? (
-              groupChunk.total === 0 ? (
-                <p className="mt-3 text-sm" style={{ color: "var(--dim)" }}>
-                  {groupFavoritesOnly ? T.home.favoritesOnlyEmpty : T.home.noGroups}
-                </p>
-              ) : (
-                <>
-                  <div className="mt-3 flex flex-col gap-3">
-                    {groupChunk.items.map((g) => renderGroupRow(g))}
-                  </div>
-                  <PageNav
-                    page={groupChunk.page}
-                    pageCount={Math.max(1, Math.ceil(groupChunk.total / GROUP_PAGE_SIZE))}
-                    total={groupChunk.total}
-                    onChange={changeGroupPage}
-                  />
-                </>
-              )
-            ) : home.error || groupChunkFailed ? (
-              <div className="px-4 py-12 text-center">
-                <p className="text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setGroupChunkFailed(false);
-                    setGroupChunkSeq((seq) => seq + 1);
-                    setFullHomeWanted(true);
-                    void home.refetch();
-                  }}
-                  className="mt-3 rounded-full px-5 py-2 font-bold"
-                  style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-                >
-                  {T.common.reload}
-                </button>
-              </div>
-            ) : (
-              homeLoadingBlock
-            )}
-          </section>
-          <SchedulingSection
-            data={schedulesQuery.data}
-            isPending={schedulesQuery.isPending}
-            isError={!!schedulesQuery.error}
-            onRetry={() => schedulesQuery.refetch()}
-            onCreate={() => setScheduleSheet({ mode: "create" })}
-            onEdit={(s) => setScheduleSheet({ mode: "edit", schedule: s })}
-          />
-          </>
-        )}
-        {homeTab === "novel" && (
-          <NovelListSection
-            go={go}
-            hasCharacters={chunkLoad?.totalCharacters == null ? null : chunkLoad.totalCharacters > 0}
-          />
-        )}
-        <LastReadNovelFooter go={go} />
-        {sheets}
-      </main>
-    );
-  }
-  const { characters, groups, categories } = home.data;
-
-  // グループ一覧は更新された順（最終発言時刻の降順。自動生成分も含む）に並べ、
-  // 10件ごとにページ分けする。個人一覧は100人ごと。
-  // お気に入り: お気に入りのグループは常に前に並び、
-  // お気に入り同士の中では従来通り最終活動順に従う。
-  const sortedGroups = [...groups].sort((a, b) => {
-    if (a.is_favorite !== b.is_favorite) return a.is_favorite ? -1 : 1;
-    return b.last_activity_at !== a.last_activity_at
-      ? b.last_activity_at.localeCompare(a.last_activity_at)
-      : a.id - b.id;
-  });
-  // 「お気に入りのみ表示」が ON の間はお気に入りのグループだけに絞る
-  // （並び順は従来どおり。OFF では全件表示に戻る）。
-  const visibleGroups = groupFavoritesOnly ? sortedGroups.filter((g) => g.is_favorite) : sortedGroups;
-  const groupPageCount = Math.max(1, Math.ceil(visibleGroups.length / GROUP_PAGE_SIZE));
-  const safeGroupPage = Math.min(groupPage, groupPageCount - 1);
-  const pageGroups = visibleGroups.slice(safeGroupPage * GROUP_PAGE_SIZE, safeGroupPage * GROUP_PAGE_SIZE + GROUP_PAGE_SIZE);
-
-  // カテゴリ絞り込み＋並び替えを適用した表示用リスト（階層対応 ）。
-  // カテゴリは複数設定できるため、絞り込みは「そのカテゴリ（子孫カテゴリを含む）に
-  // 属するか」で判定する（charMatchesCategory）。親カテゴリを選ぶと、その子・孫
-  // カテゴリのキャラも表示される。「未分類」はカテゴリが1つも無いキャラ。
-  // 並び替えがカテゴリ順の時は、絞り込み後のキャラを一番子のカテゴリごとの
-  // 区画にまとめる（下の displayedOccurrences）。
-  // グループ作成のキャラ選択はこの一覧設定とは独立（シート内でカテゴリ絞り込みを持ち、
-  // 並びは常に五十音順）。
-  // 名前検索はこれらと重ねて適用する: 表示名に入力文字列を含むキャラだけに
-  // 絞り、入力が空なら全員が対象になる。照合はひらがなとカタカナを区別しない
-  // （検索語と表示名の両方を normalizeKanaForSearch でそろえる）。
-  const searchNeedle = normalizeKanaForSearch(searchQuery.trim());
-  const filteredCharacters = characters.filter(
-    (c) =>
-      (!charFavoritesOnly || c.is_favorite) &&
-      charMatchesFilter(c, categories, categoryFilter) &&
-      (searchNeedle === "" || normalizeKanaForSearch(c.display_name).includes(searchNeedle)),
-  );
-  // カテゴリ順は区画付きの出現列にする。
-  // 複数カテゴリのキャラは各カテゴリの区画に現れるため、表示件数は
-  // 人数より多くなることがある。逐次表示のサーバ側と同じ規則
-  // （character-list.ts）で、単位を連結した列と一致する。
-  const displayedOccurrences =
-    sort === "category"
-      ? categoryOccurrencesBy(
-          filteredCharacters,
-          categories.map((c) => ({ id: c.id, parentId: c.parent_id ?? null })),
-        )
-      : sortCharactersBy(filteredCharacters, sort).map((item) => ({
-          item,
-          sectionId: null as number | null,
-        }));
-  // 100人/ページのページ分け。検索・カテゴリ
-  // 絞り込み・並び替えを適用した後の列に対して分ける。カテゴリ順では
-  // 出現列に対して分けるため、区画がページを跨ぐことがある（次の
-  // ページの先頭でも区画見出しを出す）。100件以下ではページ送り自体を
-  // 出さない（PageNav が1ページの時は何も出さない）。
-  const charPageCount = Math.max(1, Math.ceil(displayedOccurrences.length / CHAR_PAGE_SIZE));
-  const safeCharPage = Math.min(charPage, charPageCount - 1);
-  const pageOccurrences = displayedOccurrences.slice(
-    safeCharPage * CHAR_PAGE_SIZE,
-    safeCharPage * CHAR_PAGE_SIZE + CHAR_PAGE_SIZE,
-  );
-
-  return (
-    <main className="mx-auto w-full max-w-2xl px-4 pb-10">
-      {tabBar}
-      {importBanners}
-      <NovelCompletionNotices go={go} />
-      <ReviewApprovalCells />
-      <CharacterCreateCells />
-      {homeTab === "personal" && (
-      <section aria-label={T.home.charactersSectionAria}>
-        {personalControls(false, categories, characters.length > 0)}
-
-        {characters.length === 0 ? (
-          <div className="mt-4 rounded-3xl p-5" style={{ background: "var(--surface)" }}>
-            <p className="text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
-              {T.home.noCharacters}
-            </p>
-            <div className="mt-4 flex flex-col gap-2">
-              {/* キャラが居ない時は、まず「キャラクターを追加」（行き先は
-                  見出しの「追加」と同じ）を大きく青く強調し、アバター管理
-                  からの一括取り込みは通常色でその下に置く。 */}
-              <button
-                type="button"
-                onClick={() => go({ kind: "character-add" })}
-                className="rounded-full px-4 py-4 text-lg font-bold text-white"
-                style={{ background: "var(--accent-bg)" }}
-              >
-                {T.home.addCharacterFull}
-              </button>
-              <>
-              <button
-                type="button"
-                onClick={() => importKick.mutate()}
-                disabled={!settingsAvatarLink || !settingsAvatarToolAvailable || importKick.isPending || importStatus.data?.state === "running"}
-                className="rounded-full px-4 py-2.5 font-bold disabled:opacity-50"
-                style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-              >
-                {settingsAvatarLink && settingsAvatarToolAvailable && importStatus.data?.state === "running" ? T.importStatus.running : T.home.bulkImport}
-              </button>
-              {!settingsAvatarToolAvailable ? (
-                <p className="text-xs" style={{ color: "var(--dim)" }}>{T.home.avatarToolRequired}</p>
-              ) : !settingsAvatarLink ? (
-                <p className="text-xs" style={{ color: "var(--dim)" }}>{T.home.bulkImportLinkOff}</p>
-              ) : null}
-              {settingsAvatarLink && settingsAvatarToolAvailable && importStatus.data?.state === "running" && (
-                <p className="text-xs" style={{ color: "var(--dim)" }}>{T.importStatus.runningNote}</p>
-              )}
-              {/* 結果表示は閉じたらどの画面でも再表示しない。バナーの
-                  表示期限（10分）を過ぎてもここには残るため、ここでも
-                  閉じられるようにする。 */}
-              {!importStatus.data?.dismissed && importStatus.data?.state === "done" && importStatus.data.note && importStatus.data.finished_at && (
-                <div className="flex items-start gap-2">
-                  <p className="min-w-0 flex-1 text-xs" style={{ color: "var(--dim)" }}>{T.importStatus.doneNote(importStatus.data.note)}</p>
-                  <button type="button" onClick={() => { const finishedAt = importStatus.data?.finished_at; if (finishedAt) dismissImport.mutate(finishedAt); }} aria-label={T.importStatus.dismissAria} className="shrink-0 text-xs font-bold" style={{ color: "var(--dim)" }}>
-                    ×
-                  </button>
-                </div>
-              )}
-              {!importStatus.data?.dismissed && importStatus.data?.state === "failed" && importStatus.data.finished_at && (
-                <div className="flex items-start gap-2">
-                  <p className="min-w-0 flex-1 text-xs" style={{ color: "var(--danger)" }}>{T.importStatus.failedNote(importStatus.data.note)}</p>
-                  <button type="button" onClick={() => { const finishedAt = importStatus.data?.finished_at; if (finishedAt) dismissImport.mutate(finishedAt); }} aria-label={T.importStatus.dismissAria} className="shrink-0 text-xs font-bold" style={{ color: "var(--dim)" }}>
-                    ×
-                  </button>
-                </div>
-              )}
-              {importKick.isSuccess && importStatus.data?.state !== "running" && !importStatus.data?.note && (
-                <p className="text-xs" style={{ color: "var(--dim)" }}>{T.home.importStarted}</p>
-              )}
-              </>
-            </div>
-          </div>
-        ) : filteredCharacters.length === 0 ? (
-          <p className="mt-4 rounded-3xl p-5 text-sm" style={{ background: "var(--surface)", color: "var(--dim)" }}>
-            {searchNeedle !== ""
-              ? T.home.searchEmpty
-              : charFavoritesOnly && !characters.some((c) => c.is_favorite)
-                ? T.home.favoritesOnlyEmptyCharacters
-                : T.home.categoryFilterEmpty}
-          </p>
-        ) : (
-          <>
-            {/* そのページの先頭10件の画像は優先的に読み込み、それ以外は遅延読み込み。 */}
-            {renderCharacterList(pageOccurrences, categories, sort === "category")}
-            <PageNav page={safeCharPage} pageCount={charPageCount} total={displayedOccurrences.length} onChange={changeCharPage} />
-          </>
-        )}
-      </section>
-      )}
-
-      {homeTab === "group" && (
-      <>
-      <section aria-label={T.home.groupsSectionAria}>
-        {groupControls({ disabled: false, showFavorites: groups.length > 0, createDisabled: characters.length < 1 })}
-        {groups.length === 0 ? (
-          <p className="mt-3 text-sm" style={{ color: "var(--dim)" }}>
-            {T.home.noGroups}
-          </p>
-        ) : (
-          <>
-          {deleteGroupError && (
-            <p className="mt-3 text-sm" role="alert" style={{ color: "var(--danger)" }}>{deleteGroupError}</p>
-          )}
-          {visibleGroups.length === 0 ? (
-            <p className="mt-3 rounded-3xl p-5 text-sm" style={{ background: "var(--surface)", color: "var(--dim)" }}>
-              {T.home.favoritesOnlyEmpty}
-            </p>
-          ) : (
-          <>
-          <div className="mt-3 flex flex-col gap-3">
-            {pageGroups.map((g) => renderGroupRow(g))}
-          </div>
-          <PageNav page={safeGroupPage} pageCount={groupPageCount} total={visibleGroups.length} onChange={changeGroupPage} />
-          </>
-          )}
-          </>
-        )}
-      </section>
-
-      <SchedulingSection
-        data={schedulesQuery.data}
-        isPending={schedulesQuery.isPending}
-        isError={!!schedulesQuery.error}
-        onRetry={() => schedulesQuery.refetch()}
-        onCreate={() => setScheduleSheet({ mode: "create" })}
-        onEdit={(s) => setScheduleSheet({ mode: "edit", schedule: s })}
-      />
-      </>
-      )}
-
-      {/* 返信の仕組みの説明文は小説タブでは出さない（小説タブの一番上にこの説明は不要）。 */}
-      {homeTab !== "novel" && (
-        <p className="mt-10 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
-          {T.home.footerNote}
-        </p>
-      )}
-
-      {homeTab === "novel" && <NovelListSection go={go} hasCharacters={characters.length > 0} />}
-
+  const globalSettingsAndLogs = (
+    <>
       {/* 全体設定: 項目が増えたため、ボタンから別ウィンドウ（シート）を
           開いて設定する形にした。項目群と
           保存先は従来通り。 */}
@@ -2223,6 +1859,381 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
         </button>
       </div>
 
+    </>
+  );
+
+  // 全件データがまだ無い間: 個人タブは逐次取得で届いた分を上から表示し、
+  // グループタブは表示中ページ分を先に表示し、小説タブはそのまま
+  // 一覧を出す。タブ・検索・並び替え・カテゴリ・追加ボタンは
+  // 読み込みを待たず操作できる（条件変更で取り直す）。
+  if (!home.data) {
+    const chunkItems = chunkLoad?.items ?? [];
+    const chunkCategories = chunkLoad?.categories ?? [];
+    // カテゴリ順かどうかは、届いた項目の実効の並び替え（prefs）が正。
+    // 条件変更直後、取り直しが届くまでは前の並びの項目が出ているため。
+    const chunkGrouped = (chunkLoad?.prefs?.sort ?? sort) === "category";
+    const chunkEmpty =
+      chunkLoad != null &&
+      chunkLoad.total === 0 &&
+      chunkLoad.totalCharacters != null &&
+      chunkLoad.totalCharacters > 0;
+    // 逐次表示中のページ送り。総数は最初の単位の応答で分かるため、
+    // それ以降は100人を超えていればグループ一覧と同じ形で出す。
+    // 表示中の項目が属するページは chunkLoad.params.page が正
+    // （ページ送り直後、取り直しの最初の単位が届くまでは前のページの
+    // 項目が出ているため）。
+    const chunkTotal = chunkLoad?.total ?? 0;
+    const chunkPageCount = Math.max(1, Math.ceil(chunkTotal / CHAR_PAGE_SIZE));
+    const chunkPage = Math.min(chunkLoad?.params.page ?? charPage, chunkPageCount - 1);
+    const loadErrorBlock = (
+      <div className="px-4 py-12 text-center">
+        <p className="text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
+        <button
+          type="button"
+          onClick={() => {
+            // 逐次取得と全件取得の両方をやり直す。
+            setChunkLoad(null);
+            setChunkParams((prev) => ({ ...prev }));
+            setFullHomeWanted(true);
+            void home.refetch();
+          }}
+          className="mt-3 rounded-full px-5 py-2 font-bold"
+          style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+        >
+          {T.common.reload}
+        </button>
+      </div>
+    );
+    return (
+      <main className="mx-auto w-full max-w-2xl px-4 pb-10">
+        {tabBar}
+        {importBanners}
+        <NovelCompletionNotices go={go} />
+        <ReviewApprovalCells />
+        <CharacterCreateCells />
+        {homeTab === "personal" && (
+          <section aria-label={T.home.charactersSectionAria}>
+            {personalControls(
+              false,
+              chunkCategories,
+              chunkLoad?.totalCharacters == null || chunkLoad.totalCharacters > 0,
+            )}
+            {home.error && chunkItems.length === 0 ? (
+              loadErrorBlock
+            ) : chunkEmpty ? (
+              <p className="mt-4 rounded-3xl p-5 text-sm" style={{ background: "var(--surface)", color: "var(--dim)" }}>
+                {searchQuery.trim() !== ""
+                  ? T.home.searchEmpty
+                  : charFavoritesOnly && categoryFilter === "all"
+                    ? T.home.favoritesOnlyEmptyCharacters
+                    : T.home.categoryFilterEmpty}
+              </p>
+            ) : chunkItems.length > 0 ? (
+              <>
+                {renderCharacterList(
+                  chunkItems.map((c) => ({ item: c, sectionId: c.category_section_id })),
+                  chunkCategories,
+                  chunkGrouped,
+                )}
+                {!chunkLoad?.done && (
+                  <p className="mt-4 text-center text-sm" role="status" style={{ color: "var(--dim)" }}>
+                    {T.common.loading}
+                  </p>
+                )}
+                <PageNav page={chunkPage} pageCount={chunkPageCount} total={chunkTotal} onChange={changeCharPage} />
+                {home.error && (
+                  <div className="mt-4 text-center">
+                    <p className="text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
+                    <button
+                      type="button"
+                      onClick={() => void home.refetch()}
+                      className="mt-2 rounded-full px-5 py-2 font-bold"
+                      style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+                    >
+                      {T.common.reload}
+                    </button>
+                  </div>
+                )}
+              </>
+            ) : (
+              homeLoadingBlock
+            )}
+          </section>
+        )}
+        {homeTab === "group" && (
+          <>
+          <section aria-label={T.home.groupsSectionAria}>
+            {groupControls({
+              disabled: false,
+              showFavorites: true,
+              createDisabled: groupChunk?.totalCharacters === 0,
+            })}
+            {deleteGroupError && (
+              <p className="mt-3 text-sm" role="alert" style={{ color: "var(--danger)" }}>{deleteGroupError}</p>
+            )}
+            {groupChunk ? (
+              groupChunk.total === 0 ? (
+                <p className="mt-3 text-sm" style={{ color: "var(--dim)" }}>
+                  {groupFavoritesOnly ? T.home.favoritesOnlyEmpty : T.home.noGroups}
+                </p>
+              ) : (
+                <>
+                  <div className="mt-3 flex flex-col gap-3">
+                    {groupChunk.items.map((g) => renderGroupRow(g))}
+                  </div>
+                  <PageNav
+                    page={groupChunk.page}
+                    pageCount={Math.max(1, Math.ceil(groupChunk.total / GROUP_PAGE_SIZE))}
+                    total={groupChunk.total}
+                    onChange={changeGroupPage}
+                  />
+                </>
+              )
+            ) : home.error || groupChunkFailed ? (
+              <div className="px-4 py-12 text-center">
+                <p className="text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGroupChunkFailed(false);
+                    setGroupChunkSeq((seq) => seq + 1);
+                    setFullHomeWanted(true);
+                    void home.refetch();
+                  }}
+                  className="mt-3 rounded-full px-5 py-2 font-bold"
+                  style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+                >
+                  {T.common.reload}
+                </button>
+              </div>
+            ) : (
+              homeLoadingBlock
+            )}
+          </section>
+          <SchedulingSection
+            data={schedulesQuery.data}
+            isPending={schedulesQuery.isPending}
+            isError={!!schedulesQuery.error}
+            onRetry={() => schedulesQuery.refetch()}
+            onCreate={() => setScheduleSheet({ mode: "create" })}
+            onEdit={(s) => setScheduleSheet({ mode: "edit", schedule: s })}
+          />
+          </>
+        )}
+        {homeTab === "novel" && (
+          <NovelListSection
+            go={go}
+            hasCharacters={chunkLoad?.totalCharacters == null ? null : chunkLoad.totalCharacters > 0}
+          />
+        )}
+        {globalSettingsAndLogs}
+        <LastReadNovelFooter go={go} />
+        {sheets}
+      </main>
+    );
+  }
+  const { characters, groups, categories } = home.data;
+
+  // グループ一覧は更新された順（最終発言時刻の降順。自動生成分も含む）に並べ、
+  // 10件ごとにページ分けする。個人一覧は100人ごと。
+  // お気に入り: お気に入りのグループは常に前に並び、
+  // お気に入り同士の中では従来通り最終活動順に従う。
+  const sortedGroups = [...groups].sort((a, b) => {
+    if (a.is_favorite !== b.is_favorite) return a.is_favorite ? -1 : 1;
+    return b.last_activity_at !== a.last_activity_at
+      ? b.last_activity_at.localeCompare(a.last_activity_at)
+      : a.id - b.id;
+  });
+  // 「お気に入りのみ表示」が ON の間はお気に入りのグループだけに絞る
+  // （並び順は従来どおり。OFF では全件表示に戻る）。
+  const visibleGroups = groupFavoritesOnly ? sortedGroups.filter((g) => g.is_favorite) : sortedGroups;
+  const groupPageCount = Math.max(1, Math.ceil(visibleGroups.length / GROUP_PAGE_SIZE));
+  const safeGroupPage = Math.min(groupPage, groupPageCount - 1);
+  const pageGroups = visibleGroups.slice(safeGroupPage * GROUP_PAGE_SIZE, safeGroupPage * GROUP_PAGE_SIZE + GROUP_PAGE_SIZE);
+
+  // カテゴリ絞り込み＋並び替えを適用した表示用リスト（階層対応 ）。
+  // カテゴリは複数設定できるため、絞り込みは「そのカテゴリ（子孫カテゴリを含む）に
+  // 属するか」で判定する（charMatchesCategory）。親カテゴリを選ぶと、その子・孫
+  // カテゴリのキャラも表示される。「未分類」はカテゴリが1つも無いキャラ。
+  // 並び替えがカテゴリ順の時は、絞り込み後のキャラを一番子のカテゴリごとの
+  // 区画にまとめる（下の displayedOccurrences）。
+  // グループ作成のキャラ選択はこの一覧設定とは独立（シート内でカテゴリ絞り込みを持ち、
+  // 並びは常に五十音順）。
+  // 名前検索はこれらと重ねて適用する: 表示名に入力文字列を含むキャラだけに
+  // 絞り、入力が空なら全員が対象になる。照合はひらがなとカタカナを区別しない
+  // （検索語と表示名の両方を normalizeKanaForSearch でそろえる）。
+  const searchNeedle = normalizeKanaForSearch(searchQuery.trim());
+  const filteredCharacters = characters.filter(
+    (c) =>
+      (!charFavoritesOnly || c.is_favorite) &&
+      charMatchesFilter(c, categories, categoryFilter) &&
+      (searchNeedle === "" || normalizeKanaForSearch(c.display_name).includes(searchNeedle)),
+  );
+  // カテゴリ順は区画付きの出現列にする。
+  // 複数カテゴリのキャラは各カテゴリの区画に現れるため、表示件数は
+  // 人数より多くなることがある。逐次表示のサーバ側と同じ規則
+  // （character-list.ts）で、単位を連結した列と一致する。
+  const displayedOccurrences =
+    sort === "category"
+      ? categoryOccurrencesBy(
+          filteredCharacters,
+          categories.map((c) => ({ id: c.id, parentId: c.parent_id ?? null })),
+        )
+      : sortCharactersBy(filteredCharacters, sort).map((item) => ({
+          item,
+          sectionId: null as number | null,
+        }));
+  // 100人/ページのページ分け。検索・カテゴリ
+  // 絞り込み・並び替えを適用した後の列に対して分ける。カテゴリ順では
+  // 出現列に対して分けるため、区画がページを跨ぐことがある（次の
+  // ページの先頭でも区画見出しを出す）。100件以下ではページ送り自体を
+  // 出さない（PageNav が1ページの時は何も出さない）。
+  const charPageCount = Math.max(1, Math.ceil(displayedOccurrences.length / CHAR_PAGE_SIZE));
+  const safeCharPage = Math.min(charPage, charPageCount - 1);
+  const pageOccurrences = displayedOccurrences.slice(
+    safeCharPage * CHAR_PAGE_SIZE,
+    safeCharPage * CHAR_PAGE_SIZE + CHAR_PAGE_SIZE,
+  );
+
+  return (
+    <main className="mx-auto w-full max-w-2xl px-4 pb-10">
+      {tabBar}
+      {importBanners}
+      <NovelCompletionNotices go={go} />
+      <ReviewApprovalCells />
+      <CharacterCreateCells />
+      {homeTab === "personal" && (
+      <section aria-label={T.home.charactersSectionAria}>
+        {personalControls(false, categories, characters.length > 0)}
+
+        {characters.length === 0 ? (
+          <div className="mt-4 rounded-3xl p-5" style={{ background: "var(--surface)" }}>
+            <p className="text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+              {T.home.noCharacters}
+            </p>
+            <div className="mt-4 flex flex-col gap-2">
+              {/* キャラが居ない時は、まず「キャラクターを追加」（行き先は
+                  見出しの「追加」と同じ）を大きく青く強調し、アバター管理
+                  からの一括取り込みは通常色でその下に置く。 */}
+              <button
+                type="button"
+                onClick={() => go({ kind: "character-add" })}
+                className="rounded-full px-4 py-4 text-lg font-bold text-white"
+                style={{ background: "var(--accent-bg)" }}
+              >
+                {T.home.addCharacterFull}
+              </button>
+              <>
+              <button
+                type="button"
+                onClick={() => importKick.mutate()}
+                disabled={!settingsAvatarLink || !settingsAvatarToolAvailable || importKick.isPending || importStatus.data?.state === "running"}
+                className="rounded-full px-4 py-2.5 font-bold disabled:opacity-50"
+                style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+              >
+                {settingsAvatarLink && settingsAvatarToolAvailable && importStatus.data?.state === "running" ? T.importStatus.running : T.home.bulkImport}
+              </button>
+              {!settingsAvatarToolAvailable ? (
+                <p className="text-xs" style={{ color: "var(--dim)" }}>{T.home.avatarToolRequired}</p>
+              ) : !settingsAvatarLink ? (
+                <p className="text-xs" style={{ color: "var(--dim)" }}>{T.home.bulkImportLinkOff}</p>
+              ) : null}
+              {settingsAvatarLink && settingsAvatarToolAvailable && importStatus.data?.state === "running" && (
+                <p className="text-xs" style={{ color: "var(--dim)" }}>{T.importStatus.runningNote}</p>
+              )}
+              {/* 結果表示は閉じたらどの画面でも再表示しない。バナーの
+                  表示期限（10分）を過ぎてもここには残るため、ここでも
+                  閉じられるようにする。 */}
+              {!importStatus.data?.dismissed && importStatus.data?.state === "done" && importStatus.data.note && importStatus.data.finished_at && (
+                <div className="flex items-start gap-2">
+                  <p className="min-w-0 flex-1 text-xs" style={{ color: "var(--dim)" }}>{T.importStatus.doneNote(importStatus.data.note)}</p>
+                  <button type="button" onClick={() => { const finishedAt = importStatus.data?.finished_at; if (finishedAt) dismissImport.mutate(finishedAt); }} aria-label={T.importStatus.dismissAria} className="shrink-0 text-xs font-bold" style={{ color: "var(--dim)" }}>
+                    ×
+                  </button>
+                </div>
+              )}
+              {!importStatus.data?.dismissed && importStatus.data?.state === "failed" && importStatus.data.finished_at && (
+                <div className="flex items-start gap-2">
+                  <p className="min-w-0 flex-1 text-xs" style={{ color: "var(--danger)" }}>{T.importStatus.failedNote(importStatus.data.note)}</p>
+                  <button type="button" onClick={() => { const finishedAt = importStatus.data?.finished_at; if (finishedAt) dismissImport.mutate(finishedAt); }} aria-label={T.importStatus.dismissAria} className="shrink-0 text-xs font-bold" style={{ color: "var(--dim)" }}>
+                    ×
+                  </button>
+                </div>
+              )}
+              {importKick.isSuccess && importStatus.data?.state !== "running" && !importStatus.data?.note && (
+                <p className="text-xs" style={{ color: "var(--dim)" }}>{T.home.importStarted}</p>
+              )}
+              </>
+            </div>
+          </div>
+        ) : filteredCharacters.length === 0 ? (
+          <p className="mt-4 rounded-3xl p-5 text-sm" style={{ background: "var(--surface)", color: "var(--dim)" }}>
+            {searchNeedle !== ""
+              ? T.home.searchEmpty
+              : charFavoritesOnly && !characters.some((c) => c.is_favorite)
+                ? T.home.favoritesOnlyEmptyCharacters
+                : T.home.categoryFilterEmpty}
+          </p>
+        ) : (
+          <>
+            {/* そのページの先頭10件の画像は優先的に読み込み、それ以外は遅延読み込み。 */}
+            {renderCharacterList(pageOccurrences, categories, sort === "category")}
+            <PageNav page={safeCharPage} pageCount={charPageCount} total={displayedOccurrences.length} onChange={changeCharPage} />
+          </>
+        )}
+      </section>
+      )}
+
+      {homeTab === "group" && (
+      <>
+      <section aria-label={T.home.groupsSectionAria}>
+        {groupControls({ disabled: false, showFavorites: groups.length > 0, createDisabled: characters.length < 1 })}
+        {groups.length === 0 ? (
+          <p className="mt-3 text-sm" style={{ color: "var(--dim)" }}>
+            {T.home.noGroups}
+          </p>
+        ) : (
+          <>
+          {deleteGroupError && (
+            <p className="mt-3 text-sm" role="alert" style={{ color: "var(--danger)" }}>{deleteGroupError}</p>
+          )}
+          {visibleGroups.length === 0 ? (
+            <p className="mt-3 rounded-3xl p-5 text-sm" style={{ background: "var(--surface)", color: "var(--dim)" }}>
+              {T.home.favoritesOnlyEmpty}
+            </p>
+          ) : (
+          <>
+          <div className="mt-3 flex flex-col gap-3">
+            {pageGroups.map((g) => renderGroupRow(g))}
+          </div>
+          <PageNav page={safeGroupPage} pageCount={groupPageCount} total={visibleGroups.length} onChange={changeGroupPage} />
+          </>
+          )}
+          </>
+        )}
+      </section>
+
+      <SchedulingSection
+        data={schedulesQuery.data}
+        isPending={schedulesQuery.isPending}
+        isError={!!schedulesQuery.error}
+        onRetry={() => schedulesQuery.refetch()}
+        onCreate={() => setScheduleSheet({ mode: "create" })}
+        onEdit={(s) => setScheduleSheet({ mode: "edit", schedule: s })}
+      />
+      </>
+      )}
+
+      {/* 返信の仕組みの説明文は小説タブでは出さない（小説タブの一番上にこの説明は不要）。 */}
+      {homeTab !== "novel" && (
+        <p className="mt-10 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+          {T.home.footerNote}
+        </p>
+      )}
+
+      {homeTab === "novel" && <NovelListSection go={go} hasCharacters={characters.length > 0} />}
+
+      {globalSettingsAndLogs}
       <LastReadNovelFooter go={go} />
       {sheets}
     </main>

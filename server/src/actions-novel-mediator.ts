@@ -464,7 +464,9 @@ async function applyContinuity(db: Db, novel: NovelRow, work: NovelWorkRow, outp
   const scenes = await novelScenes(db, novel.id);
   const targets = scenes.filter(s => Array.isArray(ids) && ids.includes(s.id) && s.status === "done");
   if (!targets.length || !Array.isArray(ids) || ids.length !== targets.length) throw new Error("検査対象が変わりました");
-  const context = inspectionContext(scenes, targets, novel.viewpointName);
+  const plan = await getPlanById(db, novel.confirmedPlanId ?? novel.currentPlanId);
+  const viewpointName = plan?.viewpointName || novel.viewpointName;
+  const context = inspectionContext(scenes, targets, viewpointName);
   const results = validateContinuity(parseJsonObject(output), targets, context.prior, context.people);
   for (const [i, result] of results.entries()) {
     const scene = targets[i]!;
@@ -833,7 +835,7 @@ export const novelMediatorActions = {
       const startedAt = new Date();
       const res = await db
         .update(schema.novelWorkItems)
-        .set({ status: "processing", startedAt, failReason: "", failDetail: "" })
+        .set({ status: "processing", startedAt, failReason: "", failDetail: "", failEngine: "" })
         .where(and(eq(schema.novelWorkItems.id, args.work_id), eq(schema.novelWorkItems.status, "pending")))
         .returning({ id: schema.novelWorkItems.id });
       return { ok: res.length > 0, attempt_id: res.length ? startedAt.getTime() : null };

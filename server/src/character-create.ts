@@ -468,7 +468,7 @@ export async function sweepCharacterCreateDrafts(ctx: Ctx, db: Db): Promise<numb
   for (const d of heldAuth) {
     const res = await db
       .update(schema.characterCreateDrafts)
-      .set({ status: "pending", startedAt: null, finishedAt: null, kickCount: 0, lastKickAt: null })
+      .set({ status: "pending", startedAt: null, finishedAt: null, kickCount: 0, lastKickAt: new Date(now) })
       .where(
         and(
           eq(schema.characterCreateDrafts.id, d.id),
@@ -487,7 +487,7 @@ export async function sweepCharacterCreateDrafts(ctx: Ctx, db: Db): Promise<numb
     if (now < rateLimitResumeAt(d.failDetail, heldAt)) continue;
     const res = await db
       .update(schema.characterCreateDrafts)
-      .set({ status: "pending", startedAt: null, finishedAt: null, kickCount: 0, lastKickAt: null })
+      .set({ status: "pending", startedAt: null, finishedAt: null, kickCount: 0, lastKickAt: new Date(now) })
       .where(
         and(
           eq(schema.characterCreateDrafts.id, d.id),

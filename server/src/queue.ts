@@ -148,7 +148,7 @@ export async function collectQueueItems(db: Db): Promise<QueueItemRow[]> {
       origin: "manual",
       created_at: r.createdAt.toISOString(),
       resume_at: r.status === "rate_wait" ? resumeAtIso(r.error, r.finishedAt, r.createdAt) : "",
-      engine: r.status === "auth_wait" || r.status === "rate_wait" ? waitEngineOf("", r.error) : "",
+      engine: r.status === "auth_wait" || r.status === "rate_wait" ? waitEngineOf(r.engine, r.error) : "",
     });
   }
 

@@ -276,7 +276,7 @@ export const adminActions = {
     request: z.object({
       kind: z.enum(["reply", "review", "regen", "topic", "novel", "voice", "character_create"]),
       id: z.number().int().positive(),
-      target_kind: z.string().max(10),
+      target_kind: z.string().max(32),
     }),
     response: z.object({ cancelled: z.boolean() }),
     async handler(ctx, args) {

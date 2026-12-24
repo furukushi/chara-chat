@@ -191,7 +191,11 @@ export function ImageCropEditor({
         onPointerDown={(e) => {
           // マウスは左ボタンだけ。右クリック等でドラッグを始めない。
           if (e.pointerType === "mouse" && e.button !== 0) return;
-          e.currentTarget.setPointerCapture(e.pointerId);
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            /* WebView 等でキャプチャ取得に失敗してもドラッグ操作は継続する */
+          }
           pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
           startGesture();
         }}
@@ -236,6 +240,11 @@ export function ImageCropEditor({
           startGesture();
         }}
         onPointerCancel={(e) => {
+          pointersRef.current.delete(e.pointerId);
+          startGesture();
+        }}
+        onLostPointerCapture={(e) => {
+          if (!pointersRef.current.has(e.pointerId)) return;
           pointersRef.current.delete(e.pointerId);
           startGesture();
         }}
@@ -330,6 +339,12 @@ export function ImageEditSheet({
   const [error, setError] = useState("");
   const [urlInput, setUrlInput] = useState(sourceImageUrl ?? "");
   const cropRef = useRef<ImageCropHandle | null>(null);
+
+  useEffect(() => {
+    const src = img?.src;
+    if (!src || !src.startsWith("blob:")) return;
+    return () => URL.revokeObjectURL(src);
+  }, [img]);
 
   const save = useMutation({
     mutationFn: async (payload: { image_base64: string; image_mime: string }) =>
@@ -552,6 +567,12 @@ export function ImageSelectField({
     else setUrlInputState(v);
   };
   const cropRef = useRef<ImageCropHandle | null>(null);
+
+  useEffect(() => {
+    const src = img?.src;
+    if (!src || !src.startsWith("blob:")) return;
+    return () => URL.revokeObjectURL(src);
+  }, [img]);
 
   // 吹き出しは外側を押すか Escape で閉じる。
   useEffect(() => {

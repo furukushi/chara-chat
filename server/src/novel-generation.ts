@@ -67,7 +67,15 @@ export async function exportGeneration(db: Db, novelId: number, scenes: NovelSce
     duration_ms: r.finishedAt ? r.finishedAt.getTime() - r.startedAt.getTime() : null,
   }));
   // インポート先のキャラ設定やローカルIDで元の履歴を上書きしない。
-  const original = imported ? JSON.parse(imported.requestJson) : null;
+  // 空の {} が入っている旧インポート行は履歴なしとして扱う。
+  const parsedOriginal = imported ? (JSON.parse(imported.requestJson) as unknown) : null;
+  const original =
+    parsedOriginal &&
+    typeof parsedOriginal === "object" &&
+    !Array.isArray(parsedOriginal) &&
+    Object.keys(parsedOriginal as Record<string, unknown>).length > 0
+      ? (parsedOriginal as Record<string, unknown>)
+      : null;
   if (original && !attempts.length) return original;
   const works = await db.select().from(schema.novelWorkItems)
     .where(eq(schema.novelWorkItems.novelId, novelId)).orderBy(asc(schema.novelWorkItems.id));

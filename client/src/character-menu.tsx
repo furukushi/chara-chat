@@ -723,20 +723,28 @@ async function prepareCurrentImage(url: string): Promise<SelectedImage | null> {
     const res = await fetch(url);
     if (!res.ok) return null;
     const blob = await res.blob();
-    const allowed = ["image/png", "image/jpeg", "image/webp"];
-    if (allowed.includes(blob.type) && blob.size <= 1_400_000) {
+    // サーバ側の画像読み取りは JPEG / PNG 対象のため、WebP や大きすぎる
+    // 画像は 512px 以内の JPEG へ変換する。
+    const passthrough = ["image/png", "image/jpeg"];
+    if (passthrough.includes(blob.type) && blob.size <= 1_400_000) {
       return { image_base64: bytesToBase64(new Uint8Array(await blob.arrayBuffer())), image_mime: blob.type };
     }
     const bitmap = await createImageBitmap(blob);
-    const scale = Math.min(1, 512 / Math.max(bitmap.width, bitmap.height));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-    const ctx2d = canvas.getContext("2d");
-    if (!ctx2d) return null;
-    ctx2d.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL("image/jpeg", 0.9);
-    return { image_base64: dataUrl.split(",")[1] ?? "", image_mime: "image/jpeg" };
+    try {
+      const scale = Math.min(1, 512 / Math.max(bitmap.width, bitmap.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const ctx2d = canvas.getContext("2d");
+      if (!ctx2d) return null;
+      ctx2d.fillStyle = "#ffffff";
+      ctx2d.fillRect(0, 0, canvas.width, canvas.height);
+      ctx2d.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL("image/jpeg", 0.9);
+      return { image_base64: dataUrl.split(",")[1] ?? "", image_mime: "image/jpeg" };
+    } finally {
+      bitmap.close();
+    }
   } catch {
     return null;
   }

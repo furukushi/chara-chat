@@ -4,8 +4,9 @@ SET `segment_no` = COALESCE(
     SELECT `b`.`segment_no`
     FROM `messages` AS `b`
     WHERE `b`.`character_id` = `messages`.`character_id`
-      AND `b`.`seq` = `messages`.`seq` + 1
+      AND `b`.`seq` > `messages`.`seq`
       AND `b`.`request_id` IS NOT NULL
+    ORDER BY `b`.`seq` ASC
     LIMIT 1
   ),
   (
@@ -23,8 +24,9 @@ SET `segment_no` = COALESCE(
     SELECT `b`.`segment_no`
     FROM `group_messages` AS `b`
     WHERE `b`.`group_id` = `group_messages`.`group_id`
-      AND `b`.`seq` = `group_messages`.`seq` + 1
+      AND `b`.`seq` > `group_messages`.`seq`
       AND `b`.`request_id` IS NOT NULL
+    ORDER BY `b`.`seq` ASC
     LIMIT 1
   ),
   (

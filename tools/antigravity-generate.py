@@ -79,11 +79,13 @@ AUTH_PATTERNS = [
     "please sign in",
     "sign in to",
     "unauthorized",
-    "401",
-    "oauth",
+    "invalid_grant",
+    "oauth error",
+    "oauth failed",
     "login required",
     "not logged in",
 ]
+AUTH_STATUS_RE = re.compile(r"(?:http|status|code|error)[^\d]{0,12}401\b|\b401\s+unauthorized\b")
 
 RATE_PATTERNS = [
     "quota reached",
@@ -92,10 +94,10 @@ RATE_PATTERNS = [
     "rate limit",
     "rate_limit",
     "resource_exhausted",
-    "429",
     "too many requests",
     "usage limit",
 ]
+RATE_STATUS_RE = re.compile(r"(?:http|status|code|error)[^\d]{0,12}429\b|\b429\s+too many\b")
 
 OAUTH_URL_RE = re.compile(r"https://accounts\.google\.com/\S+")
 
@@ -111,10 +113,10 @@ def fail(prefix: str, message: str) -> "SystemExit":
 
 def classify(message: str) -> "SystemExit":
     lowered = message.lower()
-    if any(p in lowered for p in AUTH_PATTERNS):
-        return fail("ANTIGRAVITY_AUTH_ERROR", message)
-    if any(p in lowered for p in RATE_PATTERNS):
+    if any(p in lowered for p in RATE_PATTERNS) or RATE_STATUS_RE.search(lowered):
         return fail("ANTIGRAVITY_RATE_LIMITED", message)
+    if any(p in lowered for p in AUTH_PATTERNS) or AUTH_STATUS_RE.search(lowered):
+        return fail("ANTIGRAVITY_AUTH_ERROR", message)
     return fail("ANTIGRAVITY_ERROR", message)
 
 
@@ -253,7 +255,9 @@ def main() -> int:
         except ValueError:
             continue
         if isinstance(event, dict) and event.get("event") == "result":
-            result = event.get("result") or {}
+            payload = event.get("result")
+            if isinstance(payload, dict):
+                result = payload
         elif isinstance(event, dict) and "status" in event and "response" in event:
             # stream-json でなく単一JSON封筒で返る版への備え。
             result = event

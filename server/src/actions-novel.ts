@@ -4120,9 +4120,13 @@ engine: ai.engine,
 model: ai.model,
 });
 // 生成履歴は参照専用。取り込んだ仕事や指示を実行することはない。
+// 開発向け履歴（generation）が含まれている場合だけ保存する。
+const importedGeneration = objRec(root.generation);
+if (Object.keys(importedGeneration).length > 0) {
 await db.insert(schema.novelGeneration).values({
-novelId, requestJson: JSON.stringify(objRec(root.generation)), startedAt: new Date(),
+novelId, requestJson: JSON.stringify(importedGeneration), startedAt: new Date(),
 });
+}
 // ---- 表紙画像（JSON の cover フィールドに base64 で含まれていれば復元する。
 // 形式が対応外・データが壊れている場合は表紙なしで取り込む）。
 let coverRestored = false;

@@ -619,7 +619,7 @@ const user = [
 : []),
 "## これまでの流れ",
 summaryLines.join("\n") || "（まだ前のシーンはありません）",
-...writingMemory(scenes, first.sceneNo, batchCharNames, novel.viewpointName, batch),
+...writingMemory(scenes, first.sceneNo, batchCharNames, data.viewpoint.name || novel.viewpointName, batch),
 ...(prev? ["", "## 直前シーンの全文", prev.body]: []),
 "",
 `## 今回書く範囲（${rangeLabel}）`,
@@ -1054,7 +1054,9 @@ const scenes = preview?.scenes ?? await novelScenes(db, novel.id);
 const ids = parseJsonObjectSafe(work.payloadJson).scene_ids;
 const targets = scenes.filter(s => Array.isArray(ids) && ids.includes(s.id));
 if (!targets.length) throw new Error("検査対象がありません");
-built = { system: CONTINUITY_SYSTEM, user: JSON.stringify(inspectionContext(scenes, targets, novel.viewpointName)) };
+const plan = preview && "data" in preview ? null : await getPlanById(db, novel.confirmedPlanId ?? novel.currentPlanId);
+const viewpointName = (preview && "data" in preview ? preview.data?.viewpoint.name : plan?.viewpointName) || novel.viewpointName;
+built = { system: CONTINUITY_SYSTEM, user: JSON.stringify(inspectionContext(scenes, targets, viewpointName)) };
 break;
 }
 case "summary":

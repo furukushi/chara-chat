@@ -46,7 +46,7 @@ function AutoCreateTipsSheet({ onClose }: { onClose: () => void }) {
                 <p className="font-bold" style={{ color: "var(--text)" }}>
                   {item.heading}
                 </p>
-                <p className="mt-0.5 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+                <p className="mt-0.5 whitespace-pre-wrap text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
                   {item.body}
                 </p>
               </div>

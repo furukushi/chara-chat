@@ -406,6 +406,7 @@ export async function holdReviewForAuth(db: Db, rev: ReviewRow, detail: string, 
  * 時間条件を置かない理由は auth_wait 節の 修正コメント参照。
  */
 export async function releaseAuthHeldRequestsAndReviews(db: Db): Promise<number> {
+  const now = Date.now();
   let released = 0;
   const heldReqs = await db
     .select()
@@ -414,7 +415,7 @@ export async function releaseAuthHeldRequestsAndReviews(db: Db): Promise<number>
   for (const req of heldReqs) {
     const res = await db
       .update(schema.replyRequests)
-      .set({ status: "pending", startedAt: null, finishedAt: null, kickCount: 0, lastKickAt: null })
+      .set({ status: "pending", startedAt: null, finishedAt: null, kickCount: 0, lastKickAt: new Date(now) })
       .where(and(eq(schema.replyRequests.id, req.id), eq(schema.replyRequests.status, "auth_wait")))
       .returning({ id: schema.replyRequests.id });
     released += res.length;
@@ -426,7 +427,7 @@ export async function releaseAuthHeldRequestsAndReviews(db: Db): Promise<number>
   for (const rev of heldRevs) {
     const res = await db
       .update(schema.reviews)
-      .set({ status: "pending", startedAt: null, finishedAt: null, kickCount: 0, lastKickAt: null })
+      .set({ status: "pending", startedAt: null, finishedAt: null, kickCount: 0, lastKickAt: new Date(now) })
       .where(and(eq(schema.reviews.id, rev.id), eq(schema.reviews.status, "auth_wait")))
       .returning({ id: schema.reviews.id });
     released += res.length;
@@ -541,7 +542,7 @@ export async function releaseRateHeldRequestsAndReviews(db: Db): Promise<number>
     if (now < rateLimitResumeAt(req.failDetail, heldAt)) continue;
     const res = await db
       .update(schema.replyRequests)
-      .set({ status: "pending", startedAt: null, finishedAt: null, kickCount: 0, lastKickAt: null })
+      .set({ status: "pending", startedAt: null, finishedAt: null, kickCount: 0, lastKickAt: new Date(now) })
       .where(and(eq(schema.replyRequests.id, req.id), eq(schema.replyRequests.status, "rate_wait")))
       .returning({ id: schema.replyRequests.id });
     released += res.length;
@@ -555,7 +556,7 @@ export async function releaseRateHeldRequestsAndReviews(db: Db): Promise<number>
     if (now < rateLimitResumeAt(rev.failDetail, heldAt)) continue;
     const res = await db
       .update(schema.reviews)
-      .set({ status: "pending", startedAt: null, finishedAt: null, kickCount: 0, lastKickAt: null })
+      .set({ status: "pending", startedAt: null, finishedAt: null, kickCount: 0, lastKickAt: new Date(now) })
       .where(and(eq(schema.reviews.id, rev.id), eq(schema.reviews.status, "rate_wait")))
       .returning({ id: schema.reviews.id });
     released += res.length;

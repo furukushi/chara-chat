@@ -366,29 +366,32 @@ export const voiceActions = {
       const existing = new Set(
         (await db.select({ id: schema.voices.id }).from(schema.voices)).map((r) => r.id),
       );
-      let registered = 0;
+      const insertedVoices: typeof DEFAULT_DECLARED_VOICES = [];
       for (const voice of DEFAULT_DECLARED_VOICES) {
         if (existing.has(voice.id)) continue;
         if (voice.fileName.includes("..") || voice.fileName.startsWith("/")) continue;
-        await db.insert(schema.voices).values({
-          id: voice.id,
-          displayName: voice.displayName,
-          fileName: voice.fileName,
-          caption: voice.caption,
-          commaPauseMs: voice.commaPauseMs,
-          periodPauseMs: voice.periodPauseMs,
-        });
-        registered++;
+        const ins = await db
+          .insert(schema.voices)
+          .values({
+            id: voice.id,
+            displayName: voice.displayName,
+            fileName: voice.fileName,
+            caption: voice.caption,
+            commaPauseMs: voice.commaPauseMs,
+            periodPauseMs: voice.periodPauseMs,
+          })
+          .onConflictDoNothing({ target: schema.voices.id })
+          .returning({ id: schema.voices.id });
+        if (ins.length > 0) insertedVoices.push(voice);
       }
+      const registered = insertedVoices.length;
       await setMeta(db, VOICE_META_KEYS.enabled, "1");
       if (registered > 0) {
         await addAppLog(
           db,
           "settings",
           `宣言された声を登録: ${registered}件`,
-          DEFAULT_DECLARED_VOICES.filter((v) => !existing.has(v.id))
-            .map((v) => `${v.displayName}（id: ${v.id}）`)
-            .join("\n"),
+          insertedVoices.map((v) => `${v.displayName}（id: ${v.id}）`).join("\n"),
         );
       }
       invalidateScopedQueries(ctx, [["voice-settings"], ["character-voice"], ["voice-state"], ["queue"]]);

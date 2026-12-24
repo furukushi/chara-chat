@@ -927,7 +927,7 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
       )}
       {novels.data && items.length === 0 && (
         <p className="mt-6 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
-          {hasCharacters === false ? T.novel.emptyNoCharacters : T.novel.empty}
+          {(novels.data?.has_characters ?? hasCharacters) === false ? T.novel.emptyNoCharacters : T.novel.empty}
         </p>
       )}
       {/* 初回読み込み中は、他の一覧と同じ読み込み表示を中央に出す。
@@ -1217,6 +1217,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
   const draftLoadedRef = useRef(false);
   const draftHadContentRef = useRef(false);
   const submittedRef = useRef(false);
+  const submittingRef = useRef(false);
   // 最後に保存できた控えの文字列。読み戻し前は null で、その間は保存しない。
   const lastSavedRef = useRef<string | null>(null);
   const saveSeqRef = useRef(0);
@@ -1305,10 +1306,10 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
   }, [draftLoadSeq]);
   // 入力が変わったら少し待ってから保存する（打鍵のたびに送らない）。
   useEffect(() => {
-    if (!draftLoaded || submittedRef.current) return;
+    if (!draftLoaded || submittedRef.current || submittingRef.current) return;
     if (draftJson === lastSavedRef.current) return;
     const timer = window.setTimeout(() => {
-      if (!submittedRef.current) saveNow(draftJsonRef.current);
+      if (!submittedRef.current && !submittingRef.current) saveNow(draftJsonRef.current);
     }, 500);
     return () => window.clearTimeout(timer);
     // saveNow は ref 経由で最新の控えを読む。
@@ -1318,7 +1319,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
   // 離れる時は、待ち時間なしでその時点の入力を保存する。
   useEffect(() => {
     const flush = () => {
-      if (!submittedRef.current) saveNow(draftJsonRef.current);
+      if (!submittedRef.current && !submittingRef.current) saveNow(draftJsonRef.current);
     };
     const onVisibility = () => {
       if (document.visibilityState === "hidden") flush();
@@ -1436,12 +1437,16 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
     onSuccess: (res) => {
       // 作成が完了した入力は控えから消し、離れる時の保存でも戻さない。
       submittedRef.current = true;
+      submittingRef.current = false;
       saveNow("");
       queryClient.invalidateQueries({ queryKey: ["novels"] });
       queryClient.invalidateQueries({ queryKey: ["novel-create-defaults"] });
       go({ kind: "novel", novelId: res.novel_id });
     },
-    onError: (e) => setError(errMsg(e, T.novel.createFailed)),
+    onError: (e) => {
+      submittingRef.current = false;
+      setError(errMsg(e, T.novel.createFailed));
+    },
   });
 
   const submit = () => {
@@ -1454,6 +1459,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
     if (tier !== "scene" && interval.kind === "weekly" && (!interval.weekdays.length || !interval.time)) {
       return setError(T.novel.errWeekly);
     }
+    submittingRef.current = true;
     create.mutate();
   };
 
@@ -8359,6 +8365,11 @@ function NovelCoverSheet({
   // トリミング部品への参照（確定時に cropToBase64 で切り取る）。
   const [coverImg, setCoverImg] = useState<HTMLImageElement | null>(null);
   const coverCropRef = useRef<ImageCropHandle | null>(null);
+  useEffect(() => {
+    const src = coverImg?.src;
+    if (!src || !src.startsWith("blob:")) return;
+    return () => URL.revokeObjectURL(src);
+  }, [coverImg]);
   const uploadM = useMutation({
     mutationFn: async (img: { base64: string; mime: string }) =>
       await api.setNovelCover({ novel_id: novel.id, image_base64: img.base64, image_mime: img.mime }),

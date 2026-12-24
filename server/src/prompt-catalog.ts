@@ -243,7 +243,7 @@ export const PROMPT_CATALOG: PromptCatalogEntry[] = [
     id: "novel-plan",
     category: "小説",
     title: "構想生成",
-    description: "事前リサーチの結果（作品メモ）を受けて、結末から逆算した物語の設計図（構想JSON）を作るプロンプト。Web検索が可能なエンジンでは検索も有効化される（表示は有効な形）。",
+    description: "事前リサーチの結果（作品メモ）を受けて、結末から逆算した物語の設計図（構想JSON）を作るプロンプト（Web検索はリサーチ工程のみで行う）。",
     groups: [
       themeGroup,
       single(

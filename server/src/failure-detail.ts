@@ -22,12 +22,12 @@ const DETAIL_LOG_MAX = 2000;
  */
 export function redactFailureDetail(detail: string): string {
   let s = detail;
-  // Authorization ヘッダ・Bearer トークン
-  s = s.replace(/(authorization\s*[:=]\s*)(?:bearer\s+)?[^\s"',}]+/gi, "$1[伏せ字]");
+  // Authorization ヘッダ・Bearer トークン（JSONキーの引用符付きも含む）
+  s = s.replace(/(authorization["']?\s*[:=]\s*["']?)(?:bearer\s+)?[^\s"',}]+/gi, "$1[伏せ字]");
   s = s.replace(/\bbearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer [伏せ字]");
   // key=value / key: value 形式の秘密（環境変数名・JSONキー・クエリパラメータ含む）
   s = s.replace(
-    /\b([A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|oauth[_-]?token|auth[_-]?token|token|secret|password|passwd|credential)[A-Za-z0-9_.-]*\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s"',}&]+)/gi,
+    /\b([A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|oauth[_-]?token|auth[_-]?token|token|secret|password|passwd|credential)[A-Za-z0-9_.-]*["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s"',}&]+)/gi,
     "$1[伏せ字]",
   );
   // 既知のトークン形式

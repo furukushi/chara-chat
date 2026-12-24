@@ -92,16 +92,42 @@ function validateImageInput(imageBase64: string, imageMime: string): Uint8Array 
  * 繰り返さない。候補の無い旧い抽出結果だけは候補を取り直す）。
  * 失敗時は空文字を返し、呼び出し側が代替手順の注記を材料へ付ける。
  */
+// 画像読み取りが2回失敗した（または非対応形式だった）下書きで、
+// getCharacterCreateWorkItems の再取得ごとに推論を繰り返さないための記録。
+// 画像が差し替わるとキー（長さ・先頭・MIME）が変わるため改めて読み取る。
+const skippedImageExtractKeys = new Set<string>();
+
+function imageExtractCacheKey(draft: CharacterCreateDraftRow): string {
+  return `${draft.id}:${draft.imageMime}:${draft.imageBase64.length}:${draft.imageBase64.slice(0, 32)}`;
+}
+
 async function extractImageAppearance(
   ctx: Ctx,
   db: Db,
   draft: CharacterCreateDraftRow,
 ): Promise<string> {
   if (!draft.imageBase64) return "";
-  if (draft.imageAppearance && themeColorCandidateFromAppearance(draft.imageAppearance)) {
+  if (
+    draft.imageAppearance &&
+    (themeColorCandidateFromAppearance(draft.imageAppearance) ||
+      draft.imageAppearance.includes("テーマカラー候補:"))
+  ) {
+    return draft.imageAppearance;
+  }
+  const cacheKey = imageExtractCacheKey(draft);
+  if (skippedImageExtractKeys.has(cacheKey)) {
     return draft.imageAppearance;
   }
   if (draft.imageMime !== "image/jpeg" && draft.imageMime !== "image/png") {
+    skippedImageExtractKeys.add(cacheKey);
+    await addAppLog(
+      db,
+      "settings",
+      `キャラクター自動作成: ${draft.name}（画像の外見要点の抽出スキップ）`,
+      `指定画像（${draft.imageMime || "不明"}）は画像読み取りの対象外形式（JPEG / PNG 以外）のため、説明文・公式外見資料への代替手順で生成を続けます。`,
+      "character_create_draft",
+      draft.id,
+    ).catch(() => undefined);
     return draft.imageAppearance;
   }
   let lastError = "";
@@ -125,7 +151,7 @@ async function extractImageAppearance(
       const themeColor = normalizeThemeColor(themeColorRaw);
       const appearance = themeColor
         ? `${appearanceText}\nテーマカラー候補: ${themeColor}（指定画像の特徴的な色。theme_color には原則この色を使う）`
-        : appearanceText;
+        : `${appearanceText}\nテーマカラー候補: なし（外見の色や設定・人物像から判別すること）`;
       await db
         .update(schema.characterCreateDrafts)
         .set({ imageAppearance: appearance })
@@ -135,6 +161,7 @@ async function extractImageAppearance(
       lastError = e instanceof Error ? e.message : String(e);
     }
   }
+  skippedImageExtractKeys.add(cacheKey);
   // 候補の取り直しに失敗した場合は、既存の外見要点をそのまま使う
   // （テーマカラーは生成側が要点の色から判別する）。
   if (draft.imageAppearance) return draft.imageAppearance;
@@ -735,24 +762,27 @@ export const characterCreateActions = {
           // 一から作り直す: 同じキャラの設定を置き換える。旧設定は
           // 差分・履歴として残し、レビュー履歴から戻せるようにする。
           const target = await getCharacterOrThrow(db, d.targetCharacterId);
+          // 画像を先に検証してからキャラ行を更新する（破損画像で途中失敗して
+          // キャラ行だけ書き換わるのを防ぐ）。
+          const imageBytes = d.imageBase64 ? validateImageInput(d.imageBase64, d.imageMime) : null;
           const oldProfile = parseAvatarProfile(target.sourceJson);
+          const beforeJson = target.sourceJson.trim()
+            ? target.sourceJson
+            : buildExportProfileJson(target);
+          const beforeProfile = oldProfile ?? parseJsonRecord(beforeJson) ?? {};
           // 関係・呼び方はアバター管理互換の保持項目のため、作り直しでも
           // 旧キャラの既存値をそのまま引き継ぐ（保持JSONが無い場合は
           // 書き出しフォールバックから復元する）。
-          preserveRelationFields(
-            profile,
-            oldProfile ?? parseJsonRecord(buildExportProfileJson(target)) ?? {},
-          );
+          preserveRelationFields(profile, beforeProfile);
           const rebuiltJson = JSON.stringify(profile, null, 2);
           const updated = await applyProfileToCharacter(db, target, profile, rebuiltJson, {
             exactThemeColor: true,
             extraSet: { sourceProfileId: null, sourceUpdatedAt: null },
           });
-          if (d.imageBase64) {
-            const bytes = validateImageInput(d.imageBase64, d.imageMime);
+          if (imageBytes) {
             const imageBlobKey = `char-image/rebuild-${d.id}-${Date.now()}`;
-            await ctx.blobs.put(imageBlobKey, bytes, { contentType: d.imageMime });
-            await replaceCharacterImage(ctx, db, target, imageBlobKey, await sha256Hex(bytes));
+            await ctx.blobs.put(imageBlobKey, imageBytes, { contentType: d.imageMime });
+            await replaceCharacterImage(ctx, db, target, imageBlobKey, await sha256Hex(imageBytes));
           } else if (target.imageBlobKey) {
             await db
               .update(schema.characters)
@@ -768,6 +798,7 @@ export const characterCreateActions = {
           const lastDoneIdx = history.map((h) => h.status).lastIndexOf("done");
           let parentReviewId: number | null = null;
           let lastReviewId: number | null = null;
+          let doneReviewId: number | null = null;
           for (let i = 0; i < history.length; i++) {
             const h = history[i]!;
             const ins: { id: number }[] = await db
@@ -790,13 +821,15 @@ export const characterCreateActions = {
               .returning({ id: schema.reviews.id });
             parentReviewId = ins[0]!.id;
             lastReviewId = ins[0]!.id;
+            if (i === lastDoneIdx) doneReviewId = ins[0]!.id;
           }
-          if (lastReviewId == null) {
+          if (doneReviewId == null) {
             const ins: { id: number }[] = await db
               .insert(schema.reviews)
               .values({
                 characterId: target.id,
                 reviewKind: "auto_create",
+                parentReviewId,
                 targetKind: "settings",
                 targetId: target.id,
                 messageId: null,
@@ -809,14 +842,15 @@ export const characterCreateActions = {
                 finishedAt: new Date(),
               })
               .returning({ id: schema.reviews.id });
+            doneReviewId = ins[0]!.id;
             lastReviewId = ins[0]!.id;
           }
           const diff: DiffEntry[] = [];
-          collectDiff("", oldProfile ?? {}, profile, diff);
+          collectDiff("", beforeProfile, profile, diff);
           await db.insert(schema.settingRevisions).values({
             characterId: target.id,
-            reviewId: lastReviewId,
-            beforeJson: target.sourceJson,
+            reviewId: doneReviewId ?? lastReviewId,
+            beforeJson,
             afterJson: rebuiltJson,
             diff: JSON.stringify(diff),
           });
@@ -980,6 +1014,17 @@ export const characterCreateActions = {
         .limit(5);
       const items = [];
       for (const d of pendings) {
+        if (d.targetCharacterId != null) {
+          const targetExists = await db
+            .select({ id: schema.characters.id })
+            .from(schema.characters)
+            .where(eq(schema.characters.id, d.targetCharacterId))
+            .limit(1);
+          if (!targetExists.length) {
+            await db.delete(schema.characterCreateDrafts).where(eq(schema.characterCreateDrafts.id, d.id));
+            continue;
+          }
+        }
         const engine = d.phase === "review" ? ai.engine : "muse";
         const model = d.phase === "review" ? ai.model : "";
         const fixState = parseJsonFixState(d.jsonFixJson);
@@ -1181,7 +1226,7 @@ export const characterCreateActions = {
             invalidateGenerationQueries(ctx, undefined, [["characterCreateDrafts"]]);
             await kickMediator(ctx, db, 0, {
               force: true,
-              dedupeKey: `chara-mediator-jsonfix-create-${draft.id}`,
+              dedupeKey: `chara-mediator-jsonfix-create-${draft.id}-${draft.phase}-${Date.now()}`,
             });
             return { accepted: true, outcome: "json_fix_pending" };
           }
@@ -1399,7 +1444,7 @@ export const characterCreateActions = {
       // 書き戻された場合にも見直しが始まるよう仲介を起動する。
       await kickMediator(ctx, db, 0, {
         force: true,
-        dedupeKey: `chara-mediator-create-review-${draft.id}`,
+        dedupeKey: `chara-mediator-create-review-${draft.id}-${Date.now()}`,
       });
       return { accepted: true, outcome: "review_pending" };
     },
@@ -1415,6 +1460,7 @@ export const characterCreateActions = {
       engine: z.enum(REPLY_ENGINES).optional(),
     }),
     response: z.object({ ok: z.boolean() }),
+    privileged: [privileged.resolveMediatorPaths],
     async handler(ctx, args) {
       const db = getDb(ctx);
       const rows = await db

@@ -413,6 +413,7 @@ export const chatActions = {
           .set({ roleplayCharacterId: null })
           .where(eq(schema.groups.roleplayCharacterId, c.id)),
         db.delete(schema.characters).where(eq(schema.characters.id, c.id)),
+        db.delete(schema.characterCreateDrafts).where(eq(schema.characterCreateDrafts.targetCharacterId, c.id)),
         db.delete(schema.imageFetchFailures).where(eq(schema.imageFetchFailures.characterId, c.id)),
         db.delete(schema.imageUploads).where(eq(schema.imageUploads.characterId, c.id)),
       ]);

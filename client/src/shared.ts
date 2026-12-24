@@ -187,6 +187,8 @@ export function parseViewValue(value: unknown): View {
         kind: "character-add",
         ...(v.mode === "auto" || v.mode === "manual" ? { mode: v.mode } : {}),
       };
+    case "novel-create":
+      return { kind: "novel-create" };
     case "group-create":
       return { kind: "group-create" };
     case "prompts":

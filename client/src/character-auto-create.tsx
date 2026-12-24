@@ -227,8 +227,15 @@ function CharacterCreateDraftSheet({
 
   const approve = useMutation({
     mutationFn: () => api.approveCharacterCreateDraft({ draft_id: draftId }),
-    onSuccess: () => {
+    onSuccess: (res) => {
       invalidate();
+      const targetId = q.data?.target_character_id ?? res?.character_id;
+      if (targetId != null) {
+        void queryClient.invalidateQueries({ queryKey: ["character-settings", targetId] });
+        void queryClient.invalidateQueries({ queryKey: ["character-settings-form", targetId] });
+        void queryClient.invalidateQueries({ queryKey: ["chat", targetId] });
+        void queryClient.invalidateQueries({ queryKey: ["group"] });
+      }
       // 次の作成の案内は受付直後に出すため、承認後はそのまま閉じる。
       onClose();
     },

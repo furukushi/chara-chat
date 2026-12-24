@@ -128,7 +128,7 @@ async function sweepNovels(ctx: Ctx, db: Db): Promise<{ pending: boolean; releas
   // ログイン待ちの再開。
   const authReleased = await db
     .update(schema.novelWorkItems)
-    .set({ status: "pending", startedAt: null })
+    .set({ status: "pending", startedAt: null, kickCount: 0, lastKickAt: new Date(now), failEngine: "" })
     .where(eq(schema.novelWorkItems.status, "auth_wait"))
     .returning({ id: schema.novelWorkItems.id });
   // 制限待ちの再開（再開予定時刻を過ぎたものだけ）。
@@ -198,10 +198,12 @@ async function sweepNovels(ctx: Ctx, db: Db): Promise<{ pending: boolean; releas
         .returning({ id: schema.novelWorkItems.id });
       if (res.length && !kickKey) kickKey = `chara-mediator-watchdog-novel-${w.id}-${w.kickCount + 1}`;
     } else {
-      await db
+      const claimed = await db
         .update(schema.novelWorkItems)
         .set({ status: "failed", failReason: "pending_timeout", failDetail: "生成が開始されないまま時間が過ぎたため、失敗として確定しました。", finishedAt: new Date() })
-        .where(and(eq(schema.novelWorkItems.id, w.id), eq(schema.novelWorkItems.status, "pending")));
+        .where(and(eq(schema.novelWorkItems.id, w.id), eq(schema.novelWorkItems.status, "pending")))
+        .returning({ id: schema.novelWorkItems.id });
+      if (!claimed.length) continue;
       await recordResponse(db, w, "pending_timeout");
       await appendNovelWorkLog(
         db,
