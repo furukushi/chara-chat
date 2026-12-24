@@ -174,8 +174,8 @@ export function App() {
   // default）を初期値にする。控えが無い端末では初回だけ取得後に
   // 外枠の色が切り替わるが、表示が出ないより優先する。
   const globalSettings = useQuery({
-    queryKey: ["global-settings"],
-    queryFn: () => api.getGlobalSettings({ device_key: deviceKey() }),
+    queryKey: ["global-settings-theme"],
+    queryFn: () => api.getGlobalSettings({ device_key: deviceKey(), include_availability: false }),
     staleTime: 60000,
     refetchOnWindowFocus: false,
   });

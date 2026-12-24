@@ -575,7 +575,9 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     staleTime: 15000,
     refetchOnWindowFocus: false,
     // 再入場時はキャッシュがあるため逐次取得が走らず、fullHomeWanted は false のまま。
-    enabled: (query) => fullHomeWanted || homeTab === "group" || query.state.data !== undefined,
+    // グループタブは軽量の listHomeGroups で完結させ、70体全件の listHome は
+    // 失敗時のフォールバック以外では起動しない。
+    enabled: (query) => fullHomeWanted || query.state.data !== undefined,
   });
   const homeLoaded = home.data != null;
   // 一覧表示直後に表紙30件分の画像デコードが走り、表示消失の
@@ -811,7 +813,10 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           totalCharacters: res.total_characters,
         });
       } catch {
-        if (!cancelled) setGroupChunkFailed(true);
+        if (!cancelled) {
+          setGroupChunkFailed(true);
+          setFullHomeWanted(true);
+        }
       }
     })();
     return () => {
@@ -828,12 +833,24 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // エンジンごとのモデル antigravity_model / claude_model / codex_model /
   // gemini_model / copilot_model も同じ全体設定に
   // 含まれる。保存は変更した項目だけを送る（saveSettings）。
-  const globalSettings = useQuery({ queryKey: ["global-settings"], queryFn: () => api.getGlobalSettings({ device_key: deviceKey() }), staleTime: 60000, refetchOnWindowFocus: false });
+  // 一覧の初回描画を遅延させないよう、設定画面やその他メニューを開くまで取得を遅延させる。
+  const globalSettingsNeeded =
+    showGlobalSettings || showOtherMenu || showGroupOtherMenu || showThemeColor;
+  const globalSettings = useQuery({
+    queryKey: ["global-settings"],
+    queryFn: () => api.getGlobalSettings({ device_key: deviceKey() }),
+    staleTime: 60000,
+    refetchOnWindowFocus: false,
+    enabled: globalSettingsNeeded,
+  });
   const saveGlobalSettings = useMutation({
     mutationFn: async (
       v: Partial<Omit<GlobalSettings, "engine_status">> & { device_key: string },
     ) => await api.saveGlobalSettings(v),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ["global-settings"] }),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["global-settings"] });
+      queryClient.invalidateQueries({ queryKey: ["global-settings-theme"] });
+    },
   });
   const settingsNotify = globalSettings.data?.notify_reply ?? false;
   const settingsEngine = globalSettings.data?.reply_engine ?? "muse";
@@ -863,10 +880,13 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       ...patch,
       device_key: deviceKey(),
     });
-  // テーマカラーは選んだ瞬間に全体へ反映する（App が同じクエリを見て
+  // テーマカラーは選んだ瞬間に全体へ反映する（App が global-settings-theme を見て
   // data-theme-color を切り替える）。保存に失敗したら再取得で戻る。
   const changeThemeColor = (v: GlobalSettings["theme_color"]) => {
     queryClient.setQueryData<GlobalSettings>(["global-settings"], (old) =>
+      old ? { ...old, theme_color: v } : old,
+    );
+    queryClient.setQueryData<GlobalSettings>(["global-settings-theme"], (old) =>
       old ? { ...old, theme_color: v } : old,
     );
     saveSettings({ theme_color: v });

@@ -33,20 +33,20 @@ const characterLightSelect = {
   autoTopicCount: schema.characters.autoTopicCount,
   voiceMode: schema.characters.voiceMode,
   sourceImageFile: sql<string | null>`case
-    when json_valid(${schema.characters.sourceJson})
+    when instr(${schema.characters.sourceJson}, '"images"') > 0
+      and json_valid(${schema.characters.sourceJson})
       and json_extract(${schema.characters.sourceJson}, '$.format') = 'avatar-profile'
       and json_type(${schema.characters.sourceJson}, '$.images') = 'array'
     then case
-      when exists (
-        select 1 from json_each(json_extract(${schema.characters.sourceJson}, '$.images')) je
-        where json_extract(je.value, '$.is_primary') is not null
-          and json_extract(je.value, '$.is_primary') not in (0, '')
-      ) then (
-        select json_extract(je.value, '$.file')
-        from json_each(json_extract(${schema.characters.sourceJson}, '$.images')) je
-        where json_extract(je.value, '$.is_primary') is not null
-          and json_extract(je.value, '$.is_primary') not in (0, '')
-        order by je.key limit 1
+      when instr(${schema.characters.sourceJson}, '"is_primary"') > 0 then coalesce(
+        (
+          select json_extract(je.value, '$.file')
+          from json_each(json_extract(${schema.characters.sourceJson}, '$.images')) je
+          where json_extract(je.value, '$.is_primary') is not null
+            and json_extract(je.value, '$.is_primary') not in (0, '')
+          order by je.key limit 1
+        ),
+        json_extract(${schema.characters.sourceJson}, '$.images[0].file')
       )
       else json_extract(${schema.characters.sourceJson}, '$.images[0].file')
     end
