@@ -1224,10 +1224,36 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     </span>
   );
 
+  // 一覧セルの最終会話日時の表記（当日: HH:mm、昨日: 昨日、今年: M/D、前年以前: YYYY/M/D）。
+  const formatListActivityTime = (iso: string | null | undefined): string => {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const startOfTarget = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    if (startOfTarget === startOfToday) {
+      return `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+    }
+    const startOfYesterday = startOfToday - 24 * 60 * 60 * 1000;
+    if (startOfTarget === startOfYesterday) return "昨日";
+    if (d.getFullYear() === now.getFullYear()) {
+      return `${d.getMonth() + 1}/${d.getDate()}`;
+    }
+    return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
+  };
+
   // キャラ1件の描画（一覧表示の行のみ）。
   // セルの高さは最初から60pxに固定する。
   // 画像の読み込み完了や順次表示の追加で大きさが変わることはない。
-  const renderCharRow = (c: CharacterItem, categoryNameById: Map<number, string>, eager: boolean = false, anchorId: string = `char-${c.id}`) => (
+  const renderCharRow = (c: CharacterItem, categoryNameById: Map<number, string>, eager: boolean = false, anchorId: string = `char-${c.id}`) => {
+    const activityLabel = formatListActivityTime(c.last_activity_at);
+    const hasRightBadges =
+      (!c.voice_generating && c.category_ids.length > 0) ||
+      c.request_status !== "none" ||
+      c.voice_generating ||
+      (c.unreplied_count > 0 && c.request_status === "none");
+    return (
     <div
       key={anchorId}
       className="list-cell relative flex h-[60px] shrink-0 items-center gap-3 overflow-hidden rounded-2xl px-3 py-2"
@@ -1263,12 +1289,28 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
             </span>
           )}
         </span>
-        {/* 音声生成中タグが出る間はカテゴリチップを引っ込め、
-            スマホ幅でキャラ名が潰れないようにする。 */}
-        {!c.voice_generating && <CategoryChips ids={c.category_ids} nameById={categoryNameById} />}
-        <StatusBadge status={c.request_status} />
-        <VoiceGeneratingBadge active={c.voice_generating} />
-        <UnrepliedBadge count={c.unreplied_count} status={c.request_status} />
+        {(hasRightBadges || activityLabel) && (
+          <span className="flex shrink-0 flex-col items-end justify-center gap-1">
+            {hasRightBadges && (
+              <span className="flex items-center gap-1.5">
+                {/* 音声生成中タグが出る間はカテゴリチップを引っ込め、
+                    スマホ幅でキャラ名が潰れないようにする。 */}
+                {!c.voice_generating && <CategoryChips ids={c.category_ids} nameById={categoryNameById} />}
+                <StatusBadge status={c.request_status} />
+                <VoiceGeneratingBadge active={c.voice_generating} />
+                <UnrepliedBadge count={c.unreplied_count} status={c.request_status} />
+              </span>
+            )}
+            {activityLabel && (
+              <span
+                className="text-[11px] leading-none whitespace-nowrap tabular-nums"
+                style={{ color: "var(--dim)", opacity: 0.7 }}
+              >
+                {activityLabel}
+              </span>
+            )}
+          </span>
+        )}
       </button>
       {/* 設定ボタンはグループ一覧のセルと同じ「⋯」に統一。 */}
       <button
@@ -1291,7 +1333,8 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
         ⋯
       </button>
     </div>
-  );
+    );
+  };
 
   // カテゴリ順の区画見出しと一覧描画。
   // 区画は直接割り当てられた一番子のカテゴリごとで、親が共通でも
@@ -1438,21 +1481,46 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
                         : ""}
                   </span>
                 </span>
-                {g.unread_count > 0 && (
-                  <span
-                    className="flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full px-1 text-xs font-black text-white"
-                    style={{ background: "var(--danger)" }}
-                  >
-                    {g.unread_count}
-                  </span>
-                )}
-                <StatusBadge status={g.request_status} />
-                <VoiceGeneratingBadge active={g.voice_generating} />
-                {g.unreplied_count > 0 && g.request_status === "none" && (
-                  <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold whitespace-nowrap" style={{ background: "var(--pending-soft)", color: "var(--pending)" }}>
-                    {T.status.unreplied(g.unreplied_count)}
-                  </span>
-                )}
+                {(() => {
+                  const groupActivityLabel = formatListActivityTime(g.last_activity_at);
+                  const hasGroupRightBadges =
+                    g.unread_count > 0 ||
+                    g.request_status !== "none" ||
+                    g.voice_generating ||
+                    (g.unreplied_count > 0 && g.request_status === "none");
+                  if (!hasGroupRightBadges && !groupActivityLabel) return null;
+                  return (
+                    <span className="flex shrink-0 flex-col items-end justify-center gap-1">
+                      {hasGroupRightBadges && (
+                        <span className="flex items-center gap-1.5">
+                          {g.unread_count > 0 && (
+                            <span
+                              className="flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full px-1 text-xs font-black text-white"
+                              style={{ background: "var(--danger)" }}
+                            >
+                              {g.unread_count}
+                            </span>
+                          )}
+                          <StatusBadge status={g.request_status} />
+                          <VoiceGeneratingBadge active={g.voice_generating} />
+                          {g.unreplied_count > 0 && g.request_status === "none" && (
+                            <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold whitespace-nowrap" style={{ background: "var(--pending-soft)", color: "var(--pending)" }}>
+                              {T.status.unreplied(g.unreplied_count)}
+                            </span>
+                          )}
+                        </span>
+                      )}
+                      {groupActivityLabel && (
+                        <span
+                          className="text-[11px] leading-none whitespace-nowrap tabular-nums"
+                          style={{ color: "var(--dim)", opacity: 0.7 }}
+                        >
+                          {groupActivityLabel}
+                        </span>
+                      )}
+                    </span>
+                  );
+                })()}
               </button>
               <button
                 type="button"
