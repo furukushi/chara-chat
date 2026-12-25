@@ -59,7 +59,20 @@ export const DEFAULT_GEMINI_HELPER_PATH = "";
 // 自Space内（~/workspace/ts-spaces/<slug>/ 配下）を指す場合は、
 // 解決時に現在の slug とホームで組み立て直す
 // （declaredSpacePathForSlug）ため、slug やホームが変わっても追随する。
+// 声フォルダを slug とは別の固定フォルダ（ts-spaces 配下の別名
+// フォルダ等）へ置く環境では、宣言が現在の slug へ組み立て直されて
+// しまうため、下の DEFAULT_VOICE_DIR_FIXED を true にして固定パス
+// 宣言として扱う（resolveDeclaredVoiceDir）。その場合、声フォルダが
+// privileged 側から見えないことがあるため、自Space内 voices/ へも
+// 同じ声ファイルをコピーして揃える（サンプル合成と未登録ファイルの
+// 発見は自Space内コピーで受ける。表示・仲介生成の正本は宣言側）。
 export const DEFAULT_VOICE_DIR = "";
+// 声フォルダ宣言を固定パスとして扱うか。true の環境では、宣言が
+// ~/workspace/ts-spaces/<別名>/ 配下を指していても現在の slug へ
+// 組み立て直さず、宣言通りの場所を使う（slug とは別の固定フォルダへ
+// 声を置く環境用）。既定は false（自Space内を指す宣言は現在の slug・
+// ホームで組み立て直す従来動作）。
+export const DEFAULT_VOICE_DIR_FIXED = false;
 export const DEFAULT_IRODORI_BIN = "";
 // privileged 側のサンプル合成はモデルキャッシュ（~/.cache）を見られない
 // ことがあるため、モデル名指定で取得待ちタイムアウトになる環境では
@@ -86,6 +99,23 @@ export function declaredSpacePathForSlug(
   const m = value.match(/\/workspace\/ts-spaces\/[a-z0-9][a-z0-9-]*(\/.*)?$/);
   if (!m) return value;
   return `${home}/workspace/ts-spaces/${slug}${m[1] ?? ""}`;
+}
+
+/**
+ * 声フォルダ宣言の解決。fixed（DEFAULT_VOICE_DIR_FIXED）が true の
+ * 環境では宣言をそのまま使う（slug とは別の固定フォルダへ声を置く
+ * 場合。ts-spaces 配下の別名フォルダでも現在の slug へ組み立て
+ * 直さない）。false の環境では従来通り declaredSpacePathForSlug で
+ * 現在の slug・ホームへ追随させる。
+ */
+export function resolveDeclaredVoiceDir(
+  declared: string,
+  fixed: boolean,
+  slug: string | undefined,
+  home: string,
+): string {
+  if (fixed) return declared.trim();
+  return declaredSpacePathForSlug(declared, slug, home);
 }
 
 // この環境で既に用意されている声の宣言。setupDeclaredVoices

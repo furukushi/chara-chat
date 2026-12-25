@@ -67,7 +67,7 @@
 
    作った .voice.gguf を voice_dir の直下へ置くと、全体設定の音声に「未登録の声ファイル」として出るので、表示名（と声の説明文 caption。モブ等の使い分けはこの説明文を読んで判断される）を付けて登録する。登録後はキャラの音声設定や、モブ／ナレーター／自分の声の役割で選べる。
 5. 全体設定で音声読み上げを ON にする（既定OFF）。声が未設定のキャラは読み上げを生成しない。ツールが揃っていない環境では項目がグレーアウトされ「音声生成ツールが必要です」と表示される。同梱アダプタ経路の利用可否は、アダプタ実体・python3・irodori-cpu バイナリの実在で判定される。
-6. privileged 側の実行環境からホーム配下（`~/.local/bin/irodori-cpu` や声フォルダ・モデルキャッシュ）が見えず、導入・合成確認済みでも「音声生成ツールが必要です」のままになる環境では、環境変数を設定する仕組みが無ければ `server/src/env-defaults.ts` の `DEFAULT_VOICE_DIR` / `DEFAULT_IRODORI_BIN` / `DEFAULT_IRODORI_MODEL` へ実在確認済みのパスを宣言し、`DEFAULT_DECLARED_VOICES` へ用意済みの声（id・表示名・ファイル名・説明・読点／句点の間）を書いて `setupDeclaredVoices` アクションを実行する（未登録の声だけ登録し、音声読み上げを有効化する）。privileged 側のサンプル合成まで通すには、声ファイル・バイナリ・モデル実体（.gguf）を privileged 側から見える場所（自Space内の `voices/`・`tools/irodori-cpu`・`models/` 等。いずれも .gitignore 対象）へ置き、そのパスを宣言する（モデル名指定のままだとキャッシュが見えず取得待ちで実行予算を超える）。宣言した値は環境固有のため公開リポジトリへ戻さない。宣言前に、同梱アダプタで実際に1件合成できることを確認すること。
+6. privileged 側の実行環境からホーム配下（`~/.local/bin/irodori-cpu` や声フォルダ・モデルキャッシュ）が見えず、導入・合成確認済みでも「音声生成ツールが必要です」のままになる環境では、環境変数を設定する仕組みが無ければ `server/src/env-defaults.ts` の `DEFAULT_VOICE_DIR` / `DEFAULT_IRODORI_BIN` / `DEFAULT_IRODORI_MODEL` へ実在確認済みのパスを宣言し、声フォルダを ts-spaces 配下の slug とは別の固定フォルダへ置く場合だけ `DEFAULT_VOICE_DIR_FIXED` を true にする（自Space内を指す宣言では false のままにし、slug・ホームへ追随させる。固定フォルダが privileged 側から見えない場合は、自Space内 `voices/` へも同じ声ファイルをコピーして揃える）。`DEFAULT_DECLARED_VOICES` へ用意済みの声（id・表示名・ファイル名・説明・読点／句点の間）を書いて `setupDeclaredVoices` アクションを実行する（未登録の声だけ登録し、音声読み上げを有効化する）。privileged 側のサンプル合成まで通すには、声ファイル・バイナリ・モデル実体（.gguf）を privileged 側から見える場所（自Space内の `voices/`・`tools/irodori-cpu`・`models/` 等。いずれも .gitignore 対象）へ置き、そのパスを宣言する（モデル名指定のままだとキャッシュが見えず取得待ちで実行予算を超える）。宣言した値は環境固有のため公開リポジトリへ戻さない。宣言前に、同梱アダプタで実際に1件合成できることを確認すること。
 
 ### 自作アダプタで使う場合（CHARA_CHAT_TTS_CMD）
 
@@ -152,7 +152,7 @@
 
 Muse 以外の生成エンジン・音声・アバター連携は任意機能である。既に導入・ログイン済みの対象は必要な設定で使えるようにし、新規導入・ログイン・キー登録は勝手に進めず提案に留める（キー登録が必要な場合は、利用者に安全な登録方法で対応を依頼し、値をチャットやコードへ書かせない）。
 
-設定は、その環境が提供するSpace／プロセス向けの仕組みで保持し、環境固有の値を公開リポジトリへ戻さない（コミット・PRに含めない）。その仕組みが無い場合や privileged 側のサンドボックスからホーム配下が見えない環境では、`server/src/env-defaults.ts` の各宣言既定値（`DEFAULT_AVATAR_MANAGER_SLUG`、`DEFAULT_ANTIGRAVITY_BIN`、`DEFAULT_GEMINI_HELPER_PATH`、`DEFAULT_VOICE_DIR`、`DEFAULT_IRODORI_BIN`、`DEFAULT_IRODORI_MODEL`、`DEFAULT_DECLARED_VOICES`）へ実在・動作確認済みの値を書いてよいが、環境内だけに保持して公開差分から確実に除外できる場合に限る。それ以外のパス類はコードへ直書きせず、既定で不足する場合は提案に回す。
+設定は、その環境が提供するSpace／プロセス向けの仕組みで保持し、環境固有の値を公開リポジトリへ戻さない（コミット・PRに含めない）。その仕組みが無い場合や privileged 側のサンドボックスからホーム配下が見えない環境では、`server/src/env-defaults.ts` の各宣言既定値（`DEFAULT_AVATAR_MANAGER_SLUG`、`DEFAULT_ANTIGRAVITY_BIN`、`DEFAULT_GEMINI_HELPER_PATH`、`DEFAULT_VOICE_DIR`、`DEFAULT_VOICE_DIR_FIXED`（ts-spaces 配下の slug とは別の固定フォルダへ声を置く場合だけ true。自Space内を指す宣言では false のまま）、`DEFAULT_IRODORI_BIN`、`DEFAULT_IRODORI_MODEL`、`DEFAULT_DECLARED_VOICES`）へ実在・動作確認済みの値を書いてよいが、環境内だけに保持して公開差分から確実に除外できる場合に限る。それ以外のパス類はコードへ直書きせず、既定で不足する場合は提案に回す。
 
 設定後は、アプリ自身の利用可否判定（エンジンの導入・ログイン状態、アバター管理ツールの有無、音声生成ツールの有無）で実際に有効になったか確認する。無効のままなら設定済みとは報告せず、理由と必要な対応を提案に含める。完了報告は「設定した項目／既定で足りた項目（既存設定を維持したものを含む）／提案した項目／該当なし」に分ける。対象も利用希望も無い項目は「該当なし」、確認できなかった項目は理由を添えて「提案した項目」とする。
 

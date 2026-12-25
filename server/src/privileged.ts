@@ -110,7 +110,9 @@ import {
   DEFAULT_IRODORI_BIN,
   DEFAULT_IRODORI_MODEL,
   DEFAULT_VOICE_DIR,
+  DEFAULT_VOICE_DIR_FIXED,
   declaredSpacePathForSlug,
+  resolveDeclaredVoiceDir,
 } from "./env-defaults";
 
 export const privileged = definePrivilegedContracts({
@@ -451,23 +453,33 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
           !file_name.includes("..") &&
           !file_name.startsWith("/") &&
           (existsSync(join(v.voice_dir, file_name)) ||
+            // 声フォルダが privileged 側から見えない環境では、
+            // 自Space内 voices/ のコピーが在れば在るものとする。
+            (() => {
+              const mirror = resolveBundledVoicesDir(
+                args.slug,
+                process.env.HOME?.trim() || homedir(),
+              );
+              return mirror !== "" && existsSync(join(mirror, file_name));
+            })() ||
             (v.voice_dir_declared &&
               DEFAULT_DECLARED_VOICES.some((d) => d.fileName === file_name))),
       })),
       present_files: (() => {
-        try {
-          return readdirSync(v.voice_dir, { withFileTypes: true })
-            .filter((e) => e.isFile() && e.name.endsWith(".voice.gguf") && e.name.length <= 256)
-            .map((e) => e.name)
-            .sort()
-            .slice(0, 64);
-        } catch {
-          // 声フォルダが見えない環境では、宣言された声ファイルを
-          // 在るものとして返す（未登録一覧・登録の入口になる）。
-          return v.voice_dir_declared
-            ? DEFAULT_DECLARED_VOICES.map((d) => d.fileName).sort().slice(0, 64)
-            : [];
-        }
+        const listed = listVoiceFiles(v.voice_dir);
+        if (listed) return listed;
+        // 声フォルダが見えない環境では、自Space内 voices/ のコピー
+        // 一覧と宣言された声ファイルを在るものとして返す
+        // （未登録一覧・登録の入口になる）。
+        const mirror = resolveBundledVoicesDir(
+          args.slug,
+          process.env.HOME?.trim() || homedir(),
+        );
+        const fromMirror = mirror ? (listVoiceFiles(mirror) ?? []) : [];
+        const declared = v.voice_dir_declared
+          ? DEFAULT_DECLARED_VOICES.map((d) => d.fileName)
+          : [];
+        return [...new Set([...fromMirror, ...declared])].sort().slice(0, 64);
       })(),
     };
   },
@@ -617,14 +629,26 @@ async function synthesizeVoiceSampleItems(args: {
   const failAll = (error: string) => args.items.map(() => fail(error));
   const v = resolveVoicePaths(args.slug);
   if (!v.tool_available || !v.tts_cmd) return failAll("音声生成ツールが必要です");
+  // 声フォルダが privileged 側から見えない環境（自Space外の固定
+  // フォルダ等）では、自Space内 voices/ のコピーで合成する。
+  // 表示・仲介生成の正本は voice_dir のままで、ここはサンプル
+  // 合成だけの受け口。
+  const mirrorDir = resolveBundledVoicesDir(
+    args.slug,
+    process.env.HOME?.trim() || homedir(),
+  );
+  const sampleVoiceDir = existsSync(join(v.voice_dir, args.voiceFile))
+    ? v.voice_dir
+    : mirrorDir && existsSync(join(mirrorDir, args.voiceFile))
+      ? mirrorDir
+      : v.voice_dir_declared &&
+          DEFAULT_DECLARED_VOICES.some((d) => d.fileName === args.voiceFile)
+        ? v.voice_dir
+        : "";
   if (
     args.voiceFile.includes("..") ||
     args.voiceFile.startsWith("/") ||
-    (!existsSync(join(v.voice_dir, args.voiceFile)) &&
-      !(
-        v.voice_dir_declared &&
-        DEFAULT_DECLARED_VOICES.some((d) => d.fileName === args.voiceFile)
-      ))
+    sampleVoiceDir === ""
   ) {
     return failAll("声ファイルがありません");
   }
@@ -633,7 +657,7 @@ async function synthesizeVoiceSampleItems(args: {
     const input = JSON.stringify({
       schema_version: 1,
       output_dir: outputDir,
-      voice_dir: v.voice_dir,
+      voice_dir: sampleVoiceDir,
       bitrate_kbps: args.bitrateKbps,
       items: args.items.map((item) => ({
         job_id: item.jobId,
@@ -879,7 +903,14 @@ function resolveVoicePaths(slug?: string) {
   const voiceDirEnv = process.env.CHARA_CHAT_VOICE_DIR?.trim();
   // 自Space内を指す宣言は現在の slug・ホームで組み立て直す
   // （slug 変更・別環境への複製でも表示パスと実体がずれない）。
-  const declaredVoiceDir = declaredSpacePathForSlug(DEFAULT_VOICE_DIR, slug, home);
+  // ただし固定パス宣言（DEFAULT_VOICE_DIR_FIXED）の環境では、
+  // slug とは別の固定フォルダを指すため宣言通りに使う。
+  const declaredVoiceDir = resolveDeclaredVoiceDir(
+    DEFAULT_VOICE_DIR,
+    DEFAULT_VOICE_DIR_FIXED,
+    slug,
+    home,
+  );
   const legacyVoiceDir = join(home, "workspace", "irodori-voice");
   const voice_dir = voiceDirEnv
     ? expandHome(voiceDirEnv)
@@ -962,6 +993,44 @@ function resolveBundledToolPath(toolName: string, slug: string | undefined, home
     if (existsSync(p)) return p;
   }
   return "";
+}
+
+// 自Space内の声コピー置き場（voices/）の場所を解決する。声フォルダ
+// （voice_dir）が自Space外の固定フォルダ等で privileged 側から
+// 見えない環境では、サンプル合成と未登録ファイルの発見をこの
+// コピーで受ける（表示・仲介生成の正本は voice_dir のまま）。
+// 解決順は resolveBundledToolPath と同じ。
+function resolveBundledVoicesDir(slug: string | undefined, home: string): string {
+  const candidates: string[] = [];
+  if (typeof import.meta.dirname === "string" && import.meta.dirname) {
+    candidates.push(resolve(import.meta.dirname, "..", "..", "voices"));
+  }
+  try {
+    const cwd = process.cwd();
+    if (cwd) candidates.push(resolve(cwd, "voices"));
+  } catch {
+    /* ignore */
+  }
+  if (slug && /^[a-z0-9][a-z0-9-]*$/.test(slug)) {
+    candidates.push(join(home, "workspace", "ts-spaces", slug, "voices"));
+  }
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
+  }
+  return "";
+}
+
+/** フォルダ直下の .voice.gguf 一覧。読めなければ null。 */
+function listVoiceFiles(dir: string): string[] | null {
+  try {
+    return readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isFile() && e.name.endsWith(".voice.gguf") && e.name.length <= 256)
+      .map((e) => e.name)
+      .sort()
+      .slice(0, 64);
+  } catch {
+    return null;
+  }
 }
 
 // Gemini 生成アダプタの解決。使うのは、環境変数
