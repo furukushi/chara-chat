@@ -1426,6 +1426,9 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
         const objectUrl = URL.createObjectURL(blob);
         const previous = objectUrlRef.current;
         objectUrlRef.current = objectUrl;
+        // src を差し替える時点でこの再生トークンに紐づける。これが無いと
+        // timeupdate 等のガードが常に不一致になり、シーク表示が止まる。
+        audioBoundTokenRef.current = token;
         audio.src = objectUrl;
         audio.playbackRate = rateRef.current;
         if (resumeAt > 0) {

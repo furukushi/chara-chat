@@ -335,7 +335,7 @@ export function useMessageReveal(args: {
 
   const mountTimeRef = useRef(Date.now());
   const baselineRef = useRef(false);
-  const oldestSeqRef = useRef(0);
+  const newestSeqRef = useRef(0);
   const knownIdsRef = useRef<Set<number>>(new Set());
   // この画面で既に出した生成発言。サーバ側の保留情報が少し古くても、
   // 表示済みの吹き出しを再び伏せないために使う。
