@@ -376,7 +376,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       `color=c=white:s=512x512:r=1[bg];[bg][fg]overlay=shortest=1,format=yuvj420p[out]`;
     try {
       const stdout = await new Promise<Buffer>((resolvePromise, reject) => {
-        const child = spawn("ffmpeg", [
+        const child = spawn(resolveExecutable("ffmpeg") ?? "ffmpeg", [
           "-v", "error",
           "-i", "pipe:0",
           "-frames:v", "1",
@@ -846,7 +846,7 @@ function resolvePaths(slug?: string) {
     ...(() => {
       const v = process.env.CHARA_CHAT_GEMINI_HELPER_PATH?.trim();
       if (v) return { gemini_helper_path: expandHome(v), gemini_helper_declared: false };
-      const declared = DEFAULT_GEMINI_HELPER_PATH.trim();
+      const declared = declaredSpacePathForSlug(DEFAULT_GEMINI_HELPER_PATH, slug, home);
       return {
         gemini_helper_path: declared ? expandHome(declared) : "",
         gemini_helper_declared: declared !== "",
@@ -1017,7 +1017,7 @@ function resolveAntigravityPaths(slug?: string) {
     return adapter ? `python3 ${adapter}` : "";
   })();
   const binEnv = process.env.CHARA_CHAT_ANTIGRAVITY_BIN?.trim();
-  const declaredBin = DEFAULT_ANTIGRAVITY_BIN.trim();
+  const declaredBin = declaredSpacePathForSlug(DEFAULT_ANTIGRAVITY_BIN, slug, home);
   const antigravity_bin = binEnv
     ? expandHome(binEnv)
     : declaredBin
@@ -1042,8 +1042,8 @@ function executableFileExists(path: string): boolean {
   }
 }
 
-function commandTokenIsExecutable(token: string): boolean {
-  if (token.includes("/")) return executableFileExists(token);
+function resolveExecutable(token: string): string | null {
+  if (token.includes("/")) return executableFileExists(token) ? token : null;
   const home = process.env.HOME?.trim() || homedir();
   const dirs = [
     ...(process.env.PATH ?? "").split(delimiter),
@@ -1053,9 +1053,16 @@ function commandTokenIsExecutable(token: string): boolean {
     "/opt/homebrew/bin",
     "/opt/hatch-image/bin",
   ];
-  return dirs
-    .filter((dir) => dir !== "")
-    .some((dir) => executableFileExists(join(dir, token)));
+  for (const dir of dirs) {
+    if (!dir) continue;
+    const candidate = join(dir, token);
+    if (executableFileExists(candidate)) return candidate;
+  }
+  return null;
+}
+
+function commandTokenIsExecutable(token: string): boolean {
+  return resolveExecutable(token) !== null;
 }
 
 /**

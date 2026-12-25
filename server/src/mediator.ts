@@ -288,7 +288,7 @@ const FALLBACK_PATHS: MediatorPaths = {
   // 接続ヘルパーは宣言既定値があればそれを使う（privileged 解決が
   // 使えない場合のフォールバックでも、宣言済み環境では直接API
   // 経路へ落とさない。連携先 slug の既定値と同じ扱い）。
-  geminiHelperPath: DEFAULT_GEMINI_HELPER_PATH,
+  geminiHelperPath: DEFAULT_GEMINI_HELPER_PATH.trim(),
   avatarManagerSlug: DEFAULT_AVATAR_MANAGER_SLUG,
   ttsCmd: "",
   // 自Space内を指す宣言は slug プレースホルダへ置き換え、実行時に
@@ -501,7 +501,7 @@ async function resolveMediatorPaths(ctx: Ctx, db: Db): Promise<MediatorPaths> {
             ? cached.antigravityCmd
             : "",
         antigravityBin:
-          typeof cached.antigravityBin === "string"
+          typeof cached.antigravityBin === "string" && cached.antigravityBin !== ""
             ? cached.antigravityBin
             : FALLBACK_PATHS.antigravityBin,
         // 連携先 slug は、現在の解決結果である印
