@@ -1,3 +1,4 @@
+import { useHistoryRange, useOlderMessages } from "./history-window";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
@@ -106,9 +107,10 @@ function ChatComposer({
 export function ChatView({ characterId, unreadFromSeq, back }: { characterId: number; unreadFromSeq: number | null; back: () => void }) {
   const queryClient = useQueryClient();
   useLockBodyScroll();
+  const range = useHistoryRange();
   const state = useQuery({
     queryKey: ["chat", characterId],
-    queryFn: () => api.getChatState({ character_id: characterId, device_key: deviceKey() }),
+    queryFn: () => api.getChatState({ ...range.current, character_id: characterId, device_key: deviceKey() }),
     // 返信の到着はサーバ側の無効化ではなく定期再取得で拾う
     // （無効化のたびに再読み込みされる症状のため）。返信待ちと
     // 音声自動生成の表示保留中は短くする。
@@ -132,7 +134,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   const [chatMenuAnchor, setChatMenuAnchor] = useState<PopoverAnchor | null>(null);
   const [showChatAutoTopic, setShowChatAutoTopic] = useState(false);
   const [showVoiceSettings, setShowVoiceSettings] = useState(false);
-  const voice = useVoiceState("chat", characterId);
+  const voice = useVoiceState("chat", characterId, state.data?.messages[0]?.seq ?? (state.data ? 0 : undefined));
   const [showExport, setShowExport] = useState(false);
   const [showFlavors, setShowFlavors] = useState(false);
   const [reviewMode, setReviewMode] = useState(false);
@@ -153,6 +155,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   // バッチ削除の確認ダイアログの対象と、削除範囲の件数（表示用に押下時点で数える）。
   const [deleteSheet, setDeleteSheet] = useState<{ requestId: number; messageCount: number; batchCount: number; hasActive: boolean } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const older = useOlderMessages(range, scrollRef, state.data, state.isFetching, state.refetch);
   const dividerRef = useRef<HTMLDivElement | null>(null);
   const initialScrollDoneRef = useRef(false);
   const prevMsgCountRef = useRef(0);
@@ -535,7 +538,12 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
       )}
 
 
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-none py-3" style={{ touchAction: "pan-y" }}>
+      <div ref={scrollRef} onScroll={older.onScroll} className="min-h-0 flex-1 overflow-y-auto overscroll-none py-3" style={{ touchAction: "pan-y", overflowAnchor: "none" }}>
+        {data?.has_older && (
+          <button type="button" className="mx-auto block px-4 py-2 text-sm" disabled={state.isFetching} onClick={older.load}>
+            以前のメッセージを読み込む
+          </button>
+        )}
         {state.isPending && <LoadingIndicator label={T.common.loadingChat} className="flex h-full flex-col items-center justify-center gap-3" />}
         {state.error && <p className="py-8 text-center text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>}
         {data && data.messages.length === 0 && (
@@ -545,7 +553,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
           </p>
         )}
         {/* 「最初から全て連続再生」はチャットの一番上（古い側）に置く。 */}
-        {data && (
+        {data && !data.has_older && (
           <VoiceAllPlayBar targetKind="chat" targetId={characterId} state={voice.data} bodies={voiceBodies} chat={voiceChatInfo} />
         )}
         <div className="flex flex-col">

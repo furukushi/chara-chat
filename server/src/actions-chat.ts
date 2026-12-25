@@ -1,7 +1,8 @@
+import { historyWindow, messageCount } from "./history-window";
 import { removeCatchphrase } from "./speech";
 import { defineAction, z } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, eq, gt, gte, inArray } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import { okResponse, createCharacterResponse } from "./action-shared";
@@ -21,7 +22,7 @@ import { applyMarkRead, resolveRequestState, resolveInfoAndDraft, activeRequest,
 import { applyProfileToCharacter } from "./reviews";
 import { characterSettingsFormFields, applySettingsFormToProfile, profileToSettingsForm, settingsFormResponseFields } from "./settings-form";
 import { finishPost } from "./signal";
-import { requestInfoOut, draftOut, regenBatchOut, unrepliedFromRows, lastDoneUpto, segmentDateLabels, charImageUrl, allCategoryRows, categoryIdsByCharacter, categoryNamePath } from "./state-builders";
+import { requestInfoOut, draftOut, regenBatchOut, lastDoneUpto, segmentDateLabels, charImageUrl, allCategoryRows, categoryIdsByCharacter, categoryNamePath } from "./state-builders";
 import { isTopicPending } from "./topics";
 import { voiceAutoplayWithholdForTarget } from "./voice";
 import {
@@ -51,10 +52,14 @@ export const chatActions = {
   getChatState: defineAction({
     description: "1対1チャットの履歴と返信リクエスト状態を返します。device_key を渡し、その端末で新しい返信の自動再生がONかつこのチャットの音声が自動生成の場合は、voice_autoplay_eligible=true と、音声自動生成が終わるまで表示を伏せる発言・バッチ（voice_withheld_message_ids / voice_withheld_request_ids）を返し、既読化も保留バッチの手前で止めます。",
     request: z.object({
+      recent: z.boolean().optional(),
+      history_before: z.number().int().positive().optional(),
+      history_from: z.number().int().positive().optional(),
       character_id: z.number().int().positive(),
       device_key: z.string().max(128).optional(),
     }),
     response: z.object({
+      has_older: z.boolean(),
       character: z.object({
         id: z.number(),
         name: z.string(),
@@ -129,11 +134,16 @@ export const chatActions = {
       const db = getDb(ctx);
       await sweepTimeouts(db);
       const c = await getCharacterOrThrow(db, args.character_id);
-      const msgs = await db
-        .select()
-        .from(schema.messages)
-        .where(eq(schema.messages.characterId, c.id))
-        .orderBy(asc(schema.messages.seq));
+      const log = schema.messages;
+      const owner = eq(log.characterId, c.id);
+      const [window, done] = await Promise.all([
+        historyWindow(db, "chat", c.id, c.lastReadSeq, args),
+        lastDoneUpto(db, "chat", c.id),
+      ]);
+      const [msgs, counts] = await Promise.all([
+        db.select().from(log).where(and(owner, gte(log.seq, window.from))).orderBy(log.seq),
+        db.select({ count: messageCount }).from(log).where(and(owner, gt(log.seq, done), eq(log.speaker, "user"))),
+      ]);
       const voiceWithhold = await voiceAutoplayWithholdForTarget(ctx, db, {
         targetKind: "chat",
         targetId: c.id,
@@ -157,15 +167,11 @@ export const chatActions = {
           ? Math.min(maxSeq, voiceWithhold.firstWithheldSeq - 1)
           : maxSeq;
       await applyMarkRead(db, "chat", c.id, c.lastReadSeq, readUpto);
-      // 未返信数は、読み込み済みの発言行から数える（同じ表の再読み込みをしない）。
-      const un = unrepliedFromRows(
-        msgs.filter((m) => m.speaker === "user"),
-        await lastDoneUpto(db, "chat", c.id),
-      );
       const { active, latest } = await resolveRequestState(db, "chat", c.id);
-      const { info, draft } = await resolveInfoAndDraft(db, "chat", c.id, active, latest, un.count);
+      const { info, draft } = await resolveInfoAndDraft(db, "chat", c.id, active, latest, counts[0]?.count ?? 0);
       const segDates = segmentDateLabels(msgs);
       return {
+        has_older: window.more,
         character: {
           id: c.id,
           name: c.name,

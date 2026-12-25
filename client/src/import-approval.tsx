@@ -133,7 +133,7 @@ function ImportApprovalSheet({
     onError: (e) => setError(errMsg(e, T.importApproval.rejectFailed)),
   });
   const approveAll = useMutation({
-    mutationFn: async () => await api.approveAllPendingImports({}),
+    mutationFn: async () => await api.approveAllPendingImports({ ids: items.map(item => item.id) }),
     onSuccess: (r) => {
       invalidate();
       const notes: string[] = [];
@@ -147,7 +147,7 @@ function ImportApprovalSheet({
     onError: (e) => setError(errMsg(e, T.importApproval.approveFailed)),
   });
   const rejectAll = useMutation({
-    mutationFn: async () => await api.rejectAllPendingImports({}),
+    mutationFn: async () => await api.rejectAllPendingImports({ ids: items.map(item => item.id) }),
     onSuccess: (r) => {
       invalidate();
       if (r.failures.length > 0) {

@@ -7,7 +7,7 @@
 import { defineAction, z } from "@hatch/space-sdk";
 import type { Ctx } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, gte, inArray } from "drizzle-orm";
 import * as schema from "./schema";
 import { deviceKeyArg, okResponse } from "./action-shared";
 import { addAppLog } from "./app-log";
@@ -834,6 +834,7 @@ export const voiceActions = {
     request: z.object({
       target_kind: z.enum(["chat", "group"]),
       target_id: z.number().int().positive(),
+      from_seq: z.number().int().nonnegative().optional(),
     }),
     response: z.object({
       enabled: z.boolean(),
@@ -885,23 +886,9 @@ export const voiceActions = {
     async handler(ctx, args) {
       const db = getDb(ctx);
       const settings = await readVoiceSettings(db);
-      let target: CharacterRow | GroupRow;
-      let messages: (typeof schema.messages.$inferSelect | typeof schema.groupMessages.$inferSelect)[];
-      if (args.target_kind === "chat") {
-        target = await getCharacterOrThrow(db, args.target_id);
-        messages = await db
-          .select()
-          .from(schema.messages)
-          .where(eq(schema.messages.characterId, args.target_id))
-          .orderBy(asc(schema.messages.seq));
-      } else {
-        target = await getGroupOrThrow(db, args.target_id);
-        messages = await db
-          .select()
-          .from(schema.groupMessages)
-          .where(eq(schema.groupMessages.groupId, args.target_id))
-          .orderBy(asc(schema.groupMessages.seq));
-      }
+      const target = args.target_kind === "chat"
+        ? await getCharacterOrThrow(db, args.target_id)
+        : await getGroupOrThrow(db, args.target_id);
       const group = args.target_kind === "group" ? (target as GroupRow) : null;
       const base = {
         enabled: settings.enabled,
@@ -929,6 +916,16 @@ export const voiceActions = {
       if (!settings.enabled) {
         return { ...base, tool_available: false, items: [], batches: [] };
       }
+      // 音声が無効なら履歴を読まない。表示範囲内の直近1000件に限る。
+      const from = args.from_seq ?? 0;
+      const messages = args.target_kind === "chat"
+        ? await db.select().from(schema.messages)
+          .where(and(eq(schema.messages.characterId, args.target_id), gte(schema.messages.seq, from)))
+          .orderBy(desc(schema.messages.seq)).limit(1000)
+        : await db.select().from(schema.groupMessages)
+          .where(and(eq(schema.groupMessages.groupId, args.target_id), gte(schema.groupMessages.seq, from)))
+          .orderBy(desc(schema.groupMessages.seq)).limit(1000);
+      messages.reverse();
       const availability = await checkVoiceAvailability(ctx, db);
       // 音声生成ツールが無い環境でもSE再生モードの吹き出しは出す。
       // 読み上げの吹き出しは従来通り出さない。
@@ -943,7 +940,15 @@ export const voiceActions = {
       for (const job of jobs) {
         if (!jobByMessage.has(job.messageId)) jobByMessage.set(job.messageId, job);
       }
-      const characterRows = await db.select().from(schema.characters);
+      const speakers = new Set<number>();
+      for (const message of messages) {
+        if ("guestCharacterId" in message) {
+          const id = message.characterId ?? message.guestCharacterId;
+          if (id != null) speakers.add(id);
+        }
+      }
+      const characterRows = args.target_kind === "chat" ? [target as CharacterRow]
+        : speakers.size ? await db.select().from(schema.characters).where(inArray(schema.characters.id, [...speakers])) : [];
       const characterById = new Map(characterRows.map((c) => [c.id, c]));
       await ensureBuiltinSoundEffect(ctx, db);
       const seRows = await db.select().from(schema.soundEffects);
@@ -977,7 +982,7 @@ export const voiceActions = {
       // 引き直さない）。
       const speakerImageUrlByCharacterId = new Map<number, string | null>();
       // 直近1000件までを対象にする（それより古い吹き出しにはボタンを出さない）。
-      for (const message of messages.slice(-1000)) {
+      for (const message of messages) {
         const resolution = await resolveSpeaker(
           { db, settings, availability, allowAssign: false, purpose: "state" },
           args.target_kind,

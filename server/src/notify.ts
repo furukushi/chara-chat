@@ -175,7 +175,6 @@ export async function notifyErrorStopped(db: Db, notice: ErrorStoppedNotice): Pr
   const last = sent[notice.key];
   if (last !== undefined && now - last < window) return false;
   sent[notice.key] = now;
-  await setMeta(db, ERROR_NOTIFY_SENT_KEY, JSON.stringify(sent));
   const excerpt = errorDetailExcerpt(notice.detail ?? "");
   const reasonText =
     errorReasonLabel(notice.reason) === notice.reason
@@ -186,6 +185,7 @@ export async function notifyErrorStopped(db: Db, notice: ErrorStoppedNotice): Pr
     `error:${notice.key}`,
     `【キャラクターチャット】${notice.what}がエラーで止まっています。理由: ${reasonText}${excerpt ? `。詳細: ${excerpt}` : ""}。アプリを開いて確認してください。${notice.hint ?? ""}`,
   );
+  await setMeta(db, ERROR_NOTIFY_SENT_KEY, JSON.stringify(sent));
   return true;
 }
 

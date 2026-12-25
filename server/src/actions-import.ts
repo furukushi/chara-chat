@@ -366,20 +366,12 @@ export const importActions = {
       const rows = await listPendingImportRows(db);
       const items = [];
       for (const row of rows) {
-        const character = await findCharacter(db, row.characterId);
-        if (!character) continue;
-        let diffCount = 0;
-        try {
-          const parsed = JSON.parse(row.diffJson) as unknown;
-          if (Array.isArray(parsed)) diffCount = parsed.length;
-        } catch {
-          diffCount = 0;
-        }
+        if (row.displayName == null) continue;
         items.push({
           id: row.id,
           character_id: row.characterId,
-          character_name: character.displayName,
-          diff_count: diffCount,
+          character_name: row.displayName,
+          diff_count: row.diffCount,
           updated_at: row.updatedAt.toISOString(),
         });
       }
@@ -484,7 +476,7 @@ export const importActions = {
 
   approveAllPendingImports: defineAction({
     description: "取り込み待ちを全て承認し、各キャラへ設定・カテゴリ・画像の変更を取り入れます。1件の失敗で全体は止めず、失敗したキャラ名と理由を failures に返します（失敗分は取り込み待ちに残ります）。",
-    request: z.object({}),
+    request: z.object({ ids: z.array(z.number().int().positive()).optional() }),
     response: z.object({
       ok: z.literal(true),
       approved: z.number(),
@@ -494,7 +486,7 @@ export const importActions = {
     }),
     // 画像取得の内部アドレス遮断（名前解決）と、JSONのトリミング範囲の適用（cropImage）に privileged を使う。
     privileged: [privileged.resolveHostAddresses, privileged.cropImage],
-    async handler(ctx): Promise<{
+    async handler(ctx, args): Promise<{
       ok: true;
       approved: number;
       image_failed_count: number;
@@ -502,19 +494,19 @@ export const importActions = {
       failures: { name: string; reason: string }[];
     }> {
       const db = getDb(ctx);
-      const rows = await listPendingImportRows(db);
+      const selected = args.ids ? new Set(args.ids) : null;
+      const rows = (await listPendingImportRows(db)).filter(row => !selected || selected.has(row.id));
       let approved = 0;
       let imageFailed = 0;
       const failures: { name: string; reason: string }[] = [];
       for (const row of rows) {
-        const character = await findCharacter(db, row.characterId);
         try {
           const r = await approvePendingImport(ctx, db, row.id);
           approved++;
           if (r.imageStatus === "failed_kept_existing" || r.imageStatus === "failed") imageFailed++;
         } catch (e) {
           failures.push({
-            name: character?.displayName ?? "",
+            name: row.displayName ?? "",
             reason: e instanceof Error ? e.message : String(e),
           });
         }
@@ -527,31 +519,31 @@ export const importActions = {
 
   rejectAllPendingImports: defineAction({
     description: "取り込み待ちを全て却下します。どのキャラも設定・カテゴリ・画像を変更せず、同じ版は次回の一括取り込みで再表示されません。",
-    request: z.object({}),
+    request: z.object({ ids: z.array(z.number().int().positive()).optional() }),
     response: z.object({
       ok: z.literal(true),
       rejected: z.number(),
       remaining: z.number(),
       failures: z.array(z.object({ name: z.string(), reason: z.string() })),
     }),
-    async handler(ctx): Promise<{
+    async handler(ctx, args): Promise<{
       ok: true;
       rejected: number;
       remaining: number;
       failures: { name: string; reason: string }[];
     }> {
       const db = getDb(ctx);
-      const rows = await listPendingImportRows(db);
+      const selected = args.ids ? new Set(args.ids) : null;
+      const rows = (await listPendingImportRows(db)).filter(row => !selected || selected.has(row.id));
       let rejected = 0;
       const failures: { name: string; reason: string }[] = [];
       for (const row of rows) {
-        const character = await findCharacter(db, row.characterId);
         try {
           await rejectPendingImport(ctx, db, row.id);
           rejected++;
         } catch (e) {
           failures.push({
-            name: character?.displayName ?? "",
+            name: row.displayName ?? "",
             reason: e instanceof Error ? e.message : String(e),
           });
         }

@@ -1560,10 +1560,20 @@ novel: NovelRow,
 sceneNos: number[],
 reason: string,
 ): Promise<number[]> {
-const scenes = await novelScenes(db, novel.id);
-const valid = [...new Set(sceneNos)].filter((no) => scenes.some((s) => s.sceneNo === no)).sort((a, b) => a - b);
-if (!valid.length) throw new Error("再点検できるシーンがありません");
+if (novel.lengthTier === "scene" || !["overall", "style"].includes(novel.polishStage)) {
+  throw new Error("全体チェック・文体チェック中の作品だけ再点検を予約できます");
+}
 const data = polishDataOf(novel);
+const scenes = await novelScenes(db, novel.id);
+const [chapter] = data.target_chapter_no ? await db.select({ id: schema.novelChapters.id })
+  .from(schema.novelChapters).where(and(eq(schema.novelChapters.novelId, novel.id),
+    eq(schema.novelChapters.chapterNo, data.target_chapter_no))) : [];
+const valid = [...new Set(sceneNos)];
+if (!valid.length || valid.some(no => !scenes.some(s => s.sceneNo === no &&
+    (!data.target_chapter_no || chapter?.id === s.chapterId)))) {
+  throw new Error("推敲の対象範囲に含まれないシーンがあります");
+}
+valid.sort((a,b) => a - b);
 const problems = data.problems.filter(
   (p) => !(valid.includes(p.scene_no) && isInputIncompleteText(p.issue)),
 );

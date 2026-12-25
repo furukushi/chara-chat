@@ -363,7 +363,10 @@ export const reviewActions = {
       // （承認待ちの間待たされている pending も含む）。自動レビューは
       // 廃止済みで実行されず、自動作成の履歴行は完了分だけのため除く。
       const inProgressRows = await db
-        .select()
+        .select({
+          id: schema.reviews.id, characterId: schema.reviews.characterId, reviewKind: schema.reviews.reviewKind,
+          targetKind: schema.reviews.targetKind, status: schema.reviews.status,
+        })
         .from(schema.reviews)
         .where(
           and(
@@ -374,7 +377,7 @@ export const reviewActions = {
         .orderBy(asc(schema.reviews.id));
       const charIds = [...new Set([...rows, ...inProgressRows].map((r) => r.characterId))];
       const chars = charIds.length
-        ? await db.select().from(schema.characters).where(inArray(schema.characters.id, charIds))
+        ? await db.select({ id: schema.characters.id, displayName: schema.characters.displayName }).from(schema.characters).where(inArray(schema.characters.id, charIds))
         : [];
       const nameById = new Map(chars.map((c) => [c.id, c.displayName]));
       const revRows = rows.length

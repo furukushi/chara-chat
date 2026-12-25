@@ -1,5 +1,5 @@
 import type { Ctx } from "@hatch/space-sdk";
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { addAppLog } from "./app-log";
 import { objVal, findCharacter } from "./core";
@@ -179,11 +179,13 @@ async function deletePendingRow(ctx: Ctx, db: Db, row: PendingImportRow, keepIma
   }
 }
 
-export async function listPendingImportRows(db: Db): Promise<PendingImportRow[]> {
-  return db
-    .select()
-    .from(schema.pendingImportUpdates)
-    .orderBy(asc(schema.pendingImportUpdates.id));
+export async function listPendingImportRows(db: Db) {
+  const row = schema.pendingImportUpdates;
+  return db.select({
+    id: row.id, characterId: row.characterId, updatedAt: row.updatedAt,
+    displayName: schema.characters.displayName,
+    diffCount: sql<number>`case when json_valid(${row.diffJson}) then coalesce(json_array_length(${row.diffJson}), 0) else 0 end`,
+  }).from(row).leftJoin(schema.characters, eq(schema.characters.id, row.characterId)).orderBy(asc(row.id));
 }
 
 /**
@@ -337,11 +339,12 @@ export async function stagePendingImport(
   };
   let pendingId: number;
   if (prev) {
-    await db
-      .update(schema.pendingImportUpdates)
-      .set(values)
-      .where(eq(schema.pendingImportUpdates.id, prev.id));
-    pendingId = prev.id;
+    // 差分画面を開いたまま別の候補に更新されても、古いIDで新しい内容を承認させない。
+    const [, inserted] = await db.batch([
+      db.delete(schema.pendingImportUpdates).where(eq(schema.pendingImportUpdates.id, prev.id)),
+      db.insert(schema.pendingImportUpdates).values(values).returning({ id: schema.pendingImportUpdates.id }),
+    ]);
+    pendingId = inserted[0]!.id;
     if (prev.imageBlobKey && prev.imageBlobKey !== stagedImage?.key) {
       try {
         await ctx.blobs.delete(prev.imageBlobKey);

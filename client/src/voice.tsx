@@ -119,10 +119,11 @@ function usePrepareVoiceSamples(
  * 自動生成は返信が生成されたタイミングでサーバ側が行うため、
  * 開いた時には依頼しない。
  */
-export function useVoiceState(targetKind: "chat" | "group", targetId: number) {
+export function useVoiceState(targetKind: "chat" | "group", targetId: number, fromSeq: number | undefined) {
   const query = useQuery({
-    queryKey: ["voice-state", targetKind, targetId],
-    queryFn: () => api.getVoiceState({ target_kind: targetKind, target_id: targetId }),
+    queryKey: ["voice-state", targetKind, targetId, fromSeq],
+    enabled: fromSeq !== undefined,
+    queryFn: () => api.getVoiceState({ target_kind: targetKind, target_id: targetId, from_seq: fromSeq }),
     refetchInterval: (q) => {
       const items = q.state.data?.items ?? [];
       return items.some((i) => i.status === "queued" || i.status === "running") ? 3000 : 15000;

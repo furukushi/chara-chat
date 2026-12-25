@@ -335,6 +335,7 @@ export function useMessageReveal(args: {
 
   const mountTimeRef = useRef(Date.now());
   const baselineRef = useRef(false);
+  const oldestSeqRef = useRef(0);
   const knownIdsRef = useRef<Set<number>>(new Set());
   // この画面で既に出した生成発言。サーバ側の保留情報が少し古くても、
   // 表示済みの吹き出しを再び伏せないために使う。
@@ -821,6 +822,7 @@ export function useMessageReveal(args: {
     }
     baselineRef.current = true;
     setBaselineDone(true);
+    oldestSeqRef.current = messages[0]?.seq ?? 0;
     knownIdsRef.current = new Set(messages.map((m) => m.id));
     if (!eligible) return;
     const withheldIds = new Set(args.serverWithheldIds);
@@ -869,7 +871,10 @@ export function useMessageReveal(args: {
     if (!baselineRef.current || !messagesLoaded) return;
     const currentIds = new Set(messages.map((m) => m.id));
     queueRef.current = queueRef.current.filter((s) => currentIds.has(s.id));
-    const fresh = messages.filter((m) => !knownIdsRef.current.has(m.id));
+    // 上へスクロールして先頭に追加された過去の返信は新着として再生しない。
+    const oldest = oldestSeqRef.current;
+    oldestSeqRef.current = messages[0]?.seq ?? 0;
+    const fresh = messages.filter((m) => !knownIdsRef.current.has(m.id) && m.seq >= oldest);
     if (!fresh.length) return;
     for (const m of fresh) knownIdsRef.current.add(m.id);
     const immediate = fresh.filter((m) => m.selfTyped || m.topic);

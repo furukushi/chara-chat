@@ -86,3 +86,14 @@ test("中間省略は先頭と末尾を残し、バイト上限に収まる", ()
   assert.ok(out.startsWith("先頭の行"));
   assert.ok(out.endsWith("末尾の行"));
 });
+
+test("本文内の見出しから後ろも保護し、後続のキャラ設定を圧縮する", () => {
+  const body = "## 検査対象 シーン1\n序文\n## 冬の記録\n" + "本文".repeat(900);
+  const result = fitPromptToByteLimit("", body + "\n## 登場キャラの設定\n" + "設定".repeat(3000), 6500);
+  assert.ok(result.bytes <= 6500);
+  assert.ok(result.user.includes(body));
+});
+
+test("短い作品の台詞や作中のJSONを入力不備として扱わない", () => {
+  assert.equal(detectInputIncompleteOutput('===シーン1===\n「入力不備だって？」\n{"status":"input_incomplete"}\n===要約1===\n通知を読む。'), null);
+});

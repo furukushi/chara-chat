@@ -64,6 +64,8 @@ export function isInputIncompleteText(text: string): boolean {
 export function detectInputIncompleteOutput(output: string): string | null {
   const trimmed = output.trim();
   // コードフェンス付きでも拾えるよう、最初の { から最後の } を試す。
+  // 本文・要約を含む正規のシーン出力内に登場する申告文やJSONは作中の文章。
+  if (/^===(?:シーン[0-9]+|意図|修正なし)===/u.test(trimmed)) return null;
   const start = trimmed.indexOf("{");
   const end = trimmed.lastIndexOf("}");
   if (start >= 0 && end > start) {
@@ -164,7 +166,10 @@ function splitSections(user: string): Section[] {
     }
   };
   for (const line of lines) {
-    if (/^##\s/.test(line)) {
+    // 作中の Markdown 見出しで保護対象の本文が別節に分断されるのを防ぐ。
+    const inBody = /^(検査対象 シーン|修正するシーン|直前シーンの全文)/.test(heading);
+    const nextSection = /^## (検査対象 シーン\d+|問題点|利用者からの指示|作品メモ（執筆の前提）|作品全体の分量|登場キャラの設定|機械計測|前のシーンの末尾|次のシーンの冒頭|この場面の前提|今回書く範囲)/.test(line);
+    if (/^##\s/.test(line) && (!inBody || nextSection)) {
       flush();
       heading = line.replace(/^##\s*/, "").trim();
       buf = [line];

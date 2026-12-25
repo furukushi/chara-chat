@@ -2,7 +2,7 @@ import { removeCatchphrase } from "./speech";
 import { defineAction, z } from "@hatch/space-sdk";
 import type { Ctx } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
-import { and, asc, eq, inArray, ne } from "drizzle-orm";
+import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import * as schema from "./schema";
 import { okResponse } from "./action-shared";
 import { addAppLog } from "./app-log";
@@ -256,7 +256,9 @@ const draftSummaryOut = z.object({
   resume_at: z.string(),
 });
 
-function draftSummary(d: CharacterCreateDraftRow) {
+function draftSummary(d: Pick<CharacterCreateDraftRow,
+  "id" | "targetCharacterId" | "name" | "status" | "phase" | "failReason" | "imageBase64" | "createdAt" | "failDetail" | "finishedAt"
+>) {
   return {
     id: d.id,
     target_character_id: d.targetCharacterId,
@@ -377,8 +379,14 @@ export const characterCreateActions = {
     response: z.object({ drafts: z.array(draftSummaryOut) }),
     async handler(ctx) {
       const db = getDb(ctx);
+      const d = schema.characterCreateDrafts;
       const rows = await db
-        .select()
+        .select({
+          id: d.id, targetCharacterId: d.targetCharacterId, name: d.name, status: d.status,
+          phase: d.phase, failReason: d.failReason, createdAt: d.createdAt, finishedAt: d.finishedAt,
+          failDetail: sql<string>`case when ${d.status} = 'rate_wait' then ${d.failDetail} else '' end`,
+          imageBase64: sql<string>`substr(${d.imageBase64}, 1, 1)`,
+        })
         .from(schema.characterCreateDrafts)
         .where(ne(schema.characterCreateDrafts.status, "approved"))
         .orderBy(asc(schema.characterCreateDrafts.id));

@@ -851,9 +851,12 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
     setNovelPage(0);
   };
   const [showImport, setShowImport] = useState(false);
+  const [expanded, setExpanded] = useState("");
+  const pageKey = `${sort}/${novelPage}`;
+  const take = expanded === pageKey ? NOVEL_PAGE_SIZE : 6;
   const novels = useQuery({
-    queryKey: ["novels", sort],
-    queryFn: () => api.listNovels({ sort }),
+    queryKey: ["novels", sort, novelPage, take],
+    queryFn: () => api.listNovels({ sort, page: novelPage, page_size: NOVEL_PAGE_SIZE, take }),
     // タブを開くたびの再取得を避ける: 先読み済み・直前に
     // 取得済みの一覧はそのまま表示し、15秒経ってから裏で取り直す。
     staleTime: 15000,
@@ -879,9 +882,19 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
   // キャラ一覧の全件取得を待たない。応答前は呼び出し側の既知の値を使う。
   const createDisabled = (novels.data?.has_characters ?? hasCharacters) !== true;
   const items: NovelItem[] = novels.data?.novels ?? [];
-  const novelPageCount = Math.max(1, Math.ceil(items.length / NOVEL_PAGE_SIZE));
+  const total = novels.data?.total ?? 0;
+  const novelPageCount = Math.max(1, Math.ceil(total / NOVEL_PAGE_SIZE));
   const safeNovelPage = Math.min(novelPage, novelPageCount - 1);
-  const pageItems = items.slice(safeNovelPage * NOVEL_PAGE_SIZE, safeNovelPage * NOVEL_PAGE_SIZE + NOVEL_PAGE_SIZE);
+  const pageItems = items;
+  useEffect(() => {
+    if (!novels.data || novels.isPlaceholderData) return;
+    if (safeNovelPage !== novelPage) {
+      sessionNovelPage = safeNovelPage;
+      setNovelPage(safeNovelPage);
+    } else if (take < NOVEL_PAGE_SIZE && total > novelPage * NOVEL_PAGE_SIZE + take) {
+      setExpanded(pageKey);
+    }
+  }, [novels.data, novels.isPlaceholderData, safeNovelPage, novelPage, take, total, pageKey]);
   return (
     <section aria-label={T.novel.sectionAria}>
       <div className="mt-4 flex items-center justify-between">
@@ -1016,7 +1029,7 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
           </button>
         ))}
       </div>
-      <PageNav page={safeNovelPage} pageCount={novelPageCount} total={items.length} onChange={changeNovelPage} />
+      <PageNav page={safeNovelPage} pageCount={novelPageCount} total={total} onChange={changeNovelPage} />
     </section>
   );
 }

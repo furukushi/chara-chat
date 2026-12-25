@@ -1,6 +1,7 @@
+import { historyWindow, messageCount } from "./history-window";
 import { defineAction, z } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, gt, gte, inArray } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import { flavorTitle } from "./flavor";
@@ -15,7 +16,7 @@ import { applyMarkRead, resolveRequestState, resolveInfoAndDraft, activeRequest,
 import { FLAVOR_TEXT_MAX, FLAVOR_MAX_PER_TARGET } from "./schedule-io";
 import { createRandomGroup } from "./scheduling";
 import { recordUserPost, runSignalAll, finishPost } from "./signal";
-import { requestInfoOut, draftOut, regenBatchOut, groupMemberRows, charImageUrl, unrepliedFromRows, lastDoneUpto, segmentDateLabels } from "./state-builders";
+import { requestInfoOut, draftOut, regenBatchOut, groupMemberRows, charImageUrl, lastDoneUpto, segmentDateLabels } from "./state-builders";
 import { effectiveFriendliness, rollGaugeLevel } from "./friendliness";
 import { effectiveTone } from "./tone";
 import { isTopicPending } from "./topics";
@@ -150,10 +151,14 @@ export const groupActions = {
   getGroupState: defineAction({
     description: "グループチャットの参加者・ログ・リクエスト状態を返します。members には現在の参加者（in_group=true）に加え、参加者変更で外れた元参加者も in_group=false で含めます（過去の発言の名前・画像の参照用。生成には参加しません）。過去のゲスト発言（ゲスト機能は削除済みで新規生成では出ません）には、guest_character_id と、そのキャラの画像URL・テーマカラー（guest_image_url / guest_theme_color）が付く場合があります（過去発言のアイコン表示用）。device_key を渡し、その端末で新しい返信の自動再生がONかつこのグループの音声が自動生成の場合は、voice_autoplay_eligible=true と、音声自動生成が終わるまで表示を伏せる発言・バッチ（voice_withheld_message_ids / voice_withheld_request_ids）を返し、既読化も保留バッチの手前で止めます。",
     request: z.object({
+      recent: z.boolean().optional(),
+      history_before: z.number().int().positive().optional(),
+      history_from: z.number().int().positive().optional(),
       group_id: z.number().int().positive(),
       device_key: z.string().max(128).optional(),
     }),
     response: z.object({
+      has_older: z.boolean(),
       group: z.object({ id: z.number(), name: z.string(), status: z.string() }),
       // お気に入り: グループ設定メニューの登録／解除の現在値。
       is_favorite: z.boolean(),
@@ -304,11 +309,16 @@ export const groupActions = {
       for (const m of memberRows) {
         members.push(await memberElement(m.characterId, m.character, true, m.friendlinessOverride, m.toneOverride));
       }
-      const msgs = await db
-        .select()
-        .from(schema.groupMessages)
-        .where(eq(schema.groupMessages.groupId, g.id))
-        .orderBy(asc(schema.groupMessages.seq));
+      const log = schema.groupMessages;
+      const owner = eq(log.groupId, g.id);
+      const [window, done] = await Promise.all([
+        historyWindow(db, "group", g.id, g.lastReadSeq, args),
+        lastDoneUpto(db, "group", g.id),
+      ]);
+      const [msgs, counts] = await Promise.all([
+        db.select().from(log).where(and(owner, gte(log.seq, window.from))).orderBy(log.seq),
+        db.select({ count: messageCount }).from(log).where(and(owner, gt(log.seq, done), eq(log.kind, "user"), eq(log.aiAuthored, 0))),
+      ]);
       // 元参加者の参照: 参加者変更で外れたキャラは会話には参加しないが、
       // 過去の発言の名前・画像は引き続き参照できるよう、発言履歴に残っている
       // キャラを in_group=false で members に含める。生成の対象にはならない
@@ -367,16 +377,11 @@ export const groupActions = {
           ? Math.min(maxSeq, voiceWithhold.firstWithheldSeq - 1)
           : maxSeq;
       await applyMarkRead(db, "group", g.id, g.lastReadSeq, readUpto);
-      // 未返信数は、読み込み済みの発言行から数える（同じ表の再読み込みをしない）。
-      // AIが書いた利用者の続き発言は未返信に数えない（groupUnreplied と同じ）。
-      const un = unrepliedFromRows(
-        msgs.filter((m) => m.kind === "user" && m.aiAuthored !== 1),
-        await lastDoneUpto(db, "group", g.id),
-      );
       const { active, latest } = await resolveRequestState(db, "group", g.id);
-      const { info, draft } = await resolveInfoAndDraft(db, "group", g.id, active, latest, un.count);
+      const { info, draft } = await resolveInfoAndDraft(db, "group", g.id, active, latest, counts[0]?.count ?? 0);
       const segDates = segmentDateLabels(msgs);
       return {
+        has_older: window.more,
         group: { id: g.id, name: g.name, status: g.status },
         is_favorite: g.isFavorite === 1,
         friendliness_level: g.friendlinessLevel,

@@ -40,7 +40,7 @@ let sessionGroupFavoritesOnly = false;
 // 個人一覧の「お気に入りのみ表示」絞り込み。既定は OFF。セッション内に保持する。
 let sessionCharFavoritesOnly = false;
 
-// 個人一覧のページ位置（100人/ページ）。100人以下では
+// 個人一覧のページ位置（30人/ページ）。100人以下では
 // ページ送り自体を出さない。画面遷移で失われないようセッション内に保持する。
 let sessionCharPage = 0;
 
@@ -56,17 +56,10 @@ let sessionHomeTab: HomeTab = "personal";
 // 個人タブの初回表示:
 // 全件取得（listHome）の完了を待たず、サーバが最終表示順のまま返す
 // listHomeCharacters を小さな単位で取得し、届いた分から表示する。
-// 最初の単位は画面1〜2枚分の20人、以降は30人ずつ増やす（全件を
-// 一気に待たない）。全件取得は逐次表示が終わってから少し遅らせて
-// 裏で取り、届いたら通常表示へ切り替わる（セルは同じ高さ・同じ
-// キーで引き継ぐ）。
-const CHAR_CHUNK_FIRST = 20;
-const CHAR_CHUNK_STEP = 30;
-
-// 個人一覧の1ページの人数。検索・カテゴリ
-// 絞り込み・並び替えを適用した後の列をこの人数ごとにページ分けし、
-// 初回取得はそのページ分を1回で取る。
-const CHAR_PAGE_SIZE = 100;
+// 初回は画面上部だけ先に描画し、残りと定期更新は表示ページ内に限定する。
+const CHAR_CHUNK_FIRST = 8;
+const CHAR_PAGE_SIZE = 30;
+const CHAR_CHUNK_STEP = CHAR_PAGE_SIZE - CHAR_CHUNK_FIRST;
 
 // グループ一覧の1ページの件数。逐次表示（listHomeGroups）も
 // 表示中ページ分だけをこの件数で取得する。
@@ -573,7 +566,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // カテゴリ絞り込み・並び替えと併用する（displayedCharacters の算出で重ねる）。
   const [searchQuery, setSearchQuery] = useState("");
   const [sort, setSort] = useState<CharSort>(() => sessionSort ?? "newest");
-  // 逐次取得の条件と途中状態（初回表示のみ。全件取得が済んだ後は使わない）。
+  // 表示中のページの取得条件と途中状態。
   // 条件の sort は、セッション内に選択が無ければ undefined にして
   // 保存済みの表示設定をサーバ側で使わせる。
   const [chunkParams, setChunkParams] = useState<ChunkParams>(() => ({
@@ -584,11 +577,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     page: sessionCharPage,
   }));
   const [chunkLoad, setChunkLoad] = useState<ChunkLoad | null>(null);
-  // 全件取得（listHome）を始めてよいか。逐次取得が終わるまでは始めず、
-  // 先頭の単位の表示を全件取得と競合させない。逐次取得が終わっても
-  // 少し遅らせて裏で取り、表示直後の画像読み込み等と競合させない。
-  // グループタブへ移った時と、逐次取得に失敗した時は待たずに始める。
-  // 小説タブでは始めない（作品一覧は listNovels だけで表示できる）。
+  // 全件は書き出しと分割取得の失敗時に限る。
   const [fullHomeWanted, setFullHomeWanted] = useState(false);
   const home = useQuery({
     queryKey: ["home"],
@@ -610,12 +599,10 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     // 無効化するため、そちらの最新化は従来通り）。
     staleTime: 15000,
     refetchOnWindowFocus: false,
-    // 再入場時はキャッシュがあるため逐次取得が走らず、fullHomeWanted は false のまま。
-    // グループタブは軽量の listHomeGroups で完結させ、70体全件の listHome は
-    // 失敗時のフォールバック以外では起動しない。
-    enabled: (query) => fullHomeWanted || query.state.data !== undefined,
+    // 書き出しやエラー復旧だけで全件取得を使う。
+    enabled: fullHomeWanted,
   });
-  const homeLoaded = home.data != null;
+  const homeLoaded = fullHomeWanted && home.data != null;
   // 一覧表示直後に表紙30件分の画像デコードが走り、表示消失の
   // 引き金になり得るため。小説タブを開いた時に通常取得する。
   const [showOtherMenu, setShowOtherMenu] = useState(false);
@@ -660,7 +647,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // 逐次取得中は新しい条件で取り直す（restartChunkLoad は定義位置の都合で
   // ここでは呼べないため、切り替え処理は下の changeCharFavoritesOnly）。
   const [charFavoritesOnly, setCharFavoritesOnly] = useState(sessionCharFavoritesOnly);
-  // 個人一覧のページ（100人/ページ）。検索・カテゴリ絞り込み・並び替えを
+  // 個人一覧のページ（30人/ページ）。検索・カテゴリ絞り込み・並び替えを
   // 変えた時は先頭ページへ戻す（resetCharPage）。
   const [charPage, setCharPage] = useState(sessionCharPage);
   const resetCharPage = () => {
@@ -686,7 +673,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     setCollapsedCategorySections(next);
   };
   // 逐次取得の実行: 個人タブで全件データがまだ無い間、条件（chunkParams）の
-  // 表示中ページの先頭から単位ごとに取得して追加表示する（100人/ページの
+  // 表示中ページの先頭から単位ごとに取得して追加表示する（30人/ページの
   // ページ分けは検索・絞り込み・並び替え適用後の列に対して行う）。
   // タブを離れたら中断し、戻ったら届いた分から再開する。条件が変わったら
   // そのページの先頭から取り直す。
@@ -716,7 +703,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
         while (!cancelled && (total === null || fetchedCount < (pageTarget() ?? 0))) {
           const target = pageTarget();
           const limit = Math.min(
-            fetchedCount === 0 ? CHAR_CHUNK_FIRST : CHAR_CHUNK_STEP,
+            fetchedCount === 0 ? (prev?.done && prev.params.page === chunkParams.page ? CHAR_PAGE_SIZE : CHAR_CHUNK_FIRST) : CHAR_CHUNK_STEP,
             target === null ? CHAR_PAGE_SIZE : target - fetchedCount,
           );
           const res = await api.listHomeCharacters({
@@ -784,15 +771,6 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       cancelled = true;
     };
   }, [chunkParams, homeTab, homeLoaded]);
-  // 逐次取得が終わったら、全件取得を少し遅らせて裏で始める。
-  // 表示は逐次取得分で既に完結しているため、全件取得はグループ
-  // タブや定期更新のための先読みとして扱う。
-  const chunkDone = chunkLoad?.done === true;
-  useEffect(() => {
-    if (!chunkDone || homeLoaded || fullHomeWanted) return;
-    const timer = window.setTimeout(() => setFullHomeWanted(true), 800);
-    return () => window.clearTimeout(timer);
-  }, [chunkDone, homeLoaded, fullHomeWanted]);
   // 逐次取得中に検索・絞り込み・並び替え・ページが変わったら、新しい条件で
   // そのページの先頭から取り直す。全件データがある時は画面側の
   // 絞り込み・並び替え・ページ分けだけで即座に反映できるため何もしない。
@@ -861,6 +839,22 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     // changeGroupPage はセッション内ストアと state の更新だけ。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [homeLoaded, homeTab, groupPage, groupFavoritesOnly, groupChunkSeq]);
+  // 承認・削除などによる ["home"] の無効化と定期更新を表示ページだけで受ける。
+  const currentRows = homeTab === "personal" ? chunkLoad?.items : groupChunk?.items;
+  const quickRefresh = currentRows?.some(row => row.voice_generating || row.last_message_preview_hidden);
+  useQuery({
+    queryKey: ["home", "visible", homeTab],
+    enabled: !fullHomeWanted && homeTab !== "novel",
+    initialData: 0,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchInterval: homeTab === "personal" && chunkLoad?.params !== chunkParams ? false : quickRefresh ? 3000 : 20000,
+    queryFn: () => {
+      if (homeTab === "personal") setChunkParams(prev => ({ ...prev }));
+      else setGroupChunkSeq(seq => seq + 1);
+      return Date.now();
+    },
+  });
   // スケジューリング: 一覧と編集シート。
   const schedulesQuery = useQuery({ queryKey: ["schedules"], queryFn: () => api.listSchedules({}), refetchInterval: 30000, refetchOnWindowFocus: false, enabled: homeTab === "group" });
   const [scheduleSheet, setScheduleSheet] = useState<{ mode: "create" } | { mode: "edit"; schedule: ScheduleItem } | null>(null);
@@ -948,7 +942,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     mutationFn: async (p: { char_sort: CharSort }) => await api.saveListPrefs(p),
   });
   // 表示設定のサーバ値は、全件取得より先に逐次取得の最初の単位でも届く。
-  const serverSort = home.data?.char_sort ?? chunkLoad?.prefs?.sort;
+  const serverSort = homeLoaded ? home.data?.char_sort : chunkLoad?.prefs?.sort;
   // サーバ保存の並び替えは描画前に反映する（useLayoutEffect）。
   // 描画後だと、初期値の並びで一瞬出てから並び替わるチカつきになる。
   useLayoutEffect(() => {
@@ -1102,10 +1096,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     onSuccess: (_data, v) => {
       queryClient.invalidateQueries({ queryKey: ["home"] });
       queryClient.invalidateQueries({ queryKey: v.kind === "chat" ? ["chat", v.id] : ["group", v.id] });
-      if (!homeLoaded) {
-        if (v.kind === "chat") restartChunkLoad({});
-        else setGroupChunkSeq((seq) => seq + 1);
-      }
+
     },
   });
   const favoriteErrorBlock = favoriteError ? (
@@ -1644,7 +1635,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   );
 
   const sheetCharacters = home.data?.characters ?? chunkLoad?.items ?? [];
-  const sheetCategories = home.data?.categories ?? chunkLoad?.categories ?? [];
+  const sheetCategories = (homeLoaded ? home.data?.categories : chunkLoad?.categories) ?? [];
   const sheets = (
     <>
       {showOtherMenu && (
@@ -2084,7 +2075,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // グループタブは表示中ページ分を先に表示し、小説タブはそのまま
   // 一覧を出す。タブ・検索・並び替え・カテゴリ・追加ボタンは
   // 読み込みを待たず操作できる（条件変更で取り直す）。
-  if (!home.data) {
+  if (!homeLoaded || !home.data) {
     const chunkItems = chunkLoad?.items ?? [];
     const chunkCategories = chunkLoad?.categories ?? [];
     // カテゴリ順かどうかは、届いた項目の実効の並び替え（prefs）が正。
@@ -2096,7 +2087,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       chunkLoad.totalCharacters != null &&
       chunkLoad.totalCharacters > 0;
     // 逐次表示中のページ送り。総数は最初の単位の応答で分かるため、
-    // それ以降は100人を超えていればグループ一覧と同じ形で出す。
+    // それ以降は1ページを超えていればグループ一覧と同じ形で出す。
     // 表示中の項目が属するページは chunkLoad.params.page が正
     // （ページ送り直後、取り直しの最初の単位が届くまでは前のページの
     // 項目が出ているため）。
@@ -2304,7 +2295,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           item,
           sectionId: null as number | null,
         }));
-  // 100人/ページのページ分け。検索・カテゴリ
+  // 30人/ページのページ分け。検索・カテゴリ
   // 絞り込み・並び替えを適用した後の列に対して分ける。カテゴリ順では
   // 出現列に対して分けるため、区画がページを跨ぐことがある（次の
   // ページの先頭でも区画見出しを出す）。100件以下ではページ送り自体を

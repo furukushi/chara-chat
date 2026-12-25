@@ -1011,9 +1011,13 @@ listNovels: defineAction({
 description:
 "小説の作品一覧を、一覧表示に必要な項目だけ返します（本文・構想・メモ・紹介文などは含みません。作品の詳細は getNovel で取ります）。各作品に状態・進捗（生成済みシーン数／全シーン数）・次回生成予定・お気に入り・要対応や再試行待ちの印が付きます。生成仕事がログイン待ち（auth_wait。GeminiはAPIキー認証待ち）・制限待ち（rate_wait）の時は work_status と、その保留を作ったエンジン work_engine（理由表示用）と、制限待ちの再開予定 work_resume_at が付きます。構想が出来上がって利用者の確認待ちの作品（status=reviewing で未完了の仕事が無く要対応でもない）には awaiting_confirmation が付きます。cover_url は一覧表示用の表紙URLで、縮小版があれば縮小版（cover_has_thumb=true）、無ければ原寸を指します。並び替えは新しい順（newest、作成が新しい作品が上）／古い順（oldest、作成が古い作品が上）／最近読んだ順（recently_read、最後に開いた作品が上）／五十音順（gojuon、タイトルの五十音順）で、既定は新しい順です。お気に入りは並び替えによらず常に前に並びます。",
 request: z.object({
+page: z.number().int().nonnegative().optional(),
+page_size: z.number().int().min(1).max(100).optional(),
+take: z.number().int().min(1).max(100).optional(),
 sort: z.enum(["newest", "oldest", "recently_read", "gojuon"]).default("newest"),
 }),
 response: z.object({
+total: z.number(),
 novels: z.array(
 z.object({
 id: z.number(),
@@ -1055,8 +1059,7 @@ const db = getDb(ctx);
 // 出す列だけを読む（seed・執筆用資料・文体見本・紹介文・推敲データ等の
 // 重い列は読まない）。表紙は縮小版があればそちらを返し、原寸（生成表紙
 // は数MB）は一覧では読ませない。
-const [rows, sceneAgg, mainRows, workRows, charCountRows] = await Promise.all([
-db
+const allRows = await db
 .select({
 id: schema.novels.id,
 title: schema.novels.title,
@@ -1073,7 +1076,28 @@ createdAt: schema.novels.createdAt,
 lastViewedAt: schema.novels.lastViewedAt,
 })
 .from(schema.novels)
-.orderBy(asc(schema.novels.id)),
+.orderBy(asc(schema.novels.id));
+// 並び替え: 新しい順は作成時刻の新しい順、最近読んだ順は最終閲覧時刻の
+// 新しい順、五十音順はタイトルの五十音順。古い順は新しい順の列を
+// そのまま逆順にする（作成時刻が同じ作品同士の並びも逆になる、
+// 従来の作成順・降順と同じ）。お気に入りは並び替えによらず常に前に
+// 寄せる（キャラ一覧の sortCharactersBy と同じ規則: 並べ替えた列を、
+// お気に入りかどうかで安定分割して前に寄せる）。
+allRows.sort((a, b) => {
+if (args.sort === "gojuon") {
+const byName = a.title.localeCompare(b.title, "ja");
+return byName !== 0 ? byName : b.createdAt.getTime() - a.createdAt.getTime();
+}
+if (args.sort === "recently_read") return (b.lastViewedAt?.getTime() ?? 0) - (a.lastViewedAt?.getTime() ?? 0) || b.createdAt.getTime() - a.createdAt.getTime();
+return b.createdAt.getTime() - a.createdAt.getTime();
+});
+if (args.sort === "oldest") allRows.reverse();
+const ordered = [...allRows.filter((n) => n.isFavorite === 1), ...allRows.filter((n) => n.isFavorite !== 1)];
+const size = args.page_size ?? 30;
+const start = Math.min(args.page ?? 0, Math.max(0, Math.ceil(ordered.length / size) - 1)) * size;
+const rows = args.page === undefined ? ordered : ordered.slice(start, start + Math.min(size, args.take ?? size));
+const ids = rows.map(n => n.id);
+const [sceneAgg, mainRows, workRows, charCountRows] = await Promise.all([
 db
 .select({
 novelId: schema.novelScenes.novelId,
@@ -1082,10 +1106,12 @@ done: sql<number>`sum(case when ${schema.novelScenes.status} = 'done' then 1 els
 bodyChars: sql<number>`coalesce(sum(case when ${schema.novelScenes.status} = 'done' then length(${schema.novelScenes.body}) else 0 end), 0)`,
 })
 .from(schema.novelScenes)
+.where(inArray(schema.novelScenes.novelId, ids))
 .groupBy(schema.novelScenes.novelId),
 db
 .select({ novelId: schema.novelMainCharacters.novelId, characterId: schema.novelMainCharacters.characterId })
 .from(schema.novelMainCharacters)
+.where(inArray(schema.novelMainCharacters.novelId, ids))
 .orderBy(asc(schema.novelMainCharacters.novelId), asc(schema.novelMainCharacters.sortOrder)),
 db
 .select({
@@ -1099,7 +1125,7 @@ finishedAt: schema.novelWorkItems.finishedAt,
 createdAt: schema.novelWorkItems.createdAt,
 })
 .from(schema.novelWorkItems)
-.where(inArray(schema.novelWorkItems.status, ["pending", "processing", "auth_wait", "rate_wait"]))
+.where(and(inArray(schema.novelWorkItems.novelId, ids), inArray(schema.novelWorkItems.status, ["pending", "processing", "auth_wait", "rate_wait"])))
 .orderBy(asc(schema.novelWorkItems.id)),
 db.select({ n: sql<number>`count(*)` }).from(schema.characters),
 ]);
@@ -1176,28 +1202,10 @@ work && work.status === "rate_wait"
 cover_url: coverUrls[i] ?? null,
 cover_has_thumb: n.coverThumbBlobKey != null,
 main_character_names: namesByNovel.get(n.id) ?? [],
-_fav: n.isFavorite,
-_created: n.createdAt.getTime(),
-_viewed: n.lastViewedAt?.getTime() ?? 0,
+
 };
 });
-// 並び替え: 新しい順は作成時刻の新しい順、最近読んだ順は最終閲覧時刻の
-// 新しい順、五十音順はタイトルの五十音順。古い順は新しい順の列を
-// そのまま逆順にする（作成時刻が同じ作品同士の並びも逆になる、
-// 従来の作成順・降順と同じ）。お気に入りは並び替えによらず常に前に
-// 寄せる（キャラ一覧の sortCharactersBy と同じ規則: 並べ替えた列を、
-// お気に入りかどうかで安定分割して前に寄せる）。
-out.sort((a, b) => {
-if (args.sort === "gojuon") {
-const byName = a.title.localeCompare(b.title, "ja");
-return byName !== 0 ? byName : b._created - a._created;
-}
-if (args.sort === "recently_read") return b._viewed - a._viewed || b._created - a._created;
-return b._created - a._created;
-});
-if (args.sort === "oldest") out.reverse();
-const ordered = [...out.filter((n) => n._fav === 1), ...out.filter((n) => n._fav !== 1)];
-return { novels: ordered.map(({ _fav, _created, _viewed, ...rest }) => rest), has_characters: (charCountRows[0]?.n ?? 0) > 0 };
+return { novels: out, total: ordered.length, has_characters: (charCountRows[0]?.n ?? 0) > 0 };
 },
 }),
 
