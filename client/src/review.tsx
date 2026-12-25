@@ -354,6 +354,10 @@ function diffPathLabel(path: string): string | null {
     "speech.structured.second_person": E.labelSecondPerson,
     "speech.structured.memo": E.labelSpeechMemo,
     "flavor.level": E.labelFlavorLevel,
+    image: "画像",
+    categories: "カテゴリ",
+    voice_profile: "音声設定",
+    settings_text: "設定本文",
   };
   if (exact[path]) return exact[path];
   const relation = path.match(/^character_relations\[(\d+)\](?:\.(.+))?$/);

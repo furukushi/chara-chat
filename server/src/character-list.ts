@@ -7,11 +7,12 @@
 // 両側で食い違うと、逐次表示の途中で順番が入れ替わってチカつく。
 // カテゴリ木（category-tree.ts）と同じく、ここへ一本化する。
 
-// 個人タブの並び替えはこの5項目だけ（昇順／降順の向きは持たない）。
-// newest = 新しい順（作成が新しいキャラが上）、oldest = 古い順
-// （作成が古いキャラが上）、recent = 最近話した順（最後に発言があった
-// 時刻が新しいキャラが上）、gojuon = 五十音順、category = カテゴリ順。
-export type CharSort = "newest" | "oldest" | "recent" | "gojuon" | "category";
+// 個人タブの並び替えはこの3項目だけ（昇順／降順の向きは持たない）。
+// newest = 更新順（設定の更新日時と最後に発言があった時刻のうち
+// 新しい方が新しいキャラが上。旧「最近話した順」はここへ統合し、
+// 選択項目からは外した）、gojuon = 五十音順、category = カテゴリ順。
+// 旧「古い順」は廃止した。
+export type CharSort = "newest" | "gojuon" | "category";
 
 /** 並び替えに必要な最小の項目。クライアントの応答形とサーバのDB行の
  * どちらからも写せるよう、項目名はここで定義した形にそろえる。 */
@@ -20,7 +21,10 @@ export type CharacterSortKeys = {
   displayName: string;
   isFavorite: boolean;
   // 最後に発言があった時刻（ISO文字列）。会話が無ければ null。
+  // 「更新順」では設定の更新日時と比べて新しい方を使う。
   lastActivityAt: string | null;
+  // 設定の更新日時（ISO文字列）。「更新順」でのみ使う。
+  settingsUpdatedAt: string;
   // 直接割り当てられたカテゴリID（祖先除外済み。カテゴリ順でのみ使う）。
   categoryIds?: readonly number[];
 };
@@ -144,18 +148,15 @@ export function sortCharacterLike<T>(
       const byName = ka.displayName.localeCompare(kb.displayName, "ja");
       return byName !== 0 ? byName : ka.id - kb.id;
     }
-    if (sort === "recent") {
-      // 会話のあるキャラを最終発言時刻の新しい順に。会話が無いキャラは古い順で後ろ。
-      if (ka.lastActivityAt && kb.lastActivityAt) {
-        const byTime = kb.lastActivityAt.localeCompare(ka.lastActivityAt);
-        return byTime !== 0 ? byTime : ka.id - kb.id;
-      }
-      if (ka.lastActivityAt) return -1;
-      if (kb.lastActivityAt) return 1;
-      return ka.id - kb.id;
-    }
-    // 新しい順／古い順は作成順（id の大小が作成の新旧と一致する）。
-    return sort === "newest" ? kb.id - ka.id : ka.id - kb.id;
+    // 更新順は、設定の更新日時と最後に発言があった時刻のうち
+    // 新しい方で判定する（会話が無ければ設定の更新日時だけ）。
+    // 同時刻は id の大きい方（後に登録された方）を上にする。
+    const updatedKey = (k: CharacterSortKeys) =>
+      k.lastActivityAt && k.lastActivityAt > k.settingsUpdatedAt
+        ? k.lastActivityAt
+        : k.settingsUpdatedAt;
+    const byUpdated = updatedKey(kb).localeCompare(updatedKey(ka));
+    return byUpdated !== 0 ? byUpdated : kb.id - ka.id;
   });
   return [
     ...sorted.filter((c) => keys(c).isFavorite),

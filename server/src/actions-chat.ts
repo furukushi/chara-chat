@@ -11,7 +11,9 @@ import { getDb, getCharacterOrThrow, getMeta, objRec, setMeta, strVal } from "./
 import { sweepTimeouts } from "./failures";
 import { parseFlavors } from "./flavor-history";
 import { validImageMime, sha256Hex, fetchImageBytesDetailed } from "./images-fetch";
-import { replaceCharacterImage, withProfileSourceImageUrl, insertCharacterFromParts } from "./import-profile";
+import { replaceCharacterImage, withProfileSourceImageUrl, insertCharacterFromParts, profileSourceImageFileUrl } from "./import-profile";
+import { normalizeCropRect, profileImageCrop, withProfileImageCrop } from "./image-crop";
+import { deletePendingImportForCharacter } from "./pending-import";
 import { parseAvatarProfile, parseJsonRecord, buildExportProfileJson, profileToParts, uniqueDisplayName } from "./profile";
 import { formatAllCharacterRelationsPreview } from "./character-relations";
 import { regenBatchInfo, isRegenLocked } from "./regen";
@@ -397,6 +399,7 @@ export const chatActions = {
       }
       await deleteConversationData(ctx, db, "chat", c.id, { deleteCharacterLogs: true });
       await deleteAllCharacterReviews(db, c.id);
+      await deletePendingImportForCharacter(ctx, db, c.id);
       if (c.imageBlobKey) {
         try {
           await ctx.blobs.delete(c.imageBlobKey);
@@ -426,11 +429,20 @@ export const chatActions = {
   }),
 
   updateCharacterImage: defineAction({
-    description: "キャラクターの画像を差し替えます（アプリ内でトリミング済みの画像base64を受け取り、実体を保存します）。一覧・チャット・グループの表示に即時反映されます。",
+    description: "キャラクターの画像を差し替えます（アプリ内でトリミング済みの画像base64を受け取り、実体を保存します）。一覧・チャット・グループの表示に即時反映されます。画像変更シートで画像URLから取得してトリミングした場合は、source_image_url（取得したURL）と image_crop（元画像に対する割合のトリミング範囲 x / y / width / height）をあわせて渡すと、保持JSONの代表画像へ範囲を保存します（同じURLを再取得した時の初期位置の再現と、JSON書き出し・取り込み時の画像再現に使います）。保存済みの画像URLと source_image_url が一致しない場合は範囲を保存しません。",
     request: z.object({
       character_id: z.number().int().positive(),
       image_base64: z.string().min(1).max(2_000_000),
       image_mime: z.string().trim().min(1).max(100),
+      source_image_url: z.string().trim().min(1).max(2048).optional(),
+      image_crop: z
+        .object({
+          x: z.number().min(0).max(1),
+          y: z.number().min(0).max(1),
+          width: z.number().gt(0).max(1),
+          height: z.number().gt(0).max(1),
+        })
+        .optional(),
     }),
     response: z.object({ image_url: z.string().nullable() }),
     async handler(ctx, args) {
@@ -445,6 +457,25 @@ export const chatActions = {
       const key = `char-image/custom-${c.id}-${Date.now()}`;
       await ctx.blobs.put(key, bytes, { contentType: args.image_mime });
       await replaceCharacterImage(ctx, db, c, key, await sha256Hex(bytes));
+      // URLから取得してトリミングした場合は、どう切り取ったか（範囲）を
+      // 保持JSONへ残す。取得したURLが保存済みの画像URLと一致する時だけ
+      // （別の画像の範囲を保存しないため）。
+      const crop = args.image_crop ? normalizeCropRect(args.image_crop) : null;
+      if (crop && args.source_image_url) {
+        const profile = parseAvatarProfile(c.sourceJson);
+        if (profile && profileSourceImageFileUrl(profile) === args.source_image_url) {
+          await db
+            .update(schema.characters)
+            .set({
+              sourceJson: JSON.stringify(
+                withProfileImageCrop(profile, crop, args.source_image_url),
+                null,
+                2,
+              ),
+            })
+            .where(eq(schema.characters.id, c.id));
+        }
+      }
       await addAppLog(db, "settings", `キャラ設定を変更: ${c.displayName}`, "キャラクター画像を変更しました。", "character", c.id);
       ctx.invalidateQueries();
       return { image_url: await charImageUrl(ctx, { ...c, imageBlobKey: key }) };
@@ -452,12 +483,23 @@ export const chatActions = {
   }),
 
   fetchCharacterImageFromUrl: defineAction({
-    description: "画像変更シートの「URLから取得」: 指定された画像URLをキャラクターの保持JSON（代表画像の file）へ保存し、同時にサーバ側でその画像を取得して返します（トリミング用）。取得に失敗した場合はURLを保存しません。取得した画像をそのまま保存はせず、利用者がトリミングして updateCharacterImage で保存するまではキャラの表示画像は変わりません。",
+    description: "画像変更シートの「URLから取得」: 指定された画像URLをキャラクターの保持JSON（代表画像の file）へ保存し、同時にサーバ側でその画像を取得して返します（トリミング用）。取得に失敗した場合はURLを保存しません。取得した画像をそのまま保存はせず、利用者がトリミングして updateCharacterImage で保存するまではキャラの表示画像は変わりません。指定URLが保存済みの画像URLと同じで、前回そのURLからトリミング保存した範囲（代表画像の crop）がある場合は image_crop にその範囲を返し、トリミングの初期位置を再現できます。URLが書き換えられている場合は image_crop は null で、前の範囲も取り除きます。",
     request: z.object({
       character_id: z.number().int().positive(),
       url: z.string().trim().min(1, "画像URLを入力してください").max(2048),
     }),
-    response: z.object({ image_base64: z.string(), image_mime: z.string() }),
+    response: z.object({
+      image_base64: z.string(),
+      image_mime: z.string(),
+      image_crop: z
+        .object({
+          x: z.number(),
+          y: z.number(),
+          width: z.number(),
+          height: z.number(),
+        })
+        .nullable(),
+    }),
     // 画像取得の内部アドレス遮断で、取得先ホスト名の名前解決（privileged）を使う。
     privileged: [privileged.resolveHostAddresses],
     async handler(ctx, args) {
@@ -495,8 +537,15 @@ export const chatActions = {
       // 取得できたので、そのURLをキャラの保持JSONへ保存する（次にシートを
       // 開いた時の入力欄の初期値になり、再取得の元情報にもなる）。保持JSONが
       // avatar-profile 形式でないキャラでは保存先が無いため、取得だけを行う。
+      // 前回保存したトリミング範囲は、URLが書き換えられていない
+      // （保存済みの画像URLと同じ）時だけ初期位置として返す。URLが
+      // 変わった場合は withProfileSourceImageUrl が範囲を取り除く。
       const profile = parseAvatarProfile(c.sourceJson);
+      let imageCrop = null as ReturnType<typeof profileImageCrop>;
       if (profile) {
+        if (profileSourceImageFileUrl(profile) === args.url) {
+          imageCrop = profileImageCrop(profile);
+        }
         const updated = withProfileSourceImageUrl(profile, args.url);
         await db
           .update(schema.characters)
@@ -505,12 +554,16 @@ export const chatActions = {
         await addAppLog(db, "settings", `キャラ設定を変更: ${c.displayName}`, "画像URLを保存しました。", "character", c.id);
       }
       ctx.invalidateQueries();
-      return { image_base64: Buffer.from(got.bytes).toString("base64"), image_mime: got.mime };
+      return {
+        image_base64: Buffer.from(got.bytes).toString("base64"),
+        image_mime: got.mime,
+        image_crop: imageCrop,
+      };
     },
   }),
 
   getCharacterSettings: defineAction({
-    description: "キャラクターの設定を閲覧用に返します（表示名・元の名前・設定本文・テーマカラー・取り込み元プロファイルID・登録日時・画像URL）。読み取り専用で、生成には影響しません。",
+    description: "キャラクターの設定を閲覧用に返します（表示名・元の名前・設定本文・テーマカラー・取り込み元プロファイルID・登録日時・更新日時・画像URL）。更新日時（settings_updated_at）は設定が最後に変わった時刻で、手修正・レビュー承認・取り消し・再取り込み・自動作成の上書きで進み、表示名変更・画像・カテゴリなどの設定外の変更では動きません。読み取り専用で、生成には影響しません。",
     request: z.object({ character_id: z.number().int().positive() }),
     response: z.object({
       id: z.number(),
@@ -520,6 +573,7 @@ export const chatActions = {
       theme_color: z.string(),
       source_profile_id: z.string().nullable(),
       created_at: z.string(),
+      settings_updated_at: z.string(),
       image_url: z.string().nullable(),
     }),
     async handler(ctx, args) {
@@ -534,13 +588,14 @@ export const chatActions = {
         theme_color: c.themeColor,
         source_profile_id: c.sourceProfileId,
         created_at: c.createdAt.toISOString(),
+        settings_updated_at: c.settingsUpdatedAt.toISOString(),
         image_url: await charImageUrl(ctx, c),
       };
     },
   }),
 
   exportCharactersData: defineAction({
-    description: "キャラ情報の出力用: 指定したキャラクター（複数可）について、このアプリ内に保持している設定JSON（取り込み時の元JSON、またはこのアプリで作成・編集した設定JSON）を character.json の中身として返します。元JSONを保持していないキャラクターは、保持している現在の設定から avatar-profile 形式に組み立てたJSONを返します。どちらの場合も、そのキャラの現在のカテゴリ割り当てを共通JSON形式の categories（名前パスの配列の配列、直接付けた一番深いカテゴリだけ）として含めます。画像のバイト列は含みません（画像はクライアント側が表示用URLから取得して一緒に出力します）。",
+    description: "キャラ情報の出力用: 指定したキャラクター（複数可）について、このアプリ内に保持している設定JSON（取り込み時の元JSON、またはこのアプリで作成・編集した設定JSON）を character.json の中身として返します。元JSONを保持していないキャラクターは、保持している現在の設定から avatar-profile 形式に組み立てたJSONを返します。どちらの場合も、そのキャラの現在のカテゴリ割り当てを共通JSON形式の categories（名前パスの配列の配列、直接付けた一番深いカテゴリだけ）として含めます。画像のバイト列は含みません（画像はクライアント側が表示用URLから取得して一緒に出力します）。画像URLから取得してトリミング保存したキャラでは、代表画像の crop にトリミング範囲（元画像に対する割合）が含まれ、取り込み時にその範囲で画像を再現します。",
     request: z.object({
       character_ids: z.array(z.number().int().positive()).min(1).max(200),
     }),

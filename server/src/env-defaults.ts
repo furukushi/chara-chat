@@ -55,13 +55,38 @@ export const DEFAULT_GEMINI_HELPER_PATH = "";
 // よい（環境内だけに保持し、公開リポジトリへは戻さない）。
 // privileged 側からホーム配下が見えない環境でサンプル合成まで通す
 // 場合は、自Space内の .gitignore 対象フォルダ（voices/、tools/irodori-cpu、
-// models/ 等）へ実体を配置し、そのパスを宣言する。
+// models/ 等）へ実体を配置し、そのパスを宣言する。宣言パスが
+// 自Space内（~/workspace/ts-spaces/<slug>/ 配下）を指す場合は、
+// 解決時に現在の slug とホームで組み立て直す
+// （declaredSpacePathForSlug）ため、slug やホームが変わっても追随する。
 export const DEFAULT_VOICE_DIR = "";
 export const DEFAULT_IRODORI_BIN = "";
 // privileged 側のサンプル合成はモデルキャッシュ（~/.cache）を見られない
 // ことがあるため、モデル名指定で取得待ちタイムアウトになる環境では
 // モデル実体（.gguf）のパスをここへ宣言してアダプタへ渡す。
 export const DEFAULT_IRODORI_MODEL = "";
+
+/**
+ * 宣言パスが自Space内（.../workspace/ts-spaces/<slug>/ 配下）を指す
+ * 場合に、現在の slug とホームで組み立て直す。宣言は環境ごとに
+ * 書かれる絶対パスだが、Space の slug 変更や別環境への複製で
+ * slug・ホーム部分だけが古くなっても、実体（voices/ 等）が
+ * 自Space内にある限り追随させるため。自Space内を指さない宣言
+ * （外部フォルダ等）と空文字はそのまま返す。
+ * slug には仲介手順文用のプレースホルダ "{{self_slug}}" も渡せる
+ * （mediator.ts のフォールバック値。home は "~" を渡す）。
+ */
+export function declaredSpacePathForSlug(
+  declared: string,
+  slug: string | undefined,
+  home: string,
+): string {
+  const value = declared.trim();
+  if (!value || !slug) return value;
+  const m = value.match(/\/workspace\/ts-spaces\/[a-z0-9][a-z0-9-]*(\/.*)?$/);
+  if (!m) return value;
+  return `${home}/workspace/ts-spaces/${slug}${m[1] ?? ""}`;
+}
 
 // この環境で既に用意されている声の宣言。setupDeclaredVoices
 // アクションが、未登録の分だけを登録簿へ登録し、音声読み上げを

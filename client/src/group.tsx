@@ -1241,7 +1241,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
     }
   };
   const groupSegments = groupIntoSegments(data?.messages ?? []);
-  // SE再生の刻み（区切り記号の後はSE間隔の3倍・文字送り表示）と読み上げ再生の文字送り（70ms間隔）用に本文を引く。
+  // SE再生の刻み（区切り記号の後はSE間隔の3倍・文字送り表示）と読み上げ再生の文字送り（約54ms間隔）用に本文を引く。
   const voiceBodies = new Map((data?.messages ?? []).map((m) => [m.id, m.body]));
   // 自動レビュー: 1対1と同じく、その回の生成バッチの最後の発言の後ろに
   // 「レビュー結果」ボタンを置く（表示はその回に自動レビューが走ったか

@@ -96,7 +96,7 @@ export const editInputStyle = {
   border: "1px solid var(--border)",
 } as const;
 
-/** 節の脇に付ける小さなタグ。付けるのは表示・参考資料の
+/** 節の脇に付ける小さなタグ。付けるのは参考資料の
  * 「会話・小説生成対象外」だけ（必須判定には影響しない）。 */
 function FieldTag({ text }: { text: string }) {
   return (
@@ -288,9 +288,6 @@ function ThemeColorField({
           {T.settingsEdit.themeColorClear}
         </button>
       </div>
-      <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>
-        {T.settingsEdit.themeColorNote}
-      </p>
     </div>
   );
 }
@@ -350,18 +347,18 @@ export type ManualCreateInput = {
  * 項目の並びは目的別: 基本情報（名前・人物概要）／人物設定
  * （演じる時期・状況・人物設定・過去の出来事・思い出・外見の特徴の
  * 折りたたみ）／話し方（一人称・一般的な二人称・話し方・
- * 話し方の補足規則・挨拶の例）／他キャラとの関係（折りたたみ。
+ * 話し方の補足規則・挨拶の例・テーマカラー）／他キャラとの関係（折りたたみ。
  * グループチャットから開いた時は自動展開し、同席相手を即追加できる）／
  * 反応・振る舞い（折りたたみ。特徴の出やすさ・反応・振る舞いの特徴・
- * 行動・態度の補足）／表示・参考資料（折りたたみ。テーマカラー・
- * 参考リンク・参考リンクのまとめ・参考動画URL）。
+ * 行動・態度の補足）／参考資料（折りたたみ。参考リンク・
+ * 参考リンクのまとめ・参考動画URL）。
  * 段階統合中の「話し方の補足規則」「行動・態度の補足」は、
  * 既存データ（初期値・復帰した入力途中）がある場合のみ表示する
  * （新規作成・新規生成では原則空で、欄自体を出さない。表示判定は
  * 初期値で固定し、編集中に空にしても欄は消えない）。
  * background.link_summary は参考リンクのまとめ（生成対象外のメモ）
- * として表示・参考資料に置く。各項目のヒントは入力欄の中のプレースホルダー
- * （未入力時のみ表示）で示し、タグは表示・参考資料の
+ * として参考資料に置く。各項目のヒントは入力欄の中のプレースホルダー
+ * （未入力時のみ表示）で示し、タグは参考資料の
  * 「会話・小説生成対象外」だけを付ける。 */
 function CharacterSettingsEditForm({
   character,
@@ -568,9 +565,6 @@ function CharacterSettingsEditForm({
     setRelationKeys((prev) => [...prev, nextRelKeyRef.current++]);
   };
   const [error, setError] = useState("");
-  // 「表示・参考資料」の折りたたみだけ開閉をここで持つ。テーマカラーの形式
-  // エラー時に、閉じたままだと直す欄が見えないため自動で開く。
-  const [openDetail, setOpenDetail] = useState(false);
 
   // 手動作成の入力途中の控え用に、現在の内容を呼び出し側へ渡す。
   // 開いた直後にも一度渡す（復帰した内容をそのまま控え直すだけで、
@@ -748,7 +742,6 @@ function CharacterSettingsEditForm({
       return;
     }
     if (themeColor.trim() && !THEME_COLOR_RE.test(themeColor.trim())) {
-      setOpenDetail(true);
       setError(T.settingsEdit.themeColorInvalid);
       return;
     }
@@ -795,7 +788,7 @@ function CharacterSettingsEditForm({
     initial.video_notes.trim() !== "" ||
     (initialInput?.videoNotes.trim() ?? "") !== "" ||
     videoNotes.trim() !== "";
-  // 「外見の特徴」「表示・参考資料」見出しの件数（中身がある事を閉じたまま
+  // 「外見の特徴」「参考資料」見出しの件数（中身がある事を閉じたまま
   // 分かるようにする）。
   const appearanceCount = elements.filter((e) => e.key.trim()).length;
   const memoCount =
@@ -890,6 +883,7 @@ function CharacterSettingsEditForm({
           <EditAreaField label={T.settingsEdit.labelSpeechMemo} fieldProps={F.speech_memo} value={speechMemo} onChange={setSpeechMemo} rows={3} placeholder={T.settingsEdit.placeholderSpeechMemo} />
         )}
         <EditAreaField label={T.settingsEdit.labelGreeting} fieldProps={F.greeting} value={greeting} onChange={setGreeting} rows={3} placeholder={T.settingsEdit.placeholderGreeting} />
+        <ThemeColorField fieldProps={F.theme_color} value={themeColor} onChange={setThemeColor} />
       </EditSection>
 
       <CollapsibleFrame
@@ -1315,18 +1309,9 @@ function CharacterSettingsEditForm({
 
       <CollapsibleFrame
         title={T.settingsEdit.sectionDetail}
-        open={openDetail}
-        onOpenChange={setOpenDetail}
         summary={
           <>
             <FieldTag text={T.settingsEdit.tagNotForGeneration} />
-            {THEME_COLOR_RE.test(themeColor.trim()) && (
-              <span
-                aria-hidden="true"
-                className="h-4 w-4 shrink-0 rounded-full"
-                style={{ background: themeColor.trim(), border: "1px solid var(--border)" }}
-              />
-            )}
             {memoCount > 0 && (
               <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>
                 {T.settingsEdit.foldCount(memoCount)}
@@ -1336,7 +1321,6 @@ function CharacterSettingsEditForm({
         }
       >
         <div className="flex flex-col gap-3">
-          <ThemeColorField fieldProps={F.theme_color} value={themeColor} onChange={setThemeColor} />
           <EditAreaField label={T.settingsEdit.labelLinks} value={linksText} onChange={setLinksText} rows={3} placeholder={T.settingsEdit.placeholderLinks} />
           <EditAreaField label={T.settingsEdit.labelLinkSummary} fieldProps={F.link_summary} value={linkSummary} onChange={setLinkSummary} rows={4} placeholder={T.settingsEdit.placeholderLinkSummary} />
           <EditAreaField label={T.settingsEdit.labelVideoUrls} value={videoUrlsText} onChange={setVideoUrlsText} rows={3} placeholder={T.settingsEdit.placeholderVideoUrls} />
@@ -1400,7 +1384,7 @@ function CharacterSettingsEditForm({
 }
 
 /** 設定を編集するシート（設定メニューから開く）。旧「概要を確認する」画面は
- * この画面へ統合した: 概要（表示名・元の名前・取り込み元ID・登録日時）を
+ * この画面へ統合した: 概要（表示名・元の名前・取り込み元ID・登録日時・更新日時）を
  * 上部に表示し、その下に編集フォームを置く。生成に使われる設定本文
  * （出力）は場所を取るため常時表示せず、「出力を確認する」ボタンを
  * 押した時だけ広げる。レビュー関連の項目（設定全体へのレビュー）は本体
@@ -1471,6 +1455,10 @@ export function CharacterSettingsEditSheet({
               <div className="flex gap-2">
                 <dt className="w-24 shrink-0 font-bold" style={{ color: "var(--dim)" }}>{T.characterSettings.createdAt}</dt>
                 <dd style={{ color: "var(--text)" }}>{new Date(o.created_at).toLocaleString("ja-JP")}</dd>
+              </div>
+              <div className="flex gap-2">
+                <dt className="w-24 shrink-0 font-bold" style={{ color: "var(--dim)" }}>{T.characterSettings.updatedAt}</dt>
+                <dd style={{ color: "var(--text)" }}>{new Date(o.settings_updated_at).toLocaleString("ja-JP")}</dd>
               </div>
             </dl>
             <div>

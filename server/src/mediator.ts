@@ -7,6 +7,7 @@ import {
   DEFAULT_AVATAR_MANAGER_SLUG,
   DEFAULT_GEMINI_HELPER_PATH,
   DEFAULT_VOICE_DIR,
+  declaredSpacePathForSlug,
 } from "./env-defaults";
 import type { Db } from "./core";
 
@@ -290,7 +291,11 @@ const FALLBACK_PATHS: MediatorPaths = {
   geminiHelperPath: DEFAULT_GEMINI_HELPER_PATH,
   avatarManagerSlug: DEFAULT_AVATAR_MANAGER_SLUG,
   ttsCmd: "",
-  voiceDir: DEFAULT_VOICE_DIR.trim() || "~/.local/share/chara-chat/voices",
+  // 自Space内を指す宣言は slug プレースホルダへ置き換え、実行時に
+  // 現在の slug で組み立てる（buildMediatorMessage の slugIn）。
+  voiceDir:
+    declaredSpacePathForSlug(DEFAULT_VOICE_DIR, "{{self_slug}}", "~") ||
+    "~/.local/share/chara-chat/voices",
 };
 
 const MEDIATOR_PATHS_META_KEY = "mediator_paths_json";
@@ -517,7 +522,13 @@ async function resolveMediatorPaths(ctx: Ctx, db: Db): Promise<MediatorPaths> {
           typeof cached.ttsCmd === "string"
             ? cached.ttsCmd
             : "",
-        voiceDir: typeof cached.voiceDir === "string" ? cached.voiceDir : FALLBACK_PATHS.voiceDir,
+        // 声フォルダも slug が変われば場所が変わるため、slug 一致の
+        // キャッシュだけ信用する（不一致はフォールバックで現在の
+        // slug から組み立てる）。
+        voiceDir:
+          cacheMatchesSlug && typeof cached.voiceDir === "string"
+            ? cached.voiceDir
+            : FALLBACK_PATHS.voiceDir,
       };
     }
   } catch {
@@ -555,10 +566,10 @@ export const IMPORT_MESSAGE = [
 "2. 記録状態の取得: artifact.invoke_action で slug={{self_slug}} の getImportStates({}) を1回だけ呼び、取り込み済みキャラの記録状態（各要素は source_profile_id・name・source_updated_at。source_updated_at が null のものは未記録＝変更ありとして扱う）を得る。",
 "3. 差分判定（仲介側）: 手順1の一覧の各プロファイルについて、次に当てはまるものを「変更あり」とする。(a) source_profile_id がその id と一致する記録が無い。(b) 記録はあるが、記録済み source_updated_at が null、または一覧の updated_at と異なる（文字列として一致しない）。(c) id の記録は無いが、name が既存キャラの name と完全一致する（取り込み元でIDが作り直された付け替えケース）。それ以外（id の記録があり updated_at が一致するもの）は「変更なし」とする。",
 "4. 変更が1件も無い場合: 全文は一切取得せず（exportAllProfiles を呼ばず）、手順6・7を飛ばして手順8の結果報告へ進む。ただし getImportStatus の image_failures が空でない場合は、手順6・7（画像の二段目と分割転送）を先に行ってから結果報告へ進む。この場合の件数は 追加0件・更新0件・失敗0件・スキップ=手順1の全件数 とする。",
-"5. 変更がある場合だけ全文を取得して取り込む: (a) artifact.invoke_action で slug={{avatar_manager_slug}} の exportAllProfiles({ids: 手順3で変更ありと判定した id の配列}) を1回だけ呼び、変更分の全文を得る。ids を省略して全件取得してはならない。(b) 応答の profiles 配列をそのまま、slug={{self_slug}} の importCharactersBulk({entries: 手順5aの profiles 配列, batch_id: 末尾に示された batch_id の値}) へ1回だけ渡す。entries の各要素は exportAllProfiles のエントリを加工せずそのまま使うこと（id・name・updated_at・profile を欠かさない）。特に profile.images の代表画像オブジェクトに thumb_base64 が含まれている場合は、それも落とさずそのまま渡すこと（サーバ側で画像URLから取得できない時の受け口になるため、欠かすと画像が付かなくなる）。サーバ側でも差分判定を行い、変更なしのものはスキップし、新規・変更されたものだけを取り込む。画像もサーバ側が profile 内の画像参照（images の file/url 等）から直接取得し、完全性チェックを通ったものだけを保存する（壊れた画像は保存せず、既存の正常な画像は消さない）。応答には項目ごとの image_status（updated / unchanged / failed_kept_existing / failed）と image_failed_count が常に含まれる。会話履歴・参加グループは保持され、カテゴリは profile 内の categories（名前パスの配列）に従って割り当て直される（categories が無いプロファイルではカテゴリは変更されない）。",
-"6. 画像の二段目（画像が付かなかったキャラがいる場合のみ）: 手順5の importCharactersBulk の応答で image_failed_count が1件以上、または slug={{self_slug}} の getImportStatus({}) が返す image_failures が空でない場合に行う。(a) artifact.invoke_action で slug={{self_slug}} の getImageFetchFailures({}) を呼び、未解消の失敗記録（キャラ・URL・理由コード・詳細）を確認する。(b) 各キャラについて、実ブラウザ等でその画像を取得できたら、slug={{self_slug}} の updateCharacterImage({character_id, image_base64, image_mime}) で付け直す（付け直しが成功すると失敗記録は自動で解消される）。(c) 取得できなかった場合は、slug={{self_slug}} の reportImageFetchFailure({character_id, note: 取得できなかった理由}) を呼び、理由を失敗記録へ追記する。",
-"7. 画像の分割転送（二段目でも付け直せなかった画像がある場合）: 画像のバイト列を検証つきで分割転送する。(a) slug={{self_slug}} の beginImageUpload({character_id, total_chars, total_sha256, chunk_count, mime}) を呼ぶ（total_chars・total_sha256・chunk_count・mime は送り手側の画像情報に従う）。already_current=true が返れば、その画像は現在の画像と同一であり完了としてよい（ステージングは作られない）。(b) upload_id が返れば、送り手（アバター総合管理）の getProfileImageChunk で1チャンクずつ取得し、slug={{self_slug}} の appendImageChunk({upload_id, index, data, chunk_sha256}) へ渡す。mismatch=true が返れば、そのチャンクだけを取得し直して再送する（最大3回まで）。(c) 全チャンクを送り終えたら slug={{self_slug}} の commitImageUpload({upload_id}) を呼ぶ。画像が完了とみなせるのは、commit の image_status が updated の時、または begin が already_current を返した時だけである（importCharactersBulk の failed_kept_existing は完了とみなさない）。",
-"8. 結果報告（必須）: slug={{self_slug}} の reportImportResult({ok, note}) を必ず呼んでから終了する。件数は次の合計で数える: 追加・更新・失敗は importCharactersBulk の応答（added・updated・failed）の件数、スキップは importCharactersBulk の skipped に手順3で変更なしと判定した件数を加えたもの（手順4の場合は 追加0・更新0・失敗0・スキップ=全件数）。note には追加・更新・スキップの件数を必ず含めること（例: 「追加 2件・更新 3件・スキップ 17件」）。failed が1件以上ある場合は、その名前と理由（results の reason）も note に含める。あわせて、importCharactersBulk の results のうち追加・更新された項目で image_status が updated でないものがあれば、その件数と名前も note に含めること（failed_kept_existing を「更新成功」の報告に紛れさせない）。failed が0件なら ok=true、1件以上あれば ok=false とする。あわせて、手順1の全件数と、追加・更新・スキップ・失敗の内訳を短く報告する。",
+"5. 変更がある場合だけ全文を取得して取り込む: (a) artifact.invoke_action で slug={{avatar_manager_slug}} の exportAllProfiles({ids: 手順3で変更ありと判定した id の配列}) を1回だけ呼び、変更分の全文を得る。ids を省略して全件取得してはならない。(b) 応答の profiles 配列をそのまま、slug={{self_slug}} の importCharactersBulk({entries: 手順5aの profiles 配列, batch_id: 末尾に示された batch_id の値}) へ1回だけ渡す。entries の各要素は exportAllProfiles のエントリを加工せずそのまま使うこと（id・name・updated_at・profile を欠かさない）。特に profile.images の代表画像オブジェクトに thumb_base64 が含まれている場合は、それも落とさずそのまま渡すこと（サーバ側で画像URLから取得できない時の受け口になるため、欠かすと画像が付かなくなる）。サーバ側でも差分判定を行う。新規キャラはそのまま登録され、画像もサーバ側が profile 内の画像参照（images の file/url 等）から直接取得し、完全性チェックを通ったものだけを保存する（壊れた画像は保存しない）。既存キャラは変更をまだ適用せず、設定・カテゴリ・画像の差分が洗い出されて取り込み待ちになる（status=pending、image_status=unchanged。これは正常な結果であり、付け直しの対象ではない。差分が無ければ skipped）。取り込み待ちは一覧上に通知され、利用者が差分を見て承認すると設定・カテゴリ・画像が取り入れられ、却下すると変更されない。応答には項目ごとの image_status（updated / unchanged / failed_kept_existing / failed）と image_failed_count が常に含まれる。",
+"6. 画像の二段目（画像が付かなかったキャラがいる場合のみ）: 手順5の importCharactersBulk の応答で image_failed_count が1件以上、または slug={{self_slug}} の getImportStatus({}) が返す image_failures が空でない場合に行う。取り込み待ち（status=pending）のキャラは承認前なので、画像の付け直し対象にしない（getImageFetchFailures に出る分だけが対象）。(a) artifact.invoke_action で slug={{self_slug}} の getImageFetchFailures({}) を呼び、未解消の失敗記録（キャラ・URL・理由コード・詳細）を確認する。(b) 各キャラについて、実ブラウザ等でその画像を取得できたら、slug={{self_slug}} の updateCharacterImage({character_id, image_base64, image_mime}) で付け直す（付け直しが成功すると失敗記録は自動で解消される）。(c) 取得できなかった場合は、slug={{self_slug}} の reportImageFetchFailure({character_id, note: 取得できなかった理由}) を呼び、理由を失敗記録へ追記する。",
+"7. 画像の分割転送（二段目でも付け直せなかった画像がある場合）: 画像のバイト列を検証つきで分割転送する。(a) slug={{self_slug}} の beginImageUpload({character_id, total_chars, total_sha256, chunk_count, mime}) を呼ぶ（total_chars・total_sha256・chunk_count・mime は送り手側の画像情報に従う）。already_current=true が返れば完了としてよい（現在の画像と同一か、既に画像が設定されていて保持された場合。ステージングは作られない）。取り込み待ちの承認で画像差し替えまで認められた付け直し待ちのキャラでは、既存画像があってもステージングが作られ、commit で差し替わる。(b) upload_id が返れば、送り手（アバター総合管理）の getProfileImageChunk で1チャンクずつ取得し、slug={{self_slug}} の appendImageChunk({upload_id, index, data, chunk_sha256}) へ渡す。mismatch=true が返れば、そのチャンクだけを取得し直して再送する（最大3回まで）。(c) 全チャンクを送り終えたら slug={{self_slug}} の commitImageUpload({upload_id}) を呼ぶ。画像が完了とみなせるのは、commit の image_status が updated の時、commit が reason=kept_existing（既存画像を保持）を返した時、または begin が already_current を返した時だけである（importCharactersBulk の failed_kept_existing は完了とみなさない）。",
+"8. 結果報告（必須）: slug={{self_slug}} の reportImportResult({ok, note}) を必ず呼んでから終了する。件数は次の合計で数える: 追加・取り込み待ち・失敗は importCharactersBulk の応答（added・pending・failed）の件数、スキップは importCharactersBulk の skipped に手順3で変更なしと判定した件数を加えたもの（手順4の場合は 追加0・取り込み待ち0・失敗0・スキップ=全件数）。note には追加・取り込み待ち・スキップの件数を必ず含めること（例: 「追加 2件・取り込み待ち 3件・スキップ 17件」）。取り込み待ちが1件以上ある場合は、一覧上の通知から承認・却下できることも note に含めること。failed が1件以上ある場合は、その名前と理由（results の reason）も note に含める。あわせて、importCharactersBulk の results のうち追加された項目で image_status が failed または failed_kept_existing のものがあれば、その件数と名前も note に含めること（取り込み待ちの unchanged は正常な結果のため含めない）。failed が0件なら ok=true、1件以上あれば ok=false とする。あわせて、手順1の全件数と、追加・取り込み待ち・スキップ・失敗の内訳を短く報告する。",
 ].join("\n");
 
 

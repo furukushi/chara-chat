@@ -467,7 +467,9 @@ export function ActiveSettingBadges({
  * ウィンドウが開く。onDelete を渡さない場合は「キャラクターを削除」
  * を出さない（チャット画面のアイコンから開く時は削除を省く）。
  * onEditImage / onSetCategory を渡さない間はその項目を選べない
- * （チャット画面では一覧データの取得が終わるまで待つため）。 */
+ * （チャット画面では一覧データの取得が終わるまで待つため）。
+ * favorite を渡した時だけ「お気に入りに登録／解除」を出す（一覧の
+ * セル用。チャット内と同じ文言・アイコンで、その場で切り替わる）。 */
 export function CharacterCellMenuPopover({
   character,
   anchor,
@@ -479,6 +481,7 @@ export function CharacterCellMenuPopover({
   onSetCategory,
   onVoiceSettings,
   onDelete,
+  favorite,
 }: {
   character: { display_name: string };
   anchor: PopoverAnchor;
@@ -490,6 +493,7 @@ export function CharacterCellMenuPopover({
   onSetCategory?: () => void;
   onVoiceSettings: () => void;
   onDelete?: () => void;
+  favorite?: { isFavorite: boolean; disabled?: boolean; onToggle: () => void };
 }) {
   // 音声読み上げ: 全体ONの時だけ「音声設定」を出す。
   // シート自体は呼び出し側が持つ（吹き出しを閉じるとこの部品ごと
@@ -502,6 +506,15 @@ export function CharacterCellMenuPopover({
     { label: T.characterMenu.setCategory, icon: popoverIcons.setCategory, onSelect: onSetCategory ?? (() => {}), disabled: !onSetCategory },
     ...(voiceSettings.data?.enabled
       ? [{ label: T.voice.characterSettings, icon: popoverIcons.voice, onSelect: onVoiceSettings }]
+      : []),
+    ...(favorite
+      ? [{
+          label: favorite.isFavorite ? T.favorite.remove : T.favorite.add,
+          icon: favorite.isFavorite ? popoverIcons.favoriteRemove : popoverIcons.favoriteAdd,
+          separatorBefore: true,
+          disabled: favorite.disabled,
+          onSelect: favorite.onToggle,
+        }]
       : []),
     ...(onDelete
       ? [{ label: T.characterMenu.deleteCharacter, icon: popoverIcons.delete, onSelect: onDelete, danger: true }]

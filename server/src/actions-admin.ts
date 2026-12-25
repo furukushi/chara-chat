@@ -5,8 +5,6 @@ import { checkAvatarToolAvailable, deviceKeyArg, okResponse } from "./action-sha
 import { APP_LOG_KINDS, APP_LOG_LIMIT } from "./app-log";
 import { deviceMetaKey, getDb, getDeviceMeta, getMeta, setMeta } from "./core";
 import {
-AVATAR_LINK_KEY,
-AVATAR_TOOL_REQUIRED_MESSAGE,
 GROUP_AUTO_DELETE_KEY,
 GROUP_RETENTION_DAY_OPTIONS,
 GROUP_RETENTION_DAYS_KEY,
@@ -307,7 +305,7 @@ export const adminActions = {
   // ----------------------------------------------------- 全体設定
 
   getGlobalSettings: defineAction({
-    description: "全体設定を返します。notify_reply は「返信が届いたらMuseに通知する」の ON/OFF です（既定は OFF）。notify_error は「エラーが出た時にMuseに通知する」の ON/OFF です（既定は ON）。ON の時は、ログイン切れ・JSON形式エラー・小説の形式違反による要対応など、あらゆるエラーで自動再試行・自動修正を使い切って処理が止まった時にMuseへ通知します（再試行・修正・制限待ちの自動再開が残っている間は通知しません）。reply_engine は「返信を考えるAI」（muse = 見張り役のClaudeが自分で考える、未保存時の既定はこちらで画面でも一番上 / antigravity = 分離Antigravity CLI（agy。Google AI Pro等のサブスクリプション枠） / claude = 分離Claude Code / codex = 分離Codex CLI / gemini = Gemini API（APIキー方式） / copilot = 分離GitHub Copilot CLI。muse の下は表示名のアルファベット順）で、全チャット・グループ共通です。claude_model は reply_engine が claude の時に使うモデル（sonnet = 既定 / opus / haiku / auto = モデルを指定せず Claude Code 側の既定の選択に任せる）、copilot_model は reply_engine が copilot の時に使うモデル（auto = 既定でCopilot側の自動選択 / claude-sonnet-5.5 / gpt-6-luna 等）、codex_model は reply_engine が codex の時に使うモデル（auto = 既定でモデルを指定せずCodex側の既定モデル / gpt-6.1-terra / gpt-6-astra / gpt-6.3-astra / gpt-6.1-sol）、gemini_model は reply_engine が gemini の時に使うモデル（auto = 既定モデル gemini-3.8-flash / gemini-4-hydrogen / gemini-4-neon / gemini-4-carbon / gemini-3.8-flash / gemini-3.5-flash-lite。自由入力も可）、antigravity_model は reply_engine が antigravity の時に使うモデル（auto = モデルを指定せずAntigravity CLI側の既定モデル / gemini-4-neon-high / gemini-4-carbon-medium 等の努力量込みスラッグ。自由入力も可）です。Antigravity CLIは未ログイン・ログイン切れでログイン待ち、契約枠の上限で制限待ちになります（AIクレジットの超過課金は使いません）。Gemini のAPIキーは接続ヘルパー（環境変数 CHARA_CHAT_GEMINI_HELPER_PATH か宣言既定値。キーはヘルパー側で代理交換され、実キーは読まない）が在ればそれを使い、無い環境では環境変数 GEMINI_API_KEY か ~/.config/chara-chat/gemini-api-key（環境変数 CHARA_CHAT_GEMINI_API_KEY_PATH で上書き可）から読み、キー未設定・無効はログイン待ち、レート制限・quota は制限待ちになります。レビューの見直し（手動・自動・再レビュー）と、作品ごとにAI指定の無い小説の生成も reply_engine と各モデルに従います。小説のリサーチ（事前・構想後とも）は、Web検索が可能なエンジンではそのエンジンで検索を有効化して実行され、GitHub Copilot の時だけ仲介が検索します。「自動」の議題作成と小説の表紙は reply_engine の影響を受けません。モデルは選択肢に無い文字列も自由入力で保存でき（英数字と . _ - / : @ + のみ、100文字まで）、生成時はそのまま --model / -m へ渡されます。engine_status は Antigravity CLI / Claude / GitHub Copilot / Codex CLI / Gemini の実行可否で、binary（解決済みバイナリが見つかるか。Gemini は同梱アダプタの有無、Antigravity CLI は同梱アダプタと agy バイナリの有無）・credentials（認証情報が在るか。本体のログイン情報・生成専用フォルダへのコピー済み認証情報・ログイン設定済み記録（markEngineLoginVerified、または生成成功）のいずれかがあれば有り。Claude は長期トークンファイル（~/.config/chara-chat/claude-oauth-token）だけでも有り、Gemini はAPIキー（環境変数 GEMINI_API_KEY かキーファイル）か接続ヘルパー（環境変数 CHARA_CHAT_GEMINI_HELPER_PATH か宣言既定値）があれば有り。中身は読まない）・auth_error（最後の生成がログイン切れだったか）・available（全て問題なければ true）を返します。選択中のエンジンが未導入・未ログイン・ログイン切れの場合は画面で赤色警告を出し、選択していないエンジンの警告は出しませんが、選択自体は禁止されません。Muse は常時実行可能として扱い、engine_status には含みません。theme_color はアプリ全体のテーマカラー（default = デフォルト（システムのライト／ダークに合わせ、ダーク側は dark と同じ色） / light = ライト / light2 = ライト2（薄クリーム色） / dark = ダーク / dark2 = ダーク2（紫系）、未保存時と、廃止した「システムに従う」が保存されている場合は default）で、デバイスごとに保持されます。device_key（端末側で作るデバイス識別子のハッシュ）を渡すとそのデバイスの値を返し、デバイス別の値が無い端末では従来の全体共通の値を返します。group_auto_delete_enabled はグループタブ「設定」の「チャット保持期間」欄にある「古いグループチャットを自動削除」の ON/OFF（既定 OFF。全体設定の欄からは移設済み）、group_retention_days はその保持期間（7 / 30 / 60 / 90 / 180日、既定 90日）で、ON の時は最終活動（最後の発言時刻、発言が無ければ作成時刻）から保持期間を過ぎたグループが定期処理で削除されます（お気に入り・既存グループ型スケジュールの対象・生成待ち／生成中のグループは除外）。avatar_link_enabled は「アバター管理との連携」の ON/OFF（既定 OFF。ただし設定未保存でも既存データがある環境では従来どおり ON として明示保存され、既存の状態が維持されます）で、OFF の時は一括取り込み・カテゴリ反映の仲介を開始せず、受け口（importCharactersBulk）も拒否します（手動のJSON取り込みは OFF でも使えます）。avatar_tool_available は連携先のアバター管理ツール（アバター総合管理アプリのスペース）がこの実行環境にあるかどうかで、false の時は画面で「アバター管理との連携」と「アバター管理から一括取り込み」を選択できない形（グレーアウト、説明は「アバター管理ツールが必要です」のみ）で出し、連携を ON にする保存も拒否されます。polish_after_generation は「生成後に推敲する」の ON/OFF（既定 OFF）で、ON の時は1対1・グループ返信の生成後に同じ生成エンジンで推敲パスを1回実行し、フォーマット崩れ・文章の破綻・キャラ設定との矛盾・他キャラ（特になりきり先）のセリフ混入をチェックして補正した最終文を保存します（推敲完了まで生成完了とみなさず、通知・音声自動生成も推敲後の文に対して行われます。推敲自体が失敗した場合は原文で完了し、ログイン待ち・制限待ちは既存生成と同様に保留されます。小説生成は対象外です。その分、生成に時間がかかります）。",
+    description: "全体設定を返します。notify_reply は「返信が届いたらMuseに通知する」の ON/OFF です（既定は OFF）。notify_error は「エラーが出た時にMuseに通知する」の ON/OFF です（既定は ON）。ON の時は、ログイン切れ・JSON形式エラー・小説の形式違反による要対応など、あらゆるエラーで自動再試行・自動修正を使い切って処理が止まった時にMuseへ通知します（再試行・修正・制限待ちの自動再開が残っている間は通知しません）。reply_engine は「返信を考えるAI」（muse = 見張り役のClaudeが自分で考える、未保存時の既定はこちらで画面でも一番上 / antigravity = 分離Antigravity CLI（agy。Google AI Pro等のサブスクリプション枠） / claude = 分離Claude Code / codex = 分離Codex CLI / gemini = Gemini API（APIキー方式） / copilot = 分離GitHub Copilot CLI。muse の下は表示名のアルファベット順）で、全チャット・グループ共通です。claude_model は reply_engine が claude の時に使うモデル（sonnet = 既定 / opus / haiku / auto = モデルを指定せず Claude Code 側の既定の選択に任せる）、copilot_model は reply_engine が copilot の時に使うモデル（auto = 既定でCopilot側の自動選択 / claude-sonnet-5.5 / gpt-6-luna 等）、codex_model は reply_engine が codex の時に使うモデル（auto = 既定でモデルを指定せずCodex側の既定モデル / gpt-6.1-terra / gpt-6-astra / gpt-6.3-astra / gpt-6.1-sol）、gemini_model は reply_engine が gemini の時に使うモデル（auto = 既定モデル gemini-3.8-flash / gemini-4-hydrogen / gemini-4-neon / gemini-4-carbon / gemini-3.8-flash / gemini-3.5-flash-lite。自由入力も可）、antigravity_model は reply_engine が antigravity の時に使うモデル（auto = モデルを指定せずAntigravity CLI側の既定モデル / gemini-4-neon-high / gemini-4-carbon-medium 等の努力量込みスラッグ。自由入力も可）です。Antigravity CLIは未ログイン・ログイン切れでログイン待ち、契約枠の上限で制限待ちになります（AIクレジットの超過課金は使いません）。Gemini のAPIキーは接続ヘルパー（環境変数 CHARA_CHAT_GEMINI_HELPER_PATH か宣言既定値。キーはヘルパー側で代理交換され、実キーは読まない）が在ればそれを使い、無い環境では環境変数 GEMINI_API_KEY か ~/.config/chara-chat/gemini-api-key（環境変数 CHARA_CHAT_GEMINI_API_KEY_PATH で上書き可）から読み、キー未設定・無効はログイン待ち、レート制限・quota は制限待ちになります。レビューの見直し（手動・自動・再レビュー）と、作品ごとにAI指定の無い小説の生成も reply_engine と各モデルに従います。小説のリサーチ（事前・構想後とも）は、Web検索が可能なエンジンではそのエンジンで検索を有効化して実行され、GitHub Copilot の時だけ仲介が検索します。「自動」の議題作成と小説の表紙は reply_engine の影響を受けません。モデルは選択肢に無い文字列も自由入力で保存でき（英数字と . _ - / : @ + のみ、100文字まで）、生成時はそのまま --model / -m へ渡されます。engine_status は Antigravity CLI / Claude / GitHub Copilot / Codex CLI / Gemini の実行可否で、binary（解決済みバイナリが見つかるか。Gemini は同梱アダプタの有無、Antigravity CLI は同梱アダプタと agy バイナリの有無）・credentials（認証情報が在るか。本体のログイン情報・生成専用フォルダへのコピー済み認証情報・ログイン設定済み記録（markEngineLoginVerified、または生成成功）のいずれかがあれば有り。Claude は長期トークンファイル（~/.config/chara-chat/claude-oauth-token）だけでも有り、Gemini はAPIキー（環境変数 GEMINI_API_KEY かキーファイル）か接続ヘルパー（環境変数 CHARA_CHAT_GEMINI_HELPER_PATH か宣言既定値）があれば有り。中身は読まない）・auth_error（最後の生成がログイン切れだったか）・available（全て問題なければ true）を返します。選択中のエンジンが未導入・未ログイン・ログイン切れの場合は画面で赤色警告を出し、選択していないエンジンの警告は出しませんが、選択自体は禁止されません。Muse は常時実行可能として扱い、engine_status には含みません。theme_color はアプリ全体のテーマカラー（default = デフォルト（システムのライト／ダークに合わせ、ダーク側は dark と同じ色） / light = ライト / light2 = ライト2（薄クリーム色） / dark = ダーク / dark2 = ダーク2（紫系）、未保存時と、廃止した「システムに従う」が保存されている場合は default）で、デバイスごとに保持されます。device_key（端末側で作るデバイス識別子のハッシュ）を渡すとそのデバイスの値を返し、デバイス別の値が無い端末では従来の全体共通の値を返します。group_auto_delete_enabled はグループタブ「設定」の「チャット保持期間」欄にある「古いグループチャットを自動削除」の ON/OFF（既定 OFF。全体設定の欄からは移設済み）、group_retention_days はその保持期間（7 / 30 / 60 / 90 / 180日、既定 90日）で、ON の時は最終活動（最後の発言時刻、発言が無ければ作成時刻）から保持期間を過ぎたグループが定期処理で削除されます（お気に入り・既存グループ型スケジュールの対象・生成待ち／生成中のグループは除外）。avatar_tool_available は連携先のアバター管理ツール（アバター総合管理アプリのスペース）がこの実行環境に設定されているかどうかで、false の時は画面で「アバター管理から一括取り込み」等を選択できない形（グレーアウト、説明は「アバター管理ツールが必要です」のみ）で出し、全体設定には連携先を設定するよう頼む依頼文を表示します。連携のON/OFFは無く、連携先が設定されていれば一括取り込み・カテゴリ反映はボタンを押した時に実行できます（旧設定でOFF保存されていても同様です）。polish_after_generation は「生成後に推敲する」の ON/OFF（既定 OFF）で、ON の時は1対1・グループ返信の生成後に同じ生成エンジンで推敲パスを1回実行し、フォーマット崩れ・文章の破綻・キャラ設定との矛盾・他キャラ（特になりきり先）のセリフ混入をチェックして補正した最終文を保存します（推敲完了まで生成完了とみなさず、通知・音声自動生成も推敲後の文に対して行われます。推敲自体が失敗した場合は原文で完了し、ログイン待ち・制限待ちは既存生成と同様に保留されます。小説生成は対象外です。その分、生成に時間がかかります）。",
     request: z.object({
       device_key: deviceKeyArg,
       // 起動直後のテーマカラー取得など、エンジン・連携ツールの実在判定が
@@ -334,9 +332,8 @@ export const adminActions = {
       theme_color: z.enum(THEME_COLORS),
       group_auto_delete_enabled: z.boolean(),
       group_retention_days: z.union([z.literal(7), z.literal(30), z.literal(60), z.literal(90), z.literal(180)]),
-      avatar_link_enabled: z.boolean(),
-      // アバター管理ツール（連携先スペース）がこの実行環境にあるか。
-      // 無い時は連携トグルと一括取り込みを選択できない形で出す。
+      // アバター管理ツール（連携先スペース）がこの実行環境に
+      // 設定されているか。無い時は一括取り込み等を選択できない形で出す。
       avatar_tool_available: z.boolean(),
       // 生成後に推敲する（既定 OFF）。
       polish_after_generation: z.boolean(),
@@ -415,7 +412,6 @@ export const adminActions = {
         theme_color: themeColor,
         group_auto_delete_enabled: prefs.groupAutoDeleteEnabled,
         group_retention_days: prefs.groupRetentionDays,
-        avatar_link_enabled: prefs.avatarLinkEnabled,
         avatar_tool_available: avatarToolAvailable,
         polish_after_generation: prefs.polishAfterGeneration,
       };
@@ -423,7 +419,7 @@ export const adminActions = {
   }),
 
   saveGlobalSettings: defineAction({
-    description: "全体設定を保存します。notify_reply=true で、返信が届いた時にMuseへ通知メッセージを送るようになります。notify_error は「エラーが出た時にMuseに通知する」（既定 ON）で、ログイン切れ・JSON形式エラー・小説の形式違反による要対応など、自動再試行・自動修正を使い切って処理が止まった時の通知を切り替えます。reply_engine / claude_model / copilot_model / codex_model / gemini_model / antigravity_model は「返信を考えるAI」の選択で、モデルは選択肢に無い文字列も自由入力で保存できます（英数字と . _ - / : @ + のみ、100文字まで。空文字・制御文字を含む値は弾かれます）、モデルは選択肢に無い文字列も自由入力で保存でき（英数字と . _ - / : @ + のみ、100文字まで）、生成時はそのまま --model / -m へ渡されます。engine_status は Antigravity CLI / Claude / GitHub Copilot / Codex CLI / Gemini の実行可否で、binary（解決済みバイナリが見つかるか。Gemini は同梱アダプタの有無、Antigravity CLI は同梱アダプタと agy バイナリの有無）・credentials（認証情報が在るか。本体のログイン情報・生成専用フォルダへのコピー済み認証情報・ログイン設定済み記録（markEngineLoginVerified、または生成成功）のいずれかがあれば有り。Claude は長期トークンファイル（~/.config/chara-chat/claude-oauth-token）だけでも有り、Gemini はAPIキー（環境変数 GEMINI_API_KEY かキーファイル）か接続ヘルパー（環境変数 CHARA_CHAT_GEMINI_HELPER_PATH か宣言既定値）があれば有り。中身は読まない）・auth_error（最後の生成がログイン切れだったか）・available（全て問題なければ true）を返します。選択中のエンジンが未導入・未ログイン・ログイン切れの場合は画面で赤色警告を出し、選択していないエンジンの警告は出しませんが、選択自体は禁止されません。Muse は常時実行可能として扱い、engine_status には含みません。theme_color はアプリ全体のテーマカラーの選択で、device_key で指定されたデバイス用として保存されます（他のデバイスには影響しません。device_key を省略すると全体共通の値として保存されます）。省略した項目は現在の値を維持します。group_auto_delete_enabled / group_retention_days（7 / 30 / 60 / 90 / 180）はグループタブ「設定」の「チャット保持期間」欄の古いグループの自動削除と保持期間、avatar_link_enabled はアバター管理との連携の ON/OFF、polish_after_generation は「生成後に推敲する」の ON/OFF（既定 OFF。ON の時は1対1・グループ返信の生成後に同じ生成エンジンで推敲して補正した最終文を保存するため、生成に時間がかかります。小説生成は対象外です）です。自動削除まわりを変更すると、次の定期処理（signalAll）で即座に判定されます。",
+    description: "全体設定を保存します。notify_reply=true で、返信が届いた時にMuseへ通知メッセージを送るようになります。notify_error は「エラーが出た時にMuseに通知する」（既定 ON）で、ログイン切れ・JSON形式エラー・小説の形式違反による要対応など、自動再試行・自動修正を使い切って処理が止まった時の通知を切り替えます。reply_engine / claude_model / copilot_model / codex_model / gemini_model / antigravity_model は「返信を考えるAI」の選択で、モデルは選択肢に無い文字列も自由入力で保存できます（英数字と . _ - / : @ + のみ、100文字まで。空文字・制御文字を含む値は弾かれます）、モデルは選択肢に無い文字列も自由入力で保存でき（英数字と . _ - / : @ + のみ、100文字まで）、生成時はそのまま --model / -m へ渡されます。engine_status は Antigravity CLI / Claude / GitHub Copilot / Codex CLI / Gemini の実行可否で、binary（解決済みバイナリが見つかるか。Gemini は同梱アダプタの有無、Antigravity CLI は同梱アダプタと agy バイナリの有無）・credentials（認証情報が在るか。本体のログイン情報・生成専用フォルダへのコピー済み認証情報・ログイン設定済み記録（markEngineLoginVerified、または生成成功）のいずれかがあれば有り。Claude は長期トークンファイル（~/.config/chara-chat/claude-oauth-token）だけでも有り、Gemini はAPIキー（環境変数 GEMINI_API_KEY かキーファイル）か接続ヘルパー（環境変数 CHARA_CHAT_GEMINI_HELPER_PATH か宣言既定値）があれば有り。中身は読まない）・auth_error（最後の生成がログイン切れだったか）・available（全て問題なければ true）を返します。選択中のエンジンが未導入・未ログイン・ログイン切れの場合は画面で赤色警告を出し、選択していないエンジンの警告は出しませんが、選択自体は禁止されません。Muse は常時実行可能として扱い、engine_status には含みません。theme_color はアプリ全体のテーマカラーの選択で、device_key で指定されたデバイス用として保存されます（他のデバイスには影響しません。device_key を省略すると全体共通の値として保存されます）。省略した項目は現在の値を維持します。group_auto_delete_enabled / group_retention_days（7 / 30 / 60 / 90 / 180）はグループタブ「設定」の「チャット保持期間」欄の古いグループの自動削除と保持期間、polish_after_generation は「生成後に推敲する」の ON/OFF（既定 OFF。ON の時は1対1・グループ返信の生成後に同じ生成エンジンで推敲して補正した最終文を保存するため、生成に時間がかかります。小説生成は対象外です）です。自動削除まわりを変更すると、次の定期処理（signalAll）で即座に判定されます。アバター管理との連携にON/OFFは無く、連携先が設定されていれば取り込み・カテゴリ反映のボタンを押した時に実行できます。",
     request: z.object({
       notify_reply: z.boolean().optional(),
       notify_error: z.boolean().optional(),
@@ -438,14 +434,10 @@ export const adminActions = {
       group_retention_days: z
         .union([z.literal(7), z.literal(30), z.literal(60), z.literal(90), z.literal(180)])
         .optional(),
-      avatar_link_enabled: z.boolean().optional(),
       polish_after_generation: z.boolean().optional(),
       device_key: deviceKeyArg,
     }),
     response: okResponse,
-    // アバター管理ツールの有無判定（連携を ON にできるかの確認）に
-    // privileged を使う。
-    privileged: [privileged.checkAvatarManagerAvailability],
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       const db = getDb(ctx);
       if (args.notify_reply !== undefined) {
@@ -478,14 +470,6 @@ export const adminActions = {
       }
       if (args.polish_after_generation !== undefined) {
         await setMeta(db, POLISH_AFTER_GENERATION_KEY, args.polish_after_generation ? "1" : "0");
-      }
-      if (args.avatar_link_enabled !== undefined) {
-        // アバター管理ツールが無い環境では連携を ON にできない
-        // （画面でも選択できない形で出す。OFF への変更は常に可能）。
-        if (args.avatar_link_enabled && !(await checkAvatarToolAvailable(ctx))) {
-          throw new Error(AVATAR_TOOL_REQUIRED_MESSAGE);
-        }
-        await setMeta(db, AVATAR_LINK_KEY, args.avatar_link_enabled ? "1" : "0");
       }
       ctx.invalidateQueries();
       return { ok: true };

@@ -45,6 +45,15 @@
 // がサーバ側推論（ctx.inference の画像入力）で外見要点を抽出し、
 // テキストとして生成プロンプトへ渡す。
 //
+// cropImage: JSON取り込みで画像URLから取得した画像へ、保持JSONに
+// 保存されたトリミング範囲（元画像に対する割合）を適用して
+// 512×512 の JPEG に切り抜く口。画像の復号・切り抜き・再符号化は
+// アクションのワーカーではできないため、ffmpeg をここで実行する。
+// ffmpeg が無い環境では ok=false を返し、呼び出し側は取得した画像を
+// そのまま使う（取り込み自体は止めない）。入力は標準入力のバイト列
+// だけで、範囲の数値は検証済みの割合を固定のフィルタ文字列へ埋め込む
+// （シェルは経由しない）。
+//
 // checkAvatarManagerAvailability: 連携先の
 // アバター管理ツール（アバター総合管理アプリ）がこの実行環境にあるかの
 // 判定口。連携先スペースの slug（環境変数
@@ -55,9 +64,9 @@
 // （~/workspace/ts-spaces/<slug>）が見えないため、フォルダの実在では
 // 判定しない（見えないことを「無い」と誤判定し、設定済みでも
 // グレーアウトのままになるため）。未指定（空）の環境では
-// 「アバター管理との連携」と「アバター管理から一括取り込み」を
-// 選択できない形（グレーアウト）で出し、説明は
-// 「アバター管理ツールが必要です」だけにする。
+// 「アバター管理から一括取り込み」等を選択できない形
+// （グレーアウト）で出し、説明は「アバター管理ツールが必要です」
+// だけにする（全体設定には連携先設定の依頼文を表示する）。
 //
 // checkVoiceAvailability: 音声生成ツール
 // （第一版は irodori-cpu＋同梱アダプタ tools/tts-adapter-irodori.py）
@@ -101,6 +110,7 @@ import {
   DEFAULT_IRODORI_BIN,
   DEFAULT_IRODORI_MODEL,
   DEFAULT_VOICE_DIR,
+  declaredSpacePathForSlug,
 } from "./env-defaults";
 
 export const privileged = definePrivilegedContracts({
@@ -114,6 +124,24 @@ export const privileged = definePrivilegedContracts({
       ok: z.boolean(),
       // 解決先アドレス（IPv4 / IPv6 の文字列）の一覧。
       addresses: z.array(z.string().max(64)).max(64),
+    }),
+  },
+
+  cropImage: {
+    request: z.object({
+      // 取得した画像のバイト列（base64。取得上限6MB分まで）。
+      image_base64: z.string().min(1).max(8_100_000),
+      // トリミング範囲（元画像の幅・高さに対する割合）。
+      x: z.number().min(0).max(1),
+      y: z.number().min(0).max(1),
+      width: z.number().gt(0).max(1),
+      height: z.number().gt(0).max(1),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      error: z.string().max(500),
+      // 切り抜き結果（512×512 JPEG の base64）。失敗時は空。
+      image_base64: z.string().max(2_000_000),
     }),
   },
 
@@ -326,6 +354,76 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       return { ok: false, addresses: [] };
     } finally {
       if (timer) clearTimeout(timer);
+    }
+  },
+
+  async cropImage(args) {
+    const fail = (error: string) => ({ ok: false, error: error.slice(0, 500), image_base64: "" });
+    if (args.x + args.width > 1.000001 || args.y + args.height > 1.000001) {
+      return fail("トリミング範囲が画像の外です");
+    }
+    const input = Buffer.from(args.image_base64, "base64");
+    if (input.length === 0 || input.length > 6_000_000) return fail("画像データが不正です");
+    // 範囲の割合は検証済みの数値だけを固定小数で埋め込む。
+    const f = (n: number) => n.toFixed(6);
+    // 透過部分はアプリ内のトリミング保存（canvas の白地）と同じく白で
+    // 埋める。EXIF の回転情報は ffmpeg が切り抜き前に適用するため、
+    // iw / ih は表示向きの寸法になり、割合はそのまま使える。
+    const filter =
+      `[0:v]crop=w='max(2,floor(iw*${f(args.width)}))':h='max(2,floor(ih*${f(args.height)}))'` +
+      `:x='floor(iw*${f(args.x)})':y='floor(ih*${f(args.y)})',` +
+      `scale=512:512:flags=lanczos,format=rgba[fg];` +
+      `color=c=white:s=512x512:r=1[bg];[bg][fg]overlay=shortest=1,format=yuvj420p[out]`;
+    try {
+      const stdout = await new Promise<Buffer>((resolvePromise, reject) => {
+        const child = spawn("ffmpeg", [
+          "-v", "error",
+          "-i", "pipe:0",
+          "-frames:v", "1",
+          "-filter_complex", filter,
+          "-map", "[out]",
+          "-f", "image2pipe",
+          "-vcodec", "mjpeg",
+          "-q:v", "3",
+          "pipe:1",
+        ]);
+        const chunks: Buffer[] = [];
+        let total = 0;
+        let err = "";
+        const timer = setTimeout(() => {
+          child.kill("SIGKILL");
+          reject(new Error("画像の切り抜きがタイムアウトしました"));
+        }, 30_000);
+        child.stdout.on("data", (d: Buffer) => {
+          total += d.length;
+          if (total > 1_500_000) {
+            child.kill("SIGKILL");
+            reject(new Error("切り抜き結果が大きすぎます"));
+            return;
+          }
+          chunks.push(d);
+        });
+        child.stderr.on("data", (d: Buffer) => {
+          err = (err + d.toString()).slice(-2000);
+        });
+        child.on("error", (e) => {
+          clearTimeout(timer);
+          reject(e);
+        });
+        child.on("close", (code) => {
+          clearTimeout(timer);
+          if (code === 0) resolvePromise(Buffer.concat(chunks));
+          else reject(new Error(err.trim() || `ffmpeg が終了コード ${code} で失敗しました`));
+        });
+        child.stdin.on("error", () => {
+          /* ffmpeg が先に終了した場合の EPIPE は close 側で扱う */
+        });
+        child.stdin.end(input);
+      });
+      if (stdout.length === 0) return fail("切り抜き結果が空でした");
+      return { ok: true, error: "", image_base64: stdout.toString("base64") };
+    } catch (e) {
+      return fail(e instanceof Error ? e.message : "画像の切り抜きに失敗しました");
     }
   },
 
@@ -779,7 +877,9 @@ function resolveVoicePaths(slug?: string) {
   // その場合はフォルダ・声ファイルの実在確認が見えなさで失敗しても、
   // 宣言を根拠に在るものとして扱う（voice_dir_declared）。
   const voiceDirEnv = process.env.CHARA_CHAT_VOICE_DIR?.trim();
-  const declaredVoiceDir = DEFAULT_VOICE_DIR.trim();
+  // 自Space内を指す宣言は現在の slug・ホームで組み立て直す
+  // （slug 変更・別環境への複製でも表示パスと実体がずれない）。
+  const declaredVoiceDir = declaredSpacePathForSlug(DEFAULT_VOICE_DIR, slug, home);
   const legacyVoiceDir = join(home, "workspace", "irodori-voice");
   const voice_dir = voiceDirEnv
     ? expandHome(voiceDirEnv)
@@ -794,7 +894,7 @@ function resolveVoicePaths(slug?: string) {
   // 利用可とする（宣言は合成確認済みの環境でだけ書かれる前提。
   // 実際の合成は仲介のシェルが同じパスで実行する）。
   const irodoriEnv = process.env.CHARA_CHAT_IRODORI_BIN?.trim();
-  const declaredIrodoriBin = DEFAULT_IRODORI_BIN.trim();
+  const declaredIrodoriBin = declaredSpacePathForSlug(DEFAULT_IRODORI_BIN, slug, home);
   const irodoriBin = irodoriEnv
     ? expandHome(irodoriEnv)
     : declaredIrodoriBin
@@ -806,9 +906,10 @@ function resolveVoicePaths(slug?: string) {
   const irodori_available = binaryExists(irodoriBin) || irodori_declared;
   // モデル指定: 環境変数 → 宣言既定値（実体パス）→ 空（アダプタ既定の
   // モデル名）。privileged 側のサンプル合成でアダプタへ渡す。
+  const declaredIrodoriModel = declaredSpacePathForSlug(DEFAULT_IRODORI_MODEL, slug, home);
   const irodori_model =
     process.env.CHARA_CHAT_IRODORI_MODEL?.trim() ||
-    (DEFAULT_IRODORI_MODEL.trim() ? expandHome(DEFAULT_IRODORI_MODEL.trim()) : "");
+    (declaredIrodoriModel ? expandHome(declaredIrodoriModel) : "");
 
   const ttsEnv = process.env.CHARA_CHAT_TTS_CMD?.trim();
   if (ttsEnv) {

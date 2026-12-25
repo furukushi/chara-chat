@@ -282,13 +282,13 @@ export function CategoryChips({ ids, nameById }: { ids: number[]; nameById: Map<
   const rest = names.length - shown.length;
   return (
     <span
-      className="flex h-5 max-w-[40%] shrink-0 flex-nowrap items-center justify-end gap-1 overflow-hidden"
+      className="flex h-5 min-w-0 flex-nowrap items-center justify-end gap-1 overflow-hidden"
       aria-hidden={names.length === 0 || undefined}
     >
       {shown.map((name, i) => (
         <span
           key={`${name}-${i}`}
-          className="min-w-0 truncate rounded-full px-2 py-0.5 text-xs leading-4 font-bold whitespace-nowrap"
+          className="max-w-[7.5rem] min-w-0 truncate rounded-full px-2 py-0.5 text-xs leading-4 font-bold whitespace-nowrap"
           style={{ background: "var(--surface-alt)", color: "var(--dim)" }}
         >
           {name}

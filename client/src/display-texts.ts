@@ -19,9 +19,8 @@ const IMPORT_FAILED = "取り込みに失敗しました。";
 const GROUP_DELETE_DESC =
   "このグループを削除します。履歴に加え、生成・再生成記録、関連する全体ログ、レビュー履歴、関連する音声も消えます。元には戻せません。";
 const SCHEDULE_CREATE = "スケジュールを作成";
-// アバター管理連携の導線（一括取り込み・カテゴリ反映）を未連携時に
-// グレーアウト表示する時の理由文。連携OFFとツール無しで出し分ける。
-const AVATAR_LINK_OFF = "全体設定で「アバター管理との連携」をONにすると使えます";
+// アバター管理連携の導線（一括取り込み・カテゴリ反映）を、連携先が
+// 未設定の時にグレーアウト表示する時の理由文。
 const AVATAR_TOOL_REQUIRED = "アバター管理ツールが必要です";
 // レビューまわりで名前空間をまたいで使う同一文言（通常レビュー・設定全体
 // レビュー・レビュー履歴・自動レビューの結果で共通）。
@@ -301,6 +300,7 @@ export const TEXTS = {
     originalName: "元の名前",
     sourceProfileId: "取り込み元ID",
     createdAt: "登録日時",
+    updatedAt: "更新日時",
     settingsTextHeading: "設定本文（生成に使われる内容）",
     reviewHeading: "設定全体へのレビュー",
     reviewDesc:
@@ -347,7 +347,7 @@ export const TEXTS = {
     sectionSpeech: "話し方",
     sectionAppearance: "外見の特徴",
     sectionFlavor: "反応・振る舞い",
-    sectionDetail: "表示・参考資料",
+    sectionDetail: "参考資料",
     tagNotForGeneration: "会話・小説生成対象外",
     supplementExists: "補足あり",
     appearanceNote: "会話や行動に関わる外見の特徴",
@@ -378,7 +378,6 @@ export const TEXTS = {
     labelSpeechMemo: "話し方の補足規則",
     placeholderSpeechMemo: "話し方に書いていない言葉遣いのルール",
     labelThemeColor: "テーマカラー",
-    themeColorNote: "アバターの枠色に使います。未設定時は通常色です。",
     themeColorUnset: "未設定",
     themeColorClear: "未設定に戻す",
     themeColorPickAria: "テーマカラーを選ぶ",
@@ -508,11 +507,44 @@ export const TEXTS = {
     dismissAria: "取り込み結果の表示を閉じる",
   },
 
+  // ------------------------------------------------------------ 取り込み待ちの承認
+  importApproval: {
+    cellText: (count: number) => `取り込み待ちのキャラが${count}人います`,
+    cellButton: "確認",
+    cellAria: (count: number) => `取り込み待ちのキャラ${count}人の変更を確認する`,
+    sheetTitle: "取り込み待ちの確認",
+    sheetAria: "取り込み待ちの確認",
+    closeAria: "取り込み待ちの確認を閉じる",
+    note: "名前を押すと差分が見られます。承認すると変更を取り入れ、却下すると変更しません。",
+    approveAll: "全て承認",
+    rejectAll: "全て却下",
+    approveAllTopAria: "全て承認（上部）",
+    rejectAllTopAria: "全て却下（上部）",
+    approveAllBottomAria: "全て承認（下部）",
+    rejectAllBottomAria: "全て却下（下部）",
+    approvingAll: "承認中…",
+    rejectingAll: "却下中…",
+    approve: "承認",
+    reject: "却下",
+    approving: "承認中…",
+    rejecting: "却下中…",
+    itemAria: (name: string) => `${name}の差分を見る`,
+    approveAria: (name: string) => `${name}の変更を承認する`,
+    rejectAria: (name: string) => `${name}の変更を却下する`,
+    loadFailed: "差分を読み込めませんでした",
+    approveFailed: "承認に失敗しました",
+    rejectFailed: "却下に失敗しました",
+    imageFailedNote: (name: string) =>
+      `「${name}」は設定を取り入れましたが、画像を取得できませんでした。次回の一括取り込みで付け直しを試みます。`,
+    allImageFailedNote: (count: number) =>
+      `${count}人は設定を取り入れましたが、画像を取得できませんでした。次回の一括取り込みで付け直しを試みます。`,
+    allFailedNote: (names: string[]) => `処理できなかったキャラがいます（${names.join("、")}）。`,
+  },
+
   // ------------------------------------------------------------ カテゴリのアバター管理への反映
   categoryPush: {
     button: "カテゴリをアバター管理へ反映",
     desc: "このアプリで登録したカテゴリ割り当てをアバター管理の同名プロファイルへ適用します。",
-    linkOff: AVATAR_LINK_OFF,
     toolRequired: AVATAR_TOOL_REQUIRED,
     running: "反映中…",
     runningBanner: (elapsed: string) =>
@@ -868,9 +900,7 @@ export const TEXTS = {
     searchLabel: "キャラ名で検索",
     searchPlaceholder: "キャラ名で検索",
     searchEmpty: "検索に一致するキャラクターはいません。",
-    sortNewest: "新しい順",
-    sortOldest: "古い順",
-    sortRecent: "最近話した順",
+    sortNewest: "更新順",
     sortGojuon: "五十音順",
     sortCategory: "カテゴリ順",
     openChatAria: (name: string, unread: number) =>
@@ -880,8 +910,7 @@ export const TEXTS = {
     noCharacters:
       "まだキャラクターがいません。「キャラクターを追加」から作成するか、アバター管理から一括取り込みできます。",
     bulkImport: "アバター管理から一括取り込み",
-    bulkImportDesc: "アバター総合管理の現在のプロファイルをまとめて取り込みます（画像つき）",
-    bulkImportLinkOff: AVATAR_LINK_OFF,
+    bulkImportDesc: "アバター総合管理の現在のプロファイルをまとめて取り込みます。新規キャラは登録され、既存キャラの変更は取り込み待ちになります",
     bulkImportToolRequired: AVATAR_TOOL_REQUIRED,
     importStarted:
       "取り込みを開始しました。反映まで少し時間がかかります。この画面は自動で更新されます。",
@@ -897,9 +926,9 @@ export const TEXTS = {
       "グループはまだありません。",
     favoritesOnly: "お気に入りのみ",
     favoritesOnlyEmpty:
-      "お気に入りのグループはまだありません。グループを開いて設定からお気に入りに登録できます。",
+      "お気に入りのグループはまだありません。一覧の「⋯」やグループの設定からお気に入りに登録できます。",
     favoritesOnlyEmptyCharacters:
-      "お気に入りのキャラクターはまだありません。キャラを開いて設定からお気に入りに登録できます。",
+      "お気に入りのキャラクターはまだありません。一覧の「⋯」やキャラの設定からお気に入りに登録できます。",
     openGroupAria: (name: string, unread: number) =>
       `グループ「${name}」を開く${unread > 0 ? `（未読の返信${unread}件）` : ""}`,
     groupMenuAria: (name: string) => `グループ「${name}」のメニュー`,
@@ -962,11 +991,11 @@ export const TEXTS = {
     engineGeminiCaution:
       "Gemini APIへの接続設定が必要です。キャラ設定と会話履歴を分けて渡します。従量課金では思考トークンも料金に含まれ、無料枠では入力と返答が製品改善に使われる場合があります。Web検索はAPIキーを直接使う場合のみ有効です。",
     globalSettingsSaveFailed: "設定の保存に失敗しました。もう一度お試しください。",
+    // 連携先が未設定の時だけ、全体設定にこの見出しと依頼文を出す
+    // （連携のON/OFFは無く、設定済みなら何も出さない）。
     avatarLink: "アバター管理との連携",
-    avatarLinkDesc:
-      "ONの時は、アバター管理からの一括取り込みとカテゴリの反映が使えます。OFFにするとそれらの導線はグレーアウトし、連携先からの受け取りも止まります。書き出しJSONを貼る手動の取り込みはOFFでも使えます。",
     avatarToolRequired: AVATAR_TOOL_REQUIRED,
-    // 未接続時のMuseへの依頼文は全体設定のこの説明文だけに出す。
+    // 未接続時のMuseへの依頼文は全体設定のこの表示だけに出す。
     // 一括取り込み・カテゴリ反映など他の導線は短い理由文のまま。
     // 依頼文は、そのままMuseへ送っても誤解されない形にする
     // （連携先の特定と設定、見つからない場合の提案まで含める）。
@@ -1283,6 +1312,10 @@ export const TEXTS = {
     themeUnspecifiedShort: "未指定",
     failBanner: (stage: string, reason: string) => `生成が止まっています（${stage}）。${reason}`,
     retryButton: "再試行する",
+    skipButton: "スキップして先へ進む",
+    skipConfirmTitle: "この工程をスキップしますか",
+    skipConfirmBody: "スキップした範囲は推敲履歴・履歴に記録されます。本文は変更されません。推敲のチェックは後から再点検できます。",
+    skipDo: "スキップする",
     missingCharactersTitle: "確定前に削除されたキャラクターが含まれています",
     missingCharactersBody: "この作品は停止しています。作品の設定から該当キャラを外す／差し替えてください。AI追加キャラの場合は、構想レビューで削除や差し替えを指摘しても復帰できます。",
     confirmPlanButton: "構想を確定する",
@@ -1704,6 +1737,9 @@ export const TEXTS = {
     addedNotice: (name: string) => `「${name}」を追加しました。`,
     updatedNotice: (name: string) =>
       `「${name}」の設定を更新しました（会話履歴は保持されています）。`,
+    pendingNotice: (name: string) =>
+      `「${name}」は既に登録されているため、取り込み待ちに追加しました。一覧の通知から差分を確認できます。`,
+    unchangedNotice: (name: string) => `「${name}」に変更はありませんでした。`,
     importFailed: "取り込みに失敗しました",
     jsonRequired: "JSONを貼ってください。",
     importButton: "取り込む",
@@ -1711,10 +1747,10 @@ export const TEXTS = {
     fileImporting: "ファイルを取り込んでいます…",
     fileReadFailed: "ファイルを読み取れませんでした。",
     fileNoCharacters: "ファイルに取り込めるキャラクターが含まれていません。",
-    multiDone: (added: number, updated: number) =>
-      `ファイルから取り込みました（追加 ${added}件・更新 ${updated}件）。`,
-    multiPartial: (added: number, updated: number, failedNames: string[]) =>
-      `追加 ${added}件・更新 ${updated}件を取り込みましたが、${failedNames.length}件は取り込めませんでした（${failedNames.join("、")}）。`,
+    multiDone: (added: number, pending: number, unchanged: number) =>
+      `ファイルから取り込みました（追加 ${added}件・取り込み待ち ${pending}件・変更なし ${unchanged}件）。`,
+    multiPartial: (added: number, pending: number, unchanged: number, failedNames: string[]) =>
+      `追加 ${added}件・取り込み待ち ${pending}件・変更なし ${unchanged}件でしたが、${failedNames.length}件は取り込めませんでした（${failedNames.join("、")}）。`,
     // 入力途中の控えの復帰
     restoredNotice: "前回の入力を復帰しました。",
     draftLoading: "入力途中の控えを確認しています…",
@@ -1905,7 +1941,7 @@ export const TEXTS = {
   characterExport: {
     title: "キャラ情報を出力",
     description:
-      "選んだキャラクターの設定JSONを書き出します。「画像も書き出す」がオンの場合は画像も入れたzipファイルとして出力します。",
+      "選んだキャラクターの設定JSONを書き出します。1人だけならJSONファイル、複数ならzipファイルです。「画像も書き出す」がオンの場合は、画像も入れたzipファイルとして出力します。",
     selectAll: "全て選択",
     clearAll: "選択を解除",
     includeImages: "画像も書き出す",
@@ -2396,6 +2432,7 @@ export const TEXTS = {
     nowPlayingPause: "一時停止する",
     nowPlayingResume: "再生を再開する",
     nowPlayingNext: "連続再生の次の会話を再生",
+    nowPlayingNextStop: "最後の会話のため再生を止める",
     nowPlayingNextScene: "次のシーンを再生",
     nowPlayingNextChunk: "次の塊を再生",
     nowPlayingNextChapter: "次の章へ進む",

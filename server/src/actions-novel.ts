@@ -31,6 +31,9 @@ novelMainCharacters,
 parseJsonArraySafe,
 parseJsonObjectSafe,
 planDataFromRow,
+reservePolishRecheck,
+SKIPPABLE_NOVEL_STAGES,
+skipNovelStage,
 resolveNovelAi,
 splitSourceFromBody,
 startPreResearch,
@@ -1528,6 +1531,7 @@ getNovelDetail: defineAction({
       fail_reason: z.string(),
       fail_detail: z.string(),
       needs_attention: z.boolean(),
+      skip_available: z.boolean(),
       retry_wait: z.boolean(),
       polish_stage: z.string(),
       material_text: z.string(),
@@ -1841,6 +1845,7 @@ getNovelDetail: defineAction({
         fail_reason: novel.failReason,
         fail_detail: novel.failDetail,
         needs_attention: novel.needsAttention === 1,
+        skip_available: novel.needsAttention === 1 && SKIPPABLE_NOVEL_STAGES.has(novel.failStage),
         retry_wait: !work && novel.needsAttention === 0 && novel.failStage !== "",
         polish_stage: novel.polishStage,
         material_text: novel.materialText,
@@ -3068,6 +3073,47 @@ await kickWriting(db, await getNovelOrThrow(db, novel.id));
 await runSignalAll(ctx, db);
 ctx.invalidateQueries();
 return { ok: true};
+},
+}),
+
+requestPolishRecheck: defineAction({
+description:
+"推敲中の小説で、入力切り詰め等により全体チェックが未点検になったシーンの再点検を予約します。scene_nos で対象シーンを指定してください。再点検は全体チェックを一巡した後、文体チェックの前に実行され、推敲履歴に「全体チェック（再点検）」として残ります。切り詰め申告が混入した問題点は推敲データから取り除かれ、修正段の材料にはなりません。本文は変更しません。要対応で止まっている作品でも予約でき、その場合は再試行（retryNovel）後に通常の全体チェックへ続いて再点検が実行されます。",
+request: z.object({
+novel_id: novelIdArg,
+scene_nos: z.array(z.number().int().positive()).min(1).max(100),
+}),
+response: z.object({ ok: z.literal(true), scene_nos: z.array(z.number()) }),
+privileged: [privileged.resolveMediatorPaths],
+async handler(ctx, args): Promise<{ ok: true; scene_nos: number[] }> {
+const db = getDb(ctx);
+const novel = await getNovelOrThrow(db, args.novel_id);
+if (novel.status !== "polishing") throw new Error("推敲中の作品でだけ再点検を予約できます");
+const reserved = await reservePolishRecheck(
+  db, novel, args.scene_nos, "入力切り詰め等で全体チェックが未点検のため",
+);
+if (novel.needsAttention !== 1 && !(await unfinishedWork(db, novel.id))) {
+  await kickWriting(db, await getNovelOrThrow(db, novel.id));
+  await runSignalAll(ctx, db);
+}
+ctx.invalidateQueries();
+return { ok: true, scene_nos: reserved };
+},
+}),
+
+skipNovelStage: defineAction({
+description:
+"エラーで要対応になっている小説の工程のうち、スキップしても文章が読めるもの（推敲の全体チェック／文体チェック／修正、整合性検査、要約、執筆用資料、構想批評、文体設計、紹介文、表紙）をスキップして先へ進めます。本文生成・構想生成など成果物そのものの工程はスキップできません。スキップした範囲は推敲履歴・全体ログに記録され、推敲のチェックは後から再点検予約（requestPolishRecheck）や章指定の再推敲でやり直せます。本文は変更しません。",
+request: z.object({ novel_id: novelIdArg }),
+response: z.object({ ok: z.literal(true), stage: z.string(), detail: z.string() }),
+privileged: [privileged.resolveMediatorPaths],
+async handler(ctx, args): Promise<{ ok: true; stage: string; detail: string }> {
+const db = getDb(ctx);
+const novel = await getNovelOrThrow(db, args.novel_id);
+const result = await skipNovelStage(db, novel);
+await runSignalAll(ctx, db);
+ctx.invalidateQueries();
+return { ok: true, ...result };
 },
 }),
 

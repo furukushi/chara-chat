@@ -37,6 +37,7 @@ planDataFromRow,
 polishDataOf,
 releaseDueRateHeldNovelWork,
 savePlanVersion,
+setNovelFail,
 splitSourceFromBody,
 startResearchOrAdvance,
 stripParagraphIndents,
@@ -57,6 +58,13 @@ buildWorkPrompt,
 resolveWorkAi,
 } from "./novel-prompts";
 import { JsonFormatError, buildJsonFixPrompt, parseJsonFixState } from "./json-fix";
+import {
+  InputIncompleteError,
+  PROMPT_BYTE_LIMIT,
+  detectInputIncompleteOutput,
+  isInputIncompleteText,
+  utf8Bytes,
+} from "./novel-prompt-budget";
 import type { JsonFixState } from "./json-fix";
 import { kickMediator } from "./mediator";
 import { notifyAuthFailure } from "./notify";
@@ -465,7 +473,9 @@ async function applyContinuity(db: Db, novel: NovelRow, work: NovelWorkRow, outp
   const plan = await getPlanById(db, novel.confirmedPlanId ?? novel.currentPlanId);
   const viewpointName = plan?.viewpointName || novel.viewpointName;
   const context = inspectionContext(scenes, targets, viewpointName);
-  const results = validateContinuity(parseJsonObject(output), targets, context.prior, context.people);
+  const parsed = parseJsonObject(output);
+  assertStatusOk(parsed);
+  const results = validateContinuity(parsed, targets, context.prior, context.people);
   for (const [i, result] of results.entries()) {
     const scene = targets[i]!;
     if (scene.chapterId != null && (result.corrected_summary || !scene.summary)) {
@@ -502,11 +512,31 @@ async function applySummaryResult(db: Db, novel: NovelRow, work: NovelWorkRow, o
   await afterSceneProgress(db, fresh);
 }
 
+/** JSON出力の status を確認する。input_incomplete は入力不備として
+ * 投げ、推敲記録へ取り込まない。status 無しは旧形式として ok 扱い。 */
+function assertStatusOk(o: Record<string, unknown>) {
+  if (o.status === "input_incomplete") {
+    throw new InputIncompleteError("入力不備（status: input_incomplete）が報告されました");
+  }
+  if (o.status !== undefined && o.status !== "ok") {
+    throw new JsonFormatError('status は "ok" または "input_incomplete" です');
+  }
+}
+
 function readPolishProblems(o: Record<string, unknown>, work: NovelWorkRow) {
+  assertStatusOk(o);
   const { scene_nos } = parseJsonObjectSafe(work.payloadJson);
   if (!Array.isArray(o.problems)) throw new JsonFormatError("problems 配列が必要です");
-  return o.problems.map((item: unknown) => {
+  const problems: { scene_no: number; issue: string }[] = [];
+  let claims = 0;
+  for (const item of o.problems) {
     const p = item as Record<string, unknown> | null;
+    // 入力切り詰めの申告が問題点に混入していたら取り込まない。
+    // 全て申告だった場合は未点検として入力不備にする（点検済みにしない）。
+    if (p && typeof p.issue === "string" && isInputIncompleteText(p.issue)) {
+      claims += 1;
+      continue;
+    }
     if (!p || typeof p.scene_no !== "number" || !Number.isInteger(p.scene_no) || p.scene_no < 1 ||
         (Array.isArray(scene_nos) && !scene_nos.includes(p.scene_no)) ||
         typeof p.issue !== "string" || !p.issue.trim()) {
@@ -514,8 +544,12 @@ function readPolishProblems(o: Record<string, unknown>, work: NovelWorkRow) {
     }
     const quote = typeof p.quote === "string" ? p.quote.trim() : "";
     if (work.kind === "polish_style" && !quote) throw new JsonFormatError("quote に本文の引用が必要です");
-    return { scene_no: p.scene_no, issue: quote ? `「${quote}」 ${p.issue}` : p.issue };
-  });
+    problems.push({ scene_no: p.scene_no, issue: quote ? `「${quote}」 ${p.issue}` : p.issue });
+  }
+  if (claims > 0 && !problems.length) {
+    throw new InputIncompleteError("入力切り詰めの申告のみが返り、本文を点検できませんでした");
+  }
+  return problems;
 }
 
 // 旧版で投入済みの仕事には範囲がないため、更新後に全文検査を先頭から行う。
@@ -528,19 +562,21 @@ async function applyPolishOverallResult(db: Db, novel: NovelRow, work: NovelWork
   const payload = parseJsonObjectSafe(work.payloadJson);
   const chapterNo = typeof payload.chapter_no === "number" ? payload.chapter_no : 0;
   const o = parseJsonObject(output);
+  assertStatusOk(o);
   if (!Array.isArray(o.problems) || !Array.isArray(o.research_topics)) {
     throw new JsonFormatError("必須項目が欠けているか、型が違います: problems（配列）、research_topics（配列）");
   }
   const problems = readPolishProblems(o, work);
   const researchTopics = o.research_topics.filter(
-    (x): x is string => typeof x === "string",
+    (x): x is string => typeof x === "string" && !isInputIncompleteText(x),
   );
   const instruction = polishDataOf(novel).user_instruction;
+  const isRecheck = payload.recheck === true;
   await db.insert(schema.novelPolishRecords).values({
     novelId: novel.id,
     stage: "overall",
     chapterNo: chapterNo > 0 ? chapterNo : null,
-    intent: chapterNo ? `第${chapterNo}章の全体チェック` : "全体チェック",
+    intent: `${chapterNo ? `第${chapterNo}章の全体チェック` : "全体チェック"}${isRecheck ? "（再点検）" : ""}`,
     detail:
       [
         instruction ? `利用者の指示: ${instruction}` : "",
@@ -556,9 +592,20 @@ async function applyPolishOverallResult(db: Db, novel: NovelRow, work: NovelWork
   for (const p of problems) {
     if (!merged.some((x) => x.scene_no === p.scene_no && x.issue === p.issue)) merged.push(p);
   }
+  const checkedNos = Array.isArray(payload.scene_nos)
+    ? payload.scene_nos.filter((n): n is number => typeof n === "number")
+    : [];
   await updateNovel(db, novel.id, {
-    polishData: JSON.stringify({ ...data, problems: merged, overall_until: checkedUntil(payload),
-      research_topics: [...new Set([...data.research_topics, ...researchTopics])] }),
+    polishData: JSON.stringify({
+      ...data,
+      problems: merged,
+      // 再点検バッチで進捗を巻き戻さない。
+      overall_until: Math.max(data.overall_until, checkedUntil(payload)),
+      recheck_overall_scene_nos: isRecheck
+        ? data.recheck_overall_scene_nos.filter((no) => !checkedNos.includes(no))
+        : data.recheck_overall_scene_nos,
+      research_topics: [...new Set([...data.research_topics, ...researchTopics])],
+    }),
   });
   if (novel.failStage === "polish_overall") await clearNovelFail(db, novel.id);
   const fresh = await getNovelOrThrow(db, novel.id);
@@ -567,6 +614,7 @@ async function applyPolishOverallResult(db: Db, novel: NovelRow, work: NovelWork
 
 async function applyPolishStyleResult(db: Db, novel: NovelRow, work: NovelWorkRow, output: string) {
   const o = parseJsonObject(output);
+  assertStatusOk(o);
   const payload = parseJsonObjectSafe(work.payloadJson);
   const chapterNo = typeof payload.chapter_no === "number" ? payload.chapter_no : null;
   const data = polishDataOf(novel);
@@ -585,7 +633,7 @@ async function applyPolishStyleResult(db: Db, novel: NovelRow, work: NovelWorkRo
     rawResponse: output,
   });
   await updateNovel(db, novel.id, {
-    polishData: JSON.stringify({ ...data, problems, style_until: checkedUntil(payload) }),
+    polishData: JSON.stringify({ ...data, problems, style_until: Math.max(data.style_until, checkedUntil(payload)) }),
   });
   if (novel.failStage === "polish_style") await clearNovelFail(db, novel.id);
   const fresh = await getNovelOrThrow(db, novel.id);
@@ -598,6 +646,9 @@ async function applyPolishFixResult(db: Db, novel: NovelRow, work: NovelWorkRow,
   const rows = await db.select().from(schema.novelScenes).where(eq(schema.novelScenes.id, sceneId));
   const scene = rows[0];
   if (!scene) throw new Error("推敲対象のシーンがありません");
+  if (output.trim() === "===入力不備===") {
+    throw new InputIncompleteError("入力不備（===入力不備===）が報告されました");
+  }
   const promptText = await novelWorkPromptText(db, work.id);
   const data = polishDataOf(novel);
   const remaining = data.fix_queue.filter((id) => id !== sceneId);
@@ -669,6 +720,10 @@ async function applyBlurbResult(db: Db, novel: NovelRow, _work: NovelWorkRow, ou
 }
 
 async function applyWorkResult(db: Db, novel: NovelRow, work: NovelWorkRow, output: string) {
+  // 入力不備の申告（status: input_incomplete / 切り詰め申告文）は
+  // 形式違反として扱わず、記録へ取り込まずに入力不備として投げる。
+  const incomplete = detectInputIncompleteOutput(output);
+  if (incomplete) throw new InputIncompleteError(incomplete);
   // 欠損した文字を黙って消さず、JSON は修正へ、本文は既存の再試行へ回す。
   const garbled = output.match(/[\uFFFD\uD800-\uDFFF]/gu)?.length ?? 0;
   const escaped = output.match(/\\ufffd/giu)?.length ?? 0;
@@ -733,7 +788,7 @@ async function finishAttempt(db: Db, work: NovelWorkRow, status: "done" | "faile
 export const novelMediatorActions = {
   getNovelWorkItems: defineAction({
     description:
-      "小説の仲介用: 未処理の小説生成の仕事を最古の1件だけ返します（チャット返信・レビュー・再生成より低優先度で、それらの待ちがある間は空を返します）。item の engine が claude の場合は分離Claude Codeの出力を、copilot の場合は分離GitHub Copilot CLIの出力（システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し、model を --model に渡す）を、codex の場合は分離Codex CLIの出力（システムプロンプトを model_instructions_file で分離して渡し、model を -m に渡す。auto の時は -m を付けない）を、gemini の場合はGemini APIアダプタの出力（システムプロンプトを systemInstruction で分離して渡し、model を --model に渡す。auto も --model auto と明示してよい）を、antigravity の場合はAntigravity CLIアダプタの出力（システムプロンプトとユーザープロンプトを区切り付きで連結して渡し、model を --model に渡す。auto も --model auto と明示してよい）を、muse の場合は仲介エージェント自身が材料に従って生成した結果を、completeNovelWork へ渡してください。分離生成は output_file_base64（$file）と output_bytes、Muse自身の生成は output を使います。書き戻しには beginNovelWork が返した attempt_id が必須です。web_search=true の item（リサーチ工程＝事前リサーチ・構想後の不足情報リサーチで、検索が可能なエンジンの場合。構想生成・章別シーン割り・構想の練り直しでは検索を有効化しません）は、生成するAIが必要に応じてWeb検索できるよう、エンジンごとの検索有効化（Claude Code は WebSearch / WebFetch だけを許可、Codex CLI は web_search=\"live\"、Gemini と Antigravity CLI は --web-search、Muse は仲介自身が検索してよい）を仲介手順に従って行ってください。web_search=false の item では検索を有効化せず、Codex CLI では web_search=\"disabled\" を明示し、Gemini と Antigravity CLI では --web-search を付けないでください（GitHub Copilot は検索ツールが無いため常に検索なしで、リサーチの item はその場合 engine=muse へ振り替えて渡されます）。kind が research の item は、Web検索で調べた結果を指定形式のJSONで渡します（kind_label が「事前リサーチ」のものは構想前の事前リサーチ）。kind が cover の item は、仲介エージェント自身が画像生成ツールで表紙イラスト（縦横比2:3、タイトル等の文字なし）を生成し、completeNovelCover へ画像ファイルを渡します（cover も常に engine=muse で渡されます）。json_fix=true の item は、前回の生成結果がJSON形式違反だったため自動で入った修正指示です。新規生成や再検索はせず、プロンプトの材料（違反した出力）の形式だけを直した結果を completeNovelWork へ渡してください（research の json_fix でもWeb検索は不要です）。",
+      "小説の仲介用: 未処理の小説生成の仕事を最古の1件だけ返します（チャット返信・レビュー・再生成より低優先度で、それらの待ちがある間は空を返します）。item の engine が claude の場合は分離Claude Codeの出力を、copilot の場合は分離GitHub Copilot CLIの出力（システムプロンプトとユーザープロンプトを区切り付きで連結して標準入力へ渡し、model を --model に渡す）を、codex の場合は分離Codex CLIの出力（システムプロンプトを model_instructions_file で分離して渡し、model を -m に渡す。auto の時は -m を付けない）を、gemini の場合はGemini APIアダプタの出力（システムプロンプトを systemInstruction で分離して渡し、model を --model に渡す。auto も --model auto と明示してよい）を、antigravity の場合はAntigravity CLIアダプタの出力（システムプロンプトとユーザープロンプトを区切り付きで連結して渡し、model を --model に渡す。auto も --model auto と明示してよい）を、muse の場合は仲介エージェント自身が材料に従って生成した結果を、completeNovelWork へ渡してください。分離生成は output_file_base64（$file）と output_bytes、Muse自身の生成は output を使います。書き戻しには beginNovelWork が返した attempt_id が必須です。web_search=true の item（リサーチ工程＝事前リサーチ・構想後の不足情報リサーチで、検索が可能なエンジンの場合。構想生成・章別シーン割り・構想の練り直しでは検索を有効化しません）は、生成するAIが必要に応じてWeb検索できるよう、エンジンごとの検索有効化（Claude Code は WebSearch / WebFetch だけを許可、Codex CLI は web_search=\"live\"、Gemini と Antigravity CLI は --web-search、Muse は仲介自身が検索してよい）を仲介手順に従って行ってください。web_search=false の item では検索を有効化せず、Codex CLI では web_search=\"disabled\" を明示し、Gemini と Antigravity CLI では --web-search を付けないでください（GitHub Copilot は検索ツールが無いため常に検索なしで、リサーチの item はその場合 engine=muse へ振り替えて渡されます）。kind が research の item は、Web検索で調べた結果を指定形式のJSONで渡します（kind_label が「事前リサーチ」のものは構想前の事前リサーチ）。kind が cover の item は、仲介エージェント自身が画像生成ツールで表紙イラスト（縦横比2:3、タイトル等の文字なし）を生成し、completeNovelCover へ画像ファイルを渡します（cover も常に engine=muse で渡されます）。json_fix=true の item は、前回の生成結果がJSON形式違反だったため自動で入った修正指示です。新規生成や再検索はせず、プロンプトの材料（違反した出力）の形式だけを直した結果を completeNovelWork へ渡してください（research の json_fix でもWeb検索は不要です）。プロンプトはサーバ側で150KB以下に収まるよう優先度の低い文脈から自動トリミング済みで、収まらない仕事は生成AIへ渡さず入力サイズ超過（input_too_large）として要対応で止まります。",
     request: z.object({}),
     response: z.object({ items: z.array(workItemShape) }),
     async handler(ctx) {
@@ -791,6 +846,31 @@ export const novelMediatorActions = {
         const prompt = fixState
           ? { ...buildJsonFixPrompt({ spec: jsonSpecForKind(work.kind), output: fixState.output, error: fixState.error }), ...(await resolveWorkAi(db, novel, work)) }
           : await buildWorkPrompt(db, novel, work);
+        // 入力サイズ上限ガード: トリミング後も上限を超える場合は
+        // CLIを呼ばず、入力サイズ超過として要対応で止める。必須の
+        // 本文を黙って切って生成・点検したことにはしない。
+        const promptBytes = utf8Bytes(prompt.system) + utf8Bytes(prompt.user);
+        if (promptBytes > PROMPT_BYTE_LIMIT) {
+          const detail = `入力サイズ超過: プロンプトが${promptBytes}バイトで上限${PROMPT_BYTE_LIMIT}バイトを超えるため、生成を実行しませんでした`;
+          await db
+            .update(schema.novelWorkItems)
+            .set({ status: "failed", failReason: "input_too_large", failDetail: detail, finishedAt: new Date() })
+            .where(eq(schema.novelWorkItems.id, work.id));
+          await appendNovelWorkLog(
+            db,
+            work,
+            "失敗",
+            formatFailureLog({
+              reason: "input_too_large",
+              detail,
+              context: novelFailureContext(work),
+              note: "入力サイズ上限を超えたため、生成AIを呼ばずに止めました。",
+            }),
+          );
+          await setNovelFail(db, novel.id, work.kind, WORK_KIND_LABELS[work.kind] ?? work.kind, "input_too_large", detail, true);
+          invalidateScopedQueries(ctx, [["home"], ["novels"], ["novel"], ["novel-header"], ["novel-detail"], ["novel-plan"], ["queue"]]);
+          continue;
+        }
         const ai = normalizeReplyAi(prompt.engine, prompt.model);
         await ensureNovelWorkLog(db, novel, work, ai, prompt.system, prompt.user);
         await recordRequest(db, work, { engine: prompt.engine, model: prompt.model, system: prompt.system, user: prompt.user, web_search: !fixState && prompt.webSearch, json_fix: !!fixState });
@@ -849,7 +929,7 @@ export const novelMediatorActions = {
 
   completeNovelWork: defineAction({
     description:
-      "小説の仲介用: 生成結果を書き戻します。分離生成（Claude / Copilot / Codex / Gemini / Antigravity）の結果は、output_bytes に生成時のバイト数を、output_file_base64 に生成出力ファイル（output.txt）を指定して渡してください（ファイルの実バイト列が届きます）。retry_transfer=true なら生成は行わず同じファイルを再送してください。仲介自身が書いた結果（muse）は output に平文で渡します。processing の時だけ受理します。結果の解釈（構想JSONの検証・シーン保存・推敲の記録など）はサーバ側で行います。JSON形式の出力を要求する工程（構想・章別シーン割り・構想の練り直し・リサーチ・推敲の全体／文体チェック）で結果が形式違反（解釈できない・必須項目の欠落など）だった場合は、失敗として確定せず、その出力を材料に形式だけを直す修正指示（json_fix=true の item）を自動で1回だけ追加実行します。修正後も形式違反だった場合や、それ以外の生成失敗の場合は、停止せずに最大5回まで自動で再生成します（再生成のたびに、形式違反への修正指示も改めて1回入ります。間隔指定のシーン生成は従来通り次回予定での再試行です）。上限まで再生成しても失敗したら要対応として止まります。",
+      "小説の仲介用: 生成結果を書き戻します。分離生成（Claude / Copilot / Codex / Gemini / Antigravity）の結果は、output_bytes に生成時のバイト数を、output_file_base64 に生成出力ファイル（output.txt）を指定して渡してください（ファイルの実バイト列が届きます）。retry_transfer=true なら生成は行わず同じファイルを再送してください。仲介自身が書いた結果（muse）は output に平文で渡します。processing の時だけ受理します。結果の解釈（構想JSONの検証・シーン保存・推敲の記録など）はサーバ側で行います。JSON形式の出力を要求する工程（構想・章別シーン割り・構想の練り直し・リサーチ・推敲の全体／文体チェック）で結果が形式違反（解釈できない・必須項目の欠落など）だった場合は、失敗として確定せず、その出力を材料に形式だけを直す修正指示（json_fix=true の item）を自動で1回だけ追加実行します。修正後も形式違反だった場合や、それ以外の生成失敗の場合は、停止せずに最大5回まで自動で再生成します（再生成のたびに、形式違反への修正指示も改めて1回入ります。間隔指定のシーン生成は従来通り次回予定での再試行です）。上限まで再生成しても失敗したら要対応として止まります。ただし入力不備の申告（status: input_incomplete、切り詰め・本文欠落の申告文）は形式違反として扱わず推敲記録へ取り込まず、同じ申告が2回連続したら再生成・修正指示を行わず入力サイズ超過（input_too_large）として要対応で止まります。",
     request: z.object({
       work_id: z.number().int().positive(),
       attempt_id: z.number().int().positive(),
@@ -933,9 +1013,13 @@ export const novelMediatorActions = {
           await kickMediator(ctx, db, 0, { force: true, dedupeKey: `chara-mediator-jsonfix-novel-${work.id}` });
           return { ok: true };
         }
+        // 入力不備の申告は形式違反ではないため、JSON修正指示には回さず
+        // input_incomplete として失敗処理へ渡す（2回連続で即停止し
+        // 入力サイズ超過として記録される。handleWorkFailure 参照）。
+        const failReason = e instanceof InputIncompleteError ? "input_incomplete" : "generation_error";
         await db
           .update(schema.novelWorkItems)
-          .set({ status: "failed", failReason: "generation_error", failDetail: detail, finishedAt: new Date() })
+          .set({ status: "failed", failReason, failDetail: detail, finishedAt: new Date() })
           .where(eq(schema.novelWorkItems.id, work.id));
         await recordAttemptResult(db, work, "failed", detail);
         await appendNovelWorkLog(
@@ -943,17 +1027,20 @@ export const novelMediatorActions = {
           work,
           "失敗",
           formatFailureLog({
-            reason: "generation_error",
+            reason: failReason,
             detail,
             context: novelFailureContext(work),
-            note: "生成結果の検証で失敗として確定しました。",
+            note: failReason === "input_incomplete"
+              ? "入力不備の申告のため、推敲記録へ取り込まず失敗として確定しました。"
+              : "生成結果の検証で失敗として確定しました。",
           }),
         );
         const fresh = await getNovelOrThrow(db, novel.id);
-        // 失敗しても停止せず、最大5回まで自動で再生成する。
+        // 失敗しても停止せず、最大5回まで自動で再生成する
+        // （入力不備は2回連続で停止する）。
         // 再生成が投入されたら、仲介の取得し直し任せにせず即時に蹴る
         // （JSON形式の修正指示と同じ扱い）。
-        const autoRetry = await handleWorkFailure(db, fresh, work, "generation_error", detail);
+        const autoRetry = await handleWorkFailure(db, fresh, work, failReason, detail);
         invalidateScopedQueries(ctx, [["home"], ["novels"], ["novel"], ["novel-header"], ["novel-detail"], ["novel-plan"], ["novelCompletionNotices"], ["last-read-novel"], ["queue"]]);
         if (autoRetry != null) {
           await kickMediator(ctx, db, 0, { force: true, dedupeKey: `chara-mediator-autoretry-novel-${work.id}-${autoRetry}` });
@@ -1011,7 +1098,7 @@ export const novelMediatorActions = {
 
   failNovelWork: defineAction({
     description:
-      "小説の仲介用: 生成の失敗を書き戻します。ファイル転送が再送を含め3回失敗したら transfer_error で報告し、出力を保持して停止します。engine にはその item の engine を渡してください（通知・ログと、ログイン待ち・制限待ちの理由表示にエンジン名を出すため）。reason が auth_error の場合は失敗として確定せず、ログイン待ちとしてキューに残し、再ログイン後に自動で再開します。reason が rate_limited（生成AIの使用量上限。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）の場合も失敗として確定せず、制限待ちとしてキューに残し、detail に含まれるリセット時刻（解釈できなければ1時間後、クレジット枯渇らしい場合は24時間後）に自動で再開します（自動再生成の回数には数えません）。それ以外は工程ごとの失敗規則で処理し、停止せずに最大5回まで自動で再生成します（JSON形式の工程では再生成ごとに形式だけを直す修正指示も改めて1回入ります。間隔指定のシーン生成は従来通り次回予定での再試行です）。上限まで再生成しても失敗したら要対応として止まります。全工程（構想・構想レビュー・リサーチ・執筆用資料・シーン・要約・推敲・紹介文・表紙）共通です。",
+      "小説の仲介用: 生成の失敗を書き戻します。ファイル転送が再送を含め3回失敗したら transfer_error で報告し、出力を保持して停止します。engine にはその item の engine を渡してください（通知・ログと、ログイン待ち・制限待ちの理由表示にエンジン名を出すため）。reason が auth_error の場合は失敗として確定せず、ログイン待ちとしてキューに残し、再ログイン後に自動で再開します。reason が rate_limited（生成AIの使用量上限。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）の場合も失敗として確定せず、制限待ちとしてキューに残し、detail に含まれるリセット時刻（解釈できなければ1時間後、クレジット枯渇らしい場合は24時間後）に自動で再開します（自動再生成の回数には数えません）。それ以外は工程ごとの失敗規則で処理し、停止せずに最大5回まで自動で再生成します（JSON形式の工程では再生成ごとに形式だけを直す修正指示も改めて1回入ります。間隔指定のシーン生成は従来通り次回予定での再試行です）。上限まで再生成しても失敗したら要対応として止まります。全工程（構想・構想レビュー・リサーチ・執筆用資料・シーン・要約・推敲・紹介文・表紙）共通です。detail に入力切り詰め・本文欠落の申告が含まれる失敗は入力不備として扱い、2回連続したら入力サイズ超過（input_too_large）として要対応で止まります。",
     request: z.object({
       work_id: z.number().int().positive(),
       attempt_id: z.number().int().positive(),

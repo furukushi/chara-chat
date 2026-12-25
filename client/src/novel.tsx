@@ -2523,6 +2523,15 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
   const resumeM = useMutation({ mutationFn: async () => await api.resumeNovel({ novel_id: novelId }), ...mutationOpts });
   const generateNowM = useMutation({ mutationFn: async () => await api.generateNextSceneNow({ novel_id: novelId }), ...mutationOpts });
   const retryM = useMutation({ mutationFn: async () => await api.retryNovel({ novel_id: novelId }), ...mutationOpts });
+  const [confirmSkip, setConfirmSkip] = useState(false);
+  const skipM = useMutation({
+    mutationFn: async () => await api.skipNovelStage({ novel_id: novelId }),
+    onSuccess: () => {
+      setConfirmSkip(false);
+      mutationOpts.onSuccess();
+    },
+    onError: mutationOpts.onError,
+  });
   const favoriteM = useMutation({
     mutationFn: async (fav: boolean) => await api.setNovelFavorite({ novel_id: novelId, is_favorite: fav }),
     ...mutationOpts,
@@ -2926,9 +2935,16 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
             {T.novel.needsAttention}: {T.novel.failBanner(novel.fail_target || novel.fail_stage, novel.fail_detail || novel.fail_reason)}
           </p>
           {novel.fail_stage !== "character_deleted" && (
-            <button type="button" onClick={() => retryM.mutate()} disabled={retryM.isPending} className="mt-2 rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50" style={{ background: "var(--danger)" }}>
-              {T.novel.retryButton}
-            </button>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button type="button" onClick={() => retryM.mutate()} disabled={retryM.isPending} className="rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50" style={{ background: "var(--danger)" }}>
+                {T.novel.retryButton}
+              </button>
+              {novel.skip_available && (
+                <button type="button" onClick={() => setConfirmSkip(true)} disabled={skipM.isPending} className="rounded-full px-4 py-2 text-sm font-bold disabled:opacity-50" style={{ background: "var(--surface)", color: "var(--danger)", border: "1px solid var(--danger)" }}>
+                  {T.novel.skipButton}
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -3517,6 +3533,16 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
           busy={duplicateM.isPending}
           onCancel={() => setConfirmDuplicate(false)}
           onConfirm={() => duplicateM.mutate()}
+        />
+      )}
+      {confirmSkip && (
+        <ConfirmSheet
+          title={T.novel.skipConfirmTitle}
+          body={T.novel.skipConfirmBody}
+          confirmLabel={T.novel.skipDo}
+          busy={skipM.isPending}
+          onCancel={() => setConfirmSkip(false)}
+          onConfirm={() => skipM.mutate()}
         />
       )}
       {confirmDelete && (

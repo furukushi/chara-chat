@@ -175,6 +175,18 @@ export const characters = sqliteTable("characters", {
   // 空文字は未設定。
   voiceProfileJson: text("voice_profile_json").notNull().default(""),
   createdAt: createdAtCol(),
+  // 設定の更新日時: 設定（プロファイルJSON）が最後に変わった時刻。
+  // 「設定を編集する」の概要に登録日時の下へ表示し、個人タブの
+  // 「更新順」の判定に使う。更新するのは設定適用の共通経路
+  // （reviews.ts の applyProfileToCharacter: 手修正・レビュー承認・
+  // 取り消し・再取り込み・自動作成の上書き）だけで、表示名変更・
+  // 画像・カテゴリ・お気に入り・音声などの設定外の変更では動かさない。
+  // 新規キャラは作成時刻（既定値）。この列より前の既存キャラは
+  // マイグレーションで登録日時（適用済みレビューが新しければその
+  // 時刻）を初期値として埋める。
+  settingsUpdatedAt: integer("settings_updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
 });
 
 export const categories = sqliteTable("categories", {
@@ -711,6 +723,39 @@ export const imageFetchFailures = sqliteTable("image_fetch_failures", {
   reason: text("reason").notNull().default(""),
   detail: text("detail").notNull().default(""),
   stage2Notes: text("stage2_notes").notNull().default(""),
+  // 1 の時、利用者が取り込み待ちの承認で画像の差し替えまで認めたのに
+  // 取得できなかった記録。既に画像があるキャラでも二段目の付け直し
+  // （分割転送を含む）で上書きしてよい。0 の記録は、画像が無いキャラの
+  // 付け直し用（既存画像があるキャラの古い記録は付け直し対象にしない）。
+  imageReplaceApproved: integer("image_replace_approved").notNull().default(0),
+  createdAt: createdAtCol(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// 取り込み待ち: アバター管理からの一括取り込み（と手動のJSON取り込み）で、
+// 既存キャラに差分があった時に、変更をまだ適用せず保持する行（1キャラ1件）。
+// 一覧上に「取り込み待ちのキャラがn人います」と通知し、承認ウィンドウで
+// 差分（diff_json、レビュー承認と同じ {path, before, after} 形式）を見て
+// 1人ごとに承認・却下する。承認で profile_json を適用し（画像も差し替える）、
+// 却下では設定を変えず、同じ版を再表示しないよう取り込み元の版
+// （source_profile_id / source_updated_at）だけをキャラ側へ記録する。
+// 画像は差分判定時に取得できれば blob へ控え（image_blob_key /
+// image_sha256）、承認時にそのまま差し替える。取得できなかった場合は
+// image_url / image_base64（thumb_base64 等の受け口）から承認時に再取得する。
+export const pendingImportUpdates = sqliteTable("pending_import_updates", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  characterId: integer("character_id").notNull().unique(),
+  sourceProfileId: text("source_profile_id"),
+  sourceUpdatedAt: text("source_updated_at"),
+  profileJson: text("profile_json").notNull(),
+  diffJson: text("diff_json").notNull().default("[]"),
+  imageUrl: text("image_url").notNull().default(""),
+  imageBase64: text("image_base64").notNull().default(""),
+  imageBlobKey: text("image_blob_key"),
+  imageSha256: text("image_sha256"),
+  batchId: text("batch_id"),
   createdAt: createdAtCol(),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()

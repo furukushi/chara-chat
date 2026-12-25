@@ -303,7 +303,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
     }
   };
   const chatSegments = groupIntoSegments(data?.messages ?? []);
-  // SE再生の刻み（区切り記号の後はSE間隔の3倍・文字送り表示）と読み上げ再生の文字送り（70ms間隔）用に本文を引く。
+  // SE再生の刻み（区切り記号の後はSE間隔の3倍・文字送り表示）と読み上げ再生の文字送り（約54ms間隔）用に本文を引く。
   const voiceBodies = new Map((data?.messages ?? []).map((m) => [m.id, m.body]));
   // 区間フレーム内の発言描画で使うキャラ情報。発言がある時点で data は必ずある。
   const chatCharacter = data?.character;

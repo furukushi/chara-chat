@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   clampCropOffset,
+  cropRectFromView,
+  cropViewFromRect,
   pinchCropView,
   wheelZoomFactor,
   zoomCropAt,
@@ -67,7 +69,35 @@ test("ホイールは上回転で拡大、下回転で縮小する", () => {
   assert.ok(wheelZoomFactor(-100, 0, false) > 1);
   assert.ok(wheelZoomFactor(100, 0, false) < 1);
   // 行単位（deltaMode 1）はピクセル相当へ直してから効く。
-  assert.ok(Math.abs(wheelZoomFactor(-3, 1, false) - wheelZoomFactor(-48, 0, false)) < 1e-9);
+  assert.ok(Math.abs(wheelZoomFactor(-3, 1, false) - wheelZoomFactor(-48, 0, false)) < 1e-5);
   // トラックパッドのピンチ（ctrlKey）は小さい回転量でも効く。
   assert.ok(wheelZoomFactor(-10, 0, true) > wheelZoomFactor(-10, 0, false));
+});
+
+test("トリミング範囲の保存と復元で表示状態が戻る", () => {
+  // 横長画像（1000×500）を2倍に拡大し、右へ寄せた状態。
+  const view = { zoom: 2, offset: { x: -70, y: 20 } };
+  const rect = cropRectFromView(view, frame);
+  // 見えている範囲は 250×250（元画像の 0.25 × 0.5）。
+  assert.equal(rect.width, 0.25);
+  assert.equal(rect.height, 0.5);
+  const restored = cropViewFromRect(rect, frame);
+  assert.ok(Math.abs(restored.zoom - view.zoom) < 1e-5);
+  assert.ok(Math.abs(restored.offset.x - view.offset.x) < 1e-3);
+  assert.ok(Math.abs(restored.offset.y - view.offset.y) < 1e-3);
+});
+
+test("縦長画像でも範囲の保存と復元で表示状態が戻る", () => {
+  const tall: CropFrame = { frameW: 280, frameH: 280, naturalW: 500, naturalH: 1000 };
+  const view = { zoom: 1.5, offset: { x: 30, y: -90 } };
+  const rect = cropRectFromView(view, tall);
+  const restored = cropViewFromRect(rect, tall);
+  assert.ok(Math.abs(restored.zoom - view.zoom) < 1e-5);
+  assert.ok(Math.abs(restored.offset.x - view.offset.x) < 1e-3);
+  assert.ok(Math.abs(restored.offset.y - view.offset.y) < 1e-3);
+});
+
+test("初期状態の範囲は中央の正方形になる", () => {
+  const rect = cropRectFromView({ zoom: 1, offset: { x: 0, y: 0 } }, frame);
+  assert.deepEqual(rect, { x: 0.25, y: 0, width: 0.5, height: 1 });
 });

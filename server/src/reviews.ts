@@ -92,6 +92,10 @@ export async function applyProfileToCharacter(
           ? opts.extraSet.sourceUpdatedAt
           : (parts.sourceUpdatedAt ?? existing.sourceUpdatedAt),
       themeColor: opts?.exactThemeColor ? parts.themeColor : parts.themeColor || existing.themeColor,
+      // 設定の更新日時: 設定適用の全経路（手修正・レビュー承認・
+      // 取り消し・再取り込み・自動作成の上書き）がここを通るため、
+      // ここで現在時刻へ進める。
+      settingsUpdatedAt: new Date(),
       ...(opts?.extraSet?.sourceProfileId !== undefined
         ? { sourceProfileId: opts.extraSet.sourceProfileId }
         : {}),

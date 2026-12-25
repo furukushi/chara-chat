@@ -6,10 +6,8 @@ import * as schema from "./schema";
 import { getDb } from "./core";
 import type { Db } from "./core";
 import {
-avatarLinkDisabledResult,
 avatarLinkStartedResult,
 avatarToolUnavailableResult,
-isAvatarLinkEnabled,
 } from "./global-prefs";
 import type { AvatarLinkKickResult } from "./global-prefs";
 import { kickImport } from "./import-status";
@@ -51,9 +49,8 @@ export async function cleanupExpiredImageUploads(db: Db) {
 
 // アバター連携の自己紹介（getAvatarReceiverInfo）の応答スキーマ。
 // 連携の約束事として固定の値を返す（値はリテラルで固定する）。
-// link_enabled は全体設定「アバター管理との連携」の有効・無効で、
-// 既存フィールドは変えずに追加したもの。連携側は
-// link_enabled=false の時、この受け口が無効だと判断できる。
+// link_enabled は連携 ON/OFF があった頃の互換用フィールドで、
+// ON/OFF 廃止後は受け口を閉じないため常に true を返す。
 export const avatarReceiverInfoResponse = z.object({
   protocol: z.literal("avatar-profile-receiver"),
   protocol_version: z.literal(1),
@@ -67,8 +64,9 @@ export const avatarReceiverInfoResponse = z.object({
 
 // 連携キック系アクション（requestImport / kickInitialImport /
 // requestCategoryPush）の応答スキーマ。従来の { ok: true } に
-// started / avatar_link_enabled / message を追加した形で、連携が
-// 無効な時は仲介を開始せず started=false でその旨を返す。
+// started / avatar_link_enabled / message を追加した形で、連携先が
+// 設定されていない時は仲介を開始せず started=false でその旨を返す。
+// avatar_link_enabled は互換用で常に true。
 export const avatarLinkKickResponse = z.object({
   ok: z.literal(true),
   started: z.boolean(),
@@ -76,13 +74,6 @@ export const avatarLinkKickResponse = z.object({
   message: z.string(),
 });
 
-/**
- * プロファイル再取り込みの実体。requestImport が正で、kickInitialImport は
- * 互換用エイリアスとして同じ実体へ委譲する（公開アクション名は外部から
- * 参照され得るため、名前は両方残す）。
- * 全体設定でアバター管理との連携が OFF の時は、仲介を開始せず
- * started=false の結果を返す。
- */
 /**
  * アバター管理ツールがこの実行環境にあるか。
  * 判定は privileged の checkAvatarManagerAvailability（連携先スペースの
@@ -99,10 +90,16 @@ export async function checkAvatarToolAvailable(ctx: Ctx): Promise<boolean> {
   }
 }
 
+/**
+ * プロファイル再取り込みの実体。requestImport が正で、kickInitialImport は
+ * 互換用エイリアスとして同じ実体へ委譲する（公開アクション名は外部から
+ * 参照され得るため、名前は両方残す）。
+ * 連携に ON/OFF は無く、連携先が設定されていれば開始する。連携先が
+ * 設定されていない時は仲介を開始せず started=false の結果を返す。
+ */
 export async function runRequestImport(ctx: Ctx): Promise<AvatarLinkKickResult> {
   const db = getDb(ctx);
-  if (!(await isAvatarLinkEnabled(db))) return avatarLinkDisabledResult();
-  if (!(await checkAvatarToolAvailable(ctx))) return avatarToolUnavailableResult(true);
+  if (!(await checkAvatarToolAvailable(ctx))) return avatarToolUnavailableResult();
   await kickImport(ctx, db);
   ctx.invalidateQueries();
   return avatarLinkStartedResult();

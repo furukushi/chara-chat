@@ -652,6 +652,27 @@
       "when": 1798109917361,
       "tag": "0093_add_retry_note_to_character_create_drafts",
       "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "6",
+      "when": 1798135798427,
+      "tag": "0094_repair_polish_truncation_claims_and_reserve_recheck",
+      "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "6",
+      "when": 1798172418657,
+      "tag": "0095_add_settings_updated_at_to_characters",
+      "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "6",
+      "when": 1798174517798,
+      "tag": "0096_add_pending_import_updates",
+      "breakpoints": true
     }
   ]
 }

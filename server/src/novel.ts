@@ -11,6 +11,7 @@ import type { ReplyAiChoice, ReplyAiSettings } from "./reply-ai";
 import { rateLimitResumeAt } from "./rate-limit";
 import { elapsedContext } from "./failure-detail";
 import { JsonFormatError } from "./json-fix";
+import { isInputIncompleteText } from "./novel-prompt-budget";
 
 
 // ------------------------------------------------------- 小説機能の中核
@@ -1208,6 +1209,15 @@ user_instruction: string;
 // 指定がある間は全体チェック・文体チェック・修正の対象をその章の
 // シーンだけに絞る。初回の推敲では常に 0。
 target_chapter_no: number;
+// 入力切り詰め等で未点検になったシーンの全体チェック再点検予約。
+// 全体チェックを一巡した後（文体チェックの前）に、ここに残った
+// シーンを改めて全体チェックする。再点検が済んだ分は取り除く。
+recheck_overall_scene_nos: number[];
+// 利用者がスキップした全体チェック／文体チェックのシーン範囲。
+// 後から再点検を予約（requestPolishRecheck）したり、章を指定した
+// 再推敲でやり直せるよう記録として残す。
+skipped_overall_scene_nos: number[];
+skipped_style_scene_nos: number[];
 };
 
 export function polishDataOf(novel: NovelRow): PolishData {
@@ -1228,7 +1238,18 @@ research_done: o.research_done === true,
 user_instruction: typeof o.user_instruction === "string"? o.user_instruction: "",
 target_chapter_no:
 typeof o.target_chapter_no === "number" && o.target_chapter_no > 0? o.target_chapter_no: 0,
+recheck_overall_scene_nos: sceneNoList(o.recheck_overall_scene_nos),
+skipped_overall_scene_nos: sceneNoList(o.skipped_overall_scene_nos),
+skipped_style_scene_nos: sceneNoList(o.skipped_style_scene_nos),
 };
+}
+
+function sceneNoList(v: unknown): number[] {
+return Array.isArray(v)
+? [...new Set(v.filter(
+    (x): x is number => typeof x === "number" && Number.isInteger(x) && x > 0,
+  ))].sort((a, b) => a - b)
+: [];
 }
 
 export async function novelScenes(db: Db, novelId: number): Promise<NovelSceneRow[]> {
@@ -1379,6 +1400,23 @@ if (stage === "overall" || stage === "style") {
   const selected = target ? chapters.find((c) => c.chapterNo === target) : null;
   if (target && !selected) throw new Error("推敲対象の章がありません");
   const scope = selected ? scenes.filter((s) => s.chapterId === selected.id) : scenes;
+  // 再点検予約（入力切り詰めで未点検になったシーン）: 全体チェックを
+  // 一巡した後、文体チェックへ進む前に改めて全体チェックする。
+  // 文体チェックの途中で予約された場合も、先に再点検を済ませる
+  // （文体チェックは style_until から再開する）。
+  const recheckScenes = scope.filter((s) => data.recheck_overall_scene_nos.includes(s.sceneNo));
+  const overallRemaining = scope.filter((s) => s.sceneNo > data.overall_until);
+  if (recheckScenes.length && (stage === "style" || !overallRemaining.length)) {
+    const batch = nextPolishBatch(recheckScenes);
+    const chapter = chapters.find((c) => c.id === batch[0]!.chapterId);
+    if (stage !== "overall") await updateNovel(db, novel.id, { polishStage: "overall" });
+    await enqueueNovelWork(db, novel.id, "polish_overall", {
+      chapter_no: chapter?.chapterNo ?? null,
+      scene_nos: batch.map((s) => s.sceneNo),
+      recheck: true,
+    });
+    return;
+  }
   // 全文を一度に送らず、章内で最大3シーンずつ読む。進捗は既存の推敲データに保存。
   for (const pass of ["overall", "style"] as const) {
     if (stage === "style" && pass === "overall") continue;
@@ -1509,6 +1547,209 @@ const nextAt = computeNextRunAt(fresh, Date.now());
 await updateNovel(db, fresh.id, { status: "waiting", nextRunAt: nextAt? new Date(nextAt): null});
 }
 
+/**
+ * 入力切り詰め等で未点検になったシーンの全体チェック再点検を予約する。
+ * 切り詰め申告が混入した問題点は推敲データから取り除く（修正段で
+ * 本文を直す材料にしない）。本文自体は変更しない。再点検は全体
+ * チェックを一巡した後、文体チェックの前に実行される（kickPolish）。
+ * 戻り値は予約したシーン番号。
+ */
+export async function reservePolishRecheck(
+db: Db,
+novel: NovelRow,
+sceneNos: number[],
+reason: string,
+): Promise<number[]> {
+const scenes = await novelScenes(db, novel.id);
+const valid = [...new Set(sceneNos)].filter((no) => scenes.some((s) => s.sceneNo === no)).sort((a, b) => a - b);
+if (!valid.length) throw new Error("再点検できるシーンがありません");
+const data = polishDataOf(novel);
+const problems = data.problems.filter(
+  (p) => !(valid.includes(p.scene_no) && isInputIncompleteText(p.issue)),
+);
+const recheck = [...new Set([...data.recheck_overall_scene_nos, ...valid])].sort((a, b) => a - b);
+await updateNovel(db, novel.id, {
+  polishData: JSON.stringify({
+    ...data,
+    problems,
+    recheck_overall_scene_nos: recheck,
+    skipped_overall_scene_nos: data.skipped_overall_scene_nos.filter((no) => !valid.includes(no)),
+  }),
+});
+await db.insert(schema.novelPolishRecords).values({
+  novelId: novel.id,
+  stage: "overall",
+  intent: "全体チェック再点検の予約",
+  detail: `シーン${valid.join("、")}を再点検します。理由: ${reason}`,
+});
+return valid;
+}
+
+/** 要約をスキップした印。要約欄に残し、目次でも分かるようにする。
+ * 生成プロンプト側では要約として扱わない（novel-prompts.ts）。 */
+export const SKIPPED_SUMMARY = "（要約をスキップしました）";
+
+/**
+ * スキップしても文章が読める工程。推敲・整合性検査・要約・執筆用
+ * 資料・構想批評・文体設計・紹介文・表紙は、無くても本文は読める。
+ * 本文生成（scene）・構想生成（plan / plan_chapter）・構想の
+ * 練り直し（plan_review）は成果物そのもののため付けない。
+ * リサーチは失敗しても自動で先へ進むため対象外。
+ */
+export const SKIPPABLE_NOVEL_STAGES = new Set([
+  "polish_overall",
+  "polish_style",
+  "polish_fix",
+  "continuity",
+  "summary",
+  "material",
+  "plan_critique",
+  "style_design",
+  "blurb",
+  "cover",
+]);
+
+/**
+ * エラーで止まった（要対応）工程をスキップして先へ進める。
+ * スキップした範囲は推敲履歴・全体ログに記録し、推敲の全体／文体
+ * チェックはスキップ範囲を推敲データにも残す（後から再点検予約や
+ * 章指定の再推敲でやり直せる）。本文は変更しない。
+ */
+export async function skipNovelStage(db: Db, novel: NovelRow): Promise<{ stage: string; detail: string }> {
+const stage = novel.failStage;
+if (novel.needsAttention !== 1 || !SKIPPABLE_NOVEL_STAGES.has(stage)) {
+  throw new Error("この工程はスキップできません");
+}
+if (await unfinishedWork(db, novel.id)) throw new Error("生成中です");
+const stageLabel = WORK_KIND_LABELS[stage] ?? stage;
+const works = await db
+  .select()
+  .from(schema.novelWorkItems)
+  .where(and(eq(schema.novelWorkItems.novelId, novel.id), eq(schema.novelWorkItems.kind, stage as NovelWorkRow["kind"])))
+  .orderBy(asc(schema.novelWorkItems.id));
+const lastWork = works[works.length - 1];
+const payload = lastWork ? parseJsonObjectSafe(lastWork.payloadJson) : {};
+const sceneNos = Array.isArray(payload.scene_nos)
+  ? payload.scene_nos.filter((n): n is number => typeof n === "number")
+  : [];
+let detail = `${stageLabel}をスキップしました（理由: ${novel.failReason || "不明"}${novel.failDetail ? `／${novel.failDetail}` : ""}）。`;
+await clearNovelFail(db, novel.id);
+const data = polishDataOf(novel);
+switch (stage) {
+  case "polish_overall":
+  case "polish_style": {
+    const isOverall = stage === "polish_overall";
+    const untilKey = isOverall ? "overall_until" : "style_until";
+    const skippedKey = isOverall ? "skipped_overall_scene_nos" : "skipped_style_scene_nos";
+    const batch = sceneNos.length
+      ? sceneNos
+      : (await novelScenes(db, novel.id)).filter((s) => s.sceneNo > data[untilKey]).slice(0, 3).map((s) => s.sceneNo);
+    await updateNovel(db, novel.id, {
+      status: "polishing",
+      polishData: JSON.stringify({
+        ...data,
+        [untilKey]: Math.max(data[untilKey], ...batch, 0),
+        [skippedKey]: [...new Set([...data[skippedKey], ...batch])].sort((a, b) => a - b),
+        // スキップした再点検バッチは予約からも外す（記録はスキップ側に残る）。
+        recheck_overall_scene_nos: isOverall && payload.recheck === true
+          ? data.recheck_overall_scene_nos.filter((no) => !batch.includes(no))
+          : data.recheck_overall_scene_nos,
+      }),
+    });
+    detail = `シーン${batch.join("、")}の${stageLabel}をスキップしました。後から再点検を予約できます。`;
+    await db.insert(schema.novelPolishRecords).values({
+      novelId: novel.id,
+      stage: isOverall ? "overall" : "style",
+      chapterNo: typeof payload.chapter_no === "number" ? payload.chapter_no : null,
+      intent: `${stageLabel}をスキップ`,
+      detail,
+    });
+    break;
+  }
+  case "polish_fix": {
+    const sceneId = typeof payload.scene_id === "number" ? payload.scene_id : 0;
+    const scene = (await novelScenes(db, novel.id)).find((s) => s.id === sceneId);
+    await updateNovel(db, novel.id, {
+      status: "polishing",
+      polishData: JSON.stringify({ ...data, fix_queue: data.fix_queue.filter((id) => id !== sceneId) }),
+    });
+    detail = `シーン${scene?.sceneNo ?? "?"}の修正をスキップしました。本文は変更していません。問題点は推敲履歴に残っています。`;
+    await db.insert(schema.novelPolishRecords).values({
+      novelId: novel.id,
+      stage: "fix",
+      sceneId: sceneId || null,
+      intent: "修正をスキップ",
+      detail,
+      beforeBody: scene?.body ?? "",
+    });
+    break;
+  }
+  case "continuity": {
+    const ids = Array.isArray(payload.scene_ids)
+      ? payload.scene_ids.filter((n): n is number => typeof n === "number")
+      : [];
+    const scenes = await novelScenes(db, novel.id);
+    const targets = scenes.filter((s) => ids.includes(s.id));
+    for (const s of targets) {
+      await db.update(schema.novelScenes).set({
+        continuityJson: JSON.stringify({ skipped: true, changes: [], issues: [], corrected_summary: "" }),
+      }).where(eq(schema.novelScenes.id, s.id));
+    }
+    detail = `シーン${targets.map((s) => s.sceneNo).join("、")}の整合性検査をスキップしました。本文が推敲で直されると再検査されます。`;
+    break;
+  }
+  case "summary": {
+    if (typeof payload.chapter_id === "number") {
+      await db.update(schema.novelChapters).set({ summary: SKIPPED_SUMMARY })
+        .where(eq(schema.novelChapters.id, payload.chapter_id));
+      detail = "章要約の生成をスキップしました。";
+    } else if (typeof payload.scene_id === "number") {
+      await db.update(schema.novelScenes).set({ summary: SKIPPED_SUMMARY })
+        .where(eq(schema.novelScenes.id, payload.scene_id));
+      detail = "シーン要約の生成をスキップしました。";
+    }
+    break;
+  }
+  case "material": {
+    const latestMemo = await getLatestMemo(db, novel.id);
+    await updateNovel(db, novel.id, { materialMemoVersion: latestMemo?.version ?? novel.materialMemoVersion });
+    detail = "執筆用資料の作成をスキップしました。作品メモが更新されると改めて作成されます。";
+    break;
+  }
+  case "plan_critique": {
+    const plan = await getPlanById(db, novel.currentPlanId);
+    if (plan) {
+      await db.insert(schema.novelPlanReviews).values({
+        novelId: novel.id,
+        fromVersion: plan.version,
+        feedback: "AIによる構想批評をスキップしました",
+        toVersion: plan.version,
+        intent: "原案を維持（批評スキップ）",
+      });
+    }
+    detail = "構想批評をスキップし、原案のまま先へ進みます。";
+    break;
+  }
+  case "style_design":
+    detail = "文体設計をスキップしました。指定の文体・文体見本で執筆します。";
+    break;
+  case "blurb":
+    detail = "紹介文の生成をスキップしました。作品ページから改めて生成できます。";
+    break;
+  case "cover":
+    detail = "表紙生成をスキップしました。作品ページから改めて依頼できます。";
+    break;
+}
+if (lastWork) await appendNovelWorkLog(db, lastWork, "スキップ", detail);
+const fresh = await getNovelOrThrow(db, novel.id);
+if (stage === "plan_critique") {
+  await advanceAfterResearch(db, fresh);
+} else if (fresh.status === "writing" || fresh.status === "polishing" || fresh.status === "waiting") {
+  await kickWriting(db, fresh);
+}
+return { stage, detail };
+}
+
 // ------------------------------------------------------- 失敗処理
 
 /**
@@ -1605,6 +1846,31 @@ if (reason === "transfer_error") {
 await setNovelFail(db, novel.id, work.kind, stageLabel, reason, detail, true);
 return null;
 }
+// 入力不備（切り詰め・本文欠落の申告）: プロンプトは上限内に
+// トリミング済みのため、同じ申告が2回連続したら再生成・JSON修正
+// 指示を行わず即停止し、入力サイズ超過として記録する。1回目は
+// 一過性の切り詰めの可能性を考えて1度だけ再生成する。リサーチは
+// 従来通り不足のまま先へ進めるため対象外。
+const inputIncomplete = reason === "input_incomplete" || isInputIncompleteText(detail);
+if (inputIncomplete && work.kind !== "research") {
+const streak = (typeof payload.input_incomplete_streak === "number" ? payload.input_incomplete_streak : 0) + 1;
+const count = autoRetryCountOf(payload);
+if (streak >= 2 || count >= NOVEL_AUTO_RETRY_MAX) {
+await setNovelFail(
+  db, novel.id, work.kind, stageLabel, "input_too_large",
+  `入力サイズ超過（入力不備の申告が${streak}回連続したため再生成を止めました）: ${detail}`,
+  true,
+);
+return null;
+}
+await setNovelFail(db, novel.id, work.kind, stageLabel, "input_incomplete", detail, false);
+// 再生成プロンプトへ申告文自体を埋め込まないよう、詳細は渡さない。
+return requeueForAutoRetry(
+  db, work, { ...payload, input_incomplete_streak: streak }, count + 1, "input_incomplete", "",
+);
+}
+// 入力不備以外の失敗では連続回数をリセットする。
+delete payload.input_incomplete_streak;
 // payload の回数で数える工程（構想・推敲・紹介文）共通の判定。
 // 上限未満なら失敗を再試行待ちとして記録して同じ仕事を再生成へ戻し、
 // 上限に達していたら要対応として止める。

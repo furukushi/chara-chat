@@ -465,6 +465,7 @@ function characterSortKeys(c: CharacterItem) {
     displayName: c.display_name,
     isFavorite: c.is_favorite,
     lastActivityAt: c.last_activity_at,
+    settingsUpdatedAt: c.settings_updated_at,
     categoryIds: c.category_ids,
   };
 }

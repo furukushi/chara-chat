@@ -16,6 +16,7 @@ import { deviceKey, sortCharactersBy, categoryOccurrencesBy, saveFile, exportFol
 import type { CharSort, GroupItem, CharacterItem, SaveFileResult, View, ScheduleItem, GlobalSettings, Home, HomeTab } from "./shared";
 import { ConfirmSheet, SheetHeader, TopActionBar, useBackdropClose } from "./sheets";
 import { ReviewApprovalCells } from "./review";
+import { ImportApprovalCell } from "./import-approval";
 import { CharacterCreateCells } from "./character-auto-create";
 import { CharacterCheckList, SelectedCharacterIcons, autoFrameActive, Avatar, UnreadBadge, AutoRemainingBadge, CategoryChips, StatusBadge, VoiceGeneratingBadge, UnrepliedBadge, PageNav, LoadingIndicator } from "./widgets";
 import { CharacterVoiceSheet, VoiceGlobalSettings } from "./voice";
@@ -95,26 +96,39 @@ type ChunkLoad = {
 };
 
 /** グループ一覧の各行の「⋯」から開く吹き出し。
- * 個人タブのセルと同じ Discord 風の形で、項目は赤字の「削除」だけ。
- * 実際の削除は呼び出し側が既存の確認ダイアログを挟んでから
+ * 個人タブのセルと同じ Discord 風の形で、項目は「お気に入りに
+ * 登録／解除」（グループチャット内と同じ文言・アイコン）と赤字の
+ * 「削除」。実際の削除は呼び出し側が既存の確認ダイアログを挟んでから
  * deleteGroup を呼ぶ。 */
 function GroupListMenuPopover({
   group,
   anchor,
   onClose,
   onDelete,
+  favoriteDisabled,
+  onToggleFavorite,
 }: {
   group: GroupItem;
   anchor: PopoverAnchor;
   onClose: () => void;
   onDelete: () => void;
+  favoriteDisabled?: boolean;
+  onToggleFavorite: () => void;
 }) {
   return (
     <CellMenuPopover
       ariaLabel={T.home.groupMenuAria(group.name)}
       anchor={anchor}
       anchorId={`group-${group.id}`}
-      items={[{ label: T.home.groupDelete, icon: popoverIcons.delete, onSelect: onDelete, danger: true }]}
+      items={[
+        {
+          label: group.is_favorite ? T.favorite.remove : T.favorite.add,
+          icon: group.is_favorite ? popoverIcons.favoriteRemove : popoverIcons.favoriteAdd,
+          disabled: favoriteDisabled,
+          onSelect: onToggleFavorite,
+        },
+        { label: T.home.groupDelete, icon: popoverIcons.delete, onSelect: onDelete, danger: true },
+      ]}
       onClose={onClose}
     />
   );
@@ -263,10 +277,11 @@ function ThemeColorSheet({
   );
 }
 
-/** キャラ情報の出力シート。キャラを複数選択でき、「画像も書き出す」が
- * オフの時はフォルダ分けせず「キャラ名.json」をまとめた zip、オンの時は
- * 各キャラのフォルダへ character.json と画像ファイルを入れた zip で出力する。
- * どちらも単体・複数で同じ形にする。
+/** キャラ情報の出力シート。キャラを複数選択できる。1人だけの時は
+ * zip に入れず「キャラ名.json」単体で出力し、複数の時は「キャラ名.json」
+ * をまとめた zip で出力する。「画像も書き出す」がオンの時は、各キャラの
+ * フォルダへ character.json と画像ファイルを入れた zip で出力する
+ * （1人で画像が取得できなかった時だけ、JSON 単体に落とす）。
  * 一覧の並びは個人チャット一覧で現在設定されている並び方（sort）に一致させ、
  * 他のキャラ選択画面と同じカテゴリ絞り込みも持つ。絞り込みで隠れたキャラの
  * 選択状態は保持する（selected は表示対象とは独立に保持される）。 */
@@ -275,7 +290,7 @@ function CharacterExportSheet({ characters, categories, sort, onClose }: { chara
   const [selected, setSelected] = useState<number[]>([]);
   const [includeImages, setIncludeImages] = useState(false);
   const [error, setError] = useState("");
-  // ファイル保存も共有も使えない端末向けのフォールバック: 1人・画像なしの
+  // ファイル保存も共有も使えない端末向けのフォールバック: JSON単体（1人）の
   // 出力の時だけ、JSON本文をそのまま表示してコピーできるようにする
   // （それ以外は zip がバイナリのため対象外で、保存失敗はエラー表示にする）。
   const [fallbackJson, setFallbackJson] = useState<string | null>(null);
@@ -305,9 +320,18 @@ function CharacterExportSheet({ characters, categories, sort, onClose }: { chara
       const res = await api.exportCharactersData({ character_ids: selected });
       const enc = new TextEncoder();
       const byId = new Map(characters.map((c) => [c.id, c]));
-      // 画像なし: フォルダ分けせず「キャラ名.json」をまとめた zip にする
-      // （1人でも複数でも同じ形。同名は連番で分ける）。
+      // 画像なし: 1人だけなら zip に入れず「キャラ名.json」単体で保存し、
+      // 複数ならフォルダ分けせず「キャラ名.json」をまとめた zip にする
+      // （同名は連番で分ける）。
       if (!includeImages) {
+        const only = res.items.length === 1 ? res.items[0] : undefined;
+        if (only) {
+          const result = await saveFile(
+            new Blob([only.json], { type: "application/json" }),
+            `${exportFolderName(only.display_name)}.json`,
+          );
+          return { result, fallbackJson: only.json };
+        }
         const usedNames = new Set<string>();
         const entries: { name: string; data: Uint8Array }[] = [];
         for (const item of res.items) {
@@ -318,7 +342,7 @@ function CharacterExportSheet({ characters, categories, sort, onClose }: { chara
           entries.push({ name: `${fileBase}.json`, data: enc.encode(item.json) });
         }
         const result = await saveFile(buildZipBlob(entries), "characters.zip");
-        return { result, fallbackJson: res.items.length === 1 ? res.items[0]!.json : null };
+        return { result, fallbackJson: null };
       }
       // 画像あり: 従来通り「キャラ名」フォルダに character.json と画像を入れる。
       const usedFolders = new Set<string>();
@@ -343,7 +367,19 @@ function CharacterExportSheet({ characters, categories, sort, onClose }: { chara
           }
         }
       }
-      const result = await saveFile(buildZipBlob(entries), "characters.zip");
+      // 1人で画像が取得できなかった時は、JSON だけの zip にせず
+      // 「キャラ名.json」単体で保存する（保存失敗時の本文表示も付ける）。
+      const only = res.items.length === 1 ? res.items[0] : undefined;
+      if (only && entries.length === 1) {
+        const result = await saveFile(
+          new Blob([only.json], { type: "application/json" }),
+          `${exportFolderName(only.display_name)}.json`,
+        );
+        return { result, fallbackJson: only.json };
+      }
+      // 1人（画像入り）の zip は中身が分かるよう「キャラ名.zip」にする。
+      const zipName = only ? `${exportFolderName(only.display_name)}.zip` : "characters.zip";
+      const result = await saveFile(buildZipBlob(entries), zipName);
       return { result, fallbackJson: null };
     },
     onSuccess: ({ result, fallbackJson: fb }) => {
@@ -356,7 +392,7 @@ function CharacterExportSheet({ characters, categories, sort, onClose }: { chara
       }
       // 共有シートを自分で閉じた場合は失敗ではないので、シートを開いたままにする。
       if (result === "cancelled") return;
-      // 保存も共有もできなかった場合: 1人・画像なしなら本文表示へフォールバックし、
+      // 保存も共有もできなかった場合: JSON単体なら本文表示へフォールバックし、
       // zip の時はエラー表示にする。
       if (fb !== null) {
         setError("");
@@ -536,7 +572,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // キャラ名検索: 入力がある間だけ、名前に入力文字列を含むキャラに絞る。
   // カテゴリ絞り込み・並び替えと併用する（displayedCharacters の算出で重ねる）。
   const [searchQuery, setSearchQuery] = useState("");
-  const [sort, setSort] = useState<CharSort>(() => sessionSort ?? "oldest");
+  const [sort, setSort] = useState<CharSort>(() => sessionSort ?? "newest");
   // 逐次取得の条件と途中状態（初回表示のみ。全件取得が済んだ後は使わない）。
   // 条件の sort は、セッション内に選択が無ければ undefined にして
   // 保存済みの表示設定をサーバ側で使わせる。
@@ -862,19 +898,17 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   const settingsGeminiModel = globalSettings.data?.gemini_model ?? "auto";
   const settingsAntigravityModel = globalSettings.data?.antigravity_model ?? "auto";
   const settingsTheme = globalSettings.data?.theme_color ?? "default";
-  // 自動削除（既定 OFF・保持期間90日）とアバター管理連携（既定 OFF。
-  // 既存データのある環境ではサーバ側で ON が維持される）は、未取得の間も
-  // 既定値で表示する。
+  // 自動削除（既定 OFF・保持期間90日）は、未取得の間も既定値で表示する。
   const settingsAutoDelete = globalSettings.data?.group_auto_delete_enabled ?? false;
   const settingsRetentionDays = globalSettings.data?.group_retention_days ?? 90;
-  const settingsAvatarLink = globalSettings.data?.avatar_link_enabled ?? false;
   const settingsPolish = globalSettings.data?.polish_after_generation ?? false;
-  // アバター管理ツールが無い環境では連携トグルと一括取り込みを選択
-  // できない形で出す。未取得の間は有る側に
+  // アバター管理ツール（連携先）が設定されていない環境では一括
+  // 取り込み等を選択できない形で出し、全体設定に連携先設定の
+  // 依頼文を表示する。未取得の間は有る側に
   // 倒し、取得後にグレーアウトへ切り替わるちらつきを避ける。
   const settingsAvatarToolAvailable = globalSettings.data?.avatar_tool_available ?? true;
   // 変更した項目だけを送る。キャッシュ値を
-  // 全項目送ると、別端末で変えたエンジン・モデル・通知・連携・自動削除等を
+  // 全項目送ると、別端末で変えたエンジン・モデル・通知・自動削除等を
   // 古い値で上書きしてしまうため。省略した項目はサーバ側で現在の値を維持する。
   // テーマカラーも同様に、テーマ自体を変更した時だけ送る。
   const saveSettings = (patch: Partial<Omit<GlobalSettings, "engine_status">>) =>
@@ -1013,6 +1047,70 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       setDeleteGroupError(errMsg(e, T.home.groupDeleteFailed));
     },
   });
+  // お気に入りの登録／解除: 一覧セルの「⋯」から切り替える
+  // （チャット内と同じ setFavorite）。★・並び順・「お気に入りのみ」
+  // 絞り込みへ即反映するため、全件キャッシュと逐次表示分の両方を
+  // 先に書き換え（楽観更新）、失敗したら元へ戻して知らせる。
+  // 成功後は全件を取り直して並び順を確定し、逐次表示中はその条件で
+  // 取り直す（解除で空いた分へ次の項目が繰り上がる）。
+  const [favoriteError, setFavoriteError] = useState("");
+  const favoriteToggle = useMutation({
+    mutationFn: async (v: { kind: "chat" | "group"; id: number; isFavorite: boolean }) =>
+      await api.setFavorite({ target_kind: v.kind, target_id: v.id, is_favorite: v.isFavorite }),
+    onMutate: (v) => {
+      setFavoriteError("");
+      const prevHome = queryClient.getQueryData<Home>(["home"]);
+      const prevChunk = chunkLoadRef.current;
+      const prevGroupChunk = groupChunk;
+      queryClient.setQueryData<Home>(["home"], (old) =>
+        old
+          ? v.kind === "chat"
+            ? { ...old, characters: old.characters.map((c) => (c.id === v.id ? { ...c, is_favorite: v.isFavorite } : c)) }
+            : { ...old, groups: old.groups.map((g) => (g.id === v.id ? { ...g, is_favorite: v.isFavorite } : g)) }
+          : old,
+      );
+      if (v.kind === "chat") {
+        setChunkLoad((cur) => {
+          if (!cur) return cur;
+          // 「お気に入りのみ」表示中の解除は、その場で一覧から外す
+          // （カテゴリ順では同じキャラが複数区画に出るため全出現を外す）。
+          if (charFavoritesOnly && !v.isFavorite) {
+            const items = cur.items.filter((c) => c.id !== v.id);
+            const removed = cur.items.length - items.length;
+            return { ...cur, items, total: cur.total === null ? null : Math.max(0, cur.total - removed) };
+          }
+          return { ...cur, items: cur.items.map((c) => (c.id === v.id ? { ...c, is_favorite: v.isFavorite } : c)) };
+        });
+      } else {
+        setGroupChunk((cur) => {
+          if (!cur) return cur;
+          if (groupFavoritesOnly && !v.isFavorite) {
+            const items = cur.items.filter((g) => g.id !== v.id);
+            return { ...cur, items, total: Math.max(0, cur.total - (cur.items.length - items.length)) };
+          }
+          return { ...cur, items: cur.items.map((g) => (g.id === v.id ? { ...g, is_favorite: v.isFavorite } : g)) };
+        });
+      }
+      return { prevHome, prevChunk, prevGroupChunk };
+    },
+    onError: (e, _v, context) => {
+      if (context?.prevHome) queryClient.setQueryData<Home>(["home"], context.prevHome);
+      if (context?.prevChunk) setChunkLoad(context.prevChunk);
+      if (context?.prevGroupChunk) setGroupChunk(context.prevGroupChunk);
+      setFavoriteError(errMsg(e, T.favorite.saveFailed));
+    },
+    onSuccess: (_data, v) => {
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+      queryClient.invalidateQueries({ queryKey: v.kind === "chat" ? ["chat", v.id] : ["group", v.id] });
+      if (!homeLoaded) {
+        if (v.kind === "chat") restartChunkLoad({});
+        else setGroupChunkSeq((seq) => seq + 1);
+      }
+    },
+  });
+  const favoriteErrorBlock = favoriteError ? (
+    <p className="mt-3 text-sm" role="alert" style={{ color: "var(--danger)" }}>{favoriteError}</p>
+  ) : null;
   // ランダム選択は「グループを追加」の
   // キャラ選択で誰も選ばずに次へ進んだ時の確認に移し、スケジュールは
   // グループタブ下部のスケジューリング欄から直接作る。
@@ -1176,8 +1274,6 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
             style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
           >
             <option value="newest">{T.home.sortNewest}</option>
-            <option value="oldest">{T.home.sortOldest}</option>
-            <option value="recent">{T.home.sortRecent}</option>
             <option value="gojuon">{T.home.sortGojuon}</option>
             <option value="category">{T.home.sortCategory}</option>
           </select>
@@ -1290,9 +1386,11 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           )}
         </span>
         {(hasRightBadges || activityLabel) && (
-          <span className="flex shrink-0 flex-col items-end justify-center gap-1">
+          // 幅の上限はセル基準でここに持つ。チップ側の % 上限は
+          // この右側列（shrink-to-fit）基準になって潰れるため。
+          <span className="flex max-w-[45%] shrink-0 flex-col items-end justify-center gap-1">
             {hasRightBadges && (
-              <span className="flex items-center gap-1.5">
+              <span className="flex max-w-full items-center gap-1.5">
                 {/* 音声生成中タグが出る間はカテゴリチップを引っ込め、
                     スマホ幅でキャラ名が潰れないようにする。 */}
                 {!c.voice_generating && <CategoryChips ids={c.category_ids} nameById={categoryNameById} />}
@@ -1603,6 +1701,12 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           onSetCategory={() => setCategoryAssignChar(menuChar.character)}
           onVoiceSettings={() => setVoiceChar(menuChar.character)}
           onDelete={() => setConfirmDeleteChar(menuChar.character)}
+          favorite={{
+            isFavorite: menuChar.character.is_favorite,
+            disabled: favoriteToggle.isPending,
+            onToggle: () =>
+              favoriteToggle.mutate({ kind: "chat", id: menuChar.character.id, isFavorite: !menuChar.character.is_favorite }),
+          }}
         />
       )}
       {categoryAssignChar && (
@@ -1646,6 +1750,9 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           anchor={menuGroup.anchor}
           onClose={() => setMenuGroup(null)}
           onDelete={() => setConfirmDeleteGroup(menuGroup.group)}
+          favoriteDisabled={favoriteToggle.isPending}
+          onToggleFavorite={() =>
+            favoriteToggle.mutate({ kind: "group", id: menuGroup.group.id, isFavorite: !menuGroup.group.is_favorite })}
         />
       )}
       {confirmDeleteGroup && (
@@ -1756,36 +1863,22 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           </span>
         </label>
 
-        {/* アバター管理との連携: 既定 OFF（既存データの
-            ある環境では ON が維持される）。OFF では一括
-            取り込み・カテゴリ反映の導線をグレーアウトし、受け口も閉じる。
-            手動のJSON取り込みは OFF でも使える。
-            アバター管理ツールが無い（未接続の）環境では選択できない形
-            （グレーアウト）で出し、説明文にはMuseへどう頼むかの
-            文章も添える（この全体設定の説明文だけ。他の導線は短い
-            理由文のまま）。依頼文が読めるよう、グレーアウトは
-            チェックボックスと見出しだけに掛け、説明文は通常の濃さで出す。
-            保存値はそのまま保持し、ツールがある環境へ戻れば
-            従来通り使える。 */}
-        <label className="mt-5 flex items-start gap-3">
-          <input
-            type="checkbox"
-            checked={settingsAvatarLink}
-            disabled={!settingsAvatarToolAvailable || globalSettings.isPending || saveGlobalSettings.isPending}
-            onChange={(e) => saveSettings({ avatar_link_enabled: e.target.checked })}
-            aria-label={T.home.avatarLink}
-            className={`mt-0.5 h-5 w-5 shrink-0 ${settingsAvatarToolAvailable ? "" : "opacity-50"}`}
-            style={{ accentColor: "var(--accent)" }}
-          />
-          <span>
-            <span className={`block text-sm font-bold ${settingsAvatarToolAvailable ? "" : "opacity-50"}`} style={{ color: "var(--text)" }}>{T.home.avatarLink}</span>
+        {/* アバター管理との連携に ON/OFF は無い。連携先が設定されて
+            いれば一括取り込み・カテゴリ反映はボタンを押した時に
+            実行できるため、設定済みの環境ではここに何も出さない。
+            未接続の環境だけ、見出し（グレーアウト）と Muse へ
+            連携先設定を頼む依頼文（通常の濃さ）を表示する
+            （依頼文はこの全体設定だけ。他の導線は短い理由文のまま）。 */}
+        {!settingsAvatarToolAvailable && (
+          <div className="mt-5">
+            <span className="block text-sm font-bold opacity-50" style={{ color: "var(--text)" }}>{T.home.avatarLink}</span>
             <span className="mt-1 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
-              {settingsAvatarToolAvailable ? T.home.avatarLinkDesc : T.home.avatarLinkToolRequired}
+              {T.home.avatarLinkToolRequired}
             </span>
-          </span>
-        </label>
+          </div>
+        )}
 
-        {/* 音声読み上げ: アバター管理の項目より下に置き、
+        {/* 音声読み上げ: 推敲の項目より下に置き、
             設定自体はこのウィンドウ内の別ページで開く。「音声設定」
             ボタンでページを切り替える。 */}
         <div className="mt-5 flex items-center justify-between gap-3">
@@ -2034,6 +2127,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
         {tabBar}
         {importBanners}
         <NovelCompletionNotices go={go} />
+        <ImportApprovalCell />
         <ReviewApprovalCells />
         <CharacterCreateCells />
         {homeTab === "personal" && (
@@ -2043,6 +2137,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
               chunkCategories,
               chunkLoad?.totalCharacters == null || chunkLoad.totalCharacters > 0,
             )}
+            {favoriteErrorBlock}
             {home.error && chunkItems.length === 0 ? (
               loadErrorBlock
             ) : chunkEmpty ? (
@@ -2093,6 +2188,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
               showFavorites: true,
               createDisabled: groupChunk?.totalCharacters === 0,
             })}
+            {favoriteErrorBlock}
             {deleteGroupError && (
               <p className="mt-3 text-sm" role="alert" style={{ color: "var(--danger)" }}>{deleteGroupError}</p>
             )}
@@ -2225,11 +2321,13 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       {tabBar}
       {importBanners}
       <NovelCompletionNotices go={go} />
-      <ReviewApprovalCells />
+      <ImportApprovalCell />
+        <ReviewApprovalCells />
       <CharacterCreateCells />
       {homeTab === "personal" && (
       <section aria-label={T.home.charactersSectionAria}>
         {personalControls(false, categories, characters.length > 0)}
+        {favoriteErrorBlock}
 
         {characters.length === 0 ? (
           <div className="mt-4 rounded-3xl p-5" style={{ background: "var(--surface)" }}>
@@ -2252,18 +2350,16 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
               <button
                 type="button"
                 onClick={() => importKick.mutate()}
-                disabled={!settingsAvatarLink || !settingsAvatarToolAvailable || importKick.isPending || importStatus.data?.state === "running"}
+                disabled={!settingsAvatarToolAvailable || importKick.isPending || importStatus.data?.state === "running"}
                 className="rounded-full px-4 py-2.5 font-bold disabled:opacity-50"
                 style={{ background: "var(--surface-alt)", color: "var(--text)" }}
               >
-                {settingsAvatarLink && settingsAvatarToolAvailable && importStatus.data?.state === "running" ? T.importStatus.running : T.home.bulkImport}
+                {settingsAvatarToolAvailable && importStatus.data?.state === "running" ? T.importStatus.running : T.home.bulkImport}
               </button>
-              {!settingsAvatarToolAvailable ? (
+              {!settingsAvatarToolAvailable && (
                 <p className="text-xs" style={{ color: "var(--dim)" }}>{T.home.avatarToolRequired}</p>
-              ) : !settingsAvatarLink ? (
-                <p className="text-xs" style={{ color: "var(--dim)" }}>{T.home.bulkImportLinkOff}</p>
-              ) : null}
-              {settingsAvatarLink && settingsAvatarToolAvailable && importStatus.data?.state === "running" && (
+              )}
+              {settingsAvatarToolAvailable && importStatus.data?.state === "running" && (
                 <p className="text-xs" style={{ color: "var(--dim)" }}>{T.importStatus.runningNote}</p>
               )}
               {/* 結果表示は閉じたらどの画面でも再表示しない。バナーの
@@ -2313,6 +2409,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       <>
       <section aria-label={T.home.groupsSectionAria}>
         {groupControls({ disabled: false, showFavorites: groups.length > 0, createDisabled: characters.length < 1 })}
+        {favoriteErrorBlock}
         {groups.length === 0 ? (
           <p className="mt-3 text-sm" style={{ color: "var(--dim)" }}>
             {T.home.noGroups}

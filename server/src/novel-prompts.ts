@@ -1,4 +1,5 @@
 import { continuityCandidates, designEchoes, volume } from "./novel-quality";
+import { fitPromptToByteLimit, PROMPT_BYTE_LIMIT, truncateMiddleUtf8, utf8Bytes } from "./novel-prompt-budget";
 import { SPEECH_PRIORITY_RULE, SPEECH_RULE } from "./speech";
 import { settingsTextWithRelations } from "./character-relations";
 import { inspectionContext, sameTimeline, CONTINUITY_SYSTEM, writingMemory } from "./novel-continuity";
@@ -18,6 +19,7 @@ parseJsonObjectSafe,
 planDataFromRow,
 polishDataOf,
 resolveNovelAi,
+SKIPPED_SUMMARY,
 snapshotAi,
 novelScenes,
 } from "./novel";
@@ -166,14 +168,23 @@ export const RESEARCH_JSON_SPEC = [
 '{"items": [{"heading": "項目の見出し", "body": "調べた内容の要約（出典は書かない）", "source": "出典（サイト名・記事名・URLなど。調査日があれば含める。無ければ空）"}], "note": "調べ切れなかった点があればその内容"}',
 ].join("\n");
 
+// 入力不備の正規ハンドリング: 検査対象本文が入力に含まれていない・
+// 途中で切れている等で点検できない場合は、入力不備自体を problems に
+// 入れず status: "input_incomplete" で報告させる。サーバ側はこれを
+// 推敲記録へ取り込まず、入力不備として扱う（novel-prompt-budget.ts）。
+const INPUT_INCOMPLETE_RULE =
+"検査対象の本文が入力に含まれていない、途中で切れている等、入力不備で点検できない場合は、点検したことにせず、problems と research_topics を空にして status を \"input_incomplete\" にすること。入力不備自体を problems の問題点として挙げてはいけない。点検できた場合は status を \"ok\" にすること。";
+
 export const POLISH_OVERALL_JSON_SPEC = [
 "出力は次のキーのJSONオブジェクト1つだけにすること。前置き・説明・コードフェンスは付けない。",
-'{"problems": [{"scene_no": シーン番号, "issue": "問題点の具体的な内容"}], "research_topics": ["調べ直すべき事柄"]}',
+'{"status": "ok", "problems": [{"scene_no": シーン番号, "issue": "問題点の具体的な内容"}], "research_topics": ["調べ直すべき事柄"]}',
+INPUT_INCOMPLETE_RULE,
 ].join("\n");
 
 export const POLISH_STYLE_JSON_SPEC = [
 "出力は次のキーのJSONオブジェクト1つだけにすること。前置き・説明・コードフェンスは付けない。",
-'{"problems": [{"scene_no": シーン番号, "quote": "原文の短い引用", "issue": "具体的なずれと修正方針"}]}',
+'{"status": "ok", "problems": [{"scene_no": シーン番号, "quote": "原文の短い引用", "issue": "具体的なずれと修正方針"}]}',
+INPUT_INCOMPLETE_RULE,
 ].join("\n");
 
 
@@ -214,7 +225,17 @@ parts.push(`### ${c.displayName}（ID: ${c.id}）\n${settingsTextWithRelations(c
 return parts.join("\n\n");
 }
 
-function planSummaryText(data: PlanData): string {
+/**
+ * 構想の要約テキスト。focus を渡すと推敲（全体チェック）向けの圧縮版に
+ * なる: 対象シーンの設計だけを全文とし、対象章以外の章設計は短く、
+ * 対象章以外のシーン割りは省く（章設計と要約で代替する）。登場キャラの
+ * プロフィールは対象に登場・言及される人物だけ残す（設定本文は別節）。
+ * focus 無しは従来通り全文（構想の練り直し等、構想自体が対象の工程用）。
+ */
+function planSummaryText(
+data: PlanData,
+focus?: { targetSceneNos: Set<number>; targetChapterNo: number | null; mentionedNames: Set<string> },
+): string {
 const lines: string[] = [
 `タイトル: ${data.title}`,
 `あらすじ: ${data.synopsis}`,
@@ -223,19 +244,29 @@ const lines: string[] = [
 "登場キャラ:",
 ...data.characters.map(
 (c) =>
-`- ${c.name}（${c.kind === "main"? "メイン": "AI追加"}${c.character_id!= null? `／登録ID ${c.character_id}`: "／新規人物"}）役割: ${c.role}${c.reason? `／追加理由: ${c.reason}`: ""}${c.profile? `／プロフィール: ${c.profile}`: ""}`,
+`- ${c.name}（${c.kind === "main"? "メイン": "AI追加"}${c.character_id!= null? `／登録ID ${c.character_id}`: "／新規人物"}）役割: ${c.role}${!focus && c.reason? `／追加理由: ${c.reason}`: ""}${c.profile && (!focus || focus.mentionedNames.has(c.name))? `／プロフィール: ${c.profile}`: ""}`,
 ),
 ];
 if (data.chapters.length) {
 lines.push("章立て:");
-data.chapters.forEach((c, i) => lines.push(`- 第${i + 1}章「${c.title}」: ${c.design}`));
+data.chapters.forEach((c, i) => {
+const design = focus && focus.targetChapterNo !== i + 1 ? c.design.slice(0, 120) : c.design;
+lines.push(`- 第${i + 1}章「${c.title}」: ${design}`);
+});
 }
-lines.push("シーン割り:");
-data.scenes.forEach((s, i) =>
+lines.push(focus ? "シーン割り（対象章のみ）:" : "シーン割り:");
+data.scenes.forEach((s, i) => {
+if (focus && !focus.targetSceneNos.has(i + 1)) {
+  // 対象章の他シーンは目的と転換点だけ、他章は章設計・要約に任せて省く。
+  if (focus.targetChapterNo != null && s.chapter === focus.targetChapterNo) {
+    lines.push(`- シーン${i + 1}（第${s.chapter}章）: 目的: ${s.purpose}／転換点: ${s.turning_point}`);
+  }
+  return;
+}
 lines.push(
 `- シーン${i + 1}${s.chapter!= null? `（第${s.chapter}章）`: ""}: 時間軸: ${s.timeline || "W1"}／採用資料: ${s.source_facts || "なし"}／目的: ${s.purpose}／登場: ${s.characters.join("、")}／場所と時間: ${s.place_time}／転換点: ${s.turning_point}／目安 ${s.target_chars}字${s.narrator_belief? `／語り手が信じていること: ${s.narrator_belief}`: ""}${s.pending_errand? `／まだ済んでいない用事: ${s.pending_errand}`: ""}${s.character_drive ? `／動機・葛藤: ${s.character_drive}` : ""}${s.relationship_shift ? `／関係の変化: ${s.relationship_shift}` : ""}${s.pace ? `／緩急: ${s.pace}` : ""}${s.present_surroundings? `／今、目の前にあるもの: ${s.present_surroundings}`: ""}`,
-),
 );
+});
 // 開示の設計は構想データの一部として後段（章別シーン割り・構想の練り直し・
 // 推敲の全体チェック）へ渡す。構想の狙いは設計や批評を行う工程でのみ別途渡す。
 if (data.disclosures.length) {
@@ -327,16 +358,21 @@ SCENE_DESIGN_RULE,
 "回想が必要な場合は、場面の重みや文体に応じて再現と要約を使い分ける。",
 PLAN_CHAPTER_JSON_SPEC,
 ].join("\n");
+// 対象章を先頭に置き、構想は圧縮版にする（入力切り詰め対策。
+// 他章のシーン割りは章設計で代替する）。
 const user = [
 "## 作品の条件", novelBasics(novel),
-"## 登場人物の設定", settings,
-...(memo ? ["## 作品メモ", memo] : []),
-"## 構想全体",
-data? planSummaryText(data): "",
-data?.reasoning ?? "",
-"",
 `## 今回シーン割りを出す章: 第${chapterNo}章「${chapter?.title?? ""}」`,
 chapter?.design?? "",
+"## 構想全体",
+data? planSummaryText(data, {
+  targetSceneNos: new Set(data.scenes.map((s, i) => (s.chapter === chapterNo ? i + 1 : 0)).filter(Boolean)),
+  targetChapterNo: chapterNo,
+  mentionedNames: new Set(data.characters.map((c) => c.name)),
+}): "",
+data?.reasoning ?? "",
+...(memo ? ["## 作品メモ", memo] : []),
+"## 登場人物の設定", settings,
 ].join("\n");
 return { system, user};
 }
@@ -557,18 +593,19 @@ const inStory = (s: NovelSceneRow) => s.sceneNo < first.sceneNo && s.status === 
 if (chapters.length) {
 for (const ch of chapters) {
 const chScenes = scenes.filter((s) => s.chapterId === ch.id);
-const doneScenes = chScenes.filter((s) => inStory(s) && s.summary);
+const doneScenes = chScenes.filter((s) => inStory(s) && s.summary && s.summary !== SKIPPED_SUMMARY);
 const isCurrent = chScenes.some((s) => s.id === first.id);
-if (!doneScenes.length &&!ch.summary) continue;
-if (!isCurrent && ch.summary && chScenes.length && chScenes.every(inStory)) {
-summaryLines.push(`第${ch.chapterNo}章「${ch.title}」の要約: ${ch.summary}`);
+const chapterSummary = ch.summary && ch.summary !== SKIPPED_SUMMARY ? ch.summary : "";
+if (!doneScenes.length &&!chapterSummary) continue;
+if (!isCurrent && chapterSummary && chScenes.length && chScenes.every(inStory)) {
+summaryLines.push(`第${ch.chapterNo}章「${ch.title}」の要約: ${chapterSummary}`);
 } else {
 for (const s of doneScenes) summaryLines.push(`- シーン${s.sceneNo}の要約: ${s.summary}`);
 }
 }
 } else {
 for (const s of scenes) {
-if (inStory(s) && s.summary) summaryLines.push(`- シーン${s.sceneNo}の要約: ${s.summary}`);
+if (inStory(s) && s.summary && s.summary !== SKIPPED_SUMMARY) summaryLines.push(`- シーン${s.sceneNo}の要約: ${s.summary}`);
 }
 }
 const prev = scenes.find(s => s.sceneNo === first.sceneNo - 1 && inStory(s));
@@ -660,11 +697,15 @@ const scenes = preview?.scenes?? await db
 .where(eq(schema.novelScenes.novelId, novel.id))
 .orderBy(asc(schema.novelScenes.sceneNo));
 const chScenes = scenes.filter((s) => s.chapterId === payload.chapter_id);
+// 章本文の合計が大きい場合は各シーン本文の中間部を省略して上限に
+// 収める（要約はシーン要約も併せて渡すため、省略しても作れる。
+// 省略箇所は注記で明示する）。
+const perSceneBudget = Math.max(6000, Math.floor((PROMPT_BYTE_LIMIT - 20000) / Math.max(1, chScenes.length)));
 return {
 system,
 user: [
-`第${ch?.chapterNo?? ""}章「${ch?.title?? ""}」の章要約を本文に照らして作ってください（5〜8文）。時刻・発言と内心・人物ごとの見聞を区別し、食い違いは本文を優先する。`,
-...chScenes.map((s) => `シーン${s.sceneNo}の要約: ${s.summary}\n本文: ${s.body}`),
+`第${ch?.chapterNo?? ""}章「${ch?.title?? ""}」の章要約を本文に照らして作ってください（5〜8文）。時刻・発言と内心・人物ごとの見聞を区別し、食い違いは本文を優先する。本文の中間部が省略されているシーンは、シーン要約で補ってください。`,
+...chScenes.map((s) => `シーン${s.sceneNo}の要約: ${s.summary}\n本文: ${truncateMiddleUtf8(s.body, perSceneBudget)}`),
 ].join("\n"),
 };
 }
@@ -673,7 +714,11 @@ const scene = preview?.scenes?.find((sc) => sc.id === sceneId)
 ?? (await db.select().from(schema.novelScenes).where(eq(schema.novelScenes.id, sceneId)))[0];
 return {
 system,
-user: [`次のシーン本文の要約を3〜5文で作ってください。`, "", scene?.body?? ""].join("\n"),
+user: [
+`次のシーン本文の要約を3〜5文で作ってください。本文の中間部が省略されている場合は、残っている範囲と注記から要約してください。`,
+"",
+truncateMiddleUtf8(scene?.body?? "", PROMPT_BYTE_LIMIT - 20000),
+].join("\n"),
 };
 }
 
@@ -745,6 +790,27 @@ function polishScenes(scenes: NovelSceneRow[], work: NovelWorkRow) {
   return Array.isArray(ids) ? scenes.filter((s) => ids.includes(s.sceneNo)) : scenes;
 }
 
+/** 対象シーンに登場（設計の登場人物）または言及（本文中の名前）される
+ * キャラ名。設定を渡す範囲をこの範囲に絞り、入力サイズを抑える。 */
+function mentionedNamesOf(
+  data: PlanData | null,
+  scenes: NovelSceneRow[],
+  settings: Map<string, string>,
+  viewpointName: string,
+): Set<string> {
+  const names = new Set<string>([viewpointName]);
+  for (const scene of scenes) {
+    const chars = parseJsonObjectSafe(scene.designJson).characters;
+    if (Array.isArray(chars)) for (const name of chars) if (typeof name === "string") names.add(name);
+  }
+  const candidates = new Set<string>([...settings.keys(), ...(data?.characters.map((c) => c.name) ?? [])]);
+  const bodies = scenes.map((s) => s.body).join("\n");
+  for (const name of candidates) {
+    if (name && bodies.includes(name)) names.add(name);
+  }
+  return names;
+}
+
 async function polishContext(
   db: Db,
   novel: NovelRow,
@@ -756,12 +822,9 @@ async function polishContext(
   const includeStyle = opts?.includeStyle ?? true;
   const settings = preview ? preview.settingsByName ?? new Map<string, string>() : await snapshotSettingsByName(db, novel);
   const vp = data?.viewpoint ?? {name: novel.viewpointName, person: novel.viewpointPerson};
-  const names = new Set<string>([vp.name]);
-  for (const scene of scenes) {
-    const chars = parseJsonObjectSafe(scene.designJson).characters;
-    if (Array.isArray(chars)) for (const name of chars) if (typeof name === "string") names.add(name);
-  }
+  const names = mentionedNamesOf(data, scenes, settings, vp.name);
   return [
+    "## 登場キャラの設定",
     `視点: ${viewpointText(vp.name, vp.person)}`,
     ...(includeStyle
       ? [
@@ -822,21 +885,52 @@ const system = [
 RESEARCH_SCOPE_RULE,
 POLISH_OVERALL_JSON_SPEC,
 ].join("\n");
+// 構成順は入力切り詰め対策: 検査対象本文＋直前の末尾を先頭に置き、
+// 作品メモ・分量、登場キャラ設定、要約、構想の順に続ける。万一
+// 末尾が切り詰められても、点検対象の本文だけは必ず届く形にする。
+// 要約は直近と対象章を全文とし、それ以外は章要約で代替する
+// （章要約が無い章だけシーン要約を短く残す）。構想は圧縮版を使う。
+const targetChapterId = targetScenes[0]?.chapterId ?? null;
+const targetChapterNo = chapters.find((c) => c.id === targetChapterId)?.chapterNo ?? chapterNo;
+const firstTargetNo = targetScenes[0]?.sceneNo ?? 0;
+const summaryLines: string[] = [
+  ...chapters.map((c) => `第${c.chapterNo}章「${c.title}」の要約: ${c.summary && c.summary !== SKIPPED_SUMMARY ? c.summary : "（なし）"}`),
+];
+for (const s of scenes) {
+  const inTargetChapter = targetChapterId != null && s.chapterId === targetChapterId;
+  const isRecent = s.sceneNo < firstTargetNo && s.sceneNo >= firstTargetNo - 3;
+  if (inTargetChapter || isRecent || !chapters.length) {
+    // 章が無い作品では、直近と対象シーン以外を圧縮する。
+    const isTarget = targetScenes.some((t) => t.sceneNo === s.sceneNo);
+    const summary = !chapters.length && !isRecent && !isTarget
+      ? (s.summary && s.summary !== SKIPPED_SUMMARY ? s.summary : "（なし）").slice(0, 80)
+      : s.summary && s.summary !== SKIPPED_SUMMARY ? s.summary : "（なし）";
+    summaryLines.push(`シーン${s.sceneNo}の要約: ${summary}`);
+  } else if (!chapters.find((c) => c.id === s.chapterId)?.summary || chapters.find((c) => c.id === s.chapterId)?.summary === SKIPPED_SUMMARY) {
+    summaryLines.push(`シーン${s.sceneNo}の要約: ${(s.summary && s.summary !== SKIPPED_SUMMARY ? s.summary : "（なし）").slice(0, 80)}`);
+  }
+}
+const mentioned = mentionedNamesOf(data, targetScenes, new Map(), data?.viewpoint.name || novel.viewpointName);
 const user = [
-"## 構想",
-data? planSummaryText(data): "",
-...(instruction? ["", "## 利用者からの指示（再推敲）", instruction]: []),
-"",
-"## 章要約・シーン要約",
-...chapters.map((c) => `第${c.chapterNo}章「${c.title}」の要約: ${c.summary || "（なし）"}`),
-...scenes.map((s) => `シーン${s.sceneNo}の要約: ${s.summary || "（なし）"}`),
-"",
-...await polishContext(db, novel, data, targetScenes, preview, { includeStyle: false }),
 ...manuscripts(scenes, targetScenes),
+...(instruction? ["", "## 利用者からの指示（再推敲）", instruction]: []),
+...(memo? ["", "## 作品メモ（執筆の前提）", memo]: []),
+"",
 "## 作品全体の分量（参考）",
 ...scenes.map(s => volume(s)?.label).filter(Boolean),
 ...(continuityLines.length ? ["", "## 整合性検査の矛盾候補（参考）", ...continuityLines] : []),
-...(memo? ["", "## 作品メモ（執筆の前提）", memo]: []),
+"",
+...await polishContext(db, novel, data, targetScenes, preview, { includeStyle: false }),
+"",
+"## 章要約・シーン要約",
+...summaryLines,
+"",
+"## 構想",
+data? planSummaryText(data, {
+  targetSceneNos: new Set(targetScenes.map((s) => s.sceneNo)),
+  targetChapterNo,
+  mentionedNames: mentioned,
+}): "",
 ].join("\n");
 return { system, user};
 }
@@ -870,10 +964,11 @@ const system = [
   ...(instruction ? ["利用者の指示に関わる語り口も点検する。"] : []),
   POLISH_STYLE_JSON_SPEC,
 ].join("\n");
+// 全体チェックと同じく検査対象本文を先頭に置く（入力切り詰め対策）。
 const user = [
+  ...manuscripts(allScenes, scenes),
   ...(instruction ? ["## 利用者からの指示", instruction] : []),
   ...await polishContext(db, novel, data, scenes, preview),
-  ...manuscripts(allScenes, scenes),
   "## 機械計測（検査対象）",
   measureTextStats(scenes.map(s => s.body).join("\n")),
   ...(echoLines.length ? ["## 設計文との一致候補（参考）\n" + echoLines.join("\n")] : []),
@@ -933,6 +1028,7 @@ const system = [
 light
 ? "これは短い作品のため、全体を通して読み、整合性・伏線・文体の問題があれば直してください。問題が無ければ「===修正なし===」とだけ返してください。"
 : "問題が無ければ「===修正なし===」とだけ返してください。",
+"修正するシーンの本文が入力に含まれていない、途中で切れている等、入力不備で修正できない場合は、本文を作らず「===入力不備===」とだけ返してください。",
 "修正する場合は、次の形式で返してください。",
 "===意図===",
 "（何を狙って直したか）",
@@ -943,19 +1039,20 @@ light
 "===要約===",
 "（修正後のシーンの要約。3〜5文）",
 ].join("\n");
+// 修正対象本文と問題点を先頭に置く（入力切り詰め対策）。
 const user = [
+`## 修正するシーン${scene.sceneNo}の本文`,
+scene.body,
+...(problems.length? ["", "## 問題点",...problems.map((p) => `- ${p.issue}`)]: []),
+...(instruction? ["", "## 利用者からの指示（再推敲）", instruction]: []),
+...(prev? ["", "## 前のシーンの末尾", prev.body.slice(-500)]: []),
+...(next? ["", "## 次のシーンの冒頭", next.body.slice(0, 500)]: []),
+"",
 ...await polishContext(db, novel, data, [scene], preview),
 ...sceneFacts(scene),
 ...writingMemory(scenes, scene.sceneNo, sceneCharNames, viewpointName, [scene]),
 ...(novel.materialText? ["", "## 執筆用資料", novel.materialText]: []),
 ...await researchContext(db, novel, preview),
-...(instruction? ["", "## 利用者からの指示（再推敲）", instruction]: []),
-"",
-`## 修正するシーン${scene.sceneNo}の本文`,
-scene.body,
-...(problems.length? ["", "## 問題点",...problems.map((p) => `- ${p.issue}`)]: []),
-...(prev? ["", "## 前のシーンの末尾", prev.body.slice(-500)]: []),
-...(next? ["", "## 次のシーンの冒頭", next.body.slice(0, 500)]: []),
 ].join("\n");
 return { system, user};
 }
@@ -990,8 +1087,8 @@ data? `あらすじ: ${data.synopsis}`: "",
 "登場キャラ:",
 ...(data? data.characters.map((c) => `- ${c.name}（役割: ${c.role}）`): []),
 ...(chapters.length
-? ["", "## 章の要約",...chapters.map((c) => `第${c.chapterNo}章「${c.title}」: ${c.summary || c.design}`)]
-: ["", "## シーンの要約",...scenes.map((s) => `シーン${s.sceneNo}: ${s.summary}`)]),
+? ["", "## 章の要約",...chapters.map((c) => `第${c.chapterNo}章「${c.title}」: ${c.summary && c.summary !== SKIPPED_SUMMARY ? c.summary : c.design}`)]
+: ["", "## シーンの要約",...scenes.map((s) => `シーン${s.sceneNo}: ${s.summary && s.summary !== SKIPPED_SUMMARY ? s.summary : "（なし）"}`)]),
 ].join("\n");
 return { system, user};
 }
@@ -1105,7 +1202,14 @@ const targets = scenes.filter(s => Array.isArray(ids) && ids.includes(s.id));
 if (!targets.length) throw new Error("検査対象がありません");
 const plan = preview && "data" in preview ? null : await getPlanById(db, novel.confirmedPlanId ?? novel.currentPlanId);
 const viewpointName = (preview && "data" in preview ? preview.data?.viewpoint.name : plan?.viewpointName) || novel.viewpointName;
-built = { system: CONTINUITY_SYSTEM, user: JSON.stringify(inspectionContext(scenes, targets, viewpointName)) };
+// JSON形式の材料は節トリミングで壊れるため、prior の件数を段階的に
+// 絞って上限に収める（対象本文自体は切らない）。
+let user = JSON.stringify(inspectionContext(scenes, targets, viewpointName));
+for (const priorLimit of [50, 25, 10, 0]) {
+  if (utf8Bytes(CONTINUITY_SYSTEM) + utf8Bytes(user) <= PROMPT_BYTE_LIMIT) break;
+  user = JSON.stringify(inspectionContext(scenes, targets, viewpointName, priorLimit));
+}
+built = { system: CONTINUITY_SYSTEM, user };
 break;
 }
 case "summary":
@@ -1135,7 +1239,19 @@ const materialNote = "\n\n- 注意: 作品設定・構想・作品メモ・本�
 // 空にするなど段階的に条件を変える（payload.retry_feedback は
 // novel.ts の requeueForAutoRetry が入れる）。
 const retryNote = preview ? "" : retryFeedbackNote(work);
-return { system: built.system + retryNote + materialNote, user: built.user, engine: ai.engine, model: ai.model, webSearch: ai.webSearch};
+// 入力不備の正規ハンドリング（全工程共通）: 材料が切り詰められて
+// 届いていない等で工程を実行できない場合は、成果物を作らず
+// status: "input_incomplete" だけを返させる。サーバ側はこれを
+// 形式違反として扱わず、2回連続で入力サイズ超過として止める。
+const inputIncompleteNote = work.kind === "cover" ? "" :
+"\n\n- 入力不備: 入力が途中で切れている、工程に必要な材料（本文・構想・設定など）が含まれていない等で実行できない場合は、成果物を作らず {\"status\":\"input_incomplete\"} とだけ返すこと。入力不備自体を成果物や問題点として書いてはいけない。";
+const system = built.system + retryNote + materialNote + inputIncompleteNote;
+// 入力サイズ上限ガード: 全工程共通で送信前にバイト数を計測し、
+// 上限を超える場合は優先度の低い文脈節から自動トリミングする
+// （novel-prompt-budget.ts）。必須節だけで超える場合はそのまま返し、
+// 取得側（getNovelWorkItems）がCLIを呼ばず入力サイズ超過で止める。
+const fitted = fitPromptToByteLimit(system, built.user);
+return { system: fitted.system, user: fitted.user, engine: ai.engine, model: ai.model, webSearch: ai.webSearch};
 }
 
 /** 仕事に使うAI（engine / model）を決める。JSON形式の修正指示でも元の仕事と
