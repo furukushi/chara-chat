@@ -871,6 +871,10 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
   const blobCacheRef = useRef(new Map<string, Promise<Blob>>());
   // 再生要求の世代。古い取得が後から届いても再生を上書きしない。
   const tokenRef = useRef(0);
+  // 現在の audio 要素の src に紐づいている再生トークン。次へ等で
+  // 取得待ちの間や SE・無音再生中に、直前の音声の timeupdate /
+  // loadedmetadata が新しい項目のシーク位置や長さを上書きするのを防ぐ。
+  const audioBoundTokenRef = useRef<number | null>(null);
   const objectUrlRef = useRef<string | null>(null);
   const currentItemRef = useRef<PlayItem | null>(null);
   // SE再生（WebAudio）用: 重複ありでは間隔がSEの長さより短くても
@@ -1170,6 +1174,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
       const revealEntries = revealEntriesFor(item, resumeAt);
       if (revealEntries.length) setSeReveal(revealEntries);
       const token = ++tokenRef.current;
+      audioBoundTokenRef.current = null;
       loadingRef.current = true;
       currentItemRef.current = item;
       setCurrentItem(item);
@@ -2115,6 +2120,13 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
         }}
         onEnded={onEnded}
         onLoadedMetadata={(e) => {
+          if (
+            seActiveRef.current ||
+            silentActiveRef.current ||
+            audioBoundTokenRef.current !== tokenRef.current
+          ) {
+            return;
+          }
           const item = playlistRef.current[playlistIndexRef.current];
           if (item && !item.se && Number.isFinite(e.currentTarget.duration)) {
             item.durationMs = e.currentTarget.duration * 1000;
@@ -2122,10 +2134,18 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
           publishSeek(e.currentTarget.currentTime, e.currentTarget.duration);
         }}
         onTimeUpdate={(e) => {
+          if (
+            seActiveRef.current ||
+            silentActiveRef.current ||
+            audioBoundTokenRef.current !== tokenRef.current
+          ) {
+            return;
+          }
           lastTimeRef.current = e.currentTarget.currentTime;
           publishSeek(e.currentTarget.currentTime, e.currentTarget.duration);
         }}
         onError={() => {
+          if (audioBoundTokenRef.current !== tokenRef.current) return;
           if (currentItemRef.current) recover();
         }}
         className="hidden"
