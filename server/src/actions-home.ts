@@ -656,7 +656,7 @@ export const homeActions = {
   // 画面がまだ設定を知らないため）。応答には毎回、実効の表示設定と
   // カテゴリ一覧を含める（画面のコントロールを先行表示するため）。
   listHomeCharacters: defineAction({
-    description: "キャラ一覧を最終表示順（検索・カテゴリ絞り込み・お気に入りのみ表示・並び替え適用済み）のまま、offset から limit 人分だけ返します。個人タブの初回表示用で、画面は先頭の20人から順に単位を増やして取得し、届いた分から表示します。favorites_only=true の時はお気に入りのキャラだけに絞ります。各キャラの request_status は一覧セルの状態タグ用で、none / pending（返信待ち）/ processing（生成中）/ polishing（推敲中）/ failed（失敗）のいずれかです。device_key を渡し、その端末で新しい返信の自動再生がONの場合は、音声自動生成中の返信について last_message_preview を空にし last_message_preview_hidden=true を返します。その間は保留中の返信をまだ出来ていないものとして扱い、unread_count に数えず（新着バッジは出ません）、last_activity_at も保留分を除いた時刻にするため新着順でも前に移動しません。自動再生を切れば保留が解け、バッジと並び順は通常通りに戻ります。",
+    description: "キャラ一覧を最終表示順（検索・カテゴリ絞り込み・お気に入りのみ表示・並び替え適用済み）のまま、offset から limit 人分だけ返します。個人タブの初回表示用で、画面は表示ページ（50人）を先頭の8人→残り42人の順に取得し、届いた分から表示します。favorites_only=true の時はお気に入りのキャラだけに絞ります。各キャラの request_status は一覧セルの状態タグ用で、none / pending（返信待ち）/ processing（生成中）/ polishing（推敲中）/ failed（失敗）のいずれかです。device_key を渡し、その端末で新しい返信の自動再生がONの場合は、音声自動生成中の返信について last_message_preview を空にし last_message_preview_hidden=true を返します。その間は保留中の返信をまだ出来ていないものとして扱い、unread_count に数えず（新着バッジは出ません）、last_activity_at も保留分を除いた時刻にするため新着順でも前に移動しません。自動再生を切れば保留が解け、バッジと並び順は通常通りに戻ります。",
     request: z.object({
       device_key: z.string().max(128).optional(),
       offset: z.number().int().min(0).max(100000),

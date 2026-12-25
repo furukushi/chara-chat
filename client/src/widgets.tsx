@@ -85,6 +85,47 @@ export function LoadingIndicator({
   );
 }
 
+/**
+ * 一覧の再取得中表示。前回の一覧を裏に見せたまま、表に薄い覆いと
+ * 「読み込み中…」の札を重ねる。覆いは操作を受け付けない
+ * （pointer-events-none）ため、裏の一覧もタブ・検索などの
+ * コントロールもそのまま操作できる。再取得が終わったら
+ * 呼び出し側が show を落とし、新しい一覧へ差し替わる。
+ * 親要素（relative）の一覧領域いっぱいに広がり、札は
+ * スクロールしても画面上部に残るよう sticky で置く。
+ */
+export function ListRefreshOverlay({ show }: { show: boolean }) {
+  if (!show) return null;
+  return (
+    <div
+      className="pointer-events-none absolute inset-0 z-20"
+      style={{ background: "color-mix(in srgb, var(--bg) 45%, transparent)" }}
+      role="status"
+      aria-label={T.common.loadingList}
+      aria-busy="true"
+    >
+      <div className="sticky top-4 flex justify-center px-4 pt-4">
+        <span
+          className="loading-fade flex items-center gap-2 rounded-full px-4 py-2 text-sm font-bold"
+          style={{
+            background: "var(--surface)",
+            color: "var(--dim)",
+            border: "1px solid var(--border)",
+            boxShadow: "0 2px 10px rgba(0, 0, 0, 0.18)",
+          }}
+        >
+          <span className="flex items-center gap-1" aria-hidden="true">
+            <span className="list-refresh-dot" />
+            <span className="list-refresh-dot" style={{ animationDelay: "150ms" }} />
+            <span className="list-refresh-dot" style={{ animationDelay: "300ms" }} />
+          </span>
+          {T.common.loading}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 const loadedAvatarUrls = new Set<string>();
 function avatarUrlKey(url: string): string {
   return url.split("?")[0] ?? url;
@@ -355,7 +396,7 @@ export function autoFrameActive(active: boolean, remaining: number): boolean {
 
 /** 一覧のページ送り（グループ一覧の既存の形を共通化したもの）。
  *  page は0始まりで、範囲内に収めた値を渡すこと。1ページだけの時は
- *  何も出さない。個人一覧（100人/ページ）・グループ一覧（10件/ページ）・
+ *  何も出さない。個人一覧（50人/ページ）・グループ一覧（10件/ページ）・
  *  小説一覧（30作品/ページ）で共用する。 */
 export function PageNav({
   page,

@@ -10,12 +10,14 @@ import { CollapsibleFrame } from "./widgets";
 import { splitPromptResponseLog } from "./log-split";
 import type { SplitLogBody } from "./log-split";
 import { dedupeProcessingReviews, processingReviewCategory } from "./review-processing";
+import { listSnapshotInitialData, usePersistListSnapshot } from "./list-snapshot";
 import type { ProcessingReview } from "./review-processing";
 
 
 // ------------------------------------------------------------------ review
 
 type ReviewHistoryData = ApiResponse<typeof api, "getReviewHistory">;
+type PendingReviewApprovals = ApiResponse<typeof api, "listPendingReviewApprovals">;
 
 // 表示文は display-texts.ts に集約。失敗理由の解決は
 // 返信側の failReasonLabel と共通の labelFrom を使う。
@@ -1108,7 +1110,17 @@ export function ReviewApprovalCells() {
     queryFn: () => api.listPendingReviewApprovals({}),
     refetchInterval: 10000,
     refetchOnWindowFocus: false,
+    // 一覧へ戻った時に前回の承認セルを即表示し、裏で取り直す。
+    ...listSnapshotInitialData<PendingReviewApprovals>(
+      "pending-review-approvals",
+      (v) =>
+        !!v &&
+        typeof v === "object" &&
+        Array.isArray((v as PendingReviewApprovals).reviews) &&
+        Array.isArray((v as PendingReviewApprovals).in_progress),
+    ),
   });
+  usePersistListSnapshot("pending-review-approvals", approvals.data);
   const [openId, setOpenId] = useState<number | null>(null);
   const entries = approvals.data?.reviews ?? [];
   const openEntry = entries.find((e) => e.id === openId) ?? null;

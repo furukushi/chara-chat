@@ -925,13 +925,24 @@ body {
     opacity: 1;
   }
 }
+/* 一覧の再取得中表示（widgets.tsx の ListRefreshOverlay）の点。
+   生成待ちの「…」と同じ上下運動で、前回の一覧の上に重ねる札の中で使う。 */
+.list-refresh-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dim);
+  animation: typing-dot 900ms ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .bubble-enter,
   .bubble-enter-self {
     animation: none;
   }
   .typing-indicator span,
-  .loading-dots span {
+  .loading-dots span,
+  .list-refresh-dot {
     animation: none;
     opacity: 0.7;
   }

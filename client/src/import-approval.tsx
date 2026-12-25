@@ -6,6 +6,7 @@ import { TEXTS as T } from "./display-texts";
 import { errMsg, useTopScrollRef } from "./shared";
 import { SheetHeader } from "./sheets";
 import { DiffList, RevisionJsonDetails } from "./review";
+import { listSnapshotInitialData, usePersistListSnapshot } from "./list-snapshot";
 
 // 取り込み待ちの通知セルと承認ウィンドウ。
 // 一括取り込み・手動のJSON取り込みで既存キャラに差分があった分は
@@ -222,7 +223,13 @@ export function ImportApprovalCell() {
     queryFn: () => api.listPendingImports({}),
     refetchInterval: 10000,
     refetchOnWindowFocus: false,
+    // 一覧へ戻った時に前回の取り込み待ちセルを即表示し、裏で取り直す。
+    ...listSnapshotInitialData<PendingList>(
+      "pending-imports",
+      (v) => !!v && typeof v === "object" && Array.isArray((v as PendingList).items),
+    ),
   });
+  usePersistListSnapshot("pending-imports", pending.data);
   const [open, setOpen] = useState(false);
   const items = pending.data?.items ?? [];
   if (items.length === 0) return null;

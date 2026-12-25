@@ -23,7 +23,8 @@ import { ConfirmSheet, SendingOverlay, SheetHeader, TopActionBar, useBackdropClo
 import { charMatchesFilter, CategoryFilterSelect } from "./categories";
 import type { CategoryFilter } from "./categories";
 import { deviceKey as readerDeviceKey, errMsg, FIELDS, saveFile, scrollToPageTop, sortCharactersBy, useScrollToTopOnMount, type View } from "./shared";
-import { CharacterCheckList, PageNav, SelectedCharacterIcons, LoadingIndicator, useLoadingFadeOut } from "./widgets";
+import { CharacterCheckList, PageNav, SelectedCharacterIcons, LoadingIndicator, ListRefreshOverlay, useLoadingFadeOut } from "./widgets";
+import { listSnapshotInitialData, readListSnapshot, usePersistListSnapshot, writeListSnapshot } from "./list-snapshot";
 import { ImageCropEditor, type ImageCropHandle } from "./image-edit";
 import {
 NovelVoiceControls,
@@ -45,6 +46,7 @@ type NovelVoiceState,
 
 type NovelList = ApiResponse<typeof api, "listNovels">;
 export type NovelItem = NovelList["novels"][number];
+type LastReadNovel = ApiResponse<typeof api, "getLastReadNovel">;
 type NovelDetail = ApiResponse<typeof api, "getNovel">;
 // 作品ページの段階表示: 上部（getNovelHeader）を先に表示し、
 // 残り（getNovelDetail）は読み込み次第その下へ表示する。目次・本文ページは
@@ -339,11 +341,23 @@ export function LastReadNovelFooter({ go }: { go: (v: View) => void }) {
     queryFn: () => api.getLastReadNovel({ device_key: readerDeviceKey() }),
     staleTime: 60000,
     refetchOnWindowFocus: false,
+    // 一覧へ戻った時に前回のセルを即表示し、裏で取り直す。
+    ...listSnapshotInitialData<LastReadNovel>(
+      "last-read-novel",
+      (v) =>
+        !!v &&
+        typeof v === "object" &&
+        ((v as LastReadNovel).novel === null ||
+          (typeof (v as LastReadNovel).novel?.id === "number" &&
+            typeof (v as LastReadNovel).novel?.title === "string")),
+    ),
   });
+  usePersistListSnapshot("last-read-novel", lastRead.data);
   const dismiss = useMutation({
     mutationFn: async (novelId: number) => await api.dismissLastReadNovel({ novel_id: novelId }),
     onMutate: () => {
       queryClient.setQueryData(["last-read-novel"], { novel: null });
+      writeListSnapshot("last-read-novel", { novel: null });
     },
     onError: () => {
       void queryClient.invalidateQueries({ queryKey: ["last-read-novel"] });
@@ -716,13 +730,21 @@ export function IntervalEditor({
 function useClearNovelCompletionNotice(novelId: number) {
   const queryClient = useQueryClient();
   useEffect(() => {
-    const prev = queryClient.getQueryData<NovelCompletionNoticesData>([
-      "novelCompletionNotices",
-    ]);
+    const prev =
+      queryClient.getQueryData<NovelCompletionNoticesData>([
+        "novelCompletionNotices",
+      ]) ??
+      readListSnapshot<NovelCompletionNoticesData>("novel-completion-notices") ??
+      undefined;
     if (!hasNovelCompletionNotice(prev, novelId)) return;
     queryClient.setQueryData<NovelCompletionNoticesData>(
       ["novelCompletionNotices"],
-      (data) => withoutNovelCompletionNotice(data, novelId),
+      (data) => withoutNovelCompletionNotice(data ?? prev, novelId),
+    );
+    // 控えからも消し、一覧へ戻った時に古い通知が一瞬出ないようにする。
+    writeListSnapshot(
+      "novel-completion-notices",
+      withoutNovelCompletionNotice(prev, novelId) ?? { notices: [] },
     );
     // 消去の完了後に取り直す。消去より先に一覧へ戻って取り直しが
     // 走ると古い通知が一度戻るため、完了時点で改めて無効化する。
@@ -753,7 +775,16 @@ export function NovelCompletionNotices({ go }: { go: (v: View) => void }) {
     staleTime: 0,
     refetchInterval: 10000,
     refetchOnWindowFocus: false,
+    // 一覧へ戻った時に前回の通知セルを即表示し、裏で取り直す。
+    ...listSnapshotInitialData<NovelCompletionNoticesData>(
+      "novel-completion-notices",
+      (v) =>
+        !!v &&
+        typeof v === "object" &&
+        Array.isArray((v as NovelCompletionNoticesData).notices),
+    ),
   });
+  usePersistListSnapshot("novel-completion-notices", noticesQuery.data);
   const notices = noticesQuery.data?.notices ?? [];
   const dismiss = useMutation({
     mutationFn: async (novelId: number) =>
@@ -765,6 +796,10 @@ export function NovelCompletionNotices({ go }: { go: (v: View) => void }) {
         ["novelCompletionNotices"],
         (prev) => withoutNovelCompletionNotice(prev, novelId),
       );
+      const prev = queryClient.getQueryData<NovelCompletionNoticesData>([
+        "novelCompletionNotices",
+      ]);
+      if (prev) writeListSnapshot("novel-completion-notices", prev);
     },
     onError: () => {
       void queryClient.invalidateQueries({ queryKey: ["novelCompletionNotices"] });
@@ -824,7 +859,31 @@ export function NovelCompletionNotices({ go }: { go: (v: View) => void }) {
 // 適用した後の列をこの数ごとにページ分けする。ページ位置は画面遷移で
 // 失われないようセッション内に保持する（グループ一覧と同じ扱い）。
 const NOVEL_PAGE_SIZE = 30;
-let sessionNovelPage = 0;
+let sessionNovelPage: number | null = null;
+
+// 一覧へ戻った時の即表示用の控え。並び替えは戻った時に
+// 「新しい順」へ戻るため、その条件で表示し終えたページだけを残す。
+const NOVEL_SNAPSHOT_KEY = `novel-page${NOVEL_PAGE_SIZE}`;
+type NovelSnapshot = { page: number; data: NovelList };
+
+function isNovelSnapshot(v: unknown): boolean {
+  if (!v || typeof v !== "object") return false;
+  const s = v as Partial<NovelSnapshot>;
+  return (
+    typeof s.page === "number" &&
+    !!s.data &&
+    Array.isArray(s.data.novels) &&
+    s.data.novels.length <= NOVEL_PAGE_SIZE &&
+    s.data.novels.every(
+      (n) =>
+        n != null &&
+        typeof n.id === "number" &&
+        typeof n.title === "string" &&
+        Array.isArray(n.main_character_names),
+    ) &&
+    typeof s.data.total === "number"
+  );
+}
 
 // hasCharacters はキャラが居るか（読み込み中で不明な間は null）。
 // キャラが居ない間と不明な間は、グループタブの「追加」と同様に
@@ -835,14 +894,56 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
   // 戻ると、共有のルート要素のスクロール位置がそのまま残って一覧の
   // 途中から表示されてしまうため、マウント時に先頭へ戻す。
   useScrollToTopOnMount();
+  const queryClient = useQueryClient();
   // 並び替えはこの4項目だけ（昇順／降順の向きは持たない）。
   // 既定は新しい順（従来の作成順・昇順と同じ）。
   const [sort, setSort] = useState<"newest" | "oldest" | "recently_read" | "gojuon">("newest");
   // 30作品/ページのページ位置。並び替えを変えた時は先頭ページへ戻す。
-  const [novelPage, setNovelPage] = useState(sessionNovelPage);
+  // 前回表示した一覧の控え（新しい順・同じページ）があれば、
+  // それを即表示して裏で取り直す。控えがある時は最初から
+  // ページ分（30件）をまとめて取り、届いた時点で一度に差し替える
+  // （6件だけ先に出して一覧が縮む見え方をしない）。
+  const [initialNovelList] = useState(() => {
+    const snap = readListSnapshot<NovelSnapshot>(NOVEL_SNAPSHOT_KEY, isNovelSnapshot);
+    // 再起動直後（セッション内未設定）は控えのページを引き継ぐ。
+    const snapshot =
+      snap && (sessionNovelPage === null || snap.page === sessionNovelPage) ? snap : null;
+    const initialPage = sessionNovelPage ?? snapshot?.page ?? 0;
+    // ページ分を取り終えたキャッシュが残っていれば、それも前回表示として使う。
+    const cachedState = queryClient.getQueryState<NovelList>([
+      "novels",
+      "newest",
+      initialPage,
+      NOVEL_PAGE_SIZE,
+    ]);
+    const cached = cachedState?.data;
+    return {
+      page: initialPage,
+      snapshot,
+      cached,
+      refreshing:
+        snapshot !== null ||
+        (!!cached &&
+          (!!cachedState?.isInvalidated ||
+            Date.now() - (cachedState?.dataUpdatedAt ?? 0) > 15000)),
+    };
+  });
+  const initialSnapshot = initialNovelList.snapshot;
+  const [novelPage, setNovelPage] = useState(initialNovelList.page);
+  const [showImport, setShowImport] = useState(false);
+  const [expanded, setExpanded] = useState(
+    initialSnapshot || initialNovelList.cached ? `newest/${initialNovelList.page}` : "",
+  );
+  const pageKey = `${sort}/${novelPage}`;
+  const take = expanded === pageKey ? NOVEL_PAGE_SIZE : 6;
+  // 前回の一覧の上に重ねる「読み込み中」表示。控えで開いた時、
+  // キャッシュが古くて取り直す時、並び替え・ページ送りの時に出す。
+  // 定期再取得では出さない（静かに差し替える）。
+  const [novelRefreshing, setNovelRefreshing] = useState(initialNovelList.refreshing);
   const changeNovelPage = (p: number) => {
     sessionNovelPage = p;
     setNovelPage(p);
+    setNovelRefreshing(true);
     // 1ページが長いため、移動したら先頭へ戻す。
     scrollToPageTop();
   };
@@ -850,15 +951,12 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
     sessionNovelPage = 0;
     setNovelPage(0);
   };
-  const [showImport, setShowImport] = useState(false);
-  const [expanded, setExpanded] = useState("");
-  const pageKey = `${sort}/${novelPage}`;
-  const take = expanded === pageKey ? NOVEL_PAGE_SIZE : 6;
   const novels = useQuery({
     queryKey: ["novels", sort, novelPage, take],
     queryFn: () => api.listNovels({ sort, page: novelPage, page_size: NOVEL_PAGE_SIZE, take }),
     // タブを開くたびの再取得を避ける: 先読み済み・直前に
     // 取得済みの一覧はそのまま表示し、15秒経ってから裏で取り直す。
+    // 控えで開いた場合は古い扱いにして必ず裏で取り直す。
     staleTime: 15000,
     // 定期再取得は、状態が変わり得る作品（生成中・執筆待ち・再試行待ち
     // など）がある間だけ行う。全作品が完成／一時停止／確認待ちで止まって
@@ -877,6 +975,11 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
     // 並び替えを変えた時も、取得が終わるまで今の一覧を表示し続ける
     // （空欄になって「開くのが遅い」と感じるのを防ぐ）。
     placeholderData: keepPreviousData,
+    initialData: () =>
+      sort === "newest" && novelPage === initialNovelList.page && take === NOVEL_PAGE_SIZE
+        ? (initialSnapshot?.data ?? initialNovelList.cached)
+        : undefined,
+    initialDataUpdatedAt: 0,
   });
   // 「新規作成」の有効判定は作品一覧の応答（has_characters）を正とし、
   // キャラ一覧の全件取得を待たない。応答前は呼び出し側の既知の値を使う。
@@ -891,10 +994,36 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
     if (safeNovelPage !== novelPage) {
       sessionNovelPage = safeNovelPage;
       setNovelPage(safeNovelPage);
+      setNovelRefreshing(true);
     } else if (take < NOVEL_PAGE_SIZE && total > novelPage * NOVEL_PAGE_SIZE + take) {
       setExpanded(pageKey);
     }
   }, [novels.data, novels.isPlaceholderData, safeNovelPage, novelPage, take, total, pageKey]);
+  // 取り直しが終わったら「読み込み中」の重ね表示を消す。
+  // 6件→30件の段階取得では、ページ分がそろうまで出したままにする。
+  // 失敗した時も消し、前回の一覧とエラー表示を残す。
+  useEffect(() => {
+    if (!novelRefreshing || novels.isFetching) return;
+    if (novels.isError) {
+      setNovelRefreshing(false);
+      return;
+    }
+    if (novels.isPlaceholderData || !novels.data) return;
+    const pageComplete =
+      novels.isError ||
+      take === NOVEL_PAGE_SIZE ||
+      total <= novelPage * NOVEL_PAGE_SIZE + items.length;
+    if (pageComplete) setNovelRefreshing(false);
+  }, [novelRefreshing, novels.isFetching, novels.isPlaceholderData, novels.data, novels.isError, take, total, novelPage, items.length]);
+  // 表示し終えた一覧（新しい順・ページ分がそろったもの）を控える。
+  useEffect(() => {
+    if (!novels.data || novels.isPlaceholderData || sort !== "newest") return;
+    if (take < NOVEL_PAGE_SIZE && total > novelPage * NOVEL_PAGE_SIZE + items.length) return;
+    writeListSnapshot(NOVEL_SNAPSHOT_KEY, {
+      page: novelPage,
+      data: novels.data,
+    } satisfies NovelSnapshot);
+  }, [novels.data, novels.isPlaceholderData, sort, take, total, novelPage, items.length]);
   return (
     <section aria-label={T.novel.sectionAria}>
       <div className="mt-4 flex items-center justify-between">
@@ -927,7 +1056,7 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
         <select
           id="novel-sort"
           value={sort}
-          onChange={(e) => { setSort(e.target.value as "newest" | "oldest" | "recently_read" | "gojuon"); resetNovelPage(); }}
+          onChange={(e) => { setSort(e.target.value as "newest" | "oldest" | "recently_read" | "gojuon"); resetNovelPage(); setNovelRefreshing(true); }}
           className="min-w-0 shrink truncate rounded-full px-3 py-1.5 text-sm font-bold"
           style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
         >
@@ -940,14 +1069,16 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
       {novels.isError && (
         <p className="mt-4 text-sm font-bold" style={{ color: "var(--danger)" }}>{T.novel.listLoadFailed}</p>
       )}
+      {/* 初回読み込み中は、他の一覧と同じ読み込み表示を中央に出す。
+          見出し・ボタン・並び替えは先に操作できる。前回の一覧が
+          ある時はそれを裏に見せ、表に「読み込み中」を重ねる。 */}
+      {!novels.data && !novels.isError && <LoadingIndicator label={T.common.loadingList} />}
+      <div className="relative">
       {novels.data && items.length === 0 && (
         <p className="mt-6 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {(novels.data?.has_characters ?? hasCharacters) === false ? T.novel.emptyNoCharacters : T.novel.empty}
         </p>
       )}
-      {/* 初回読み込み中は、他の一覧と同じ読み込み表示を中央に出す。
-          見出し・ボタン・並び替えは先に操作できる。 */}
-      {!novels.data && !novels.isError && <LoadingIndicator label={T.common.loadingList} />}
       {/* 一覧は Kindle のライブラリのように、縦長（2:3）の表紙を
           3列グリッドで並べる。表紙が無い作品は、本の形に白字でタイトルを
           載せた表紙風プレースホルダ（PlaceholderCover）を同じ大きさで
@@ -1030,6 +1161,8 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
         ))}
       </div>
       <PageNav page={safeNovelPage} pageCount={novelPageCount} total={total} onChange={changeNovelPage} />
+      <ListRefreshOverlay show={novelRefreshing && !!novels.data} />
+      </div>
     </section>
   );
 }

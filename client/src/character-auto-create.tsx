@@ -9,6 +9,7 @@ import { ConfirmSheet, SendingOverlay, SheetHeader, useBackdropClose } from "./s
 import { CharacterDraftEditForm } from "./settings-form";
 import { formatDateTime } from "./review";
 import { CollapsibleFrame } from "./widgets";
+import { listSnapshotInitialData, usePersistListSnapshot } from "./list-snapshot";
 
 // キャラクター自動作成の画面部品。
 // - CharacterCreateCells: 一覧上部の状態セルと、押した時の詳細・確認シート
@@ -17,7 +18,8 @@ import { CollapsibleFrame } from "./widgets";
 // ここで扱う。生成は仲介（Muse）が行い、その後に全体設定のAIが
 // 設定を見直してから確認待ちになる。
 
-type DraftListItem = ApiResponse<typeof api, "listCharacterCreateDrafts">["drafts"][number];
+type DraftList = ApiResponse<typeof api, "listCharacterCreateDrafts">;
+type DraftListItem = DraftList["drafts"][number];
 type DraftDetail = ApiResponse<typeof api, "getCharacterCreateDraft">;
 
 function cellText(d: DraftListItem): string {
@@ -58,7 +60,13 @@ export function CharacterCreateCells() {
     queryKey: ["characterCreateDrafts"],
     queryFn: () => api.listCharacterCreateDrafts({}),
     refetchInterval: 10000,
+    // 一覧へ戻った時に前回の作成中・確認待ちセルを即表示し、裏で取り直す。
+    ...listSnapshotInitialData<DraftList>(
+      "character-create-drafts",
+      (v) => !!v && typeof v === "object" && Array.isArray((v as DraftList).drafts),
+    ),
   });
+  usePersistListSnapshot("character-create-drafts", q.data);
   const drafts = q.data?.drafts ?? [];
   if (drafts.length === 0 && openId === null) return null;
   return (

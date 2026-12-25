@@ -18,8 +18,10 @@ import { ConfirmSheet, SheetHeader, TopActionBar, useBackdropClose } from "./she
 import { ReviewApprovalCells } from "./review";
 import { ImportApprovalCell } from "./import-approval";
 import { CharacterCreateCells } from "./character-auto-create";
-import { CharacterCheckList, SelectedCharacterIcons, autoFrameActive, Avatar, UnreadBadge, AutoRemainingBadge, CategoryChips, StatusBadge, VoiceGeneratingBadge, UnrepliedBadge, PageNav, LoadingIndicator } from "./widgets";
+import { CharacterCheckList, SelectedCharacterIcons, autoFrameActive, Avatar, UnreadBadge, AutoRemainingBadge, CategoryChips, StatusBadge, VoiceGeneratingBadge, UnrepliedBadge, PageNav, LoadingIndicator, ListRefreshOverlay } from "./widgets";
 import { CharacterVoiceSheet, VoiceGlobalSettings } from "./voice";
+import { listSnapshotInitialData, readListSnapshot, usePersistListSnapshot, writeListSnapshot } from "./list-snapshot";
+import type { SchedulesData } from "./shared";
 
 
 // localStorage は埋め込み表示で
@@ -31,18 +33,19 @@ import { CharacterVoiceSheet, VoiceGlobalSettings } from "./voice";
 let sessionSort: CharSort | null = null;
 
 // グループ一覧のページ位置。画面遷移で失われないようセッション内に保持する。
-let sessionGroupPage = 0;
+// null は未設定で、再起動直後は前回表示の控えの条件を引き継ぐ（下記）。
+let sessionGroupPage: number | null = null;
 
 // グループ一覧の「お気に入りのみ表示」絞り込み。既定は OFF
 // （全件表示、従来どおり）。画面遷移で失われないようセッション内に保持する。
-let sessionGroupFavoritesOnly = false;
+let sessionGroupFavoritesOnly: boolean | null = null;
 
 // 個人一覧の「お気に入りのみ表示」絞り込み。既定は OFF。セッション内に保持する。
-let sessionCharFavoritesOnly = false;
+let sessionCharFavoritesOnly: boolean | null = null;
 
-// 個人一覧のページ位置（30人/ページ）。100人以下では
+// 個人一覧のページ位置（50人/ページ）。50人以下では
 // ページ送り自体を出さない。画面遷移で失われないようセッション内に保持する。
-let sessionCharPage = 0;
+let sessionCharPage: number | null = null;
 
 // カテゴリ順の区画の折りたたみ。既定は全区画
 // 展開で、閉じた区画のキー（カテゴリIDの文字列、未分類は "none"）だけを
@@ -57,13 +60,21 @@ let sessionHomeTab: HomeTab = "personal";
 // 全件取得（listHome）の完了を待たず、サーバが最終表示順のまま返す
 // listHomeCharacters を小さな単位で取得し、届いた分から表示する。
 // 初回は画面上部だけ先に描画し、残りと定期更新は表示ページ内に限定する。
+// 1ページは50人で、初回は8人→残り42人の2単位に分ける。
 const CHAR_CHUNK_FIRST = 8;
-const CHAR_PAGE_SIZE = 30;
+const CHAR_PAGE_SIZE = 50;
 const CHAR_CHUNK_STEP = CHAR_PAGE_SIZE - CHAR_CHUNK_FIRST;
 
 // グループ一覧の1ページの件数。逐次表示（listHomeGroups）も
 // 表示中ページ分だけをこの件数で取得する。
 const GROUP_PAGE_SIZE = 10;
+
+// 一覧へ戻った時の即表示用の控え（list-snapshot.ts）。
+// ページ人数をキーに含め、人数を変えた時に古い切り分けの
+// 控えを読み捨てる。控えは初期表示専用で、戻るたびに
+// 表示ページ分だけを裏で取り直して差し替える。
+const PERSONAL_SNAPSHOT_KEY = `personal-page${CHAR_PAGE_SIZE}`;
+const GROUP_SNAPSHOT_KEY = `group-page${GROUP_PAGE_SIZE}`;
 
 /** 逐次取得の条件。sort が undefined の時は保存済みの表示設定を
  * サーバ側で使う（初回表示で画面がまだ設定を知らないため）。 */
@@ -87,6 +98,71 @@ type ChunkLoad = {
   done: boolean;
   failed: boolean;
 };
+
+/** 個人一覧の控え。戻った時に復元される条件（検索なし・
+ * カテゴリ絞り込みなし）で表示し終えたページだけを残す。
+ * 検索・絞り込み中の表示は控えを上書きしないため、検索したまま
+ * 離れて戻っても、検索なしの一覧が即表示される。 */
+type PersonalSnapshot = {
+  favoritesOnly: boolean;
+  sort: CharSort;
+  page: number;
+  items: CharacterItem[];
+  total: number;
+  totalCharacters: number;
+  categories: CategoryItem[];
+};
+
+function isPersonalSnapshot(v: unknown): boolean {
+  if (!v || typeof v !== "object") return false;
+  const s = v as Partial<PersonalSnapshot>;
+  return (
+    typeof s.favoritesOnly === "boolean" &&
+    (s.sort === "newest" || s.sort === "gojuon" || s.sort === "category") &&
+    typeof s.page === "number" &&
+    Array.isArray(s.items) &&
+    s.items.length <= CHAR_PAGE_SIZE &&
+    s.items.every(
+      (c) =>
+        c != null &&
+        typeof c.id === "number" &&
+        typeof c.display_name === "string" &&
+        Array.isArray(c.category_ids),
+    ) &&
+    typeof s.total === "number" &&
+    typeof s.totalCharacters === "number" &&
+    Array.isArray(s.categories)
+  );
+}
+
+/** グループ一覧の控え（表示し終えたページ分）。 */
+type GroupSnapshot = {
+  page: number;
+  favoritesOnly: boolean;
+  items: GroupItem[];
+  total: number;
+  totalCharacters: number;
+};
+
+function isGroupSnapshot(v: unknown): boolean {
+  if (!v || typeof v !== "object") return false;
+  const s = v as Partial<GroupSnapshot>;
+  return (
+    typeof s.page === "number" &&
+    typeof s.favoritesOnly === "boolean" &&
+    Array.isArray(s.items) &&
+    s.items.length <= GROUP_PAGE_SIZE &&
+    s.items.every(
+      (g) =>
+        g != null &&
+        typeof g.id === "number" &&
+        typeof g.name === "string" &&
+        Array.isArray(g.member_image_urls),
+    ) &&
+    typeof s.total === "number" &&
+    typeof s.totalCharacters === "number"
+  );
+}
 
 /** グループ一覧の各行の「⋯」から開く吹き出し。
  * 個人タブのセルと同じ Discord 風の形で、項目は「お気に入りに
@@ -547,8 +623,90 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // 一覧上部のタブ: 個人（キャラとの1対1）/ グループ / 小説。
   // 再読み込み後の復元で渡されたタブ（initialTab）を優先する。
   const [homeTab, setHomeTab] = useState<HomeTab>(initialTab ?? sessionHomeTab);
+  // 前回表示した個人一覧の控えが、今の表示条件（ページ・
+  // お気に入りのみ・並び替え）と合えば、それを初期表示にする。
+  // 合わなければ従来通り読み込み表示から始める。控えを出した
+  // 場合は、裏で表示ページ分を取り直して差し替えるまで
+  // 「読み込み中」を重ねる（charRefreshing）。
+  const [initialChunk] = useState<{ params: ChunkParams; load: ChunkLoad | null }>(() => {
+    const snap = readListSnapshot<PersonalSnapshot>(PERSONAL_SNAPSHOT_KEY, isPersonalSnapshot);
+    const params: ChunkParams = {
+      search: "",
+      categoryFilter: "all",
+      // 再起動直後（セッション内未設定）は控えの条件を引き継ぎ、
+      // 前回と同じページ・絞り込みで即表示する。
+      favoritesOnly: sessionCharFavoritesOnly ?? snap?.favoritesOnly ?? false,
+      sort: sessionSort ?? undefined,
+      page: sessionCharPage ?? snap?.page ?? 0,
+    };
+    const usable =
+      snap &&
+      snap.favoritesOnly === params.favoritesOnly &&
+      snap.page === params.page &&
+      (sessionSort === null || sessionSort === snap.sort) &&
+      // キャラが居ない状態の控えは出さない（空状態の表示は
+      // 全件取得側の画面が担うため、従来の読み込みから始める）。
+      (snap.items.length > 0 || (snap.total === 0 && snap.totalCharacters > 0))
+        ? snap
+        : null;
+    return {
+      params,
+      load: usable
+        ? {
+            params,
+            items: usable.items,
+            total: usable.total,
+            totalCharacters: usable.totalCharacters,
+            categories: usable.categories,
+            prefs: { sort: usable.sort },
+            done: true,
+            failed: false,
+          }
+        : null,
+    };
+  });
+  const [chunkParams, setChunkParams] = useState<ChunkParams>(initialChunk.params);
+  const [chunkLoad, setChunkLoad] = useState<ChunkLoad | null>(initialChunk.load);
+  // 前回の一覧の上に重ねる「読み込み中」表示。控えで開いた時と、
+  // タブへ戻った時・条件を変えた時の再取得で出す。定期更新と
+  // 承認・削除などの無効化による再取得では出さない（静かに差し替える）。
+  const [charRefreshing, setCharRefreshing] = useState(initialChunk.load !== null);
+  // グループ一覧も同じく、前回表示したページの控えで開く。
+  const [initialGroupChunk] = useState<GroupSnapshot | null>(() => {
+    const snap = readListSnapshot<GroupSnapshot>(GROUP_SNAPSHOT_KEY, isGroupSnapshot);
+    return snap &&
+      (sessionGroupPage === null || snap.page === sessionGroupPage) &&
+      (sessionGroupFavoritesOnly === null || snap.favoritesOnly === sessionGroupFavoritesOnly)
+      ? snap
+      : null;
+  });
+  const [groupRefreshing, setGroupRefreshing] = useState(initialGroupChunk !== null);
+  // 控え表示後の再取得がまだ終わっていない印。タブを離れて
+  // 中断されても、戻った時に再取得をやり直すために残す。
+  const snapshotRefreshPendingRef = useRef(initialChunk.load !== null);
+  // 次の個人一覧の再取得を静かに行う印（定期更新・無効化経由）。
+  const silentCharRefreshRef = useRef(false);
+  const chunkLoadRef = useRef<ChunkLoad | null>(null);
+  chunkLoadRef.current = chunkLoad;
+  const groupChunkRef = useRef<GroupSnapshot | null>(null);
   const changeHomeTab = (t: HomeTab) => {
     sessionHomeTab = t;
+    // 個人タブへ戻った時は、前回の一覧を見せたまま裏で取り直す。
+    // 初回（控えの再取得が控えている場合）はその取得に任せる。
+    if (
+      t === "personal" &&
+      homeTab !== "personal" &&
+      chunkLoadRef.current?.done &&
+      !snapshotRefreshPendingRef.current
+    ) {
+      setCharRefreshing(true);
+      setChunkParams((prev) => ({ ...prev }));
+    }
+    // グループタブへ戻った時の再取得は取得側の effect が行い、
+    // ここでは「読み込み中」の重ね表示だけを先に出す。
+    if (t === "group" && homeTab !== "group" && groupChunkRef.current) {
+      setGroupRefreshing(true);
+    }
     setHomeTab(t);
     onTabChange(t);
   };
@@ -565,18 +723,13 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // キャラ名検索: 入力がある間だけ、名前に入力文字列を含むキャラに絞る。
   // カテゴリ絞り込み・並び替えと併用する（displayedCharacters の算出で重ねる）。
   const [searchQuery, setSearchQuery] = useState("");
-  const [sort, setSort] = useState<CharSort>(() => sessionSort ?? "newest");
-  // 表示中のページの取得条件と途中状態。
-  // 条件の sort は、セッション内に選択が無ければ undefined にして
-  // 保存済みの表示設定をサーバ側で使わせる。
-  const [chunkParams, setChunkParams] = useState<ChunkParams>(() => ({
-    search: "",
-    categoryFilter: "all",
-    favoritesOnly: sessionCharFavoritesOnly,
-    sort: sessionSort ?? undefined,
-    page: sessionCharPage,
-  }));
-  const [chunkLoad, setChunkLoad] = useState<ChunkLoad | null>(null);
+  // 並び替えの初期値は、セッション内の選択→控えの実効値→既定の順。
+  // 取得条件の sort はセッション内に選択が無ければ undefined のままにし、
+  // 保存済みの表示設定をサーバ側で使わせる（控えの並びと食い違えば
+  // 再取得の差し替えで直る）。
+  const [sort, setSort] = useState<CharSort>(
+    () => sessionSort ?? initialChunk.load?.prefs?.sort ?? "newest",
+  );
   // 全件は書き出しと分割取得の失敗時に限る。
   const [fullHomeWanted, setFullHomeWanted] = useState(false);
   const home = useQuery({
@@ -631,13 +784,15 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     globalSettingsScrollRef.current?.scrollTo({ top: 0 });
   }, [globalSettingsPage, showGlobalSettings]);
   // グループ一覧のページ。
-  const [groupPage, setGroupPage] = useState(sessionGroupPage);
+  const [groupPage, setGroupPage] = useState(initialGroupChunk?.page ?? sessionGroupPage ?? 0);
   const changeGroupPage = (p: number) => {
     sessionGroupPage = p;
     setGroupPage(p);
   };
   // 「お気に入りのみ表示」トグル。切り替えたら先頭ページへ戻す。
-  const [groupFavoritesOnly, setGroupFavoritesOnly] = useState(sessionGroupFavoritesOnly);
+  const [groupFavoritesOnly, setGroupFavoritesOnly] = useState(
+    initialGroupChunk?.favoritesOnly ?? sessionGroupFavoritesOnly ?? false,
+  );
   const changeGroupFavoritesOnly = (v: boolean) => {
     sessionGroupFavoritesOnly = v;
     setGroupFavoritesOnly(v);
@@ -646,10 +801,10 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // 個人一覧の「お気に入りのみ表示」トグル。切り替えたら先頭ページへ戻し、
   // 逐次取得中は新しい条件で取り直す（restartChunkLoad は定義位置の都合で
   // ここでは呼べないため、切り替え処理は下の changeCharFavoritesOnly）。
-  const [charFavoritesOnly, setCharFavoritesOnly] = useState(sessionCharFavoritesOnly);
-  // 個人一覧のページ（30人/ページ）。検索・カテゴリ絞り込み・並び替えを
+  const [charFavoritesOnly, setCharFavoritesOnly] = useState(initialChunk.params.favoritesOnly);
+  // 個人一覧のページ（50人/ページ）。検索・カテゴリ絞り込み・並び替えを
   // 変えた時は先頭ページへ戻す（resetCharPage）。
-  const [charPage, setCharPage] = useState(sessionCharPage);
+  const [charPage, setCharPage] = useState(initialChunk.params.page);
   const resetCharPage = () => {
     sessionCharPage = 0;
     setCharPage(0);
@@ -673,19 +828,45 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     setCollapsedCategorySections(next);
   };
   // 逐次取得の実行: 個人タブで全件データがまだ無い間、条件（chunkParams）の
-  // 表示中ページの先頭から単位ごとに取得して追加表示する（30人/ページの
+  // 表示中ページの先頭から単位ごとに取得して追加表示する（50人/ページの
   // ページ分けは検索・絞り込み・並び替え適用後の列に対して行う）。
   // タブを離れたら中断し、戻ったら届いた分から再開する。条件が変わったら
   // そのページの先頭から取り直す。
-  // そのページの全単位が届いたら（または失敗したら）全件取得を始める。
-  const chunkLoadRef = useRef<ChunkLoad | null>(null);
-  chunkLoadRef.current = chunkLoad;
+  // 前回と同じ条件の取り直し（一覧へ戻った時・タブへ戻った時・定期更新）は、
+  // 前回の一覧を見せたまま表示ページ分をまとめて取り、届いた時点で
+  // 一度に差し替える（途中で人数が減って増える見え方をしない）。
+  // 戻った時の取り直しでは「読み込み中」を重ね、定期更新と
+  // 無効化経由では静かに差し替える。
   useEffect(() => {
     if (homeLoaded || homeTab !== "personal") return;
     const prev = chunkLoadRef.current;
+    const sameParamsObject = prev !== null && prev.params === chunkParams;
+    // 表示し終えたページがあり、控えの再取得も控えていなければ何もしない。
+    if (sameParamsObject && (prev.done || prev.failed) && !snapshotRefreshPendingRef.current) {
+      return;
+    }
+    // 表示中の条件と新しい条件が同じかどうか。sort が未指定の時は
+    // 保存済みの表示設定（表示中の実効値と同じとみなす）を使う。
+    const prevSort = prev?.prefs?.sort ?? prev?.params.sort;
+    const sameConditions =
+      prev !== null &&
+      prev.params.search === chunkParams.search &&
+      prev.params.categoryFilter === chunkParams.categoryFilter &&
+      prev.params.favoritesOnly === chunkParams.favoritesOnly &&
+      prev.params.page === chunkParams.page &&
+      (chunkParams.sort === undefined || prevSort === undefined || chunkParams.sort === prevSort);
+    // 同じ条件の取り直しは、前回表示を残したまままとめて差し替える。
+    const atomicRefresh = sameConditions && prev !== null && (prev.items.length > 0 || prev.total !== null);
     const resumable =
-      prev && prev.params === chunkParams && !prev.done && !prev.failed ? prev : null;
-    if (prev && prev.params === chunkParams && (prev.done || prev.failed)) return;
+      !atomicRefresh && sameParamsObject && prev && !prev.done && !prev.failed ? prev : null;
+    const silent = silentCharRefreshRef.current;
+    silentCharRefreshRef.current = false;
+    if (prev && (prev.items.length > 0 || prev.total !== null)) {
+      // 前回の一覧が見えている間の取り直し。静かな更新以外は
+      // 「読み込み中」を重ねる（控えで開いた直後は初期値でも出ている）。
+      // 静かな更新が重なっても、出ている重ね表示は消さない。
+      setCharRefreshing((cur) => cur || !silent);
+    }
     let cancelled = false;
     void (async () => {
       const chunkItemKey = (c: CharacterItem) => `${c.category_section_id ?? "none"}:${c.id}`;
@@ -694,6 +875,8 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       let total: number | null = resumable?.total ?? null;
       // 2単位目以降は、最初の応答で分かった実効の並び替えを明示して
       // 条件を固定する（途中で保存設定が変わっても順番を崩さない）。
+      // 同じ条件の取り直しでは実効値を固定せず、保存済みの表示設定や
+      // 選択中の並び替えで取り直して最新へ合わせる。
       let effectiveSort = resumable?.prefs?.sort ?? chunkParams.sort;
       // このページで取る人数（総数が分かるまでは未定）。
       const pageStart = chunkParams.page * CHAR_PAGE_SIZE;
@@ -703,7 +886,9 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
         while (!cancelled && (total === null || fetchedCount < (pageTarget() ?? 0))) {
           const target = pageTarget();
           const limit = Math.min(
-            fetchedCount === 0 ? (prev?.done && prev.params.page === chunkParams.page ? CHAR_PAGE_SIZE : CHAR_CHUNK_FIRST) : CHAR_CHUNK_STEP,
+            // まとめて差し替える取り直しは表示ページ分を一度に取る。
+            // 初回・条件変更時は8人→残り42人の順に届いた分から出す。
+            atomicRefresh ? CHAR_PAGE_SIZE : fetchedCount === 0 ? CHAR_CHUNK_FIRST : CHAR_CHUNK_STEP,
             target === null ? CHAR_PAGE_SIZE : target - fetchedCount,
           );
           const res = await api.listHomeCharacters({
@@ -719,11 +904,13 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           effectiveSort = res.char_sort;
           total = res.total;
           // 保持していたページが総数の範囲外（キャラが減った等）なら、
-          // 最終ページへ寄せて取り直す。
+          // 最終ページへ寄せて取り直す。「読み込み中」は寄せた先の
+          // 取得が届くまで出したままにする。
           if (total > 0 && pageStart >= total) {
             const lastPage = Math.ceil(total / CHAR_PAGE_SIZE) - 1;
             sessionCharPage = lastPage;
             setCharPage(lastPage);
+            snapshotRefreshPendingRef.current = false;
             setChunkParams((prev) => ({ ...prev, page: lastPage }));
             return;
           }
@@ -732,26 +919,43 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           items = [...items, ...added];
           fetchedCount += res.characters.length;
           const done = fetchedCount >= (pageTarget() ?? 0);
-          setChunkLoad({
-            params: chunkParams,
-            items,
-            total,
-            totalCharacters: res.total_characters,
-            categories: res.categories,
-            prefs: { sort: res.char_sort },
-            done,
-            failed: false,
-          });
-          if (done) return;
+          // まとめて差し替える取り直しでは、ページ分がそろうまで
+          // 前回表示のままにする。
+          if (!atomicRefresh || done) {
+            setChunkLoad({
+              params: chunkParams,
+              items,
+              total,
+              totalCharacters: res.total_characters,
+              categories: res.categories,
+              prefs: { sort: res.char_sort },
+              done,
+              failed: false,
+            });
+            // 新しい一覧が出た時点で「読み込み中」の重ね表示を消す
+            // （条件変更時の段階表示では最初の単位で消える）。
+            setCharRefreshing(false);
+          }
+          if (done) {
+            snapshotRefreshPendingRef.current = false;
+            return;
+          }
           if (res.characters.length === 0 || added.length === 0) break;
         }
         // 総数に届かないまま空の単位が返った場合も、全件取得へ切り替える。
-        if (!cancelled) setFullHomeWanted(true);
+        if (!cancelled) {
+          snapshotRefreshPendingRef.current = false;
+          setCharRefreshing(false);
+          setFullHomeWanted(true);
+        }
       } catch {
         if (cancelled) return;
-        // 逐次取得に失敗したら、全件取得に任せる（表示は読み込み中のまま）。
+        snapshotRefreshPendingRef.current = false;
+        setCharRefreshing(false);
+        // 逐次取得に失敗したら、全件取得に任せる。前回の一覧が
+        // 出ている場合はそのまま残し、全件取得の結果で差し替える。
         setChunkLoad((cur) =>
-          cur && cur.params === chunkParams
+          cur && (cur.params === chunkParams || atomicRefresh)
             ? { ...cur, failed: true }
             : {
                 params: chunkParams,
@@ -771,6 +975,31 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       cancelled = true;
     };
   }, [chunkParams, homeTab, homeLoaded]);
+  // 表示し終えた個人一覧を、次回戻った時の初期表示用に控える。
+  // 戻った時に復元される条件（検索なし・カテゴリ絞り込みなし）の
+  // 時だけ控え、検索・絞り込み中の表示では上書きしない。
+  useEffect(() => {
+    if (!chunkLoad?.done || chunkLoad.failed) return;
+    if (chunkLoad.params.search !== "" || chunkLoad.params.categoryFilter !== "all") return;
+    const effectiveSort = chunkLoad.prefs?.sort ?? chunkLoad.params.sort;
+    if (!effectiveSort || chunkLoad.total === null || chunkLoad.totalCharacters === null) return;
+    writeListSnapshot(PERSONAL_SNAPSHOT_KEY, {
+      favoritesOnly: chunkLoad.params.favoritesOnly,
+      sort: effectiveSort,
+      page: chunkLoad.params.page,
+      items: chunkLoad.items,
+      total: chunkLoad.total,
+      totalCharacters: chunkLoad.totalCharacters,
+      categories: chunkLoad.categories,
+    } satisfies PersonalSnapshot);
+  }, [chunkLoad]);
+  // キャラが居ない場合は空状態の画面（全件取得側）へ切り替える。
+  // 逐次表示のままでは「読み込み中」から進まないため。
+  useEffect(() => {
+    if (chunkLoad?.done && chunkLoad.totalCharacters === 0 && !fullHomeWanted) {
+      setFullHomeWanted(true);
+    }
+  }, [chunkLoad, fullHomeWanted]);
   // 逐次取得中に検索・絞り込み・並び替え・ページが変わったら、新しい条件で
   // そのページの先頭から取り直す。全件データがある時は画面側の
   // 絞り込み・並び替え・ページ分けだけで即座に反映できるため何もしない。
@@ -791,17 +1020,28 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // 表示中ページ分（10件）だけを listHomeGroups で取得して先に表示する。
   // ページ送り・お気に入りのみ表示の切り替えでも同じ取得を使い、
   // 届くまでは前のページの表示を残す。失敗したら全件取得に任せる。
-  const [groupChunk, setGroupChunk] = useState<{
-    page: number;
-    favoritesOnly: boolean;
-    items: GroupItem[];
-    total: number;
-    totalCharacters: number;
-  } | null>(null);
+  // 一覧へ戻った時は前回表示したページの控えを即表示し、裏で
+  // 取り直して差し替えるまでの間「読み込み中」を重ねる。
+  // 定期更新と無効化経由の取り直し（groupChunkSeq の増加）では
+  // 重ね表示を出さず静かに差し替える。
+  const [groupChunk, setGroupChunk] = useState<GroupSnapshot | null>(initialGroupChunk);
+  groupChunkRef.current = groupChunk;
   const [groupChunkFailed, setGroupChunkFailed] = useState(false);
   const [groupChunkSeq, setGroupChunkSeq] = useState(0);
+  const lastGroupFetchRef = useRef<{ page: number; favoritesOnly: boolean; seq: number } | null>(null);
   useEffect(() => {
     if (homeLoaded || homeTab !== "group") return;
+    const last = lastGroupFetchRef.current;
+    // ページ・絞り込みが同じで seq だけが進んだ場合は、定期更新か
+    // 無効化経由の静かな取り直し。それ以外（戻った時・タブへ
+    // 戻った時・ページ送り・絞り込み切り替え）は重ね表示を出す。
+    const silent =
+      last !== null &&
+      last.page === groupPage &&
+      last.favoritesOnly === groupFavoritesOnly &&
+      last.seq !== groupChunkSeq;
+    lastGroupFetchRef.current = { page: groupPage, favoritesOnly: groupFavoritesOnly, seq: groupChunkSeq };
+    if (groupChunkRef.current) setGroupRefreshing((cur) => cur || !silent);
     let cancelled = false;
     void (async () => {
       try {
@@ -813,12 +1053,14 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
         });
         if (cancelled) return;
         // 保持していたページが総数の範囲外（グループが減った等）なら、
-        // 最終ページへ寄せて取り直す。
+        // 最終ページへ寄せて取り直す。「読み込み中」は寄せた先の
+        // 取得が届くまで出したままにする。
         if (res.total > 0 && groupPage * GROUP_PAGE_SIZE >= res.total) {
           changeGroupPage(Math.ceil(res.total / GROUP_PAGE_SIZE) - 1);
           return;
         }
         setGroupChunkFailed(false);
+        setGroupRefreshing(false);
         setGroupChunk({
           page: groupPage,
           favoritesOnly: groupFavoritesOnly,
@@ -829,6 +1071,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       } catch {
         if (!cancelled) {
           setGroupChunkFailed(true);
+          setGroupRefreshing(false);
           setFullHomeWanted(true);
         }
       }
@@ -839,7 +1082,23 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     // changeGroupPage はセッション内ストアと state の更新だけ。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [homeLoaded, homeTab, groupPage, groupFavoritesOnly, groupChunkSeq]);
+  // 表示中のグループ一覧を、次回戻った時の初期表示用に控える。
+  useEffect(() => {
+    if (groupChunk) writeListSnapshot(GROUP_SNAPSHOT_KEY, groupChunk);
+  }, [groupChunk]);
   // 承認・削除などによる ["home"] の無効化と定期更新を表示ページだけで受ける。
+  // これらは静かな差し替えにし、「読み込み中」の重ね表示は出さない。
+  // 一覧へ戻る時の goHome の無効化でマウント直後に走る分は、
+  // 控え表示後の再取得と二重になるため1回だけ読み捨てる
+  // （戻った時の最新化は控えの再取得が担う）。
+  const [visibleMountSwallow] = useState(
+    () =>
+      new Set<HomeTab>(
+        (["personal", "group"] as const).filter(
+          (t) => queryClient.getQueryState(["home", "visible", t])?.isInvalidated,
+        ),
+      ),
+  );
   const currentRows = homeTab === "personal" ? chunkLoad?.items : groupChunk?.items;
   const quickRefresh = currentRows?.some(row => row.voice_generating || row.last_message_preview_hidden);
   useQuery({
@@ -850,13 +1109,31 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     refetchOnWindowFocus: false,
     refetchInterval: homeTab === "personal" && chunkLoad?.params !== chunkParams ? false : quickRefresh ? 3000 : 20000,
     queryFn: () => {
-      if (homeTab === "personal") setChunkParams(prev => ({ ...prev }));
-      else setGroupChunkSeq(seq => seq + 1);
+      if (visibleMountSwallow.has(homeTab)) {
+        visibleMountSwallow.delete(homeTab);
+        return Date.now();
+      }
+      if (homeTab === "personal") {
+        silentCharRefreshRef.current = true;
+        setChunkParams(prev => ({ ...prev }));
+      } else setGroupChunkSeq(seq => seq + 1);
       return Date.now();
     },
   });
-  // スケジューリング: 一覧と編集シート。
-  const schedulesQuery = useQuery({ queryKey: ["schedules"], queryFn: () => api.listSchedules({}), refetchInterval: 30000, refetchOnWindowFocus: false, enabled: homeTab === "group" });
+  // スケジューリング: 一覧と編集シート。前回の一覧の控えで即表示し、
+  // 裏で取り直して差し替える。
+  const schedulesQuery = useQuery({
+    queryKey: ["schedules"],
+    queryFn: () => api.listSchedules({}),
+    refetchInterval: 30000,
+    refetchOnWindowFocus: false,
+    enabled: homeTab === "group",
+    ...listSnapshotInitialData<SchedulesData>(
+      "schedules",
+      (v) => !!v && typeof v === "object" && Array.isArray((v as SchedulesData).schedules),
+    ),
+  });
+  usePersistListSnapshot("schedules", schedulesQuery.data);
   const [scheduleSheet, setScheduleSheet] = useState<{ mode: "create" } | { mode: "edit"; schedule: ScheduleItem } | null>(null);
   // 全体設定: 返信が届いたらClaudeへ通知する ON/OFF。サーバ側（meta）に保存する。
   // 返信を考えるAI: reply_engine（antigravity / claude / muse / copilot / codex / gemini）と、
@@ -1009,10 +1286,51 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       queryClient.setQueryData<Home>(["home"], (old) =>
         old ? { ...old, characters: old.characters.map((c) => (c.id === v.characterId ? { ...c, unread_count: 0 } : c)) } : old,
       );
+      // 表示中ページと控えの未読も消す（戻った時に控えの古い
+      // バッジが一瞬出ないように。遷移で画面が消える前に
+      // 控えへ直接書く）。
+      setChunkLoad((cur) =>
+        cur
+          ? { ...cur, items: cur.items.map((c) => (c.id === v.characterId ? { ...c, unread_count: 0 } : c)) }
+          : cur,
+      );
+      const curChunk = chunkLoadRef.current;
+      const curSort = curChunk?.prefs?.sort ?? curChunk?.params.sort;
+      if (
+        curChunk?.done &&
+        !curChunk.failed &&
+        curChunk.params.search === "" &&
+        curChunk.params.categoryFilter === "all" &&
+        curSort &&
+        curChunk.total !== null &&
+        curChunk.totalCharacters !== null
+      ) {
+        writeListSnapshot(PERSONAL_SNAPSHOT_KEY, {
+          favoritesOnly: curChunk.params.favoritesOnly,
+          sort: curSort,
+          page: curChunk.params.page,
+          items: curChunk.items.map((c) => (c.id === v.characterId ? { ...c, unread_count: 0 } : c)),
+          total: curChunk.total,
+          totalCharacters: curChunk.totalCharacters,
+          categories: curChunk.categories,
+        } satisfies PersonalSnapshot);
+      }
     } else if (v.kind === "group") {
       queryClient.setQueryData<Home>(["home"], (old) =>
         old ? { ...old, groups: old.groups.map((g) => (g.id === v.groupId ? { ...g, unread_count: 0 } : g)) } : old,
       );
+      setGroupChunk((cur) =>
+        cur
+          ? { ...cur, items: cur.items.map((g) => (g.id === v.groupId ? { ...g, unread_count: 0 } : g)) }
+          : cur,
+      );
+      const curGroup = groupChunkRef.current;
+      if (curGroup) {
+        writeListSnapshot(GROUP_SNAPSHOT_KEY, {
+          ...curGroup,
+          items: curGroup.items.map((g) => (g.id === v.groupId ? { ...g, unread_count: 0 } : g)),
+        });
+      }
     }
     go(v);
   };
@@ -2129,43 +2447,50 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
               chunkLoad?.totalCharacters == null || chunkLoad.totalCharacters > 0,
             )}
             {favoriteErrorBlock}
-            {home.error && chunkItems.length === 0 ? (
+            {home.error && chunkItems.length === 0 && !chunkEmpty ? (
               loadErrorBlock
-            ) : chunkEmpty ? (
-              <p className="mt-4 rounded-3xl p-5 text-sm" style={{ background: "var(--surface)", color: "var(--dim)" }}>
-                {searchQuery.trim() !== ""
-                  ? T.home.searchEmpty
-                  : charFavoritesOnly && categoryFilter === "all"
-                    ? T.home.favoritesOnlyEmptyCharacters
-                    : T.home.categoryFilterEmpty}
-              </p>
-            ) : chunkItems.length > 0 ? (
-              <>
-                {renderCharacterList(
-                  chunkItems.map((c) => ({ item: c, sectionId: c.category_section_id })),
-                  chunkCategories,
-                  chunkGrouped,
-                )}
-                {!chunkLoad?.done && (
-                  <p className="mt-4 text-center text-sm" role="status" style={{ color: "var(--dim)" }}>
-                    {T.common.loading}
+            ) : chunkEmpty || chunkItems.length > 0 ? (
+              // 前回の一覧を裏に見せたまま、再取得中は表に
+              // 「読み込み中」を重ねる（操作は妨げない）。
+              <div className="relative">
+                {chunkEmpty ? (
+                  <p className="mt-4 rounded-3xl p-5 text-sm" style={{ background: "var(--surface)", color: "var(--dim)" }}>
+                    {searchQuery.trim() !== ""
+                      ? T.home.searchEmpty
+                      : charFavoritesOnly && categoryFilter === "all"
+                        ? T.home.favoritesOnlyEmptyCharacters
+                        : T.home.categoryFilterEmpty}
                   </p>
+                ) : (
+                  <>
+                    {renderCharacterList(
+                      chunkItems.map((c) => ({ item: c, sectionId: c.category_section_id })),
+                      chunkCategories,
+                      chunkGrouped,
+                    )}
+                    {!chunkLoad?.done && !charRefreshing && (
+                      <p className="mt-4 text-center text-sm" role="status" style={{ color: "var(--dim)" }}>
+                        {T.common.loading}
+                      </p>
+                    )}
+                    <PageNav page={chunkPage} pageCount={chunkPageCount} total={chunkTotal} onChange={changeCharPage} />
+                    {home.error && (
+                      <div className="mt-4 text-center">
+                        <p className="text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
+                        <button
+                          type="button"
+                          onClick={() => void home.refetch()}
+                          className="mt-2 rounded-full px-5 py-2 font-bold"
+                          style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+                        >
+                          {T.common.reload}
+                        </button>
+                      </div>
+                    )}
+                  </>
                 )}
-                <PageNav page={chunkPage} pageCount={chunkPageCount} total={chunkTotal} onChange={changeCharPage} />
-                {home.error && (
-                  <div className="mt-4 text-center">
-                    <p className="text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
-                    <button
-                      type="button"
-                      onClick={() => void home.refetch()}
-                      className="mt-2 rounded-full px-5 py-2 font-bold"
-                      style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-                    >
-                      {T.common.reload}
-                    </button>
-                  </div>
-                )}
-              </>
+                <ListRefreshOverlay show={charRefreshing} />
+              </div>
             ) : (
               homeLoadingBlock
             )}
@@ -2184,23 +2509,47 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
               <p className="mt-3 text-sm" role="alert" style={{ color: "var(--danger)" }}>{deleteGroupError}</p>
             )}
             {groupChunk ? (
-              groupChunk.total === 0 ? (
-                <p className="mt-3 text-sm" style={{ color: "var(--dim)" }}>
-                  {groupFavoritesOnly ? T.home.favoritesOnlyEmpty : T.home.noGroups}
-                </p>
-              ) : (
-                <>
-                  <div className="mt-3 flex flex-col gap-3">
-                    {groupChunk.items.map((g) => renderGroupRow(g))}
+              // 前回の一覧を裏に見せたまま、再取得中は表に
+              // 「読み込み中」を重ねる（操作は妨げない）。
+              <div className="relative">
+                {groupChunk.total === 0 ? (
+                  <p className="mt-3 text-sm" style={{ color: "var(--dim)" }}>
+                    {groupFavoritesOnly ? T.home.favoritesOnlyEmpty : T.home.noGroups}
+                  </p>
+                ) : (
+                  <>
+                    <div className="mt-3 flex flex-col gap-3">
+                      {groupChunk.items.map((g) => renderGroupRow(g))}
+                    </div>
+                    <PageNav
+                      page={groupChunk.page}
+                      pageCount={Math.max(1, Math.ceil(groupChunk.total / GROUP_PAGE_SIZE))}
+                      total={groupChunk.total}
+                      onChange={changeGroupPage}
+                    />
+                  </>
+                )}
+                {(home.error || groupChunkFailed) && (
+                  <div className="mt-4 text-center">
+                    <p className="text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGroupChunkFailed(false);
+                        setGroupRefreshing(true);
+                        setGroupChunkSeq((seq) => seq + 1);
+                        setFullHomeWanted(true);
+                        void home.refetch();
+                      }}
+                      className="mt-2 rounded-full px-5 py-2 font-bold"
+                      style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+                    >
+                      {T.common.reload}
+                    </button>
                   </div>
-                  <PageNav
-                    page={groupChunk.page}
-                    pageCount={Math.max(1, Math.ceil(groupChunk.total / GROUP_PAGE_SIZE))}
-                    total={groupChunk.total}
-                    onChange={changeGroupPage}
-                  />
-                </>
-              )
+                )}
+                <ListRefreshOverlay show={groupRefreshing} />
+              </div>
             ) : home.error || groupChunkFailed ? (
               <div className="px-4 py-12 text-center">
                 <p className="text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
@@ -2247,7 +2596,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   const { characters, groups, categories } = home.data;
 
   // グループ一覧は更新された順（最終発言時刻の降順。自動生成分も含む）に並べ、
-  // 10件ごとにページ分けする。個人一覧は100人ごと。
+  // 10件ごとにページ分けする。個人一覧は50人ごと。
   // お気に入り: お気に入りのグループは常に前に並び、
   // お気に入り同士の中では従来通り最終活動順に従う。
   const sortedGroups = [...groups].sort((a, b) => {
@@ -2295,7 +2644,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           item,
           sectionId: null as number | null,
         }));
-  // 30人/ページのページ分け。検索・カテゴリ
+  // 50人/ページのページ分け。検索・カテゴリ
   // 絞り込み・並び替えを適用した後の列に対して分ける。カテゴリ順では
   // 出現列に対して分けるため、区画がページを跨ぐことがある（次の
   // ページの先頭でも区画見出しを出す）。100件以下ではページ送り自体を
