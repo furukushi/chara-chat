@@ -353,6 +353,15 @@ body:has([data-theme-color="dark2"]),
    上に出てくるウィンドウ系は例外なく Muse のフッター分を避ける。
 小説縦書き本文・最後に読んだ小説
    フッター・チャット入力欄などウィンドウでない表示は従来通り。 */
+/* ウィンドウ（シート／モーダル）が開いている間は、外側の背景を操作しても
+   背面の画面がスクロール・スライドしないようにする。内側のパネルは
+   touch-action: auto で通常通りスクロールできる。 */
+html:has(.sheet-overlay, [aria-modal="true"]),
+body:has(.sheet-overlay, [aria-modal="true"]) {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 .sheet-overlay {
   position: fixed;
   inset: 0;
@@ -361,6 +370,8 @@ body:has([data-theme-color="dark2"]),
   align-items: center;
   justify-content: center;
   background: rgba(0, 0, 0, 0.55);
+  overscroll-behavior: contain;
+  touch-action: none;
   padding-left: 1rem;
   padding-right: 1rem;
   padding-top: calc(1rem + var(--header-height, 0px));
@@ -388,6 +399,8 @@ body:has([data-theme-color="dark2"]),
 }
 .sheet-overlay > * {
   animation: sheet-panel-in 200ms var(--ease-out);
+  overscroll-behavior: contain;
+  touch-action: auto;
 }
 @media (prefers-reduced-motion: reduce) {
   .sheet-overlay > * {
