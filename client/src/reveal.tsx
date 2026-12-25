@@ -822,7 +822,7 @@ export function useMessageReveal(args: {
     }
     baselineRef.current = true;
     setBaselineDone(true);
-    oldestSeqRef.current = messages[0]?.seq ?? 0;
+    newestSeqRef.current = messages.reduce((max, m) => (m.seq > max ? m.seq : max), 0);
     knownIdsRef.current = new Set(messages.map((m) => m.id));
     if (!eligible) return;
     const withheldIds = new Set(args.serverWithheldIds);
@@ -871,12 +871,21 @@ export function useMessageReveal(args: {
     if (!baselineRef.current || !messagesLoaded) return;
     const currentIds = new Set(messages.map((m) => m.id));
     queueRef.current = queueRef.current.filter((s) => currentIds.has(s.id));
-    // 上へスクロールして先頭に追加された過去の返信は新着として再生しない。
-    const oldest = oldestSeqRef.current;
-    oldestSeqRef.current = messages[0]?.seq ?? 0;
-    const fresh = messages.filter((m) => !knownIdsRef.current.has(m.id) && m.seq >= oldest);
+    // 会話の全削除などで空になったら基準をリセットする。
+    if (!messages.length) {
+      newestSeqRef.current = 0;
+      knownIdsRef.current.clear();
+      return;
+    }
+    // 上へスクロールして追加された過去の発言（既知の最大 seq 以下）は
+    // 新着として扱わず、即座に knownIdsRef へ登録して二度と拾わない。
+    const newest = newestSeqRef.current;
+    const fresh = messages.filter((m) => !knownIdsRef.current.has(m.id) && m.seq > newest);
+    for (const m of messages) {
+      knownIdsRef.current.add(m.id);
+      if (m.seq > newestSeqRef.current) newestSeqRef.current = m.seq;
+    }
     if (!fresh.length) return;
-    for (const m of fresh) knownIdsRef.current.add(m.id);
     const immediate = fresh.filter((m) => m.selfTyped || m.topic);
     if (immediate.length) {
       setEnteringIds((prev) => {
