@@ -948,7 +948,7 @@ export const novels = sqliteTable("novels", {
   blurb: text("blurb").notNull().default(""),
   // 表紙画像の実体（ctx.blobs）のキー。未設定は null。利用者が自分の
   // 画像をアップロードして設定するか、生成の仕事（kind = "cover"）で
-  // 仲介が生成して設定する。一覧では Kindle のライブラリのように
+  // 仲介が生成して設定する。一覧では
   // 縦長（2:3）の表紙として並べる。
   coverBlobKey: text("cover_blob_key"),
   // 表紙の縮小版（360×540 JPEG）の実体キー。一覧と作品ページの表示は

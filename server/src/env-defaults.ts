@@ -41,8 +41,7 @@ export const DEFAULT_GEMINI_HELPER_PATH = "";
 // 音声生成ツール（irodori-cpu）の宣言既定値。
 //
 // privileged 側の実行環境からは、ホーム配下の導入先
-// （~/.local/bin/irodori-cpu）や声フォルダ（~/workspace/irodori-voice
-// 等）が見えないことがある。その場合、実在確認だけで判定すると、
+// （~/.local/bin/irodori-cpu）や声フォルダが見えないことがある。その場合、実在確認だけで判定すると、
 // 実際に導入・合成確認済みの環境でも「音声生成ツールが必要です」と
 // 誤判定し、声ファイルも「声ファイルがありません」になる。
 // アバター管理 slug と同じく、取り込む Muse が実在と合成を

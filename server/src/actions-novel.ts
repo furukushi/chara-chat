@@ -3174,7 +3174,7 @@ return { ok: true, ...result };
 
 setNovelCover: defineAction({
 description:
-"小説の表紙画像を利用者の画像（base64）で設定します。実体は blobs に保存し、以前の表紙があれば実体ごと差し替えます。一覧（Kindle風の表紙グリッド）と作品ページに即時反映されます。",
+"小説の表紙画像を利用者の画像（base64）で設定します。実体は blobs に保存し、以前の表紙があれば実体ごと差し替えます。一覧（表紙グリッド）と作品ページに即時反映されます。",
 request: z.object({
 novel_id: novelIdArg,
 image_base64: z.string().min(1).max(4_000_000),

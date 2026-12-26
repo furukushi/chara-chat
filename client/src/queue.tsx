@@ -39,7 +39,7 @@ export function QueueView({ back }: { back: () => void }) {
     refetchInterval: 10000,
   });
   const items: QueueItem[] = queue.data?.items ?? [];
-  // 音声仕事は件数が多くなり得るため別セクションに折りたたむ（設計書 §6）。
+  // 音声仕事は件数が多くなり得るため別セクションに折りたたむ。
   const voiceItems = items.filter((it) => it.kind === "voice");
   const mainItems = items.filter((it) => it.kind !== "voice");
   const [showVoice, setShowVoice] = useState(false);

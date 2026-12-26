@@ -5,17 +5,10 @@
 // 使うための口。アクションのワーカーからは Node/Bun のホストモジュール
 // （node:dns）を import できないため、名前解決だけをここへ置く。判定そのもの
 // （解決先アドレスがプライベート／ループバック／リンクローカル／予約済みか）
-// は actions.ts 側で行う。解決に失敗・超過した場合は ok=false を返し、
+// は images-fetch.ts 側で行う。解決に失敗・超過した場合は ok=false を返し、
 // 呼び出し側は取得しない側へ倒す（fail closed）。
 //
-// resolveMediatorPaths（公開リポジトリ向け対策1）: 仲介手順文
-// （mediator.ts の MEDIATOR_MESSAGE）に埋め込まれていた環境固有の絶対パスを、
-// 環境変数で上書き可能にするための解決口。環境変数の読み取りとパスの存在
-// 確認はホスト側でしかできないため、解決そのものをここへ置き、アクション
-// 側は結果の文字列だけを受け取って手順文へ差し込む。解決の優先順位は
-// 「環境変数（CHARA_CHAT_ 接頭辞）→ この環境の既存パス（存在すれば）→
-// 汎用的なデフォルト」。この環境では既存パスがそのまま返るため、従来の
-// 動作は変わらない。
+// resolveMediatorPaths はホスト上で環境変数とツールの配置を確認し、仲介用のパスを返す。
 //
 // checkEngineAvailability: 生成AI（Antigravity CLI / Claude Code /
 // GitHub Copilot / Codex CLI / Gemini API）がこの環境で実行できるかの判定口。解決済み
@@ -39,8 +32,7 @@
 // 実行環境は仲介（Muse）側とファイルシステムが分離しており、
 // ホーム配下・/tmpへ書いても仲介側にはファイルが存在せず、自Space
 // 配下は特権側から読み取り専用（EROFS）のため、ファイルパスでは
-// 画像を渡せない（2026-12-24実測。「画像ファイルは開けなかった」の
-// 原因）。blob URLも相対パス（./blobs/...）で仲介のシェルからは
+// 画像を渡せない。blob URLも相対パス（./blobs/...）で仲介のシェルからは
 // 取得できなかったため、生成材料の画像は actions-character-create.ts
 // がサーバ側推論（ctx.inference の画像入力）で外見要点を抽出し、
 // テキストとして生成プロンプトへ渡す。
@@ -77,7 +69,7 @@
 // コードに埋め込まない）。環境差はホスト側アダプタの入出力契約で吸収し、別ツール
 // 環境は環境変数 CHARA_CHAT_TTS_CMD で同じ契約のアダプタへ差し替える
 // （その場合はアダプタ自体の実在で利用可能と判定する）。声フォルダは
-// CHARA_CHAT_VOICE_DIR → 既存パス（~/workspace/irodori-voice）→
+// CHARA_CHAT_VOICE_DIR → 宣言値 →
 // 汎用デフォルト。ツール無し環境では画面でグレーアウト＋「音声生成
 // ツールが必要です」とし、サーバ側でも生成を拒否する。
 //
@@ -783,7 +775,10 @@ function resolvePaths(slug?: string) {
     if (v) return expandHome(v);
     return existsSync(existing) ? existing : fallback;
   };
-  const legacyBase = join(home, "workspace", "your_files", "chara-chat");
+  const configuredDir = (key: string, fallback: string) => {
+    const value = process.env[key]?.trim();
+    return value ? expandHome(value) : fallback;
+  };
   const genericBase = join(home, ".local", "share", "chara-chat");
   const safeSlug = slug && /^[a-z0-9][a-z0-9-]*$/.test(slug) ? slug : "unknown-space";
   // runtime は Space ごとに分ける。環境変数で親フォルダを指定した
@@ -809,7 +804,7 @@ function resolvePaths(slug?: string) {
   })();
   return {
     claude_bin: pick("CHARA_CHAT_CLAUDE_BIN", join(home, ".local", "bin", "claude"), "claude"),
-    config_dir: pick("CHARA_CHAT_CLAUDE_CONFIG_DIR", join(legacyBase, "claude-config"), join(home, ".config", "chara-chat", "claude-config")),
+    config_dir: configuredDir("CHARA_CHAT_CLAUDE_CONFIG_DIR", join(home, ".config", "chara-chat", "claude-config")),
     credentials_path: pick("CHARA_CHAT_CREDENTIALS_PATH", join(home, ".claude", ".credentials.json"), join(home, ".claude", ".credentials.json")),
     // 長期トークン: 既定の保存先は
     // ~/.config/chara-chat/claude-oauth-token。ファイルが無い環境でも
@@ -822,38 +817,17 @@ function resolvePaths(slug?: string) {
     ),
     runtime_dir: runtimeDir,
     work_dir: workDir,
-    // GitHub Copilot: 生成専用 COPILOT_HOME は、
-    // 既存の作業フォルダ群（legacyBase）がある環境ではその配下に置き、
-    // 無い環境では汎用フォルダ配下に置く（フォルダ自体は仲介が作る）。
-    // 認証情報は ~/.copilot/config.json（ログイン時に保存される）に
-    // 入るため、仲介が生成のたびに専用 COPILOT_HOME へコピーする。
+    // 仲介は認証情報を生成専用の COPILOT_HOME にコピーする。
     copilot_bin: pick("CHARA_CHAT_COPILOT_BIN", join(home, ".local", "bin", "copilot"), "copilot"),
-    copilot_home: (() => {
-      const v = process.env.CHARA_CHAT_COPILOT_HOME?.trim();
-      if (v) return expandHome(v);
-      return existsSync(legacyBase)
-        ? join(legacyBase, "copilot-home")
-        : join(home, ".config", "chara-chat", "copilot-home");
-    })(),
+    copilot_home: configuredDir("CHARA_CHAT_COPILOT_HOME", join(home, ".config", "chara-chat", "copilot-home")),
     copilot_credentials_path: pick(
       "CHARA_CHAT_COPILOT_CREDENTIALS_PATH",
       join(home, ".copilot", "config.json"),
       join(home, ".copilot", "config.json"),
     ),
-    // Codex CLI: 生成専用 CODEX_HOME は Copilot と
-    // 同じく、既存の作業フォルダ群（legacyBase）がある環境ではその
-    // 配下に置き、無い環境では汎用フォルダ配下に置く（フォルダ自体は
-    // 仲介が作る）。認証情報は ~/.codex/auth.json（ログイン時に
-    // 保存される）に入るため、仲介が生成のたびに専用 CODEX_HOME へ
-    // コピーする。
+    // 仲介は認証情報を生成専用の CODEX_HOME にコピーする。
     codex_bin: pick("CHARA_CHAT_CODEX_BIN", join(home, ".local", "bin", "codex"), "codex"),
-    codex_home: (() => {
-      const v = process.env.CHARA_CHAT_CODEX_HOME?.trim();
-      if (v) return expandHome(v);
-      return existsSync(legacyBase)
-        ? join(legacyBase, "codex-home")
-        : join(home, ".config", "chara-chat", "codex-home");
-    })(),
+    codex_home: configuredDir("CHARA_CHAT_CODEX_HOME", join(home, ".config", "chara-chat", "codex-home")),
     codex_credentials_path: pick(
       "CHARA_CHAT_CODEX_CREDENTIALS_PATH",
       join(home, ".codex", "auth.json"),
@@ -905,11 +879,7 @@ function resolveVoicePaths(slug?: string) {
     return v;
   };
   const genericBase = join(home, ".local", "share", "chara-chat");
-  // 声フォルダ: 環境変数 → 宣言既定値（env-defaults.ts）→ 既存の
-  // irodori 用フォルダ → 汎用。宣言は、privileged 側から声フォルダが
-  // 見えない環境で、取り込む Muse が実在を確認して書いたもの。
-  // その場合はフォルダ・声ファイルの実在確認が見えなさで失敗しても、
-  // 宣言を根拠に在るものとして扱う（voice_dir_declared）。
+  // 音声フォルダは環境変数、合成確認済みの宣言値、既定値の順で選ぶ。
   const voiceDirEnv = process.env.CHARA_CHAT_VOICE_DIR?.trim();
   // 自Space内を指す宣言は現在の slug・ホームで組み立て直す
   // （slug 変更・別環境への複製でも表示パスと実体がずれない）。
@@ -921,14 +891,11 @@ function resolveVoicePaths(slug?: string) {
     slug,
     home,
   );
-  const legacyVoiceDir = join(home, "workspace", "irodori-voice");
   const voice_dir = voiceDirEnv
     ? expandHome(voiceDirEnv)
     : declaredVoiceDir
       ? expandHome(declaredVoiceDir)
-      : existsSync(legacyVoiceDir)
-        ? legacyVoiceDir
-        : join(genericBase, "voices");
+      : join(genericBase, "voices");
   const voice_dir_declared = !voiceDirEnv && declaredVoiceDir !== "";
   // irodori-cpu バイナリ: 環境変数 → 宣言既定値 → ~/.local/bin → PATH。
   // 宣言がある場合は、privileged 側からバイナリが見えなくても
@@ -1046,10 +1013,7 @@ function listVoiceFiles(dir: string): string[] | null {
 // Gemini 生成アダプタの解決。使うのは、環境変数
 // CHARA_CHAT_GEMINI_ADAPTER_PATH で明示指定されたパスと、自アプリ
 // 同梱アダプタ（自 Space の tools/gemini-generate.py）だけ。他の
-// Space のフォルダを走査したり、旧配置（workspace/your_files/
-// chara-chat/tools）や汎用フォルダ（.local/share/chara-chat/tools）
-// の同名スクリプトを採用したりはしない（別アプリや旧版のアダプタへ
-// 会話内容を渡したり、未導入なのに利用可能と判定したりしないため）。
+// Space のアダプタに会話を渡さない。
 // 明示指定がある場合はそれが正で、実在しなければ未導入（空）として
 // 扱う（同梱アダプタへ黙って切り替えない）。利用可能判定
 // （checkEngineAvailability）もこの解決結果をそのまま使う。

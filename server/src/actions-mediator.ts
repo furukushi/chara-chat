@@ -1263,7 +1263,7 @@ export const mediatorActions = {
   }),
 
   beginRequest: defineAction({
-    description: "仲介用: リクエストを pending から processing へ遷移させます（状態を条件にした原子的遷移。二重生成の防止）。プロンプトの全体ログへの記録は getWorkItems の時点でサーバ側が行います（v2.1）。互換のため system_prompt / user_prompt が渡され、まだ生成ログが無い場合だけ、予備としてここでも記録します（生レスポンスは completeRequest で同じログへ追記されます）。この予備経路は削除候補です: 現行の仲介指示（MEDIATOR_MESSAGE）はプロンプトを渡さず beginRequest({request_id}) のみで呼び、手動呼び出しでもプロンプト付きで呼ばれた形跡は無いことを確認済みのため、次回の整理で削除してよい（即削除はしない方針で残置）。",
+    description: "仲介用: リクエストを pending から processing へ遷移させます（状態を条件にした原子的遷移。二重生成の防止）。プロンプトの全体ログへの記録は getWorkItems の時点でサーバ側が行います。互換のため system_prompt / user_prompt が渡され、まだ生成ログが無い場合だけ、予備としてここでも記録します（生レスポンスは completeRequest で同じログへ追記されます）。この予備経路は削除候補です: 現行の仲介指示（MEDIATOR_MESSAGE）はプロンプトを渡さず beginRequest({request_id}) のみで呼び、手動呼び出しでもプロンプト付きで呼ばれた形跡は無いことを確認済みのため、次回の整理で削除してよい（即削除はしない方針で残置）。",
     request: z.object({
       request_id: z.number().int().positive(),
       system_prompt: z.string().max(200_000).optional(),
@@ -2105,7 +2105,7 @@ export const mediatorActions = {
     },
   }),
 
-  // ----------------------------------------------------- 通知の受け渡し（配送cron用・v2.3）
+  // ----------------------------------------------------- 通知の受け渡し（配送cron用）
 
   getPendingNotifications: defineAction({
     description: "通知配送用: 未送信のClaude向け通知（返信到着・ログイン切れ・エラー停止）の一覧を返します。配送cron（chara-chat-notify-delivery）が読み取り、ackNotifications で受け渡し済みにした上で、各 text を原文のまま最終報告としてユーザーのチャットへ配送します。",

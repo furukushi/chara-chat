@@ -161,7 +161,7 @@ test("指示書は例外条項・文字数目安・段階統合の方針を含�
   assert.match(SETTINGS_GUIDE, /目安を満たすためだけの言い換えによる水増しや引き延ばしは禁止/);
   assert.match(SETTINGS_GUIDE, /補完は次の3種を区別する/);
   assert.match(SETTINGS_GUIDE, /表現の具体化: 確かな性格・立場・口調から自然に導ける挨拶例・発話例・反応/);
-  // 検索必須の条文は自動作成専用で、共有指示書（レビュー・整理）には入れない
+  // 情報収集の指示は自動作成専用で、共有指示書（レビュー・整理）には入れない
   assert.doesNotMatch(SETTINGS_GUIDE, /対象の特定と情報収集|必ずWeb検索を試みる/);
   assert.doesNotMatch(SETTINGS_GUIDE, /資料に無い事実、関係、経験、能力、好みを推測で追加しない。不明なものは書かない/);
   assert.match(SETTINGS_GUIDE, /5〜8項目を推奨するが、資料に応じて少なくても多くてもよい/);
@@ -274,8 +274,8 @@ test("自動作成プロンプトは情報収集と補完を担当範囲とし�
   assert.doesNotMatch(systemPrompt, /不明な欄は空文字にする（traitsは空配列）。推測で埋めない/);
   assert.doesNotMatch(systemPrompt, /知っている範囲で確かなものだけを書くこと/);
   assert.doesNotMatch(systemPrompt, /お任せ.*創作・補完を求めている部分については/);
-  assert.doesNotMatch(systemPrompt, /作品名|公式|声優|原作/);
-  assert.doesNotMatch(userPrompt, /作品名|公式|声優|原作/);
+  assert.doesNotMatch(systemPrompt, /紹介ページでは〜|登場する〜/);
+  assert.doesNotMatch(userPrompt, /紹介ページでは〜|登場する〜/);
   // ユーザープロンプトへの実行内容の再掲
   assert.match(userPrompt, /--- 作成の実行内容 ---/);
   assert.match(userPrompt, /合致する公開情報がWeb検索で見つかる場合はそれも反映して/);
@@ -287,7 +287,7 @@ test("生成後見直しは監査役で、具体化した設定を説明に無�
     name: "テストキャラ",
     description: "ある作品に出てくるキャラ",
     feedback: "",
-    intent: "出典は公式紹介ページ。",
+    intent: "出典は入力資料。",
     sourceJson: "{\"format\":\"avatar-profile\"}",
   });
   assert.match(userPrompt, /利用者の説明に直接書かれていないという理由だけで妥当な設定を削除せず/);

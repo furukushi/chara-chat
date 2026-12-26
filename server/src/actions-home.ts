@@ -1021,7 +1021,7 @@ export const homeActions = {
   }),
 
   updateCategory: defineAction({
-    description: "カテゴリの名前と親カテゴリを変更します。parent_id に null を渡すと最上位へ移動します。自分自身や自分の子孫を親にはできません（循環防止）。親子関係が変わった場合は、既存の全キャラの割り当てにも祖先除外ルール（子と祖先が重なったら子だけ残す）を適用し直します（設計書 v1.7.1）。",
+    description: "カテゴリの名前と親カテゴリを変更します。parent_id に null を渡すと最上位へ移動します。自分自身や自分の子孫を親にはできません（循環防止）。親子関係が変わった場合は、既存の全キャラの割り当てにも祖先除外ルール（子と祖先が重なったら子だけ残す）を適用し直します。",
     request: z.object({
       category_id: z.number().int().positive(),
       name: z.string().trim().min(1).max(50).optional(),
@@ -1101,7 +1101,7 @@ export const homeActions = {
   }),
 
   setCharacterCategories: defineAction({
-    description: "キャラのカテゴリを複数設定します。渡したカテゴリIDの一覧で丸ごと差し替えます（空配列で全て外して未分類にします）。同じカテゴリは複数のキャラに設定でき、1キャラが複数カテゴリに属せます。ただし子カテゴリとその祖先カテゴリ（親・祖父…）は同時には付けられません: 両方が含まれる場合は祖先側を落として子（より深い方）だけを保存します（設計書 v1.7.1）。",
+    description: "キャラのカテゴリを複数設定します。渡したカテゴリIDの一覧で丸ごと差し替えます（空配列で全て外して未分類にします）。同じカテゴリは複数のキャラに設定でき、1キャラが複数カテゴリに属せます。ただし子カテゴリとその祖先カテゴリ（親・祖父…）は同時には付けられません: 両方が含まれる場合は祖先側を落として子（より深い方）だけを保存します。",
     request: z.object({
       character_id: z.number().int().positive(),
       category_ids: z.array(z.number().int().positive()).max(100),

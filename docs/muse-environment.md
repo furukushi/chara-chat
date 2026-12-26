@@ -2,7 +2,7 @@
 
 ## 設定の判断
 
-1. 既存の設定を保持し、アプリで利用可否を確認する。通常は環境変数、既存の配置、既定値の順に探索する。
+1. 既存の設定を保持し、アプリで利用可否を確認する。通常は環境変数を優先し、未指定の項目は下表の既定値を使う。
 2. 既定で見つからない場合に限り、確認済みの値をSpaceまたはプロセスの環境変数に設定する。設定後にアプリで再確認する。
 3. Antigravity・Gemini・音声のアダプタは、指定がなければ自Spaceの同梱版を確認する。誤った指定は未導入扱いになる。
 
@@ -72,7 +72,7 @@
 
 | 環境変数 | 用途 | 既定値と探索順 |
 | --- | --- | --- |
-| `CHARA_CHAT_VOICE_DIR` | 声ファイルの置き場所 | 既存フォルダがあればそれ、無ければ `~/.local/share/chara-chat/voices` |
+| `CHARA_CHAT_VOICE_DIR` | 声ファイルの置き場所 | `~/.local/share/chara-chat/voices` |
 | `CHARA_CHAT_IRODORI_BIN` | irodori-cpu バイナリのパス（仲介手順文へは渡らず、privileged 側の利用可否判定と同梱アダプタの実行時探索が環境から直接読む） | `~/.local/bin/irodori-cpu`、無ければ PATH |
 | `CHARA_CHAT_IRODORI_MODEL` | 同梱アダプタおよび privileged 側サンプル合成が使う irodori-cpu のモデル名または `.gguf` パス | `irodori-tts-v5-mf` |
 | `CHARA_CHAT_TTS_CMD` | 音声生成アダプタのコマンド（自作アダプタへの差し替え。実行できなければ未導入で、同梱へ切り替えない） | 空（未指定時は privileged が自Space同梱 `tools/tts-adapter-irodori.py` と python3 の実在を確認し、無ければ空＝未導入） |

@@ -15,7 +15,7 @@ import { notifyErrorStopped } from "./notify";
 export const reviewActions = {
 
   submitReview: defineAction({
-    description: "レビューを登録します: キャラの発言（1対1またはグループ）を指定し、グッド／バッドの評価とあわせて保存します。バッドは従来通り設定と異なっている点の指摘（必須）を保存し、見直し処理の開始は signalAll と同一の共通経路（runSignalAll）を通します（設計書 v1.5）。見直しで差分が出た場合は自動適用せず承認待ち（status=awaiting_approval）になり、利用者が承認して初めて設定へ適用されます。グッドは良かった理由（feedback、必須: プルダウンのプリセット文言か「自分で入力」の自由記入）を記録するだけで設定の見直しは行わず、レビューは status=good で即完了し、見直しの対象にはなりません。",
+    description: "レビューを登録します: キャラの発言（1対1またはグループ）を指定し、グッド／バッドの評価とあわせて保存します。バッドは従来通り設定と異なっている点の指摘（必須）を保存し、見直し処理の開始は signalAll と同一の共通経路（runSignalAll）を通します。見直しで差分が出た場合は自動適用せず承認待ち（status=awaiting_approval）になり、利用者が承認して初めて設定へ適用されます。グッドは良かった理由（feedback、必須: プルダウンのプリセット文言か「自分で入力」の自由記入）を記録するだけで設定の見直しは行わず、レビューは status=good で即完了し、見直しの対象にはなりません。",
     request: z.object({
       target_kind: z.enum(["chat", "group"]),
       target_id: z.number().int().positive(),
@@ -516,7 +516,7 @@ export const reviewActions = {
   }),
 
   revertRevision: defineAction({
-    description: "適用済みの設定改訂を取り消します: その改訂の変更前JSONでキャラクター設定を上書きして戻し、取り消した事実を履歴に残します（設計書 v1.5）。",
+    description: "適用済みの設定改訂を取り消します: その改訂の変更前JSONでキャラクター設定を上書きして戻し、取り消した事実を履歴に残します。",
     request: z.object({ revision_id: z.number().int().positive() }),
     response: okResponse,
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {

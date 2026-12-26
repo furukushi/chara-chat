@@ -150,7 +150,7 @@ export const CODEX_MODEL_LABELS: Record<string, string> = {
   "gpt-6.1-sol": "GPT-6.1 Sol",
 };
 
-// Gemini のモデル文字列は、2026-12時点で公式価格ページに記載があり、
+// Gemini のモデル文字列は、公式価格ページに記載があり、
 // モデル一覧でも確認できた現行IDだけを載せる（gemini-3.5-flash-lite
 // で実生成確認済み。"auto" は
 // アダプタ側の既定モデル gemini-3.8-flash を使う）。利用可能モデルは

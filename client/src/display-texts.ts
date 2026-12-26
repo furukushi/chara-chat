@@ -74,7 +74,7 @@ export const CODEX_MODEL_OPTIONS: { value: string; label: string }[] = [
 
 // Gemini（APIキー方式）のモデル選択肢（全体設定・再生成・小説のAI指定で共用。
 // サーバ側 reply-ai.ts の GEMINI_MODEL_LABELS と値・表示名を揃えること。
-// 2026-12時点で公式価格ページに記載のある現行IDだけを載せている。
+// 公式価格ページに記載のある現行IDだけを載せている。
 // 「自動」はアダプタ側の既定モデル（gemini-3.8-flash）を使う）。
 export const GEMINI_MODEL_OPTIONS: { value: string; label: string }[] = [
   { value: "auto", label: "自動（auto）" },
@@ -463,7 +463,7 @@ export const TEXTS = {
     description:
       "カテゴリを設定する事で絞り込みが可能になります。",
     newNameLabel: "新しいカテゴリ名",
-    namePlaceholder: "例: ゲーム",
+    namePlaceholder: "例: 町の住人",
     parentLabel: "親カテゴリ",
     topLevelOption: "Root",
     add: "追加",
@@ -1419,13 +1419,13 @@ export const TEXTS = {
     materialHeading: "執筆用資料",
     styleSample: "文体見本（任意）",
     styleSampleDesc: "文章を貼ると、シーン生成の時の文体の手本として渡します。参考にするのは文の長さと文体だけです。文字の目安は1,200字以内です。",
-    styleSamplePlaceholder: "手本にしたい文章（原作の試し読みなど）",
+    styleSamplePlaceholder: "文体の見本となる自作の文章",
     styleSampleHeading: "文体見本",
     styleSampleEmpty: "文体見本は未設定です。「作品の設定」から設定できます。",
     blurbHeading: "紹介文",
     blurbGenerateButton: "紹介文を生成する",
     blurbEmpty: "紹介文はまだ生成されていません。",
-    // 表紙画像（Kindle風の一覧グリッドと作品ページの表紙設定）
+    // 表紙画像（一覧グリッドと作品ページの表紙設定）
     coverAlt: (title: string) => `${title}の表紙`,
     // 作品ページの表紙をタップして原寸を大きく表示する拡大表示用。
     coverExpandAria: (title: string) => `${title}の表紙を大きく表示`,
@@ -1824,15 +1824,15 @@ export const TEXTS = {
     tipsExamples: [
       {
         label: "AIにおまかせする例",
-        body: "バスケ部主将の男子高校生。身長は191cmで明るく隔ての無い性格。\nだが一度怒ると殺戮衝動に目覚め、止められなくなる。\n後は適当に考えといて。",
+        body: "港町で自転車の修理店を営んでいる。話好きで、雨の日は店先で近所の人にお茶を振る舞う。ほかの設定はおまかせ。",
       },
       {
         label: "具体的に書く例",
-        body: "文芸部に所属する物静かな女子高校生。普段は無口でミステリアスな雰囲気を持つが、自分の好きな本の事になると夢中になって喋り続ける一面を持つ。\n一人称は「わたし」。喋りは端的で短い言葉で喋る「……何？」「……用が無いなら話しかけないで」\n実は無口なのはただ恥ずかしがり屋なだけであり、家族に対しては明るく接している。",
+        body: "港町の自転車修理店の店主。一人称は「私」。初対面の人にも気さくに話しかける。\n修理を頼まれると、まず「いつからこの音がしますか？」と尋ねる。作業に集中すると、つい鼻歌が出る。",
       },
       {
         label: "参考資料を添える例",
-        body: "以下の資料を参考にキャラ付けを行う。\n参考資料URL: https:……\n",
+        body: "店主の暮らしは、以下の町の設定メモを参考にしてください。\n港町では毎週日曜日に朝市が開かれ、住民の多くが自転車で買い物に来ます。",
       },
     ],
     imageHeading: "画像（任意）",
