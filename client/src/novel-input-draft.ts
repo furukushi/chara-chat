@@ -27,6 +27,7 @@ export type NovelInputDraft = {
     time: string;
   };
   skipReview: boolean;
+  skipPolish: boolean;
   engine: string;
   model: string;
 };
@@ -44,6 +45,7 @@ export function emptyNovelInputDraft(): NovelInputDraft {
     viewpointId: null,
     interval: { kind: "immediate", minutes: 60, weekdays: [], time: "" },
     skipReview: false,
+    skipPolish: false,
     engine: "",
     model: "",
   };
@@ -60,6 +62,7 @@ export function novelInputDraftHasContent(draft: NovelInputDraft): boolean {
     draft.viewpointId !== null ||
     draft.interval.kind !== "immediate" ||
     draft.skipReview ||
+    draft.skipPolish ||
     draft.engine !== ""
   );
 }
@@ -125,6 +128,7 @@ export function parseNovelInputDraft(json: string): NovelInputDraft {
         time: asString(interval.time),
       },
       skipReview: r.skipReview === true,
+      skipPolish: r.skipPolish === true,
       engine: asString(r.engine),
       model: asString(r.model),
     };

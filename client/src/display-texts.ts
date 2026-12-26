@@ -1284,6 +1284,9 @@ export const TEXTS = {
     intervalMinutesOptions: { "5": "5分", "30": "30分", "60": "1時間", "360": "6時間", "720": "12時間", "1440": "24時間" } as Record<string, string>,
     weekdays: ["日", "月", "火", "水", "木", "金", "土"],
     intervalNotNeeded: "シーン級は一括生成のため、生成間隔は指定しません",
+    skipPolish: "推敲をカットする",
+    skipPolishDesc: "本文を書き終えたら、全体チェック・文体チェック・修正を省いて完成にします。トークン消費は減りますが、矛盾や誤りが残り、文章の正確さが下がることがあります。完成後に再推敲を依頼できます。",
+    polishSkipped: "自動推敲をカットして完成しました。",
     skipReview: "構想レビューをスキップ",
     skipReviewDesc: "構想が揃った時点で、確認を待たず自動で確定して執筆へ進みます。",
     aiSetting: "生成に使うAI",
@@ -1522,7 +1525,7 @@ export const TEXTS = {
     // 生成設定（生成間隔とAIだけを後から変更するシート）
     genSettingsButton: "生成設定",
     genSettingsTitle: "生成設定",
-    genSettingsDesc: "生成間隔と生成に使うAIを変更できます。変更は次の生成から反映されます。",
+    genSettingsDesc: "生成間隔と生成に使うAIを変更できます。推敲の開始前は、自動推敲の設定も変更できます。変更は次の生成から反映されます。",
     completedSettingsNote: "完成した作品では、生成間隔・文体・生成に使うAIは変更できません。",
     sectionToggleAria: (title: string, open: boolean) => `「${title}」を${open ? "閉じる" : "開く"}`,
     polishHeading: "推敲",

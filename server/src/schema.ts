@@ -908,6 +908,7 @@ export const novels = sqliteTable("novels", {
   viewpointName: text("viewpoint_name").notNull().default(""),
   viewpointPerson: text("viewpoint_person", { enum: ["first", "third"] }).notNull().default("third"),
   skipReview: integer("skip_review").notNull().default(0),
+  skipPolish: integer("skip_polish").notNull().default(0),
   // 一度でも構想を確定したか（自動確定は初回のみ、の判定）。
   everConfirmed: integer("ever_confirmed").notNull().default(0),
   // 自動確定を無効化したか（版の復帰・「構想に戻す」を経た作品は自動確定しない）。

@@ -1331,6 +1331,13 @@ if (novel.needsAttention === 1) return;
 if (await unfinishedWork(db, novel.id)) return;
 const scenes = await novelScenes(db, novel.id);
 if (!scenes.length) return;
+const allDone = scenes.every((s) => s.status === "done");
+// 後続の執筆がなければ最終分の整合性検査・要約も不要。明示的な再推敲は
+// polishing で開始するため、設定にかかわらず通常の検査から進める。
+if (allDone && novel.skipPolish === 1 && novel.status !== "polishing" && !novel.polishStage) {
+  await finishNovel(db, novel);
+  return;
+}
 // 推敲による変更は最後の修正が済んでから、影響範囲を順に再検査する。
 const fixing = novel.polishStage === "fix" && polishDataOf(novel).fix_queue.length > 0;
 const unchecked = scenes.filter(s => s.status === "done" && !s.continuityJson);
@@ -1358,7 +1365,6 @@ await enqueueNovelWork(db, novel.id, "summary", { chapter_id: ch.id});
 return;
 }
 }
-const allDone = scenes.every((s) => s.status === "done");
 if (!allDone) {
 // 執筆用資料が古い（作品メモが更新された）場合は、先に作り直す。
 const latestMemo = await getLatestMemo(db, novel.id);
@@ -1489,7 +1495,6 @@ if (nextSceneId == null) {
 // 推敲の完了時には、修正段で保存し直されなかったシーンも含め、
 // 全シーンの本文から字下げを機械的に除去してから完成にする
 // （stripAllSceneIndents のコメント参照）。
-await stripAllSceneIndents(db, novel.id);
 await finishNovel(db, novel);
 return;
 }
@@ -1537,6 +1542,7 @@ await db.update(schema.novelScenes).set({ body: stripped }).where(eq(schema.nove
 }
 
 export async function finishNovel(db: Db, novel: NovelRow) {
+await stripAllSceneIndents(db, novel.id);
 // 完成通知: メインページの一覧上部に
 // 「小説「名前」が完成しました！」を出すための未消去の印を立てる。
 // 消すのは、その小説を開いた時（作品ページ・目次・本文のいずれでも）

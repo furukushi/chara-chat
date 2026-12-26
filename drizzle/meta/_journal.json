@@ -680,6 +680,13 @@
       "when": 1798174517799,
       "tag": "0097_pending_import_base_hash",
       "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "6",
+      "when": 1798174517800,
+      "tag": "0098_novel_skip_polish",
+      "breakpoints": true
     }
   ]
 }

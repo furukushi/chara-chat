@@ -1288,7 +1288,7 @@ createNovel: defineAction({
 // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
 privileged: [privileged.resolveMediatorPaths],
 description:
-"小説を新規作成し、構想前の事前リサーチ（テーマ・物語の種・メインキャラから物語の前提になる現実の事実をWeb検索し、作品メモへ入れる）から開始して、続けて構想生成、構想後の不足情報リサーチと構想批評へ進みます。Web検索は、検索が可能なエンジン（Muse / Antigravity CLI / Claude / Codex CLI / Gemini）ではそのエンジンで有効化され、GitHub Copilot の時だけ仲介が検索します。メインキャラは登録キャラクターから最大16人。engine / model で作品ごとのAI指定ができます（engine = antigravity / claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）。視点未指定なら三人称で主観的は選択不可。視点指定時は objective が三人称限定視点、他は一人称。viewpoint_person は互換用で指定は無視します。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。作成時に選んだ長さ（length_tier と target_chars）だけは覚え、次回の新規作成画面の長さの初期値に引き継ぎます（getNovelCreateDefaults）。",
+"skip_polish が true の場合は本文完成後の自動推敲を省略します（既定は false）。小説を新規作成し、構想前の事前リサーチ（テーマ・物語の種・メインキャラから物語の前提になる現実の事実をWeb検索し、作品メモへ入れる）から開始して、続けて構想生成、構想後の不足情報リサーチと構想批評へ進みます。Web検索は、検索が可能なエンジン（Muse / Antigravity CLI / Claude / Codex CLI / Gemini）ではそのエンジンで有効化され、GitHub Copilot の時だけ仲介が検索します。メインキャラは登録キャラクターから最大16人。engine / model で作品ごとのAI指定ができます（engine = antigravity / claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）。視点未指定なら三人称で主観的は選択不可。視点指定時は objective が三人称限定視点、他は一人称。viewpoint_person は互換用で指定は無視します。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。作成時に選んだ長さ（length_tier と target_chars）だけは覚え、次回の新規作成画面の長さの初期値に引き継ぎます（getNovelCreateDefaults）。",
 request: z.object({
 character_ids: z.array(z.number().int().positive()).min(1).max(16),
 length_tier: z.enum(["scene", "short", "medium", "long"]),
@@ -1304,6 +1304,7 @@ style_preset: z.enum(["objective", "emotional", "subjective", "minimal"]),
 viewpoint_name: z.string().trim().max(100),
 viewpoint_person: z.enum(["first", "third"]).optional(),
 skip_review: z.boolean(),
+skip_polish: z.boolean().optional(),
 engine: z.string().max(20),
 model: novelModelSchema,
 ...intervalShape,
@@ -1338,6 +1339,7 @@ stylePreset: args.style_preset,
 viewpointName,
 viewpointPerson,
 skipReview: args.skip_review? 1: 0,
+skipPolish: args.skip_polish? 1: 0,
 ...sanitizeNovelAi(args.engine, args.model),
 intervalKind: args.length_tier === "scene"? "immediate": args.interval_kind,
 intervalMinutes: args.interval_minutes,
@@ -1413,6 +1415,7 @@ getNovelHeader: defineAction({
       theme: z.string(),
       style_label: z.string(),
       skip_review: z.boolean(),
+      skip_polish: z.boolean(),
       is_favorite: z.boolean(),
       next_run_at: z.string().nullable(),
       body_chars: z.number(),
@@ -1439,6 +1442,7 @@ getNovelHeader: defineAction({
         stylePreset: schema.novels.stylePreset,
         viewpointName: schema.novels.viewpointName,
         skipReview: schema.novels.skipReview,
+        skipPolish: schema.novels.skipPolish,
         isFavorite: schema.novels.isFavorite,
         nextRunAt: schema.novels.nextRunAt,
         lastReadChapterNo: schema.novels.lastReadChapterNo,
@@ -1498,6 +1502,7 @@ getNovelHeader: defineAction({
         theme: novel.theme,
         style_label: preset.label,
         skip_review: novel.skipReview === 1,
+        skip_polish: novel.skipPolish === 1,
         is_favorite: novel.isFavorite === 1,
         next_run_at: novel.nextRunAt ? novel.nextRunAt.toISOString() : null,
         body_chars: agg?.bodyChars ?? 0,
@@ -1529,6 +1534,7 @@ getNovelDetail: defineAction({
       viewpoint_name: z.string(),
       style_preset: z.string(),
       skip_review: z.boolean(),
+      skip_polish: z.boolean(),
       ever_confirmed: z.boolean(),
       engine: z.string(),
       model: z.string(),
@@ -1644,6 +1650,7 @@ getNovelDetail: defineAction({
         viewpointName: schema.novels.viewpointName,
         stylePreset: schema.novels.stylePreset,
         skipReview: schema.novels.skipReview,
+        skipPolish: schema.novels.skipPolish,
         everConfirmed: schema.novels.everConfirmed,
         engine: schema.novels.engine,
         model: schema.novels.model,
@@ -1845,6 +1852,7 @@ getNovelDetail: defineAction({
         viewpoint_name: novel.viewpointName,
         style_preset: novel.stylePreset,
         skip_review: novel.skipReview === 1,
+        skip_polish: novel.skipPolish === 1,
         ever_confirmed: novel.everConfirmed === 1,
         engine: novel.engine,
         model: novel.model,
@@ -1990,6 +1998,7 @@ style_label: z.string(),
 viewpoint_name: z.string(),
 viewpoint_person: z.string(),
 skip_review: z.boolean(),
+skip_polish: z.boolean(),
 ever_confirmed: z.boolean(),
 engine: z.string(),
 model: z.string(),
@@ -2227,6 +2236,7 @@ style_label: preset.label,
 viewpoint_name: novel.viewpointName,
 viewpoint_person: novel.viewpointPerson,
 skip_review: novel.skipReview === 1,
+skip_polish: novel.skipPolish === 1,
 ever_confirmed: novel.everConfirmed === 1,
 engine: novel.engine,
 model: novel.model,
@@ -2623,13 +2633,14 @@ return { ok: true};
 updateNovelSettings: defineAction({
 privileged: [privileged.resolveMediatorPaths],
 description:
-"小説の作品設定を変更します。生成間隔と文体と文体見本と作品ごとのAI指定（engine = antigravity / claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）は変更できます（間隔は次回予定を変更時刻から数え直し、文体と文体見本は次のシーン生成から反映）。文体見本は完成した作品でも変更できます。長さ・テーマ・物語の種・メインキャラの変更はレビュー中のみで、事前リサーチから構想を作り直します。確定前にキャラが削除されて要対応になった作品では、状態によらずメインキャラを外す／差し替えることができ、その場合も事前リサーチから構想を作り直します。",
+"小説の作品設定を変更します。推敲開始前は skip_polish で自動推敲の省略を切り替えられます。生成間隔と文体と文体見本と作品ごとのAI指定（engine = antigravity / claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）は変更できます（間隔は次回予定を変更時刻から数え直し、文体と文体見本は次のシーン生成から反映）。文体見本は完成した作品でも変更できます。長さ・テーマ・物語の種・メインキャラの変更はレビュー中のみで、事前リサーチから構想を作り直します。確定前にキャラが削除されて要対応になった作品では、状態によらずメインキャラを外す／差し替えることができ、その場合も事前リサーチから構想を作り直します。",
 request: z.object({
 novel_id: novelIdArg,
 interval_kind: z.enum(["immediate", "minutes", "weekly"]).optional(),
 interval_minutes: z.number().int().positive().max(10080).nullable().optional(),
 weekly_weekdays: z.array(z.number().int().min(0).max(6)).max(7).optional(),
 weekly_time: z.string().max(5).optional(),
+skip_polish: z.boolean().optional(),
 style_preset: z.enum(["objective", "emotional", "subjective", "minimal"]).optional(),
 // 文体見本: 構造変更ではないためレビュー中以外でも変更でき、
 // 次のシーン生成から反映される。空文字で見本を消せる。
@@ -2648,6 +2659,12 @@ const db = getDb(ctx);
 const novel = await getNovelOrThrow(db, args.novel_id);
 const work = await unfinishedWork(db, novel.id);
 const patch: Partial<NovelRow> = {};
+if (args.skip_polish !== undefined && args.skip_polish !== (novel.skipPolish === 1)) {
+  if (novel.status === "done" || novel.status === "polishing" || novel.polishStage) {
+    throw new Error("推敲の開始後は自動推敲の設定を変更できません。");
+  }
+  patch.skipPolish = args.skip_polish ? 1 : 0;
+}
 if (args.interval_kind!== undefined) {
 const merged = {
 interval_kind: args.interval_kind,
@@ -2891,7 +2908,8 @@ const allDoneCheck = await db
 .where(eq(schema.novelScenes.novelId, novel.id));
 const allDone = allDoneCheck.length > 0 && allDoneCheck.every((s) => s.status === "done");
 if (from === "polishing" || allDone) {
-await updateNovel(db, novel.id, { status: "polishing", pausedFrom: ""});
+// 最終シーンの保存中に停止した場合も、執筆完了時の自動推敲設定を適用する。
+await updateNovel(db, novel.id, { status: from === "polishing" ? "polishing" : "writing", pausedFrom: ""});
 await kickWriting(db, await getNovelOrThrow(db, novel.id));
 } else if (novel.intervalKind === "immediate" || novel.lengthTier === "scene") {
 await updateNovel(db, novel.id, { status: "writing", pausedFrom: "", nextRunAt: null});
@@ -3491,6 +3509,7 @@ styleSample: src.styleSample,
 viewpointName: src.viewpointName,
 viewpointPerson: src.viewpointPerson,
 skipReview: src.skipReview,
+skipPolish: src.skipPolish,
 everConfirmed: src.everConfirmed,
 // 「構想に戻す」と同じく、複製側は自動確定せずレビュー中で止める。
 autoConfirmDisabled: 1,
@@ -3722,6 +3741,7 @@ style_preset: novel.stylePreset,
 viewpoint_name: novel.viewpointName,
 viewpoint_person: novel.viewpointPerson,
 skip_review: novel.skipReview === 1,
+skip_polish: novel.skipPolish === 1,
 engine: novel.engine,
 model: novel.model,
 interval_kind: novel.intervalKind,
@@ -3941,6 +3961,7 @@ stylePreset,
 viewpointName: typeof n.viewpoint_name === "string" ? n.viewpoint_name : strVal(viewpointIn.name),
 viewpointPerson,
 skipReview: n.skip_review === true ? 1 : 0,
+skipPolish: n.skip_polish === true ? 1 : 0,
 everConfirmed: 1,
 ...sanitizeNovelAi(strVal(n.engine), strVal(n.model)),
 intervalKind,

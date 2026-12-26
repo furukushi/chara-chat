@@ -21,6 +21,7 @@ test("入力途中の内容を保存して読み戻せる", () => {
     viewpointId: 3,
     interval: { kind: "weekly" as const, minutes: 60, weekdays: [1, 3], time: "21:00" },
     skipReview: true,
+    skipPolish: true,
     engine: "gemini",
     model: "auto",
   };

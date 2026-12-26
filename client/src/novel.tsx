@@ -1275,6 +1275,18 @@ function NovelImportSheet({ onClose }: { onClose: () => void }) {
 
 // ------------------------------------------------------------------ 新規作成
 
+function SkipPolishOption({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <label className="flex cursor-pointer items-start gap-2">
+      <input type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)} className="mt-0.5 h-5 w-5 shrink-0" />
+      <span>
+        <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>{T.novel.skipPolish}</span>
+        <span className="mt-0.5 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.skipPolishDesc}</span>
+      </span>
+    </label>
+  );
+}
+
 export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () => void }) {
   const queryClient = useQueryClient();
   // キャラ選択の一覧は全件取得（listHome）を待たず、最終表示順のまま
@@ -1333,6 +1345,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
   // スキップしてもそのまま作成できる（押し直しを要求しない）。
   const [interval, setInterval] = useState<IntervalValue>({ kind: "immediate", minutes: 60, weekdays: [], time: "" });
   const [skipReview, setSkipReview] = useState(false);
+  const [skipPolish, setSkipPolish] = useState(false);
   const [engine, setEngine] = useState("");
   const [model, setModel] = useState("");
   const [error, setError] = useState("");
@@ -1400,6 +1413,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
     viewpointId,
     interval,
     skipReview,
+    skipPolish,
     engine,
     model,
   };
@@ -1434,6 +1448,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
           }
           if (!touched.has("interval")) setInterval(parsed.interval);
           if (!touched.has("skipReview")) setSkipReview(parsed.skipReview);
+          if (!touched.has("skipPolish")) setSkipPolish(parsed.skipPolish);
           if (!touched.has("engine")) setEngine(parsed.engine);
           if (!touched.has("model")) setModel(parsed.model);
           setRestored(true);
@@ -1559,6 +1574,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
     setViewpointId(empty.viewpointId);
     setInterval(empty.interval);
     setSkipReview(empty.skipReview);
+    setSkipPolish(empty.skipPolish);
     setEngine(empty.engine);
     setModel(empty.model);
     setError("");
@@ -1580,6 +1596,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
         style_preset: style,
         viewpoint_name: viewpointChar ? viewpointChar.display_name : "",
         skip_review: skipReview,
+        skip_polish: skipPolish,
         engine,
         model,
         interval_kind: tier === "scene" ? "immediate" : interval.kind,
@@ -1891,6 +1908,10 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
               <span className="mt-0.5 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.skipReviewDesc}</span>
             </span>
           </label>
+        </section>
+
+        <section>
+          <SkipPolishOption checked={skipPolish} onChange={v => { touch("skipPolish"); setSkipPolish(v); }} />
         </section>
 
         <section>
@@ -3422,7 +3443,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
           </p>
         )}
         {data.polish_records.length === 0 ? (
-          <p className="text-sm" style={{ color: "var(--dim)" }}>{T.novel.polishEmpty}</p>
+          <p className="text-sm" style={{ color: "var(--dim)" }}>{novel.skip_polish && novel.status === "done" ? T.novel.polishSkipped : T.novel.polishEmpty}</p>
         ) : (
           <ul className="mt-1 flex flex-col gap-2">
             {data.polish_records.map((r) => (
@@ -8217,10 +8238,13 @@ function NovelSettingsSheet({
   const [step, setStep] = useState<1 | 2>(structuralEditable ? 1 : 2);
   // 完成済みの作品では生成間隔・文体・生成に使うAIを変更できない。
   const completed = novel.status === "done";
+  const canSkipPolish = !completed && novel.status !== "polishing" && !novel.polish_stage;
+  const [skipPolish, setSkipPolish] = useState(novel.skip_polish);
   const save = useMutation({
     mutationFn: async () =>
       await api.updateNovelSettings({
         novel_id: novel.id,
+        ...(canSkipPolish && skipPolish !== novel.skip_polish ? { skip_polish: skipPolish } : {}),
         interval_kind: interval.kind,
         interval_minutes: interval.kind === "minutes" ? interval.minutes : null,
         weekly_weekdays: interval.kind === "weekly" ? interval.weekdays : [],
@@ -8341,6 +8365,7 @@ function NovelSettingsSheet({
               style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
             />
           </section>
+          {canSkipPolish && <SkipPolishOption checked={skipPolish} onChange={setSkipPolish} />}
           <section>
             {label(T.novel.aiSetting)}
             <div className="mt-2 flex flex-wrap gap-2">
@@ -8437,7 +8462,7 @@ function NovelSettingsSheet({
 //
 // 生成間隔と生成に使うAIだけを後から変更するシート。作品画面の
 // 「本文を読む」ボタンの下の「生成設定」ボタンから開く。保存は
-// updateNovelSettings に間隔とAIの項目だけを渡す（作品設定シートの
+// updateNovelSettings に間隔・推敲・AIの項目を渡す（作品設定シートの
 // 構造変更とは混ぜない）。間隔の変更は次回予定を変更時刻から
 // 数え直し、AIの変更とあわせて次の生成から反映される。
 
@@ -8470,10 +8495,13 @@ function NovelGenSettingsSheet({
   const [error, setError] = useState("");
   // 完成済みの作品では生成間隔・生成に使うAIを変更できない。
   const completed = novel.status === "done";
+  const canSkipPolish = !completed && novel.status !== "polishing" && !novel.polish_stage;
+  const [skipPolish, setSkipPolish] = useState(novel.skip_polish);
   const save = useMutation({
     mutationFn: async () =>
       await api.updateNovelSettings({
         novel_id: novel.id,
+        ...(canSkipPolish && skipPolish !== novel.skip_polish ? { skip_polish: skipPolish } : {}),
         interval_kind: interval.kind,
         interval_minutes: interval.kind === "minutes" ? interval.minutes : null,
         weekly_weekdays: interval.kind === "weekly" ? interval.weekdays : [],
@@ -8513,6 +8541,7 @@ function NovelGenSettingsSheet({
               <IntervalEditor value={interval} onChange={setInterval} tier={novel.length_tier} disabled={completed} />
             </div>
           </section>
+          {canSkipPolish && <SkipPolishOption checked={skipPolish} onChange={setSkipPolish} />}
           <section>
             {label(T.novel.aiSetting)}
             <div className="mt-2 flex flex-wrap gap-2">
