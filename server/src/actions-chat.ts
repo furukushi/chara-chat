@@ -146,9 +146,9 @@ export const chatActions = {
         db.select().from(log).where(and(owner, gte(log.seq, window.from))).orderBy(log.seq),
         db.select({ count: messageCount }).from(log).where(and(owner, gt(log.seq, done), eq(log.speaker, "user"))),
       ]);
-      const settings = readVoiceSettings(db);
+      const settings = await readVoiceSettings(db);
       const voiceWithhold = await voiceAutoplayWithholdForTarget(ctx, db, {
-        settings,
+        settings: Promise.resolve(settings),
         targetKind: "chat",
         targetId: c.id,
         voiceMode: c.voiceMode,
@@ -225,7 +225,7 @@ export const chatActions = {
           "chat",
           c,
           msgs,
-          await settings,
+          settings,
         ),
       };
     },
@@ -471,25 +471,36 @@ export const chatActions = {
       if (!bytes.length) throw new Error("画像データを読み取れませんでした");
       // 途中で切れた壊れた画像は保存しない（表示が崩れる原因になるため）。
       if (validImageMime(bytes) !== args.image_mime) throw new Error("画像データが壊れているため保存できませんでした（もう一度選び直してください）");
-      const key = `char-image/custom-${c.id}-${Date.now()}`;
+      const key = `char-image/custom-${c.id}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
       await ctx.blobs.put(key, bytes, { contentType: args.image_mime });
       await replaceCharacterImage(ctx, db, c, key, await sha256Hex(bytes));
-      // URLから取得してトリミングした場合は、どう切り取ったか（範囲）を
-      // 保持JSONへ残す。取得したURLが保存済みの画像URLと一致する時だけ
-      // （別の画像の範囲を保存しないため）。
+      // URLから取得してトリミングした場合は、取得先URLとトリミング範囲を
+      // 保存確定時点で保持JSONへ記録する。ローカルファイルから差し替えた
+      // 場合は古いURL/cropを残さないようクリアする。
       const crop = args.image_crop ? normalizeCropRect(args.image_crop) : null;
-      if (crop && args.source_image_url) {
-        const profile = parseAvatarProfile(c.sourceJson);
-        if (profile && profileSourceImageFileUrl(profile) === args.source_image_url) {
+      const profile = parseAvatarProfile(c.sourceJson);
+      if (profile) {
+        if (args.source_image_url) {
+          let nextProfile = withProfileSourceImageUrl(profile, args.source_image_url);
+          if (crop) nextProfile = withProfileImageCrop(nextProfile, crop, args.source_image_url);
           await db
             .update(schema.characters)
-            .set({
-              sourceJson: JSON.stringify(
-                withProfileImageCrop(profile, crop, args.source_image_url),
-                null,
-                2,
-              ),
-            })
+            .set({ sourceJson: JSON.stringify(nextProfile, null, 2) })
+            .where(eq(schema.characters.id, c.id));
+        } else if (profileSourceImageFileUrl(profile) || profileImageCrop(profile)) {
+          const nextProfile = withProfileImageCrop(profile, null);
+          if (Array.isArray(nextProfile["images"])) {
+            for (const img of nextProfile["images"] as unknown[]) {
+              if (img && typeof img === "object") {
+                const entry = img as Record<string, unknown>;
+                if (typeof entry["file"] === "string" && /^https?:\/\//.test(entry["file"])) delete entry["file"];
+                if (typeof entry["url"] === "string" && /^https?:\/\//.test(entry["url"])) delete entry["url"];
+              }
+            }
+          }
+          await db
+            .update(schema.characters)
+            .set({ sourceJson: JSON.stringify(nextProfile, null, 2) })
             .where(eq(schema.characters.id, c.id));
         }
       }
@@ -500,7 +511,7 @@ export const chatActions = {
   }),
 
   fetchCharacterImageFromUrl: defineAction({
-    description: "画像変更シートの「URLから取得」: 指定された画像URLをキャラクターの保持JSON（代表画像の file）へ保存し、同時にサーバ側でその画像を取得して返します（トリミング用）。取得に失敗した場合はURLを保存しません。取得した画像をそのまま保存はせず、利用者がトリミングして updateCharacterImage で保存するまではキャラの表示画像は変わりません。指定URLが保存済みの画像URLと同じで、前回そのURLからトリミング保存した範囲（代表画像の crop）がある場合は image_crop にその範囲を返し、トリミングの初期位置を再現できます。URLが書き換えられている場合は image_crop は null で、前の範囲も取り除きます。",
+    description: "画像変更シートの「URLから取得」: 指定された画像URLをサーバ側で取得して返します（トリミング用）。取得した画像をそのまま保存はせず、利用者がトリミングして updateCharacterImage で保存するまではキャラの表示画像や保持JSONは変わりません。指定URLが保存済みの画像URLと同じで、前回そのURLからトリミング保存した範囲（代表画像の crop）がある場合は image_crop にその範囲を返し、トリミングの初期位置を再現できます。",
     request: z.object({
       character_id: z.number().int().positive(),
       url: z.string().trim().min(1, "画像URLを入力してください").max(2048),
@@ -551,26 +562,14 @@ export const chatActions = {
             throw new Error(`画像を取得できませんでした（${got.detail}）`);
         }
       }
-      // 取得できたので、そのURLをキャラの保持JSONへ保存する（次にシートを
-      // 開いた時の入力欄の初期値になり、再取得の元情報にもなる）。保持JSONが
-      // avatar-profile 形式でないキャラでは保存先が無いため、取得だけを行う。
-      // 前回保存したトリミング範囲は、URLが書き換えられていない
-      // （保存済みの画像URLと同じ）時だけ初期位置として返す。URLが
-      // 変わった場合は withProfileSourceImageUrl が範囲を取り除く。
+      // プレビュー取得の段階では sourceJson を書き換えない（キャンセル時に
+      // 元のURLや取り込み待ちの baseHash を壊さないため）。保存は
+      // updateCharacterImage で確定する。
       const profile = parseAvatarProfile(c.sourceJson);
-      let imageCrop = null as ReturnType<typeof profileImageCrop>;
-      if (profile) {
-        if (profileSourceImageFileUrl(profile) === args.url) {
-          imageCrop = profileImageCrop(profile);
-        }
-        const updated = withProfileSourceImageUrl(profile, args.url);
-        await db
-          .update(schema.characters)
-          .set({ sourceJson: JSON.stringify(updated, null, 2) })
-          .where(eq(schema.characters.id, c.id));
-        await addAppLog(db, "settings", `キャラ設定を変更: ${c.displayName}`, "画像URLを保存しました。", "character", c.id);
-      }
-      ctx.invalidateQueries();
+      const imageCrop =
+        profile && profileSourceImageFileUrl(profile) === args.url
+          ? profileImageCrop(profile)
+          : null;
       return {
         image_base64: Buffer.from(got.bytes).toString("base64"),
         image_mime: got.mime,

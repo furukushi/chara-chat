@@ -20,6 +20,7 @@ SET polish_data = json_set(
   )
 )
 WHERE status = 'polishing'
+  AND json_valid(polish_data)
   AND json_type(polish_data, '$.problems') = 'array'
   AND EXISTS (
     SELECT 1
@@ -40,12 +41,13 @@ SET polish_data = json_set(
   '$.recheck_overall_scene_nos',
   COALESCE(
     (
-      SELECT json_group_array(no)
+      SELECT json_group_array(no ORDER BY no)
       FROM (
         SELECT DISTINCT no
         FROM (
           SELECT CAST(value AS INTEGER) AS no
           FROM json_each(novels.polish_data, '$.recheck_overall_scene_nos')
+          WHERE type IN ('integer', 'real')
           UNION ALL
           SELECT s.scene_no AS no
           FROM novel_polish_records r
@@ -59,10 +61,14 @@ SET polish_data = json_set(
           WHERE r.novel_id = novels.id
             AND r.stage = 'overall'
             AND r.detail LIKE 'シーン%'
-            AND (r.detail LIKE '%truncated%' OR r.detail LIKE '%切り詰め%')
+            AND (
+              r.detail LIKE '%truncated%'
+              OR r.detail LIKE '%切り詰め%'
+              OR r.detail LIKE '%本文が渡されていない%'
+              OR r.detail LIKE '%本文が提供されていない%'
+            )
             AND first_scene.scene_no <= COALESCE(CAST(json_extract(novels.polish_data, '$.overall_until') AS INTEGER), 0)
         )
-        ORDER BY no
       )
     ),
     json('[]')
@@ -70,16 +76,22 @@ SET polish_data = json_set(
 )
 WHERE status = 'polishing'
   AND polish_stage = 'overall'
+  AND json_valid(polish_data)
   AND EXISTS (
     SELECT 1
     FROM novel_polish_records r
     WHERE r.novel_id = novels.id
       AND r.stage = 'overall'
       AND r.detail LIKE 'シーン%'
-      AND (r.detail LIKE '%truncated%' OR r.detail LIKE '%切り詰め%')
+      AND (
+        r.detail LIKE '%truncated%'
+        OR r.detail LIKE '%切り詰め%'
+        OR r.detail LIKE '%本文が渡されていない%'
+        OR r.detail LIKE '%本文が提供されていない%'
+      )
   );
 --> statement-breakpoint
--- 再点検予約を推敲履歴にも残す（予約が入った作品だけ）。
+-- 再点検予約を推敲履歴にも残す（予約が入った作品だけ。既存の予約記録があれば重複させない）。
 INSERT INTO novel_polish_records (novel_id, stage, intent, detail, created_at)
 SELECT
   id,
@@ -93,13 +105,26 @@ SELECT
 FROM novels
 WHERE status = 'polishing'
   AND polish_stage = 'overall'
+  AND json_valid(polish_data)
   AND json_type(polish_data, '$.recheck_overall_scene_nos') = 'array'
   AND json_array_length(polish_data, '$.recheck_overall_scene_nos') > 0
+  AND NOT EXISTS (
+    SELECT 1
+    FROM novel_polish_records existing_rec
+    WHERE existing_rec.novel_id = novels.id
+      AND existing_rec.stage = 'overall'
+      AND existing_rec.intent = '全体チェック再点検の予約'
+  )
   AND EXISTS (
     SELECT 1
     FROM novel_polish_records r
     WHERE r.novel_id = novels.id
       AND r.stage = 'overall'
       AND r.detail LIKE 'シーン%'
-      AND (r.detail LIKE '%truncated%' OR r.detail LIKE '%切り詰め%')
+      AND (
+        r.detail LIKE '%truncated%'
+        OR r.detail LIKE '%切り詰め%'
+        OR r.detail LIKE '%本文が渡されていない%'
+        OR r.detail LIKE '%本文が提供されていない%'
+      )
   );

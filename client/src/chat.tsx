@@ -134,7 +134,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   const [chatMenuAnchor, setChatMenuAnchor] = useState<PopoverAnchor | null>(null);
   const [showChatAutoTopic, setShowChatAutoTopic] = useState(false);
   const [showVoiceSettings, setShowVoiceSettings] = useState(false);
-  const voice = useVoiceState("chat", characterId, state.data?.messages[0]?.seq ?? (state.data ? 0 : undefined));
+  const voice = useVoiceState("chat", characterId, state.data?.messages[0]?.seq);
   const [showExport, setShowExport] = useState(false);
   const [showFlavors, setShowFlavors] = useState(false);
   const [reviewMode, setReviewMode] = useState(false);
@@ -389,12 +389,21 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
       markChatReadMutate(visibleUptoSeq);
     }
   }, [visibleUptoSeq, markChatReadMutate]);
+  const newestVisibleSeq = useMemo(() => {
+    let max = 0;
+    for (const m of data?.messages ?? []) {
+      if (!reveal.hiddenIds.has(m.id) && m.seq > max) max = m.seq;
+    }
+    return max;
+  }, [data?.messages, reveal.hiddenIds]);
+  const prevNewestSeqRef = useRef(0);
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || !state.data) return;
     if (!initialScrollDoneRef.current) {
       initialScrollDoneRef.current = true;
       prevMsgCountRef.current = visibleCount;
+      prevNewestSeqRef.current = newestVisibleSeq;
       // 「新着」区切りがある時は、開いた直後に区切りの位置が見えるようにする。
       if (unreadFromSeq != null && dividerRef.current) {
         const target = dividerRef.current;
@@ -405,14 +414,16 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
       el.scrollTop = el.scrollHeight;
       return;
     }
-    if (visibleCount !== prevMsgCountRef.current || showTyping) {
-      prevMsgCountRef.current = visibleCount;
-      // 下端付近を見ている時だけ、新着・「…」に合わせて下へ送る。
+    const grewAtBottom = newestVisibleSeq > prevNewestSeqRef.current;
+    prevMsgCountRef.current = visibleCount;
+    prevNewestSeqRef.current = newestVisibleSeq;
+    if (grewAtBottom || showTyping) {
+      // 下端付近を見ている時だけ、新着・「…」に合わせて下へ送る（上への履歴遡りでは動かさない）。
       if (el.scrollHeight - el.scrollTop - el.clientHeight < 480) {
         el.scrollTop = el.scrollHeight;
       }
     }
-  }, [visibleCount, showTyping, state.data, unreadFromSeq]);
+  }, [visibleCount, newestVisibleSeq, showTyping, state.data, unreadFromSeq]);
   // 自動レビュー: その回の生成バッチ（request_id が同じ生成発言の並び）の
   // 最後の発言の後ろに「レビュー結果」ボタンを置く。表示の有無は、その回に
   // 自動レビューが走ったかどうかだけで決まる（現在の ON/OFF には連動しない）。

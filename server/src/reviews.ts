@@ -107,6 +107,13 @@ export async function applyProfileToCharacter(
       opts?.pendingId == null ? undefined : and(
         eq(schema.characters.settingsUpdatedAt, existing.settingsUpdatedAt),
         sql`${schema.characters.sourceJson} IS ${existing.sourceJson}`,
+        sql`${schema.characters.displayName} IS ${existing.displayName}`,
+        sql`${schema.characters.themeColor} IS ${existing.themeColor}`,
+        sql`${schema.characters.voiceProfileJson} IS ${existing.voiceProfileJson}`,
+        sql`${schema.characters.imageBlobKey} IS ${existing.imageBlobKey}`,
+        sql`${schema.characters.imageSha256} IS ${existing.imageSha256}`,
+        sql`${schema.characters.sourceProfileId} IS ${existing.sourceProfileId}`,
+        sql`${schema.characters.sourceUpdatedAt} IS ${existing.sourceUpdatedAt}`,
         sql`exists (select 1 from ${schema.pendingImportUpdates} where ${schema.pendingImportUpdates.id} = ${opts.pendingId})`,
       ),
     ))

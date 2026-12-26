@@ -335,7 +335,7 @@ export function useMessageReveal(args: {
 
   const mountTimeRef = useRef(Date.now());
   const baselineRef = useRef(false);
-  const newestSeqRef = useRef(0);
+  const oldestSeqRef = useRef<number | null>(null);
   const knownIdsRef = useRef<Set<number>>(new Set());
   // この画面で既に出した生成発言。サーバ側の保留情報が少し古くても、
   // 表示済みの吹き出しを再び伏せないために使う。
@@ -822,7 +822,9 @@ export function useMessageReveal(args: {
     }
     baselineRef.current = true;
     setBaselineDone(true);
-    newestSeqRef.current = messages.reduce((max, m) => (m.seq > max ? m.seq : max), 0);
+    oldestSeqRef.current = messages.length
+      ? messages.reduce((min, m) => (m.seq < min ? m.seq : min), messages[0].seq)
+      : null;
     knownIdsRef.current = new Set(messages.map((m) => m.id));
     if (!eligible) return;
     const withheldIds = new Set(args.serverWithheldIds);
@@ -873,17 +875,22 @@ export function useMessageReveal(args: {
     queueRef.current = queueRef.current.filter((s) => currentIds.has(s.id));
     // 会話の全削除などで空になったら基準をリセットする。
     if (!messages.length) {
-      newestSeqRef.current = 0;
+      oldestSeqRef.current = null;
       knownIdsRef.current.clear();
       return;
     }
-    // 上へスクロールして追加された過去の発言（既知の最大 seq 以下）は
+    // 上へスクロールして追加された過去の発言（既知の最小 seq 未満）は
     // 新着として扱わず、即座に knownIdsRef へ登録して二度と拾わない。
-    const newest = newestSeqRef.current;
-    const fresh = messages.filter((m) => !knownIdsRef.current.has(m.id) && m.seq > newest);
+    // 一方で既知の最小 seq 以上の位置で差し替わった再生成発言は拾う。
+    const oldest = oldestSeqRef.current;
+    const fresh = messages.filter(
+      (m) => !knownIdsRef.current.has(m.id) && (oldest === null || m.seq >= oldest),
+    );
     for (const m of messages) {
       knownIdsRef.current.add(m.id);
-      if (m.seq > newestSeqRef.current) newestSeqRef.current = m.seq;
+      if (oldestSeqRef.current === null || m.seq < oldestSeqRef.current) {
+        oldestSeqRef.current = m.seq;
+      }
     }
     if (!fresh.length) return;
     const immediate = fresh.filter((m) => m.selfTyped || m.topic);

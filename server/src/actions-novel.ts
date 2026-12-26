@@ -2741,6 +2741,15 @@ return { ok: true};
 }
 await updateNovel(db, novel.id, patch);
 const fresh = await getNovelOrThrow(db, novel.id);
+// 構想確定済みの作品でも、作品設定から生成に使うAIを変更したら
+// スナップショットのAIも同じ値へ更新し、執筆・推敲の再開から即座に反映させる。
+if ((args.engine !== undefined || args.model !== undefined) && fresh.confirmedPlanId != null) {
+  const ai = await resolveNovelAi(db, fresh);
+  await db
+    .update(schema.novelSnapshots)
+    .set({ engine: ai.engine, model: ai.model })
+    .where(eq(schema.novelSnapshots.novelId, fresh.id));
+}
 if (fresh.status === "writing" && args.interval_kind === "immediate") {
 await kickWriting(db, fresh);
 ctx.invalidateQueries();
@@ -2962,6 +2971,7 @@ const payload = JSON.parse(last.payloadJson || "{}") as Record<string, unknown>;
 delete payload.json_fix;
 delete payload.auto_retry;
 delete payload.retry_feedback;
+delete payload.input_incomplete_streak;
 return payload;
 } catch {
 return {};

@@ -33,20 +33,23 @@ export class InputIncompleteError extends Error {
   }
 }
 
-// 入力不備の申告とみなす表現。作品本文そのものの欠落を指摘する
-// 正当な問題点（「シーンの結末が欠落している」等）を拾わないよう、
-// 入力・プロンプト・検査対象本文の欠落に限定する。
+// // 入力不備の申告とみなす表現。作品本文そのものの欠落を指摘する
+// 正当な問題点（「シーンの結末が欠落している」等）や CLI の
+// 無関係なエラー（stderr truncated 等）を拾わないよう、入力・
+// プロンプト・検査対象本文の欠落に限定する。
 const INPUT_INCOMPLETE_PATTERNS: RegExp[] = [
   /<truncated\s+\d+\s*bytes>/i,
-  /\btruncated\b/i,
+  /(?:input|prompt|payload|context|manuscript|text)\s*(?:was|is|got|appears)?\s*truncated/i,
+  /truncated\s+(?:input|prompt|payload|context|manuscript)/i,
   /input_incomplete/i,
-  /切り詰め/,
+  /(?:入力|プロンプト|本文|原稿|テキスト)が?[^。\n]{0,20}切り詰め/,
   /入力(プロンプト)?の末尾が?[^。\n]{0,30}(途切れ|切れ|欠落)/,
   /プロンプトが(途中で)?(切れ|途切れ)/,
   /(検査対象|対象シーン|対象)の?本文が(渡されて|提供されて|届いて|含まれて)い(ない|ません)/,
   /本文が(渡されて|提供されて|届いて)い(ない|ません)[^。\n]{0,40}(ため|点検|確認|実施|できません)/,
   /(検査対象|対象シーン)[^。\n]{0,40}本文が(欠落|ありません|ない)/,
-  /入力不備/,
+  /===入力不備===/,
+  /入力不備(?:のため|により|で|です|が)/,
   /入力が(途中で)?(切れ|途切れ|欠落)/,
 ];
 
@@ -63,15 +66,16 @@ export function isInputIncompleteText(text: string): boolean {
  */
 export function detectInputIncompleteOutput(output: string): string | null {
   const trimmed = output.trim();
-  // コードフェンス付きでも拾えるよう、最初の { から最後の } を試す。
   // 本文・要約を含む正規のシーン出力内に登場する申告文やJSONは作中の文章。
   if (/^===(?:シーン[0-9]+|意図|修正なし)===/u.test(trimmed)) return null;
-  const start = trimmed.indexOf("{");
-  const end = trimmed.lastIndexOf("}");
-  if (start >= 0 && end > start) {
+  // 全体がJSON（またはコードフェンス付きJSON）として解釈できる時だけ
+  // JSON 経路で判定する。短い断り文の中にJSON断片が引用されている場合は
+  // 下の申告文判定へ落とす。
+  const fenced = trimmed.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+  if (fenced.startsWith("{") && fenced.endsWith("}")) {
     try {
-      const parsed = JSON.parse(trimmed.slice(start, end + 1)) as Record<string, unknown>;
-      if (parsed && typeof parsed === "object") {
+      const parsed = JSON.parse(fenced) as Record<string, unknown>;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         if (parsed.status === "input_incomplete") {
           const note = typeof parsed.note === "string" && parsed.note.trim() ? parsed.note.trim() : "";
           return note || "入力不備（status: input_incomplete）が報告されました";
@@ -121,32 +125,36 @@ export function truncateMiddleUtf8(text: string, maxBytes: number): string {
 function sliceUtf8(text: string, maxBytes: number): string {
   const bytes = encoder.encode(text);
   if (bytes.length <= maxBytes) return text;
-  return decoder.decode(bytes.slice(0, maxBytes)).replace(/�+$/u, "");
+  return decoder.decode(bytes.slice(0, maxBytes)).replace(/\uFFFD+$/u, "");
 }
 
 function sliceUtf8Tail(text: string, maxBytes: number): string {
   const bytes = encoder.encode(text);
   if (bytes.length <= maxBytes) return text;
-  return decoder.decode(bytes.slice(bytes.length - maxBytes)).replace(/^�+/u, "");
+  return decoder.decode(bytes.slice(bytes.length - maxBytes)).replace(/^\uFFFD+/u, "");
 }
 
 type Section = { heading: string; text: string; priority: number };
+
+const PLAN_PRIMARY_KINDS = new Set(["plan_review", "plan_critique", "style_design"]);
 
 /**
  * 節の見出しからトリミング優先度を決める。数値が小さい節から先に
  * 省略する。検査対象本文・直前の末尾・問題点・利用者指示など、
  * 工程の成立に必須の節は Infinity（切らない）。
- * 優先順位は Gemini 案の構成順（本文 > 作品メモ・分量 > 登場キャラ
- * 設定 > 要約 > 構想）の逆順に合わせる。
+ * 優先順位は構成順（本文 > 作品メモ・分量 > 登場キャラ設定 > 要約 > 構想）の逆順に合わせる。
+ * 構想レビュー・批評・文体設計では構想自体が主対象のため保護する。
  */
-function sectionPriority(heading: string): number {
+function sectionPriority(heading: string, workKind?: string): number {
   const h = heading;
   if (
     /検査対象|直前の末尾|直前シーンの全文|前のシーンの末尾|次のシーンの冒頭|修正するシーン|今回書く範囲|この場面の前提|問題点|利用者からの指示|ユーザーの指摘|編集者の指摘|今回シーン割り|調べる事柄|機械計測|作品の条件/.test(h)
   ) {
     return Number.POSITIVE_INFINITY;
   }
-  if (/構想/.test(h)) return 10;
+  if (/構想/.test(h)) {
+    return workKind && PLAN_PRIMARY_KINDS.has(workKind) ? Number.POSITIVE_INFINITY : 10;
+  }
   if (/要約|これまでの流れ/.test(h)) return 20;
   if (/執筆用資料|作品メモ|調査結果/.test(h)) return 30;
   if (/設定|文体の手本|文体設計|文体見本/.test(h)) return 40;
@@ -155,14 +163,14 @@ function sectionPriority(heading: string): number {
   return 70;
 }
 
-function splitSections(user: string): Section[] {
+function splitSections(user: string, workKind?: string): Section[] {
   const lines = user.split("\n");
   const sections: Section[] = [];
   let heading = "";
   let buf: string[] = [];
   const flush = () => {
     if (buf.length || heading) {
-      sections.push({ heading, text: buf.join("\n"), priority: sectionPriority(heading) });
+      sections.push({ heading, text: buf.join("\n"), priority: sectionPriority(heading, workKind) });
     }
   };
   for (const line of lines) {
@@ -193,16 +201,18 @@ export function fitPromptToByteLimit(
   system: string,
   user: string,
   limit: number = PROMPT_BYTE_LIMIT,
+  workKind?: string,
 ): { system: string; user: string; bytes: number; trimmed: boolean } {
   const total = () => utf8Bytes(system) + utf8Bytes(user);
   if (total() <= limit) return { system, user, bytes: total(), trimmed: false };
   if (user.trimStart().startsWith("{")) {
     return { system, user, bytes: total(), trimmed: false };
   }
-  const sections = splitSections(user);
+  const sections = splitSections(user, workKind);
   const systemBytes = utf8Bytes(system);
   const separators = Math.max(0, sections.length - 1); // "\n" 連結分
   let excess = systemBytes + separators + sections.reduce((sum, s) => sum + utf8Bytes(s.text), 0) - limit;
+  const markerBytes = utf8Bytes(OMISSION_MARKER);
   // 優先度の低い順（同順位は後ろの節から）に、各節を必要な分だけ縮める。
   const order = sections
     .map((s, i) => ({ s, i }))
@@ -211,12 +221,29 @@ export function fitPromptToByteLimit(
   for (const { s } of order) {
     if (excess <= 0) break;
     const before = utf8Bytes(s.text);
-    // 見出し行は残す。節全体を消す場合も見出し＋省略注記だけにする。
-    const headingLine = s.text.split("\n", 1)[0] ?? "";
-    const minBytes = utf8Bytes(headingLine) + utf8Bytes(OMISSION_MARKER) + 30;
-    const target = Math.max(minBytes, before - excess);
-    if (target >= before) continue;
-    s.text = truncateMiddleUtf8(s.text, target);
+    // 見出し行と本文を分離し、見出し行は切らずに必ず残す。
+    // 本文を削り切る場合も「見出し＋省略注記」を必ず残す。
+    const nl = s.text.indexOf("\n");
+    const hasHeading = s.heading !== "" && nl >= 0;
+    if (hasHeading) {
+      const headingLine = s.text.slice(0, nl);
+      const body = s.text.slice(nl + 1);
+      const headingBytes = utf8Bytes(headingLine);
+      const minBytes = headingBytes + markerBytes;
+      const target = Math.max(minBytes, before - excess);
+      if (target >= before) continue;
+      const bodyBudget = target - headingBytes - 1; // "\n" 分
+      if (bodyBudget <= markerBytes + 60) {
+        s.text = `${headingLine}${OMISSION_MARKER.trimEnd()}`;
+      } else {
+        s.text = `${headingLine}\n${truncateMiddleUtf8(body, bodyBudget)}`;
+      }
+    } else {
+      const minBytes = markerBytes + 61;
+      const target = Math.max(minBytes, before - excess);
+      if (target >= before) continue;
+      s.text = truncateMiddleUtf8(s.text, target);
+    }
     excess -= before - utf8Bytes(s.text);
   }
   const fitted = sections.map((s) => s.text).join("\n");

@@ -1125,10 +1125,12 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
             <span className="mt-1.5 block truncate text-sm font-bold" style={{ color: "var(--text)" }}>
               {n.title || T.novel.untitled}
             </span>
-            <span className="mt-1 flex flex-wrap items-center gap-1">
-              {statusBadge(n.status)}
-              {n.awaiting_confirmation && awaitingConfirmationBadge()}
-            </span>
+            {(n.status !== "done" || n.awaiting_confirmation) && (
+              <span className="mt-1 flex flex-wrap items-center gap-1">
+                {n.status !== "done" && statusBadge(n.status)}
+                {n.awaiting_confirmation && awaitingConfirmationBadge()}
+              </span>
+            )}
             <span className="mt-1 block truncate text-xs" style={{ color: "var(--dim)" }}>
               {tierLabel(n.length_tier, n.status, n.body_chars)}
               {n.total_scenes > 0 && (

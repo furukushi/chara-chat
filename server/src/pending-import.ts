@@ -60,16 +60,32 @@ function categoryPathsText(paths: string[][]): string {
 function normalizeCategoryPaths(raw: unknown): string[][] | null {
   if (!Array.isArray(raw)) return null;
   const paths: string[][] = [];
+  const seen = new Set<string>();
   for (const p of raw) {
     if (!Array.isArray(p) || p.length === 0) continue;
     const segs = p.filter((s): s is string => typeof s === "string" && s.trim() !== "").map((s) => s.trim());
-    if (segs.length === p.length && segs.length > 0) paths.push(segs);
+    if (segs.length === p.length && segs.length > 0) {
+      const k = JSON.stringify(segs);
+      if (!seen.has(k)) {
+        seen.add(k);
+        paths.push(segs);
+      }
+    }
   }
   return paths;
 }
 
 function sortedPaths(paths: string[][]): string {
-  return JSON.stringify([...paths].map((p) => JSON.stringify(p)).sort());
+  return JSON.stringify([...new Set(paths.map((p) => JSON.stringify(p)))].sort());
+}
+
+function canonicalJson(v: unknown): string {
+  if (v === null || typeof v !== "object") return JSON.stringify(v);
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`;
+  const entries = Object.entries(v as Record<string, unknown>)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, val]) => `${JSON.stringify(k)}:${canonicalJson(val)}`);
+  return `{${entries.join(",")}}`;
 }
 
 /**
@@ -147,7 +163,7 @@ export function diffImportProfile(args: {
     } catch {
       current = null;
     }
-    if (JSON.stringify(current ?? null) !== JSON.stringify(vp)) {
+    if (canonicalJson(current ?? null) !== canonicalJson(vp)) {
       diff.push({
         path: "voice_profile",
         before: current ? JSON.stringify(current, null, 2) : "（なし）",
@@ -164,7 +180,9 @@ async function currentCategoryPaths(db: Db, characterId: number): Promise<string
     allCategoryRows(db),
     categoryIdsByCharacter(db, [characterId]),
   ]);
-  return (catMap.get(characterId) ?? []).map((id) => categoryNamePath(catRows, id));
+  return (catMap.get(characterId) ?? [])
+    .map((id) => categoryNamePath(catRows, id))
+    .filter((p) => p.length > 0);
 }
 
 // 既読・お気に入りなど、取り込みで書き換えない状態は比較から外す。
@@ -180,10 +198,12 @@ export async function pendingImportMatches(db: Db, pending: PendingImportRow, ch
   return !!pending.baseHash && pending.baseHash === await importBaseHash(character, await currentCategoryPaths(db, character.id));
 }
 
-/** 取り込み待ち行と、控えた画像blobを消す。 */
+/** 取り込み待ち行と、控えた画像blobを消す。キャラが現在参照中のblobは決して消さない。 */
 async function deletePendingRow(ctx: Ctx, db: Db, row: PendingImportRow, keepImageBlob = false) {
   await db.delete(schema.pendingImportUpdates).where(eq(schema.pendingImportUpdates.id, row.id));
   if (row.imageBlobKey && !keepImageBlob) {
+    const live = await findCharacter(db, row.characterId);
+    if (live?.imageBlobKey === row.imageBlobKey) return;
     try {
       await ctx.blobs.delete(row.imageBlobKey);
     } catch {
@@ -287,7 +307,7 @@ export async function stagePendingImport(
       }
       if (!existing.imageBlobKey || sha !== currentSha) {
         imageChanged = true;
-        const key = `pending-import-image/${existing.id}-${Date.now()}`;
+        const key = `pending-import-image/${existing.id}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
         await ctx.blobs.put(key, bytes, { contentType: mime });
         stagedImage = { key, sha256: sha };
       }
@@ -326,15 +346,27 @@ export async function stagePendingImport(
     }
     if (prev) await deletePendingRow(ctx, db, prev);
     // 変更なし: 版の記録だけ進め、次回の一括取り込みで再判定しない。
-    await db
-      .update(schema.characters)
-      .set({
-        ...(parts.sourceProfileId ? { sourceProfileId: parts.sourceProfileId } : {}),
-        ...(parts.sourceUpdatedAt ? { sourceUpdatedAt: parts.sourceUpdatedAt } : {}),
-      })
-      .where(eq(schema.characters.id, existing.id));
+    const versionSet = {
+      ...(parts.sourceProfileId ? { sourceProfileId: parts.sourceProfileId } : {}),
+      ...(parts.sourceUpdatedAt ? { sourceUpdatedAt: parts.sourceUpdatedAt } : {}),
+    };
+    if (Object.keys(versionSet).length > 0) {
+      await db
+        .update(schema.characters)
+        .set(versionSet)
+        .where(eq(schema.characters.id, existing.id));
+    }
     return { status: "unchanged", pendingId: null, diff };
   }
+
+  const validFallbackImageBase64 = (() => {
+    for (const cand of [opts.imageBase64, thumbBase64]) {
+      if (!cand) continue;
+      const b = new Uint8Array(Buffer.from(cand, "base64"));
+      if (b.length > 0 && b.length <= IMAGE_FETCH_MAX_BYTES && validImageMime(b)) return cand;
+    }
+    return "";
+  })();
 
   const values = {
     baseHash: await importBaseHash(existing, paths),
@@ -346,33 +378,37 @@ export async function stagePendingImport(
     // 画像差分がある時だけ承認時の再取得先を持つ。差分が無い画像は
     // 承認でも触れない（調整済みの切り抜き・配置を保持する）。
     imageUrl: imageChanged && !stagedImage ? (imageUrl ?? "") : "",
-    imageBase64: imageChanged && !stagedImage ? (opts.imageBase64 ?? thumbBase64 ?? "") : "",
+    imageBase64: imageChanged && !stagedImage ? validFallbackImageBase64 : "",
     imageBlobKey: stagedImage?.key ?? null,
     imageSha256: stagedImage?.sha256 ?? null,
     batchId: opts.batchId ?? null,
     updatedAt: new Date(),
   };
   let pendingId: number;
-  if (prev) {
-    // 差分画面を開いたまま別の候補に更新されても、古いIDで新しい内容を承認させない。
+  try {
+    // 同時取り込みによる UNIQUE(character_id) 競合を防ぎつつ、
+    // 差分画面を開いたまま別候補に更新されても古いIDで承認させない。
     const [, inserted] = await db.batch([
-      db.delete(schema.pendingImportUpdates).where(eq(schema.pendingImportUpdates.id, prev.id)),
+      db.delete(schema.pendingImportUpdates).where(eq(schema.pendingImportUpdates.characterId, existing.id)),
       db.insert(schema.pendingImportUpdates).values(values).returning({ id: schema.pendingImportUpdates.id }),
     ]);
     pendingId = inserted[0]!.id;
-    if (prev.imageBlobKey && prev.imageBlobKey !== stagedImage?.key) {
+  } catch (e) {
+    if (stagedImage) {
       try {
-        await ctx.blobs.delete(prev.imageBlobKey);
+        await ctx.blobs.delete(stagedImage.key);
       } catch {
         /* ignore */
       }
     }
-  } else {
-    const ins = await db
-      .insert(schema.pendingImportUpdates)
-      .values(values)
-      .returning({ id: schema.pendingImportUpdates.id });
-    pendingId = ins[0]!.id;
+    throw e;
+  }
+  if (prev?.imageBlobKey && prev.imageBlobKey !== stagedImage?.key && prev.imageBlobKey !== existing.imageBlobKey) {
+    try {
+      await ctx.blobs.delete(prev.imageBlobKey);
+    } catch {
+      /* ignore */
+    }
   }
   return { status: "pending", pendingId, diff };
 }
@@ -448,15 +484,21 @@ export async function rejectPendingImport(
   const pending = rows[0];
   if (!pending) throw new Error("取り込み待ちが見つかりません（既に処理済みの可能性があります）");
   const character = await findCharacter(db, pending.characterId);
+  if (!character) {
+    await deletePendingRow(ctx, db, pending);
+    throw new Error("対象のキャラクターが見つかりません");
+  }
+  const versionSet = {
+    ...(pending.sourceProfileId ? { sourceProfileId: pending.sourceProfileId } : {}),
+    ...(pending.sourceUpdatedAt ? { sourceUpdatedAt: pending.sourceUpdatedAt } : {}),
+  };
+  if (Object.keys(versionSet).length > 0) {
+    await db
+      .update(schema.characters)
+      .set(versionSet)
+      .where(eq(schema.characters.id, character.id));
+  }
   await deletePendingRow(ctx, db, pending);
-  if (!character) throw new Error("対象のキャラクターが見つかりません");
-  await db
-    .update(schema.characters)
-    .set({
-      ...(pending.sourceProfileId ? { sourceProfileId: pending.sourceProfileId } : {}),
-      ...(pending.sourceUpdatedAt ? { sourceUpdatedAt: pending.sourceUpdatedAt } : {}),
-    })
-    .where(eq(schema.characters.id, character.id));
   await addAppLog(
     db,
     "import",

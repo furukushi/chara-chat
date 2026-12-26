@@ -732,6 +732,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   );
   // 全件は書き出しと分割取得の失敗時に限る。
   const [fullHomeWanted, setFullHomeWanted] = useState(false);
+  const [scheduleSheet, setScheduleSheet] = useState<{ mode: "create" } | { mode: "edit"; schedule: ScheduleItem } | null>(null);
   const home = useQuery({
     queryKey: ["home"],
     queryFn: () => api.listHome({ device_key: deviceKey() }),
@@ -752,8 +753,8 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     // 無効化するため、そちらの最新化は従来通り）。
     staleTime: 15000,
     refetchOnWindowFocus: false,
-    // 書き出しやエラー復旧だけで全件取得を使う。
-    enabled: fullHomeWanted,
+    // 書き出しやエラー復旧、未取得状態での定期送信カテゴリ選択時に全件取得を使う。
+    enabled: fullHomeWanted || (scheduleSheet !== null && !chunkLoad),
   });
   const homeLoaded = fullHomeWanted && home.data != null;
   // 一覧表示直後に表紙30件分の画像デコードが走り、表示消失の
@@ -1134,7 +1135,6 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     ),
   });
   usePersistListSnapshot("schedules", schedulesQuery.data);
-  const [scheduleSheet, setScheduleSheet] = useState<{ mode: "create" } | { mode: "edit"; schedule: ScheduleItem } | null>(null);
   // 全体設定: 返信が届いたらClaudeへ通知する ON/OFF。サーバ側（meta）に保存する。
   // 返信を考えるAI: reply_engine（antigravity / claude / muse / copilot / codex / gemini）と、
   // エンジンごとのモデル antigravity_model / claude_model / codex_model /
@@ -1219,7 +1219,13 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     mutationFn: async (p: { char_sort: CharSort }) => await api.saveListPrefs(p),
   });
   // 表示設定のサーバ値は、全件取得より先に逐次取得の最初の単位でも届く。
-  const serverSort = homeLoaded ? home.data?.char_sort : chunkLoad?.prefs?.sort;
+  // ただし localStorage 控え（initialChunk.load）の値でセッション内の
+  // 並び替えを固定してしまわないよう、サーバ応答のみを反映する。
+  const serverSort = homeLoaded
+    ? home.data?.char_sort
+    : chunkLoad !== initialChunk.load
+      ? chunkLoad?.prefs?.sort
+      : undefined;
   // サーバ保存の並び替えは描画前に反映する（useLayoutEffect）。
   // 描画後だと、初期値の並びで一瞬出てから並び替わるチカつきになる。
   useLayoutEffect(() => {
@@ -1274,8 +1280,10 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     if (homeLoaded && pendingCharExport) {
       setPendingCharExport(false);
       setShowCharExport(true);
+    } else if (pendingCharExport && home.isError) {
+      setPendingCharExport(false);
     }
-  }, [homeLoaded, pendingCharExport]);
+  }, [homeLoaded, pendingCharExport, home.isError]);
 
   // 会話を開く時は、一覧キャッシュの未読をその場で0にしてから遷移する。
   // サーバ側の既読化は会話画面の状態取得でも行われるが、一覧へ戻った時に
@@ -1337,8 +1345,18 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
 
   const deleteChar = useMutation({
     mutationFn: async (id: number) => await api.deleteCharacter({ character_id: id }),
-    onSuccess: () => {
+    onSuccess: (_, id) => {
       clearHomeSnapshots();
+      setChunkLoad((cur) =>
+        cur
+          ? {
+              ...cur,
+              items: cur.items.filter((c) => c.id !== id),
+              total: cur.total !== null ? Math.max(0, cur.total - 1) : null,
+              totalCharacters: cur.totalCharacters !== null ? Math.max(0, cur.totalCharacters - 1) : null,
+            }
+          : cur,
+      );
       setConfirmDeleteChar(null);
       queryClient.invalidateQueries({ queryKey: ["home"] });
     },
@@ -1348,8 +1366,17 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // 場合は、そのエラーを確認ダイアログの下ではなく一覧付近に表示して分かるようにする。
   const deleteGroupFromList = useMutation({
     mutationFn: async (id: number) => await api.deleteGroup({ group_id: id }),
-    onSuccess: () => {
+    onSuccess: (_, id) => {
       clearHomeSnapshots();
+      setGroupChunk((cur) =>
+        cur
+          ? {
+              ...cur,
+              items: cur.items.filter((g) => g.id !== id),
+              total: Math.max(0, cur.total - 1),
+            }
+          : cur,
+      );
       setConfirmDeleteGroup(null);
       setMenuGroup(null);
       setDeleteGroupError("");
@@ -1942,7 +1969,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   );
 
   const sheetCharacters = home.data?.characters ?? chunkLoad?.items ?? [];
-  const sheetCategories = (homeLoaded ? home.data?.categories : chunkLoad?.categories) ?? [];
+  const sheetCategories = home.data?.categories ?? chunkLoad?.categories ?? [];
   const sheets = (
     <>
       {showOtherMenu && (
@@ -2444,9 +2471,10 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
               <div className="relative">
                 {chunkEmpty ? (
                   <p className="mt-4 rounded-3xl p-5 text-sm" style={{ background: "var(--surface)", color: "var(--dim)" }}>
-                    {searchQuery.trim() !== ""
+                    {(chunkLoad?.params.search ?? searchQuery).trim() !== ""
                       ? T.home.searchEmpty
-                      : charFavoritesOnly && categoryFilter === "all"
+                      : (chunkLoad?.params.favoritesOnly ?? charFavoritesOnly) &&
+                          (chunkLoad?.params.categoryFilter ?? categoryFilter) === "all"
                         ? T.home.favoritesOnlyEmptyCharacters
                         : T.home.categoryFilterEmpty}
                   </p>
@@ -2502,9 +2530,15 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
               // 「読み込み中」を重ねる（操作は妨げない）。
               <div className="relative">
                 {groupChunk.total === 0 ? (
-                  <p className="mt-3 text-sm" style={{ color: "var(--dim)" }}>
-                    {groupFavoritesOnly ? T.home.favoritesOnlyEmpty : T.home.noGroups}
-                  </p>
+                  groupChunk.favoritesOnly ? (
+                    <p className="mt-3 rounded-3xl p-5 text-sm" style={{ background: "var(--surface)", color: "var(--dim)" }}>
+                      {T.home.favoritesOnlyEmpty}
+                    </p>
+                  ) : (
+                    <p className="mt-3 text-sm" style={{ color: "var(--dim)" }}>
+                      {T.home.noGroups}
+                    </p>
+                  )
                 ) : (
                   <>
                     <div className="mt-3 flex flex-col gap-3">
@@ -2569,6 +2603,11 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
             onEdit={(s) => setScheduleSheet({ mode: "edit", schedule: s })}
           />
           </>
+        )}
+        {homeTab !== "novel" && (
+          <p className="mt-10 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+            {T.home.footerNote}
+          </p>
         )}
         {homeTab === "novel" && (
           <NovelListSection

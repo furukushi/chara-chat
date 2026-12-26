@@ -359,9 +359,9 @@ export const groupActions = {
           guestInfoById.set(gc.id, { image_url: await charImageUrl(ctx, gc), theme_color: gc.themeColor });
         }
       }
-      const settings = readVoiceSettings(db);
+      const settings = await readVoiceSettings(db);
       const voiceWithhold = await voiceAutoplayWithholdForTarget(ctx, db, {
-        settings,
+        settings: Promise.resolve(settings),
         targetKind: "group",
         targetId: g.id,
         voiceMode: g.voiceMode,
@@ -389,7 +389,7 @@ export const groupActions = {
       const segDates = segmentDateLabels(msgs);
       // 音声ボタンが出る見込みの発言（スケルトン表示用）。
       const voiceButtonMessageIds = await voiceButtonExpectedMessageIds(
-        db, "group", g, msgs, await settings, speakerChars,
+        db, "group", g, msgs, settings, speakerChars,
       );
       return {
         has_older: window.more,

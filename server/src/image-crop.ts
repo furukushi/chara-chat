@@ -58,6 +58,7 @@ export function withProfileImageCrop(
   sourceUrl?: string,
 ): Record<string, unknown> {
   const imgs = (Array.isArray(profile["images"]) ? (profile["images"] as unknown[]) : []).slice();
+  if (imgs.length === 0 && !crop && !sourceUrl) return profile;
   const idx = primaryImageIndex(profile);
   const targetIdx = idx >= 0 ? idx : 0;
   const entry: Record<string, unknown> = { ...objVal(imgs[targetIdx]) };
@@ -76,7 +77,7 @@ export function withProfileImageCrop(
  * （アバター管理側の書き出しに crop が含まれない場合に、再取り込みで
  * 範囲が消えないようにするため。voice_profile / categories と同じ保持
  * 規則）。保持するのは、取り込み元の代表画像が既存の範囲の元URL
- * （file）と一致する時だけ。保持したら true。
+ * （file または url）と一致する時だけ。保持したら true。
  */
 export function preserveProfileImageCropIfAbsent(
   incoming: Record<string, unknown>,
@@ -89,8 +90,11 @@ export function preserveProfileImageCropIfAbsent(
   const incomingIdx = primaryImageIndex(incoming);
   if (existingIdx < 0 || incomingIdx < 0) return false;
   const existingEntry = objVal((existing["images"] as unknown[])[existingIdx]);
-  const sourceUrl = existingEntry["file"];
-  if (typeof sourceUrl !== "string" || !sourceUrl) return false;
+  const sourceUrl =
+    (typeof existingEntry["file"] === "string" && existingEntry["file"]) ||
+    (typeof existingEntry["url"] === "string" && existingEntry["url"]) ||
+    "";
+  if (!sourceUrl) return false;
   if (!cropAppliesToUrl(incoming, sourceUrl)) return false;
   const imgs = (incoming["images"] as unknown[]).slice();
   imgs[incomingIdx] = { ...objVal(imgs[incomingIdx]), crop: existingCrop };

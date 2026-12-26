@@ -2333,10 +2333,10 @@ export async function voiceButtonExpectedMessageIds(
         .where(eq(schema.mobVoiceAssignments.groupId, group.id))
     : [];
   const mobAssignmentByName = new Map(mobAssignments.map((a) => [a.speakerName, a]));
+  const mobOverrides = group ? (parseJsonRecord(group.voiceOverridesJson) ?? {}) : {};
   const mobExpected = (speakerName: string): boolean => {
     if (!group || group.mobVoice === "skip") return false;
-    const overrides = parseJsonRecord(group.voiceOverridesJson) ?? {};
-    const overrideId = strVal(overrides[speakerName]);
+    const overrideId = strVal(mobOverrides[speakerName]);
     if (overrideId) return voiceIds.has(overrideId);
     const assigned = mobAssignmentByName.get(speakerName);
     if (assigned) {
@@ -2349,8 +2349,10 @@ export async function voiceButtonExpectedMessageIds(
       (r) => r.purpose === "mob" && r.voiceId !== "" && voiceIds.has(r.voiceId),
     );
   };
+  // getVoiceState は最新1000件までしか返さないため、期待IDも同じ上限に揃える。
+  const targetMessages = messages.length > 1000 ? messages.slice(-1000) : messages;
   const expected: number[] = [];
-  for (const message of messages) {
+  for (const message of targetMessages) {
     let shows = false;
     if (targetKind === "chat") {
       const m = message as MessageRow;

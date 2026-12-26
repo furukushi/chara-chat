@@ -397,13 +397,13 @@ body:has(.sheet-overlay, [aria-modal="true"]) {
     transform: scale(0.97);
   }
 }
-.sheet-overlay > * {
+.sheet-overlay > :not(.sheet-overlay):not([aria-modal="true"]) {
   animation: sheet-panel-in 200ms var(--ease-out);
   overscroll-behavior: contain;
   touch-action: auto;
 }
 @media (prefers-reduced-motion: reduce) {
-  .sheet-overlay > * {
+  .sheet-overlay > :not(.sheet-overlay):not([aria-modal="true"]) {
     animation-name: sheet-fade-in;
   }
 }

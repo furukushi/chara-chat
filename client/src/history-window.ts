@@ -37,7 +37,7 @@ export function useOlderMessages(
 
   function onScroll() {
     const top = scroll.current?.scrollTop ?? 0;
-    if (top < previousTop.current && top < 180) load();
+    if ((top < previousTop.current || top === 0) && top < 180) load();
     previousTop.current = top;
   }
   return { load, onScroll };

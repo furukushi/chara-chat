@@ -1070,7 +1070,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   const [showFlavors, setShowFlavors] = useState(false);
   const [showGroupAutoTopic, setShowGroupAutoTopic] = useState(false);
   const [showVoiceSettings, setShowVoiceSettings] = useState(false);
-  const voice = useVoiceState("group", groupId, state.data?.messages[0]?.seq ?? (state.data ? 0 : undefined));
+  const voice = useVoiceState("group", groupId, state.data?.messages[0]?.seq);
   const [reviewMode, setReviewMode] = useState(false);
   const [selectedReviewId, setSelectedReviewId] = useState<number | null>(null);
   const [reviewError, setReviewError] = useState("");
@@ -1391,12 +1391,21 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
       markGroupReadMutate(visibleUptoSeq);
     }
   }, [visibleUptoSeq, markGroupReadMutate]);
+  const newestVisibleSeq = useMemo(() => {
+    let max = 0;
+    for (const m of data?.messages ?? []) {
+      if (!reveal.hiddenIds.has(m.id) && m.seq > max) max = m.seq;
+    }
+    return max;
+  }, [data?.messages, reveal.hiddenIds]);
+  const prevNewestSeqRef = useRef(0);
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || !state.data) return;
     if (!initialScrollDoneRef.current) {
       initialScrollDoneRef.current = true;
       prevMsgCountRef.current = visibleCount;
+      prevNewestSeqRef.current = newestVisibleSeq;
       if (unreadFromSeq != null && dividerRef.current) {
         const target = dividerRef.current;
         const delta = target.getBoundingClientRect().top - el.getBoundingClientRect().top;
@@ -1406,13 +1415,15 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
       el.scrollTop = el.scrollHeight;
       return;
     }
-    if (visibleCount !== prevMsgCountRef.current || showTyping) {
-      prevMsgCountRef.current = visibleCount;
+    const grewAtBottom = newestVisibleSeq > prevNewestSeqRef.current;
+    prevMsgCountRef.current = visibleCount;
+    prevNewestSeqRef.current = newestVisibleSeq;
+    if (grewAtBottom || showTyping) {
       if (el.scrollHeight - el.scrollTop - el.clientHeight < 480) {
         el.scrollTop = el.scrollHeight;
       }
     }
-  }, [visibleCount, showTyping, state.data, unreadFromSeq]);
+  }, [visibleCount, newestVisibleSeq, showTyping, state.data, unreadFromSeq]);
   // なりきり中のキャラ（未設定・削除済みの場合は null）。
   const roleplayMember =
     data && data.roleplay_character_id != null ? memberById.get(data.roleplay_character_id) ?? null : null;

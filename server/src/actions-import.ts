@@ -441,7 +441,7 @@ export const importActions = {
     }> {
       const db = getDb(ctx);
       const r = await approvePendingImport(ctx, db, args.id);
-      const remaining = (await listPendingImportRows(db)).length;
+      const remaining = (await listPendingImportRows(db)).filter((row) => row.displayName != null).length;
       ctx.invalidateQueries();
       return {
         ok: true,
@@ -470,7 +470,7 @@ export const importActions = {
     }> {
       const db = getDb(ctx);
       const r = await rejectPendingImport(ctx, db, args.id);
-      const remaining = (await listPendingImportRows(db)).length;
+      const remaining = (await listPendingImportRows(db)).filter((row) => row.displayName != null).length;
       ctx.invalidateQueries();
       return { ok: true, character_id: r.characterId, display_name: r.displayName, remaining };
     },
@@ -478,7 +478,7 @@ export const importActions = {
 
   approveAllPendingImports: defineAction({
     description: "取り込み待ちを全て承認し、各キャラへ設定・カテゴリ・画像の変更を取り入れます。1件の失敗で全体は止めず、失敗したキャラ名と理由を failures に返します（失敗分は取り込み待ちに残ります）。",
-    request: z.object({ ids: z.array(z.number().int().positive()).optional() }),
+    request: z.object({ ids: z.array(z.number().int().positive()).max(500).optional() }),
     response: z.object({
       ok: z.literal(true),
       approved: z.number(),
@@ -497,7 +497,9 @@ export const importActions = {
     }> {
       const db = getDb(ctx);
       const selected = args.ids ? new Set(args.ids) : null;
-      const rows = (await listPendingImportRows(db)).filter(row => !selected || selected.has(row.id));
+      const rows = (await listPendingImportRows(db)).filter(
+        (row) => row.displayName != null && (!selected || selected.has(row.id)),
+      );
       let approved = 0;
       let imageFailed = 0;
       const failures: { name: string; reason: string }[] = [];
@@ -513,7 +515,7 @@ export const importActions = {
           });
         }
       }
-      const remaining = (await listPendingImportRows(db)).length;
+      const remaining = (await listPendingImportRows(db)).filter((row) => row.displayName != null).length;
       ctx.invalidateQueries();
       return { ok: true, approved, image_failed_count: imageFailed, remaining, failures };
     },
@@ -521,7 +523,7 @@ export const importActions = {
 
   rejectAllPendingImports: defineAction({
     description: "取り込み待ちを全て却下します。どのキャラも設定・カテゴリ・画像を変更せず、同じ版は次回の一括取り込みで再表示されません。",
-    request: z.object({ ids: z.array(z.number().int().positive()).optional() }),
+    request: z.object({ ids: z.array(z.number().int().positive()).max(500).optional() }),
     response: z.object({
       ok: z.literal(true),
       rejected: z.number(),
@@ -536,7 +538,9 @@ export const importActions = {
     }> {
       const db = getDb(ctx);
       const selected = args.ids ? new Set(args.ids) : null;
-      const rows = (await listPendingImportRows(db)).filter(row => !selected || selected.has(row.id));
+      const rows = (await listPendingImportRows(db)).filter(
+        (row) => row.displayName != null && (!selected || selected.has(row.id)),
+      );
       let rejected = 0;
       const failures: { name: string; reason: string }[] = [];
       for (const row of rows) {
@@ -550,7 +554,7 @@ export const importActions = {
           });
         }
       }
-      const remaining = (await listPendingImportRows(db)).length;
+      const remaining = (await listPendingImportRows(db)).filter((row) => row.displayName != null).length;
       ctx.invalidateQueries();
       return { ok: true, rejected, remaining, failures };
     },

@@ -119,10 +119,11 @@ function ImportApprovalSheet({
     mutationFn: async (item: PendingItem) => await api.approvePendingImport({ id: item.id }),
     onSuccess: (r) => {
       invalidate();
-      if (r.image_status === "failed_kept_existing" || r.image_status === "failed") {
+      const imageFailed = r.image_status === "failed_kept_existing" || r.image_status === "failed";
+      if (imageFailed) {
         setNotice(T.importApproval.imageFailedNote(r.display_name));
       }
-      if (r.remaining === 0) onClose();
+      if (r.remaining === 0 && !imageFailed) onClose();
     },
     onError: (e) => setError(errMsg(e, T.importApproval.approveFailed)),
   });
@@ -233,31 +234,33 @@ export function ImportApprovalCell() {
   usePersistListSnapshot("pending-imports", pending.data);
   const [open, setOpen] = useState(false);
   const items = pending.data?.items ?? [];
-  if (items.length === 0) return null;
+  if (items.length === 0 && !open) return null;
   return (
     <>
-      <div
-        className="mt-3 flex w-full items-center gap-3 rounded-2xl px-4 py-3"
-        style={{ background: "var(--danger-soft)", border: "1px solid var(--danger)" }}
-      >
-        <button
-          type="button"
-          aria-label={T.importApproval.cellAria(items.length)}
-          onClick={() => setOpen(true)}
-          className="min-w-0 flex-1 text-left text-sm font-bold"
-          style={{ color: "var(--danger)" }}
+      {items.length > 0 && (
+        <div
+          className="mt-3 flex w-full items-center gap-3 rounded-2xl px-4 py-3"
+          style={{ background: "var(--danger-soft)", border: "1px solid var(--danger)" }}
         >
-          {T.importApproval.cellText(items.length)}
-        </button>
-        <button
-          type="button"
-          onClick={() => setOpen(true)}
-          className="shrink-0 rounded-full px-4 py-1.5 text-sm font-bold text-white"
-          style={{ background: "var(--danger)" }}
-        >
-          {T.importApproval.cellButton}
-        </button>
-      </div>
+          <button
+            type="button"
+            aria-label={T.importApproval.cellAria(items.length)}
+            onClick={() => setOpen(true)}
+            className="min-w-0 flex-1 text-left text-sm font-bold"
+            style={{ color: "var(--danger)" }}
+          >
+            {T.importApproval.cellText(items.length)}
+          </button>
+          <button
+            type="button"
+            onClick={() => setOpen(true)}
+            className="shrink-0 rounded-full px-4 py-1.5 text-sm font-bold text-white"
+            style={{ background: "var(--danger)" }}
+          >
+            {T.importApproval.cellButton}
+          </button>
+        </div>
+      )}
       {open && <ImportApprovalSheet items={items} onClose={() => setOpen(false)} />}
     </>
   );

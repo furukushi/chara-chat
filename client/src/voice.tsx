@@ -10,7 +10,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { bytesToBase64, fileToBase64 } from "@hatch/space-sdk/client";
 import { api } from "./api";
 import type { ApiResponse } from "./api";
@@ -124,6 +124,7 @@ export function useVoiceState(targetKind: "chat" | "group", targetId: number, fr
     queryKey: ["voice-state", targetKind, targetId, fromSeq],
     enabled: fromSeq !== undefined,
     queryFn: () => api.getVoiceState({ target_kind: targetKind, target_id: targetId, from_seq: fromSeq }),
+    placeholderData: keepPreviousData,
     refetchInterval: (q) => {
       const items = q.state.data?.items ?? [];
       return items.some((i) => i.status === "queued" || i.status === "running") ? 3000 : 15000;
@@ -1162,6 +1163,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
       // （間のタイマー自身から呼ばれた場合もここで消える）。
       clearGap();
       stopSe();
+      audio.pause();
       levelEnvelopeRef.current = null;
       // 別の項目へ移る時は、前のSEの一時停止位置の控えを捨てる。
       if (sePausedRef.current && sePausedRef.current.key !== item.key) {
@@ -2108,8 +2110,12 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
       <audio
         ref={audioRef}
         preload="auto"
-        onPlay={() => setPlaying(true)}
+        onPlay={() => {
+          if (audioBoundTokenRef.current !== tokenRef.current) return;
+          setPlaying(true);
+        }}
         onPause={() => {
+          if (audioBoundTokenRef.current !== tokenRef.current) return;
           // 連続再生の間は再生中表示を保つ（終わった直後の pause で
           // 停止表示へ戻さない）。停止時は先に間を取り消してから
           // pause するため、ここは通常通り効く。
@@ -2121,7 +2127,10 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
             setPlaying(false);
           }
         }}
-        onEnded={onEnded}
+        onEnded={() => {
+          if (audioBoundTokenRef.current !== tokenRef.current) return;
+          onEnded();
+        }}
         onLoadedMetadata={(e) => {
           if (
             seActiveRef.current ||

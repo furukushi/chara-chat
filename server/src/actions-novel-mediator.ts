@@ -598,6 +598,8 @@ async function applyPolishOverallResult(db: Db, novel: NovelRow, work: NovelWork
   const checkedNos = Array.isArray(payload.scene_nos)
     ? payload.scene_nos.filter((n): n is number => typeof n === "number")
     : [];
+  const nextResearchTopics = [...new Set([...data.research_topics, ...researchTopics])];
+  const addedNewResearchTopics = isRecheck && nextResearchTopics.length > data.research_topics.length;
   await updateNovel(db, novel.id, {
     polishData: JSON.stringify({
       ...data,
@@ -607,7 +609,8 @@ async function applyPolishOverallResult(db: Db, novel: NovelRow, work: NovelWork
       recheck_overall_scene_nos: isRecheck
         ? data.recheck_overall_scene_nos.filter((no) => !checkedNos.includes(no))
         : data.recheck_overall_scene_nos,
-      research_topics: [...new Set([...data.research_topics, ...researchTopics])],
+      research_topics: nextResearchTopics,
+      research_done: addedNewResearchTopics ? false : data.research_done,
     }),
   });
   if (novel.failStage === "polish_overall") await clearNovelFail(db, novel.id);
@@ -855,6 +858,26 @@ export const novelMediatorActions = {
         const promptBytes = utf8Bytes(prompt.system) + utf8Bytes(prompt.user);
         if (promptBytes > PROMPT_BYTE_LIMIT) {
           const detail = `入力サイズ超過: プロンプトが${promptBytes}バイトで上限${PROMPT_BYTE_LIMIT}バイトを超えるため、生成を実行しませんでした`;
+          if (work.kind === "research") {
+            await db
+              .update(schema.novelWorkItems)
+              .set({ status: "failed", failReason: "input_too_large", failDetail: detail, finishedAt: new Date() })
+              .where(eq(schema.novelWorkItems.id, work.id));
+            await appendNovelWorkLog(
+              db,
+              work,
+              "失敗",
+              formatFailureLog({
+                reason: "input_too_large",
+                detail,
+                context: novelFailureContext(work),
+                note: "入力サイズ上限を超えたため、リサーチを省略して先へ進みます。",
+              }),
+            );
+            await finishResearch(db, novel, work, null, "", "", detail);
+            invalidateScopedQueries(ctx, [["home"], ["novels"], ["novel"], ["novel-header"], ["novel-detail"], ["novel-plan"], ["queue"]]);
+            continue;
+          }
           await db
             .update(schema.novelWorkItems)
             .set({ status: "failed", failReason: "input_too_large", failDetail: detail, finishedAt: new Date() })

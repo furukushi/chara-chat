@@ -1662,7 +1662,13 @@ const stageLabel = WORK_KIND_LABELS[stage] ?? stage;
 const works = await db
   .select()
   .from(schema.novelWorkItems)
-  .where(and(eq(schema.novelWorkItems.novelId, novel.id), eq(schema.novelWorkItems.kind, stage as NovelWorkRow["kind"])))
+  .where(
+    and(
+      eq(schema.novelWorkItems.novelId, novel.id),
+      eq(schema.novelWorkItems.kind, stage as NovelWorkRow["kind"]),
+      eq(schema.novelWorkItems.status, "failed"),
+    ),
+  )
   .orderBy(asc(schema.novelWorkItems.id));
 const lastWork = works[works.length - 1];
 const payload = lastWork ? parseJsonObjectSafe(lastWork.payloadJson) : {};
@@ -1682,7 +1688,7 @@ switch (stage) {
       ? sceneNos
       : (await novelScenes(db, novel.id)).filter((s) => s.sceneNo > data[untilKey]).slice(0, 3).map((s) => s.sceneNo);
     await updateNovel(db, novel.id, {
-      status: "polishing",
+      ...(novel.status === "paused" ? {} : { status: "polishing" }),
       polishData: JSON.stringify({
         ...data,
         [untilKey]: Math.max(data[untilKey], ...batch, 0),
@@ -1707,7 +1713,7 @@ switch (stage) {
     const sceneId = typeof payload.scene_id === "number" ? payload.scene_id : 0;
     const scene = (await novelScenes(db, novel.id)).find((s) => s.id === sceneId);
     await updateNovel(db, novel.id, {
-      status: "polishing",
+      ...(novel.status === "paused" ? {} : { status: "polishing" }),
       polishData: JSON.stringify({ ...data, fix_queue: data.fix_queue.filter((id) => id !== sceneId) }),
     });
     detail = `シーン${scene?.sceneNo ?? "?"}の修正をスキップしました。本文は変更していません。問題点は推敲履歴に残っています。`;
@@ -1781,6 +1787,10 @@ if (lastWork) await appendNovelWorkLog(db, lastWork, "スキップ", detail);
 const fresh = await getNovelOrThrow(db, novel.id);
 if (stage === "plan_critique") {
   await advanceAfterResearch(db, fresh);
+} else if (stage === "continuity" || stage === "summary") {
+  if (fresh.status === "writing" || fresh.status === "waiting") {
+    await afterSceneProgress(db, fresh);
+  }
 } else if (fresh.status === "writing" || fresh.status === "polishing" || fresh.status === "waiting") {
   await kickWriting(db, fresh);
 }

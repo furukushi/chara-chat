@@ -366,6 +366,14 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
     }
     const input = Buffer.from(args.image_base64, "base64");
     if (input.length === 0 || input.length > 6_000_000) return fail("画像データが不正です");
+    const isSupportedImage =
+      (input.length >= 3 && input[0] === 0xff && input[1] === 0xd8 && input[2] === 0xff) ||
+      (input.length >= 8 && input[0] === 0x89 && input[1] === 0x50 && input[2] === 0x4e && input[3] === 0x47) ||
+      (input.length >= 6 && input[0] === 0x47 && input[1] === 0x49 && input[2] === 0x46 && input[3] === 0x38) ||
+      (input.length >= 12 &&
+        input[0] === 0x52 && input[1] === 0x49 && input[2] === 0x46 && input[3] === 0x46 &&
+        input[8] === 0x57 && input[9] === 0x45 && input[10] === 0x42 && input[11] === 0x50);
+    if (!isSupportedImage) return fail("対応していない画像形式です");
     // 範囲の割合は検証済みの数値だけを固定小数で埋め込む。
     const f = (n: number) => n.toFixed(6);
     // 透過部分はアプリ内のトリミング保存（canvas の白地）と同じく白で
@@ -380,6 +388,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       const stdout = await new Promise<Buffer>((resolvePromise, reject) => {
         const child = spawn(resolveExecutable("ffmpeg") ?? "ffmpeg", [
           "-v", "error",
+          "-protocol_whitelist", "pipe",
           "-i", "pipe:0",
           "-frames:v", "1",
           "-filter_complex", filter,
@@ -399,6 +408,7 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
         child.stdout.on("data", (d: Buffer) => {
           total += d.length;
           if (total > 1_500_000) {
+            clearTimeout(timer);
             child.kill("SIGKILL");
             reject(new Error("切り抜き結果が大きすぎます"));
             return;

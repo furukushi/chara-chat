@@ -129,7 +129,7 @@ export async function saveCharacterImageBlob(
   bytes: Uint8Array,
   mime: string,
 ): Promise<string> {
-  const key = `char-image/${sourceProfileId ?? "manual"}-${Date.now()}`;
+  const key = `char-image/${sourceProfileId ?? "manual"}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
   await ctx.blobs.put(key, bytes, { contentType: mime });
   return key;
 }
@@ -377,10 +377,22 @@ export async function importOneProfile(
   },
 ): Promise<{ result: ImportOneResult; row: CharacterRow; imageStatus: ImportImageStatus }> {
   const { profile, parts, json } = parseImportProfile(opts.json);
+  // 保持JSONへ thumb_base64（大きな文字列）を残さない。
+  let strippedThumb = false;
+  if (Array.isArray(profile["images"])) {
+    for (const img of profile["images"] as unknown[]) {
+      if (img && typeof img === "object" && "thumb_base64" in (img as Record<string, unknown>)) {
+        delete (img as Record<string, unknown>)["thumb_base64"];
+        strippedThumb = true;
+      }
+    }
+  }
+  const cleanJson = strippedThumb ? JSON.stringify(profile, null, 2) : json;
   const existing = opts.existing !== undefined ? opts.existing : await findImportExisting(db, parts);
   const keepExistingImage = !!existing?.imageBlobKey && !opts.overwriteImage;
   let imageBlobKey: string | null = opts.stagedImage?.key ?? null;
   let imageSha256: string | null = opts.stagedImage?.sha256 ?? null;
+  let newlyUploadedBlobKey: string | null = null;
   let imageFailure: { reason: ImageFetchFailReason; detail: string } | null = null;
   // 画像はまず image_url からサーバ側で直接取得する（バイト列を仲介の
   // テキスト経由で運ぶと途中で切れて壊れるため）。base64 は予備経路で、
@@ -396,6 +408,7 @@ export async function importOneProfile(
       // 既に切り抜き済みの画像として扱い、適用しない）。
       const applied = await applyProfileCropToFetchedImage(ctx, profile, opts.imageUrl, got.bytes, got.mime);
       imageBlobKey = await saveCharacterImageBlob(ctx, parts.sourceProfileId, applied.bytes, applied.mime);
+      newlyUploadedBlobKey = imageBlobKey;
       imageSha256 = await sha256Hex(applied.bytes);
     } else {
       imageFailure = { reason: got.reason, detail: got.detail };
@@ -410,6 +423,7 @@ export async function importOneProfile(
     const mime = bytes.length > 0 && bytes.length <= IMAGE_FETCH_MAX_BYTES ? validImageMime(bytes) : null;
     if (mime) {
       imageBlobKey = await saveCharacterImageBlob(ctx, parts.sourceProfileId, bytes, mime);
+      newlyUploadedBlobKey = imageBlobKey;
       imageSha256 = await sha256Hex(bytes);
       imageFailure = null;
     } else if (!imageFailure) {
@@ -418,13 +432,23 @@ export async function importOneProfile(
   }
   if (!keepExistingImage && !imageBlobKey && opts.imageBase64) {
     const bytes = new Uint8Array(Buffer.from(opts.imageBase64, "base64"));
-    const mime = validImageMime(bytes);
+    const mime = bytes.length > 0 && bytes.length <= IMAGE_FETCH_MAX_BYTES ? validImageMime(bytes) : null;
     if (mime) {
       imageBlobKey = await saveCharacterImageBlob(ctx, parts.sourceProfileId, bytes, mime);
+      newlyUploadedBlobKey = imageBlobKey;
       imageSha256 = await sha256Hex(bytes);
       imageFailure = null;
     }
   }
+  const cleanupUploadedBlob = async () => {
+    if (!newlyUploadedBlobKey) return;
+    try {
+      await ctx.blobs.delete(newlyUploadedBlobKey);
+    } catch {
+      /* ignore */
+    }
+    newlyUploadedBlobKey = null;
+  };
   // 画像が付くべきだったか: 取得先が渡されたか、プロファイルに画像
   // エントリがある場合。付くべきで付かなかった場合は失敗として記録する。
   const imageExpected =
@@ -463,15 +487,22 @@ export async function importOneProfile(
       if (preserveCharacterRelationsIfAbsent(profile, existingProfile)) profileChanged = true;
       if (preserveProfileImageCropIfAbsent(profile, existingProfile)) profileChanged = true;
     }
-    const finalJson = profileChanged ? JSON.stringify(profile, null, 2) : json;
+    const finalJson = profileChanged ? JSON.stringify(profile, null, 2) : cleanJson;
     // プロファイルIDの付け替えは、設定適用の更新へ相乗りさせる（別の update に分けない）。
     const extraSet =
       parts.sourceProfileId && existing.sourceProfileId !== parts.sourceProfileId
         ? { sourceProfileId: parts.sourceProfileId }
         : undefined;
-    let row = await applyProfileToCharacter(db, existing, profile, finalJson, { extraSet, pendingId: opts.pendingId });
+    let row: CharacterRow;
+    try {
+      row = await applyProfileToCharacter(db, existing, profile, finalJson, { extraSet, pendingId: opts.pendingId });
+    } catch (e) {
+      await cleanupUploadedBlob();
+      throw e;
+    }
     if (imageBlobKey) {
       await replaceCharacterImage(ctx, db, row, imageBlobKey, imageSha256 ?? undefined);
+      newlyUploadedBlobKey = null;
       row = { ...row, imageBlobKey, imageSha256 };
     }
     // カテゴリ（共通JSON形式）: JSONに categories があれば解決して割り当て
@@ -487,7 +518,14 @@ export async function importOneProfile(
     };
   }
   const displayName = await uniqueDisplayName(db, parts.name);
-  const row = await insertCharacterFromParts(db, parts, json, { displayName, imageBlobKey, imageSha256 });
+  let row: CharacterRow;
+  try {
+    row = await insertCharacterFromParts(db, parts, cleanJson, { displayName, imageBlobKey, imageSha256 });
+    newlyUploadedBlobKey = null;
+  } catch (e) {
+    await cleanupUploadedBlob();
+    throw e;
+  }
   // カテゴリ（共通JSON形式）: 更新時と同じく、categories があれば割り当てる。
   await applyProfileCategories(db, profile, row.id);
   await applyVoiceProfile(db, profile, row.id);
