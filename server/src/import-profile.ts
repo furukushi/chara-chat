@@ -368,6 +368,7 @@ export async function importOneProfile(
     thumbBase64?: string;
     batchId?: string;
     existing?: CharacterRow | null;
+    pendingId?: number;
     overwriteImage?: boolean;
     stagedImage?: { key: string; sha256: string } | null;
     // 画像が付くべきかの上書き。取り込み待ちの承認では、画像差分が
@@ -468,7 +469,7 @@ export async function importOneProfile(
       parts.sourceProfileId && existing.sourceProfileId !== parts.sourceProfileId
         ? { sourceProfileId: parts.sourceProfileId }
         : undefined;
-    let row = await applyProfileToCharacter(db, existing, profile, finalJson, { extraSet });
+    let row = await applyProfileToCharacter(db, existing, profile, finalJson, { extraSet, pendingId: opts.pendingId });
     if (imageBlobKey) {
       await replaceCharacterImage(ctx, db, row, imageBlobKey, imageSha256 ?? undefined);
       row = { ...row, imageBlobKey, imageSha256 };

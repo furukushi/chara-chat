@@ -65,7 +65,8 @@ function PendingItemCell({
           {detail.error && (
             <p className="text-sm" style={{ color: "var(--danger)" }}>{T.importApproval.loadFailed}</p>
           )}
-          {detail.data && (
+          {detail.data?.stale && <p role="alert" style={{ color: "var(--danger)" }}>{T.importApproval.stale}</p>}
+          {detail.data && !detail.data.stale && (
             <>
               <DiffList diff={detail.data.diff} />
               <RevisionJsonDetails beforeJson={detail.data.before_json} afterJson={detail.data.after_json} />
@@ -75,7 +76,7 @@ function PendingItemCell({
             <button
               type="button"
               aria-label={T.importApproval.approveAria(item.character_name)}
-              disabled={busy}
+              disabled={busy || !detail.data || detail.data.stale || detail.isError}
               onClick={() => onApprove(item)}
               className="flex-1 rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
               style={{ background: "var(--accent-bg)" }}

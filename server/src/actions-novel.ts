@@ -3897,7 +3897,8 @@ const stylePreset = (Object.keys(STYLE_PRESETS) as string[]).includes(strVal(n.s
 : "objective";
 const viewpointIn = objRec(planIn.viewpoint);
 const viewpointPerson =
-strVal(n.viewpoint_person) === "first" || strVal(viewpointIn.person) === "first" ? "first" : "third";
+(strVal(n.viewpoint_person) || strVal(viewpointIn.person)) === "first" ? "first" : "third";
+const planPerson = strVal(viewpointIn.person) || viewpointPerson;
 const intervalKind = (["immediate", "minutes", "weekly"] as const).includes(
 strVal(n.interval_kind) as "immediate",
 )
@@ -3922,7 +3923,7 @@ typeof n.target_chars === "number" && Number.isInteger(n.target_chars) && n.targ
 theme: strVal(n.theme),
 seed: strVal(n.seed),
 stylePreset,
-viewpointName: strVal(n.viewpoint_name) || strVal(viewpointIn.name),
+viewpointName: typeof n.viewpoint_name === "string" ? n.viewpoint_name : strVal(viewpointIn.name),
 viewpointPerson,
 skipReview: n.skip_review === true ? 1 : 0,
 everConfirmed: 1,
@@ -4066,8 +4067,8 @@ synopsis: strVal(planIn.synopsis),
 ending: strVal(planIn.ending),
 chaptersJson: JSON.stringify(effChapters),
 scenesJson: JSON.stringify(effScenes),
-viewpointName: strVal(n.viewpoint_name) || strVal(viewpointIn.name),
-viewpointPerson,
+viewpointName: typeof viewpointIn.name === "string" ? viewpointIn.name : strVal(n.viewpoint_name),
+viewpointPerson: planPerson === "first" ? "first" : "third",
 reasoning: strVal(planIn.reasoning),
 disclosuresJson: JSON.stringify(
 (Array.isArray(planIn.disclosures) ? planIn.disclosures : [])

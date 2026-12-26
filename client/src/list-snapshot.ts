@@ -19,17 +19,41 @@ import { useEffect } from "react";
 // "personal-page50" 等）か下の PREFIX の版を上げて、古い形の
 // 控えを読み捨てること。読み出し側でも最低限の形検証をする。
 
-const PREFIX = "chara-chat.list-snapshot.v1.";
-// localStorage へ残す上限（文字数）。承認セルなど大きな応答は
-// メモリ控えだけにし、容量超過で他の控えまで壊さない。
+const LEGACY_PREFIX = "chara-chat.list-snapshot.v1.";
+const PREFIX = "chara-chat.list-snapshot.v2.";
 const MAX_PERSIST_CHARS = 512_000;
+const TTL = 24 * 60 * 60 * 1000;
+const memory = new Map<string, { at: number; data: unknown }>();
 
-const memory = new Map<string, unknown>();
+// 承認・下書き・予定などはセッション内だけに保持する。
+function canPersist(key: string) {
+  return /^(personal|group|novel)-page[0-9]+$/.test(key);
+}
+
+function removeStored(key: string) {
+  try {
+    window.localStorage.removeItem(PREFIX + key);
+  } catch { /* 保存領域が使えない環境 */ }
+}
+
+export function clearListSnapshot(key: string) {
+  memory.delete(key);
+  removeStored(key);
+}
+
+export function clearHomeSnapshots() {
+  for (const key of ["personal-page50", "group-page10", "pending-review-approvals",
+    "pending-imports", "character-create-drafts", "schedules"]) clearListSnapshot(key);
+}
 
 /** 控えを保存形式（版・時刻つき）にする。上限を超えたら null。 */
 export function serializeListSnapshot(data: unknown): string | null {
   try {
-    const raw = JSON.stringify({ v: 1, at: Date.now(), data });
+    const raw = JSON.stringify({ v: 1, at: Date.now(), data }, (k, value) => {
+      if (k === "last_message_preview" || k === "last_message_speaker") return "";
+      if (k === "source_image_url") return null;
+      return value;
+    });
     return raw.length <= MAX_PERSIST_CHARS ? raw : null;
   } catch {
     return null;
@@ -37,64 +61,66 @@ export function serializeListSnapshot(data: unknown): string | null {
 }
 
 /** 保存形式から中身を取り出す。壊れていれば null。 */
-export function parseListSnapshot(raw: string | null): unknown | null {
+function parseEntry(raw: string | null) {
   if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw) as { v?: unknown; data?: unknown };
-    if (parsed.v !== 1 || parsed.data === undefined) return null;
-    return parsed.data;
+    const parsed = JSON.parse(raw) as { v?: unknown; at?: unknown; data?: unknown };
+    if (parsed.v !== 1 || parsed.data === undefined || typeof parsed.at !== "number") return null;
+    const age = Date.now() - parsed.at;
+    if (age < 0 || age >= TTL) return null;
+    return { at: parsed.at, data: parsed.data };
   } catch {
     return null;
   }
 }
 
-/**
- * 前回表示した一覧の控えを読む。無ければ null。
- * isValid で最低限の形（配列の有無など）を確認し、
- * 合わなければ控えを捨てて null を返す。
- */
+export function parseListSnapshot(raw: string | null): unknown | null {
+  return parseEntry(raw)?.data ?? null;
+}
+
+// 一覧を開かなくても旧版の承認内容と期限切れの控えを起動時に削除する。
+export function pruneListSnapshots() {
+  try {
+    const store = window.localStorage;
+    for (let i = store.length - 1; i >= 0; i--) {
+      const key = store.key(i);
+      if (key && (key.startsWith(LEGACY_PREFIX) ||
+        (key.startsWith(PREFIX) && (!canPersist(key.slice(PREFIX.length)) || !parseEntry(store.getItem(key)))))) {
+        store.removeItem(key);
+      }
+    }
+  } catch { /* 保存領域が使えない環境 */ }
+}
+pruneListSnapshots();
+
 export function readListSnapshot<T>(
   key: string,
   isValid?: (value: unknown) => boolean,
 ): T | null {
-  let data = memory.get(key);
-  if (data === undefined) {
+  let entry = memory.get(key);
+  if (!entry && canPersist(key)) {
     try {
-      data =
-        parseListSnapshot(window.localStorage.getItem(PREFIX + key)) ??
-        undefined;
-    } catch {
-      data = undefined;
-    }
-    if (data !== undefined) memory.set(key, data);
+      entry = parseEntry(window.localStorage.getItem(PREFIX + key)) ?? undefined;
+      if (entry) memory.set(key, entry);
+    } catch { return null; }
   }
-  if (data === undefined) return null;
-  if (isValid && !isValid(data)) {
-    memory.delete(key);
-    try {
-      window.localStorage.removeItem(PREFIX + key);
-    } catch {
-      // 消せなくても表示には影響しない。
-    }
+  if (!entry || Date.now() - entry.at >= TTL || (isValid && !isValid(entry.data))) {
+    clearListSnapshot(key);
     return null;
   }
-  return data as T;
+  return entry.data as T;
 }
 
-/** 表示中の一覧を次回の初期表示用に控える。 */
 export function writeListSnapshot(key: string, data: unknown): void {
-  memory.set(key, data);
+  if (memory.get(key)?.data === data) return;
+  memory.set(key, { at: Date.now(), data });
+  if (!canPersist(key)) return;
   try {
     const raw = serializeListSnapshot(data);
-    if (raw === null) {
-      // 大きすぎて残せない時は、古い控えが残って次回起動時に
-      // 古い一覧を出さないよう消しておく（メモリ控えは残る）。
-      window.localStorage.removeItem(PREFIX + key);
-      return;
-    }
+    if (raw === null) return removeStored(key);
     window.localStorage.setItem(PREFIX + key, raw);
   } catch {
-    // 控えられなくても表示には影響しない（メモリ控えは残る）。
+    removeStored(key);
   }
 }
 

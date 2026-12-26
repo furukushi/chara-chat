@@ -228,6 +228,7 @@ export async function voiceAutoplayWithheldBatches(
   db: Db,
   args: {
     deviceKey?: string;
+    settings?: Promise<VoiceSettings>;
     chats: readonly VoiceWithholdTarget[];
     groups: readonly VoiceWithholdTarget[];
   },
@@ -239,7 +240,7 @@ export async function voiceAutoplayWithheldBatches(
     group: new Map(),
   };
   const [settings, autoplayRaw] = await Promise.all([
-    readVoiceSettings(db),
+    args.settings ?? readVoiceSettings(db),
     getDeviceMeta(db, "voice_autoplay", args.deviceKey),
   ]);
   if (!settings.enabled || autoplayRaw !== "1") return empty;
@@ -425,6 +426,7 @@ export async function voiceAutoplayWithholdForTarget(
     targetId: number;
     voiceMode: VoiceMode;
     deviceKey?: string;
+    settings: Promise<VoiceSettings>;
     messages: readonly VoiceWithholdMessage[];
   },
 ): Promise<{
@@ -436,6 +438,7 @@ export async function voiceAutoplayWithholdForTarget(
   const target = { id: args.targetId, voiceMode: args.voiceMode };
   const withheld = await voiceAutoplayWithheldBatches(ctx, db, {
     deviceKey: args.deviceKey,
+    settings: args.settings,
     chats: args.targetKind === "chat" ? [target] : [],
     groups: args.targetKind === "group" ? [target] : [],
   });
@@ -2294,10 +2297,10 @@ export async function voiceButtonExpectedMessageIds(
   targetKind: VoiceTargetKind,
   target: CharacterRow | GroupRow,
   messages: readonly (MessageRow | GroupMessageRow)[],
-  characterById: ReadonlyMap<number, CharacterRow>,
+  settings: VoiceSettings,
+  characterById?: ReadonlyMap<number, CharacterRow>,
 ): Promise<number[]> {
-  const settings = await readVoiceSettings(db);
-  if (!settings.enabled || resolveVoiceMode(settings, target.voiceMode) === "off") {
+  if (!messages.length || !settings.enabled || resolveVoiceMode(settings, target.voiceMode) === "off") {
     return [];
   }
   const [voiceRows, seRows, roleRows] = await Promise.all([
@@ -2365,7 +2368,7 @@ export async function voiceButtonExpectedMessageIds(
       } else if (m.kind !== "user" && m.kind !== "raw") {
         const characterId = m.characterId ?? m.guestCharacterId;
         const character =
-          characterId != null ? characterById.get(characterId) : undefined;
+          characterId != null ? characterById?.get(characterId) : undefined;
         shows = character
           ? characterExpected(character)
           : mobExpected(m.speakerName || "モブ");

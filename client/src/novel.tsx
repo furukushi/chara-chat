@@ -1,3 +1,4 @@
+import { loadNovelCharacters } from "./novel-character-pages";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { bytesToBase64 } from "@hatch/space-sdk/client";
@@ -24,7 +25,7 @@ import { charMatchesFilter, CategoryFilterSelect } from "./categories";
 import type { CategoryFilter } from "./categories";
 import { deviceKey as readerDeviceKey, errMsg, FIELDS, saveFile, scrollToPageTop, sortCharactersBy, useScrollToTopOnMount, type View } from "./shared";
 import { CharacterCheckList, PageNav, SelectedCharacterIcons, LoadingIndicator, ListRefreshOverlay, useLoadingFadeOut } from "./widgets";
-import { listSnapshotInitialData, readListSnapshot, usePersistListSnapshot, writeListSnapshot } from "./list-snapshot";
+import { clearListSnapshot, listSnapshotInitialData, readListSnapshot, usePersistListSnapshot, writeListSnapshot } from "./list-snapshot";
 import { ImageCropEditor, type ImageCropHandle } from "./image-edit";
 import {
 NovelVoiceControls,
@@ -1017,13 +1018,13 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
   }, [novelRefreshing, novels.isFetching, novels.isPlaceholderData, novels.data, novels.isError, take, total, novelPage, items.length]);
   // 表示し終えた一覧（新しい順・ページ分がそろったもの）を控える。
   useEffect(() => {
-    if (!novels.data || novels.isPlaceholderData || sort !== "newest") return;
+    if (!novels.data || !novels.dataUpdatedAt || novels.isPlaceholderData || sort !== "newest") return;
     if (take < NOVEL_PAGE_SIZE && total > novelPage * NOVEL_PAGE_SIZE + items.length) return;
     writeListSnapshot(NOVEL_SNAPSHOT_KEY, {
       page: novelPage,
       data: novels.data,
     } satisfies NovelSnapshot);
-  }, [novels.data, novels.isPlaceholderData, sort, take, total, novelPage, items.length]);
+  }, [novels.data, novels.dataUpdatedAt, novels.isPlaceholderData, sort, take, total, novelPage, items.length]);
   return (
     <section aria-label={T.novel.sectionAria}>
       {/* 見出し文字は置かず、並び替え・取り込み・新規作成を1行に並べる。
@@ -1291,24 +1292,12 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
     if (charactersComplete) return;
     let cancelled = false;
     void (async () => {
-      let items: Home["characters"] = [];
-      let offset = 0;
       try {
-        for (;;) {
-          const res = await api.listHomeCharacters({
-            device_key: readerDeviceKey(),
-            offset,
-            limit: offset === 0 ? 20 : 30,
-            sort: "gojuon",
-          });
-          if (cancelled) return;
-          const seen = new Set(items.map((c) => c.id));
-          items = [...items, ...res.characters.filter((c) => !seen.has(c.id))];
-          offset = items.length;
-          setCharacters(items);
-          setCategories(res.categories);
-          if (items.length >= res.total || res.characters.length === 0) break;
-        }
+        await loadNovelCharacters<Home["characters"][number], Home["categories"]>(
+          (offset, limit) => api.listHomeCharacters({ device_key: readerDeviceKey(), offset, limit, sort: "gojuon" }),
+          (items, cats) => { setCharacters(items); setCategories(cats); },
+          () => cancelled,
+        );
         if (!cancelled) {
           setCharactersFailed(false);
           setCharactersComplete(true);
@@ -1493,8 +1482,8 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
       const next = prev.filter((id) => ids.has(id));
       return next.length === prev.length ? prev : next;
     });
-    setViewpointId((prev) => (prev != null && !ids.has(prev) ? null : prev));
-  }, [charactersComplete, characters]);
+    // 視点キャラが消えていても未指定に戻さず、作成前に選び直してもらう。
+  }, [charactersComplete, characters, draftLoaded]);
 
   // 長さだけは前回作成した時に選んだ値を引き継ぐ（他の項目は初期値のまま）。
   // 入力途中の控えがある時は控えの長さを優先し、利用者が長さを
@@ -1562,9 +1551,11 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
     saveNow("");
   };
 
+  const viewpointChar = characters.find((c) => c.id === viewpointId && selected.includes(c.id));
+  const unresolvedViewpoint = viewpointId != null && !viewpointChar;
   const create = useMutation({
     mutationFn: async () => {
-      const viewpointChar = viewpointId != null ? characters.find((c) => c.id === viewpointId) : undefined;
+      if (unresolvedViewpoint) throw new Error(T.novel.charactersLoading);
       return await api.createNovel({
         character_ids: selected,
         length_tier: tier,
@@ -1650,7 +1641,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
               onLeft={() => { touch("step"); setStep(1); }}
               rightLabel={create.isPending ? T.novel.creating : T.novel.createSubmit}
               onRight={submit}
-              rightDisabled={create.isPending}
+              rightDisabled={create.isPending || unresolvedViewpoint || !draftSettled}
             />
           )}
         </div>
@@ -1730,7 +1721,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
             </div>
           )}
           <p className="mt-2 text-xs font-bold" style={{ color: "var(--dim)" }}>{T.novel.selectedCount(selected.length)}</p>
-          {characters.length === 0 && !charactersComplete ? (
+          {(characters.length === 0 || charactersFailed) && !charactersComplete ? (
             charactersFailed ? (
               <div className="mt-2 flex items-center gap-2">
                 <p className="text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
@@ -1837,6 +1828,11 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
               style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
             >
               <option value="">{T.novel.viewpointUnspecified}</option>
+              {unresolvedViewpoint && (
+                <option value={String(viewpointId)} disabled>
+                  {charactersComplete ? T.novel.viewpointMissing : charactersFailed ? T.common.loadFailed : T.novel.charactersLoading}
+                </option>
+              )}
               {characters
                 .filter((c) => selected.includes(c.id))
                 .map((c) => (
@@ -2760,6 +2756,10 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
   const deleteM = useMutation({
     mutationFn: async () => await api.deleteNovel({ novel_id: novelId }),
     onSuccess: () => {
+      queryClient.removeQueries({ queryKey: ["novels"], type: "inactive" });
+      clearListSnapshot(NOVEL_SNAPSHOT_KEY);
+      clearListSnapshot("last-read-novel");
+      clearListSnapshot("novel-completion-notices");
       queryClient.invalidateQueries({ queryKey: ["novels"] });
       back();
     },

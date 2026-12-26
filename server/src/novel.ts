@@ -964,7 +964,7 @@ synopsis: data.synopsis,
 ending: data.ending,
 chaptersJson: JSON.stringify(data.chapters),
 scenesJson: JSON.stringify(data.scenes),
-viewpointName: data.viewpoint.name || novel.viewpointName,
+viewpointName: data.viewpoint.name,
 viewpointPerson: data.viewpoint.person,
 reasoning: data.reasoning,
 disclosuresJson: JSON.stringify(data.disclosures),
@@ -986,7 +986,7 @@ reason: c.reason,
 profile: c.profile,
 });
 }
-const patch: Partial<NovelRow> = { currentPlanId: plan.id};
+const patch: Partial<NovelRow> = { currentPlanId: plan.id, viewpointName: plan.viewpointName, viewpointPerson: plan.viewpointPerson };
 if (data.title && (novel.titleEdited === 0 || opts.allowTitleOverwrite)) {
 patch.title = data.title;
 if (opts.allowTitleOverwrite) patch.titleEdited = 0;

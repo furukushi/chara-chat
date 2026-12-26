@@ -745,6 +745,7 @@ export const imageFetchFailures = sqliteTable("image_fetch_failures", {
 // image_sha256）、承認時にそのまま差し替える。取得できなかった場合は
 // image_url / image_base64（thumb_base64 等の受け口）から承認時に再取得する。
 export const pendingImportUpdates = sqliteTable("pending_import_updates", {
+  baseHash: text("base_hash"),
   id: integer("id").primaryKey({ autoIncrement: true }),
   characterId: integer("character_id").notNull().unique(),
   sourceProfileId: text("source_profile_id"),

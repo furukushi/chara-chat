@@ -24,7 +24,7 @@ import { characterSettingsFormFields, applySettingsFormToProfile, profileToSetti
 import { finishPost } from "./signal";
 import { requestInfoOut, draftOut, regenBatchOut, lastDoneUpto, segmentDateLabels, charImageUrl, allCategoryRows, categoryIdsByCharacter, categoryNamePath } from "./state-builders";
 import { isTopicPending } from "./topics";
-import { voiceAutoplayWithholdForTarget, voiceButtonExpectedMessageIds } from "./voice";
+import { readVoiceSettings, voiceAutoplayWithholdForTarget, voiceButtonExpectedMessageIds } from "./voice";
 import {
 deleteAllCharacterReviews,
 deleteConversationData,
@@ -146,7 +146,9 @@ export const chatActions = {
         db.select().from(log).where(and(owner, gte(log.seq, window.from))).orderBy(log.seq),
         db.select({ count: messageCount }).from(log).where(and(owner, gt(log.seq, done), eq(log.speaker, "user"))),
       ]);
+      const settings = readVoiceSettings(db);
       const voiceWithhold = await voiceAutoplayWithholdForTarget(ctx, db, {
+        settings,
         targetKind: "chat",
         targetId: c.id,
         voiceMode: c.voiceMode,
@@ -223,7 +225,7 @@ export const chatActions = {
           "chat",
           c,
           msgs,
-          new Map([[c.id, c]]),
+          await settings,
         ),
       };
     },

@@ -295,14 +295,14 @@ return items.map((i) => (i.heading ? `### ${i.heading}\n${i.body}` : i.body)).jo
 });
 }
 
-function novelBasics(novel: NovelRow): string {
+function novelBasics(novel: NovelRow, viewpoint?: {name: string; person: string}): string {
 const lines = [
 `長さ: ${TIER_LABELS[novel.lengthTier]?? novel.lengthTier}${novel.targetChars? `（目標文字数: ${novel.targetChars}字）`: ""}`,
 `テーマ: ${novel.theme || "未指定（AIに任せる）"}`,
 ...genreNotes(novel),
 `物語の種: ${novel.seed || "（未入力。メインキャラとテーマから物語を提案すること）"}`,
 `文体: ${styleInstruction(novel)}`,
-`視点の指定: ${viewpointText(novel.viewpointName, novel.viewpointPerson)}`,
+`視点の指定: ${viewpointText(viewpoint?.name ?? novel.viewpointName, viewpoint?.person ?? novel.viewpointPerson)}`,
 ];
 return lines.join("\n");
 }
@@ -368,7 +368,7 @@ PLAN_CHAPTER_JSON_SPEC,
 // 対象章を先頭に置き、構想は圧縮版にする（入力切り詰め対策。
 // 他章のシーン割りは章設計で代替する）。
 const user = [
-"## 作品の条件", novelBasics(novel),
+"## 作品の条件", novelBasics(novel, data?.viewpoint),
 `## 今回シーン割りを出す章: 第${chapterNo}章「${chapter?.title?? ""}」`,
 chapter?.design?? "",
 "## 構想全体",
@@ -413,7 +413,7 @@ PLAN_REVIEW_JSON_SPEC,
 ].join("\n");
 const user = [
 "## 作品の条件",
-novelBasics(novel),
+novelBasics(novel, data?.viewpoint),
 "",
 "## 現在の構想",
 data? planSummaryText(data): "",
@@ -449,7 +449,7 @@ async function editorialPrompt(db: Db, novel: NovelRow, design: boolean, preview
     : await mainCharacterSettings(db, novel, data));
   const memo = preview?.memo ?? await memoText(db, novel);
   const user = [
-    novelBasics(novel), "## 構想", planSummaryText(data), "## 狙い", data.reasoning,
+    novelBasics(novel, data?.viewpoint), "## 構想", planSummaryText(data), "## 狙い", data.reasoning,
     "## 人物設定", settings, ...(memo ? ["## 作品メモ", memo] : []),
     ...(design && novel.styleSample.trim() ? ["## 文体見本", novel.styleSample.slice(0, 1200)] : []),
   ];
@@ -682,7 +682,7 @@ const user = [
 : []),
 "## これまでの流れ",
 summaryLines.join("\n") || "（まだ前のシーンはありません）",
-...writingMemory(scenes, first.sceneNo, batchCharNames, data.viewpoint.name || novel.viewpointName, batch),
+...writingMemory(scenes, first.sceneNo, batchCharNames, data.viewpoint.name, batch),
 ...(prev? ["", "## 直前シーンの全文", prev.body]: []),
 "",
 `## 今回書く範囲（${rangeLabel}）`,
@@ -918,7 +918,7 @@ for (const s of scenes) {
     summaryLines.push(`シーン${s.sceneNo}の要約: ${(s.summary && s.summary !== SKIPPED_SUMMARY ? s.summary : "（なし）").slice(0, 80)}`);
   }
 }
-const mentioned = mentionedNamesOf(data, targetScenes, new Map(), data?.viewpoint.name || novel.viewpointName);
+const mentioned = mentionedNamesOf(data, targetScenes, new Map(), data?.viewpoint.name ?? novel.viewpointName);
 const user = [
 ...manuscripts(scenes, targetScenes),
 ...(instruction? ["", "## 利用者からの指示（再推敲）", instruction]: []),
@@ -1016,7 +1016,7 @@ const problems = polishDataOf(novel).problems.filter((p) => p.scene_no === scene
 const instruction = polishDataOf(novel).user_instruction;
 const prev = scenes.filter((s) => s.sceneNo < scene.sceneNo).pop();
 const next = scenes.find((s) => s.sceneNo > scene.sceneNo);
-const viewpointName = data?.viewpoint.name || novel.viewpointName;
+const viewpointName = data?.viewpoint.name ?? novel.viewpointName;
 const sceneCharNames: string[] = viewpointName ? [viewpointName] : [];
 const sceneDesignChars = parseJsonObjectSafe(scene.designJson).characters;
 if (Array.isArray(sceneDesignChars)) {
@@ -1209,7 +1209,7 @@ const ids = parseJsonObjectSafe(work.payloadJson).scene_ids;
 const targets = scenes.filter(s => Array.isArray(ids) && ids.includes(s.id));
 if (!targets.length) throw new Error("検査対象がありません");
 const plan = preview && "data" in preview ? null : await getPlanById(db, novel.confirmedPlanId ?? novel.currentPlanId);
-const viewpointName = (preview && "data" in preview ? preview.data?.viewpoint.name : plan?.viewpointName) || novel.viewpointName;
+const viewpointName = (preview && "data" in preview ? preview.data?.viewpoint.name : plan?.viewpointName) ?? novel.viewpointName;
 // JSON形式の材料は節トリミングで壊れるため、prior の件数を段階的に
 // 絞って上限に収める（対象本文自体は切らない）。
 let user = JSON.stringify(inspectionContext(scenes, targets, viewpointName));

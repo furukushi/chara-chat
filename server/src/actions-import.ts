@@ -15,7 +15,7 @@ import type { CharacterRow } from "./core";
 import { sha256Hex, IMAGE_FETCH_MAX_BYTES, validImageMime } from "./images-fetch";
 import { importOneProfile, parseImportProfile, findImportExisting, profileImageUrl, profileImageThumbBase64, listImageFetchFailures, clearImageFetchFailure, saveCharacterImageBlob, replaceCharacterImage } from "./import-profile";
 import type { ImportImageStatus } from "./import-profile";
-import { stagePendingImport, approvePendingImport, rejectPendingImport, listPendingImportRows } from "./pending-import";
+import { pendingImportMatches, stagePendingImport, approvePendingImport, rejectPendingImport, listPendingImportRows } from "./pending-import";
 import { diffEntryOut } from "./diff";
 import type { DiffEntry } from "./diff";
 import { dismissImportStatus, readImportStatus, writeImportStatus } from "./import-status";
@@ -387,6 +387,7 @@ export const importActions = {
       character_id: z.number(),
       character_name: z.string(),
       diff: z.array(diffEntryOut),
+      stale: z.boolean(),
       before_json: z.string(),
       after_json: z.string(),
     }),
@@ -412,6 +413,7 @@ export const importActions = {
         character_id: row.characterId,
         character_name: character.displayName,
         diff,
+        stale: !(await pendingImportMatches(db, row, character)),
         before_json: character.sourceJson,
         after_json: row.profileJson,
       };

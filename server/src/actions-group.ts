@@ -21,7 +21,7 @@ import { effectiveFriendliness, rollGaugeLevel } from "./friendliness";
 import { effectiveTone } from "./tone";
 import { isTopicPending } from "./topics";
 import { deleteConversationData } from "./conversation-deletion";
-import { voiceAutoplayWithholdForTarget, voiceButtonExpectedMessageIds } from "./voice";
+import { readVoiceSettings, voiceAutoplayWithholdForTarget, voiceButtonExpectedMessageIds } from "./voice";
 export const groupActions = {
 
   createGroup: defineAction({
@@ -287,6 +287,7 @@ export const groupActions = {
       await sweepTimeouts(db);
       const g = await getGroupOrThrow(db, args.group_id);
       const memberRows = await groupMemberRows(db, g.id);
+      const speakerChars = new Map<number, CharacterRow>();
       // メンバー要素の組み立て（現参加者・元参加者で共通）。
       const memberElement = async (
         characterId: number,
@@ -309,6 +310,7 @@ export const groupActions = {
       });
       const members = [];
       for (const m of memberRows) {
+        if (m.character) speakerChars.set(m.characterId, m.character);
         members.push(await memberElement(m.characterId, m.character, true, m.friendlinessOverride, m.toneOverride));
       }
       const log = schema.groupMessages;
@@ -337,9 +339,9 @@ export const groupActions = {
           .select()
           .from(schema.characters)
           .where(inArray(schema.characters.id, formerIds));
-        const formerById = new Map(formerChars.map((c) => [c.id, c]));
+        for (const c of formerChars) speakerChars.set(c.id, c);
         for (const fid of formerIds) {
-          members.push(await memberElement(fid, formerById.get(fid) ?? null, false));
+          members.push(await memberElement(fid, speakerChars.get(fid) ?? null, false));
         }
       }
       // 過去のゲスト発言のアイコン表示用に、guest_character_id の
@@ -353,10 +355,13 @@ export const groupActions = {
           .from(schema.characters)
           .where(inArray(schema.characters.id, guestIds));
         for (const gc of guestChars) {
+          speakerChars.set(gc.id, gc);
           guestInfoById.set(gc.id, { image_url: await charImageUrl(ctx, gc), theme_color: gc.themeColor });
         }
       }
+      const settings = readVoiceSettings(db);
       const voiceWithhold = await voiceAutoplayWithholdForTarget(ctx, db, {
+        settings,
         targetKind: "group",
         targetId: g.id,
         voiceMode: g.voiceMode,
@@ -383,26 +388,8 @@ export const groupActions = {
       const { info, draft } = await resolveInfoAndDraft(db, "group", g.id, active, latest, counts[0]?.count ?? 0);
       const segDates = segmentDateLabels(msgs);
       // 音声ボタンが出る見込みの発言（スケルトン表示用）。
-      // 話者キャラは参加者・元参加者・過去のゲスト発言の分をまとめて引く。
-      const speakerIds = [
-        ...new Set(
-          msgs
-            .map((m) => m.characterId ?? m.guestCharacterId)
-            .filter((x): x is number => x != null),
-        ),
-      ];
-      const speakerChars = speakerIds.length
-        ? await db
-            .select()
-            .from(schema.characters)
-            .where(inArray(schema.characters.id, speakerIds))
-        : [];
       const voiceButtonMessageIds = await voiceButtonExpectedMessageIds(
-        db,
-        "group",
-        g,
-        msgs,
-        new Map(speakerChars.map((c) => [c.id, c])),
+        db, "group", g, msgs, await settings, speakerChars,
       );
       return {
         has_older: window.more,

@@ -509,6 +509,7 @@ export const TEXTS = {
 
   // ------------------------------------------------------------ 取り込み待ちの承認
   importApproval: {
+    stale: "現在の設定と取り込み時の設定が一致するか確認できません。再度取り込んで差分を確認してください。",
     cellText: (count: number) => `取り込み待ちのキャラが${count}人います`,
     cellButton: "確認",
     cellAria: (count: number) => `取り込み待ちのキャラ${count}人の変更を確認する`,
@@ -1272,6 +1273,7 @@ export const TEXTS = {
     viewpoint: "視点",
     viewpointCharacter: "視点キャラ",
     viewpointUnspecified: "特定しない",
+    viewpointMissing: "視点キャラを選び直してください",
     viewpointDefaultNote: "未指定の場合は三人称、指定した場合はそのキャラの一人称になります",
     // 視点キャラを選んでいる時、文体「主観的」の横に赤字で出す。
     styleRecommended: "おすすめ",

@@ -62,6 +62,7 @@ export async function applyProfileToCharacter(
   profile: Record<string, unknown>,
   jsonStr: string,
   opts?: {
+    pendingId?: number;
     keepDisplayName?: boolean;
     extraSet?: { sourceProfileId?: string | null; sourceUpdatedAt?: string | null };
     // exactThemeColor: テーマカラーをJSONの値そのまま（未設定なら空）で
@@ -100,9 +101,18 @@ export async function applyProfileToCharacter(
         ? { sourceProfileId: opts.extraSet.sourceProfileId }
         : {}),
     })
-    .where(eq(schema.characters.id, existing.id))
+    .where(and(
+      eq(schema.characters.id, existing.id),
+      // 画像取得などを待つ間の再編集・候補差し替えも更新時点で検出する。
+      opts?.pendingId == null ? undefined : and(
+        eq(schema.characters.settingsUpdatedAt, existing.settingsUpdatedAt),
+        sql`${schema.characters.sourceJson} IS ${existing.sourceJson}`,
+        sql`exists (select 1 from ${schema.pendingImportUpdates} where ${schema.pendingImportUpdates.id} = ${opts.pendingId})`,
+      ),
+    ))
     .returning();
-  return rows[0]!;
+  if (!rows[0]) throw new Error("設定または取り込み候補が変更されました。最新の差分を確認してください。");
+  return rows[0];
 }
 
 type RevisionRow = typeof schema.settingRevisions.$inferSelect;

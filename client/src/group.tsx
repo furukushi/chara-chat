@@ -1,3 +1,4 @@
+import { clearHomeSnapshots } from "./list-snapshot";
 import { useHistoryRange, useOlderMessages } from "./history-window";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -1174,6 +1175,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   const del = useMutation({
     mutationFn: async () => await api.deleteGroup({ group_id: groupId }),
     onSuccess: () => {
+      clearHomeSnapshots();
       queryClient.invalidateQueries({ queryKey: ["home"] });
       back();
     },

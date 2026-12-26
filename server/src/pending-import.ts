@@ -167,6 +167,19 @@ async function currentCategoryPaths(db: Db, characterId: number): Promise<string
   return (catMap.get(characterId) ?? []).map((id) => categoryNamePath(catRows, id));
 }
 
+// 既読・お気に入りなど、取り込みで書き換えない状態は比較から外す。
+function importBaseHash(c: CharacterRow, paths: string[][]) {
+  return sha256Hex(JSON.stringify([
+    c.name, c.displayName, c.settingsText, c.relationText, c.sourceJson,
+    c.sourceProfileId, c.sourceUpdatedAt, c.themeColor, c.voiceProfileJson,
+    c.imageBlobKey, c.imageSha256, sortedPaths(paths),
+  ]));
+}
+
+export async function pendingImportMatches(db: Db, pending: PendingImportRow, character: CharacterRow) {
+  return !!pending.baseHash && pending.baseHash === await importBaseHash(character, await currentCategoryPaths(db, character.id));
+}
+
 /** 取り込み待ち行と、控えた画像blobを消す。 */
 async function deletePendingRow(ctx: Ctx, db: Db, row: PendingImportRow, keepImageBlob = false) {
   await db.delete(schema.pendingImportUpdates).where(eq(schema.pendingImportUpdates.id, row.id));
@@ -226,12 +239,13 @@ export async function stagePendingImport(
     }
   }
 
+  const paths = await currentCategoryPaths(db, existing.id);
   const diff = diffImportProfile({
     existingProfile,
     existingSettingsText: existing.settingsText,
     existingThemeColor: existing.themeColor,
     existingVoiceProfileJson: existing.voiceProfileJson,
-    currentCategoryPaths: await currentCategoryPaths(db, existing.id),
+    currentCategoryPaths: paths,
     incoming: profile,
     incomingSettingsText: parts.settingsText,
   });
@@ -323,6 +337,7 @@ export async function stagePendingImport(
   }
 
   const values = {
+    baseHash: await importBaseHash(existing, paths),
     characterId: existing.id,
     sourceProfileId: parts.sourceProfileId,
     sourceUpdatedAt: parts.sourceUpdatedAt,
@@ -379,6 +394,9 @@ export async function approvePendingImport(
     await deletePendingRow(ctx, db, pending);
     throw new Error("対象のキャラクターが見つかりません");
   }
+  if (!(await pendingImportMatches(db, pending, character))) {
+    throw new Error("取り込み時の設定と一致することを確認できません。もう一度取り込み、最新の差分を確認してください。");
+  }
   let diff: DiffEntry[] = [];
   try {
     const parsed = JSON.parse(pending.diffJson) as DiffEntry[];
@@ -388,6 +406,7 @@ export async function approvePendingImport(
   }
   const hasImageDiff = diff.some((d) => d.path === "image");
   const { result, imageStatus } = await importOneProfile(ctx, db, {
+    pendingId,
     json: pending.profileJson,
     imageUrl: pending.imageUrl || undefined,
     thumbBase64: pending.imageBase64 || undefined,

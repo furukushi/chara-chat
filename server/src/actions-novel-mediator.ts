@@ -186,6 +186,9 @@ async function unlinkUnsentCharacterIds(
 
 async function applyPlanResult(db: Db, novel: NovelRow, work: NovelWorkRow, output: string) {
   const data = parsePlanOutput(output);
+  if (data.viewpoint.name !== novel.viewpointName || data.viewpoint.person !== novel.viewpointPerson) {
+    throw new JsonFormatError("構想の視点キャラと人称を作品の指定に合わせてください");
+  }
   await unlinkUnsentCharacterIds(db, novel, data, null);
   validateSceneCoverage(data, novel.lengthTier, true);
   const isLong = novel.lengthTier === "long";
@@ -471,7 +474,7 @@ async function applyContinuity(db: Db, novel: NovelRow, work: NovelWorkRow, outp
   const targets = scenes.filter(s => Array.isArray(ids) && ids.includes(s.id) && s.status === "done");
   if (!targets.length || !Array.isArray(ids) || ids.length !== targets.length) throw new Error("検査対象が変わりました");
   const plan = await getPlanById(db, novel.confirmedPlanId ?? novel.currentPlanId);
-  const viewpointName = plan?.viewpointName || novel.viewpointName;
+  const viewpointName = plan?.viewpointName ?? novel.viewpointName;
   const context = inspectionContext(scenes, targets, viewpointName);
   const parsed = parseJsonObject(output);
   assertStatusOk(parsed);

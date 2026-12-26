@@ -20,7 +20,7 @@ import { ImportApprovalCell } from "./import-approval";
 import { CharacterCreateCells } from "./character-auto-create";
 import { CharacterCheckList, SelectedCharacterIcons, autoFrameActive, Avatar, UnreadBadge, AutoRemainingBadge, ScheduleBadge, StatusBadge, VoiceGeneratingBadge, UnrepliedBadge, PageNav, LoadingIndicator, ListRefreshOverlay } from "./widgets";
 import { CharacterVoiceSheet, VoiceGlobalSettings } from "./voice";
-import { listSnapshotInitialData, readListSnapshot, usePersistListSnapshot, writeListSnapshot } from "./list-snapshot";
+import { clearHomeSnapshots, listSnapshotInitialData, readListSnapshot, usePersistListSnapshot, writeListSnapshot } from "./list-snapshot";
 import type { SchedulesData } from "./shared";
 
 
@@ -979,7 +979,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // 戻った時に復元される条件（検索なし・カテゴリ絞り込みなし）の
   // 時だけ控え、検索・絞り込み中の表示では上書きしない。
   useEffect(() => {
-    if (!chunkLoad?.done || chunkLoad.failed) return;
+    if (chunkLoad === initialChunk.load || !chunkLoad?.done || chunkLoad.failed) return;
     if (chunkLoad.params.search !== "" || chunkLoad.params.categoryFilter !== "all") return;
     const effectiveSort = chunkLoad.prefs?.sort ?? chunkLoad.params.sort;
     if (!effectiveSort || chunkLoad.total === null || chunkLoad.totalCharacters === null) return;
@@ -992,7 +992,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       totalCharacters: chunkLoad.totalCharacters,
       categories: chunkLoad.categories,
     } satisfies PersonalSnapshot);
-  }, [chunkLoad]);
+  }, [chunkLoad, initialChunk.load]);
   // キャラが居ない場合は空状態の画面（全件取得側）へ切り替える。
   // 逐次表示のままでは「読み込み中」から進まないため。
   useEffect(() => {
@@ -1338,6 +1338,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   const deleteChar = useMutation({
     mutationFn: async (id: number) => await api.deleteCharacter({ character_id: id }),
     onSuccess: () => {
+      clearHomeSnapshots();
       setConfirmDeleteChar(null);
       queryClient.invalidateQueries({ queryKey: ["home"] });
     },
@@ -1348,6 +1349,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   const deleteGroupFromList = useMutation({
     mutationFn: async (id: number) => await api.deleteGroup({ group_id: id }),
     onSuccess: () => {
+      clearHomeSnapshots();
       setConfirmDeleteGroup(null);
       setMenuGroup(null);
       setDeleteGroupError("");
