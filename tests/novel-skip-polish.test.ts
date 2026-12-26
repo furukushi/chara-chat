@@ -61,3 +61,10 @@ test("執筆途中の整合性検査、通常の推敲、明示的な再推敲�
     expect((await advance({ tier, checked: true, skip: 1, manual: true })).jobs).toEqual([expected]);
   }
 });
+
+test("省略後に自動推敲を開始すると、最終シーンの整合性検査から補う", async () => {
+  const { saved, jobs } = await advance({ tier: "short", skip: 1, manual: true });
+  expect(saved!.status).toBe("polishing");
+  expect(saved!.skipPolish).toBe(1);
+  expect(jobs).toEqual(["continuity"]);
+});

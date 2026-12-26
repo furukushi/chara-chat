@@ -1286,6 +1286,7 @@ export const TEXTS = {
     intervalNotNeeded: "シーン級は一括生成のため、生成間隔は指定しません",
     skipPolish: "推敲をカットする",
     skipPolishDesc: "本文を書き終えたら推敲を省いて完成にします。トークン消費は減りますが文章の正確さが下がることがあります。",
+    autoPolish: "自動推敲",
     polishSkipped: "自動推敲をカットして完成しました。",
     skipReview: "構想レビューをスキップ",
     skipReviewDesc: "構想が揃った時点で、確認を待たず自動で確定して執筆へ進みます。",

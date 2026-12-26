@@ -3060,9 +3060,10 @@ return { ok: true};
 
 requestRePolish: defineAction({
 description:
-"完成した小説について、利用者の指示（直してほしい点）を添えて推敲をもう一度実行します。対象の章（chapter_no）を指定すると、その章だけを推敲の対象にします。指定しない場合は従来通り作品全体が対象です。指示と章の指定は併用でき、どちらか一方だけでも実行できます。作品は推敲中に戻り、推敲の進み具合をリセットして全体チェックからやり直します（シーン級は修正段のみ）。指示は各段の生成に渡され、再推敲の開始・指示・対象の章・各段の結果は推敲履歴に残ります。再推敲が終わると作品は再び完成になり、紹介文も作り直されます。",
+"自動推敲を省いた完成作品では、automatic=true で指示も章も指定せずに初回の自動推敲を開始できます。通常は完成した小説について、利用者の指示（直してほしい点）を添えて推敲をもう一度実行します。対象の章（chapter_no）を指定すると、その章だけを推敲の対象にします。指定しない場合は従来通り作品全体が対象です。指示と章の指定は併用でき、どちらか一方だけでも実行できます。作品は推敲中に戻り、推敲の進み具合をリセットして全体チェックからやり直します（シーン級は修正段のみ）。指示は各段の生成に渡され、再推敲の開始・指示・対象の章・各段の結果は推敲履歴に残ります。再推敲が終わると作品は再び完成になり、紹介文も作り直されます。",
 request: z.object({
 novel_id: novelIdArg,
+automatic: z.boolean().optional(),
 instruction: z.string().trim().max(2000).default(""),
 chapter_no: z.number().int().positive().nullable().default(null),
 }),
@@ -3077,7 +3078,13 @@ if (novel.needsAttention === 1) throw new Error("要対応の状態です。先�
 if (await unfinishedWork(db, novel.id)) throw new Error("生成中です。終わってからお試しください");
 const instruction = args.instruction.trim();
 const chapterNo = args.chapter_no ?? null;
-if (!instruction && chapterNo == null) throw new Error("直してほしい点を入力するか、対象の章を選んでください");
+if (args.automatic) {
+if (instruction || chapterNo != null) throw new Error("自動推敲では指示や章を指定できません");
+const [record] = await db.select({ id: schema.novelPolishRecords.id })
+.from(schema.novelPolishRecords)
+.where(eq(schema.novelPolishRecords.novelId, novel.id)).limit(1);
+if (novel.skipPolish !== 1 || record) throw new Error("自動推敲をカットした未推敲の作品でだけ実行できます");
+} else if (!instruction && chapterNo == null) throw new Error("直してほしい点を入力するか、対象の章を選んでください");
 if (chapterNo != null) {
 const chapters = await db
 .select()
@@ -3085,21 +3092,8 @@ const chapters = await db
 .where(eq(schema.novelChapters.novelId, novel.id));
 if (!chapters.some((c) => c.chapterNo === chapterNo)) throw new Error("指定された章が見つかりません");
 }
-// 再推敲の開始と利用者の指示・対象の章を推敲履歴に残す（stage は履歴
-// 表示の分類として全体チェックに寄せる）。
-await db.insert(schema.novelPolishRecords).values({
-novelId: novel.id,
-stage: "overall",
-chapterNo,
-intent:
-chapterNo != null
-? instruction
-? `再推敲の開始（第${chapterNo}章のみ・利用者の指示）`
-: `再推敲の開始（第${chapterNo}章のみ）`
-: "再推敲の開始（利用者の指示）",
-detail: instruction,
-});
-await updateNovel(db, novel.id, {
+const [started] = await db.update(schema.novels).set({
+updatedAt: new Date(),
 status: "polishing",
 polishStage: "",
 polishData: JSON.stringify({
@@ -3111,6 +3105,22 @@ user_instruction: instruction,
 target_chapter_no: chapterNo ?? 0,
 }),
 nextRunAt: null,
+}).where(and(eq(schema.novels.id, novel.id), eq(schema.novels.status, "done")))
+.returning({ id: schema.novels.id });
+if (!started) throw new Error("作品の状態が変わりました。再読み込みしてください");
+// 再推敲の開始と利用者の指示・対象の章を推敲履歴に残す（stage は履歴
+// 表示の分類として全体チェックに寄せる）。
+await db.insert(schema.novelPolishRecords).values({
+novelId: novel.id,
+stage: "overall",
+chapterNo,
+intent: args.automatic ? "自動推敲の開始" :
+chapterNo != null
+? instruction
+? `再推敲の開始（第${chapterNo}章のみ・利用者の指示）`
+: `再推敲の開始（第${chapterNo}章のみ）`
+: "再推敲の開始（利用者の指示）",
+detail: instruction,
 });
 await kickWriting(db, await getNovelOrThrow(db, novel.id));
 // 再推敲の開始も共通経路で即時に合図する（requestNovelCover と同じ対策。

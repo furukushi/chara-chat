@@ -2822,15 +2822,18 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
   // 中に表示する（修正: 上部だけだと押しても無反応に見えた）。
   const [rePolishError, setRePolishError] = useState("");
   const rePolishM = useMutation({
-    mutationFn: async () =>
+    mutationFn: async (automatic: boolean) =>
       await api.requestRePolish({
         novel_id: novelId,
-        instruction: rePolishText,
-        chapter_no: rePolishChapter > 0 ? rePolishChapter : null,
+        automatic,
+        instruction: automatic ? "" : rePolishText,
+        chapter_no: !automatic && rePolishChapter > 0 ? rePolishChapter : null,
       }),
-    onSuccess: () => {
-      setRePolishText("");
-      setRePolishChapter(0);
+    onSuccess: (_, automatic) => {
+      if (!automatic) {
+        setRePolishText("");
+        setRePolishChapter(0);
+      }
       setRePolishError("");
       mutationOpts.onSuccess();
     },
@@ -3443,7 +3446,28 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
           </p>
         )}
         {data.polish_records.length === 0 ? (
-          <p className="text-sm" style={{ color: "var(--dim)" }}>{novel.skip_polish && novel.status === "done" ? T.novel.polishSkipped : T.novel.polishEmpty}</p>
+          novel.skip_polish && novel.status === "done" ? (
+            <div>
+              <p className="text-sm" style={{ color: "var(--dim)" }}>{T.novel.polishSkipped}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setRePolishError("");
+                  rePolishM.mutate(true);
+                }}
+                disabled={rePolishM.isPending || data.work != null || novel.needs_attention}
+                className="mt-2 rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
+                style={{ background: "var(--accent-bg)" }}
+              >
+                {T.novel.autoPolish}
+              </button>
+              {rePolishError && rePolishM.variables && (
+                <p className="mt-2 text-sm font-bold" role="alert" style={{ color: "var(--danger)" }}>{rePolishError}</p>
+              )}
+            </div>
+          ) : (
+            <p className="text-sm" style={{ color: "var(--dim)" }}>{T.novel.polishEmpty}</p>
+          )
         ) : (
           <ul className="mt-1 flex flex-col gap-2">
             {data.polish_records.map((r) => (
@@ -3535,7 +3559,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
               type="button"
               onClick={() => {
                 setRePolishError("");
-                rePolishM.mutate();
+                rePolishM.mutate(false);
               }}
               disabled={(!rePolishText.trim() && rePolishChapter === 0) || rePolishM.isPending || data.work != null}
               className="mt-2 rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
@@ -3543,7 +3567,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
             >
               {rePolishChapter > 0 && !rePolishText.trim() ? T.novel.rePolishSubmitChapterOnly : T.novel.rePolishSubmit}
             </button>
-            {rePolishError && (
+            {rePolishError && !rePolishM.variables && (
               <p className="mt-2 text-sm font-bold" role="alert" style={{ color: "var(--danger)" }}>{rePolishError}</p>
             )}
           </div>
