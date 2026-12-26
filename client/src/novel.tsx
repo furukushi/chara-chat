@@ -1323,6 +1323,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
   const [seed, setSeed] = useState("");
   const [styleSample, setStyleSample] = useState("");
   const [style, setStyle] = useState<StyleKey>("objective");
+  const [limitedThird, setLimitedThird] = useState(false);
   const [viewpointId, setViewpointId] = useState<number | null>(null);
   // 生成間隔は既定で「都度生成」が選択済みのため、構想レビューを
   // スキップしてもそのまま作成できる（押し直しを要求しない）。
@@ -1393,6 +1394,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
     styleSample,
     style,
     viewpointId,
+    limitedThird,
     interval,
     skipReview,
     engine,
@@ -1424,7 +1426,10 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
           if (!touched.has("seed")) setSeed(parsed.seed);
           if (!touched.has("styleSample")) setStyleSample(parsed.styleSample);
           if (!touched.has("style")) setStyle(parsed.style);
-          if (!touched.has("viewpointId")) setViewpointId(parsed.viewpointId);
+          if (!touched.has("viewpointId")) {
+            setViewpointId(parsed.viewpointId);
+            setLimitedThird(parsed.limitedThird);
+          }
           if (!touched.has("interval")) setInterval(parsed.interval);
           if (!touched.has("skipReview")) setSkipReview(parsed.skipReview);
           if (!touched.has("engine")) setEngine(parsed.engine);
@@ -1517,7 +1522,11 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
 
   const toggle = (id: number) => {
     touch("selected");
-    if (viewpointId === id && selected.includes(id)) setViewpointId(null);
+    if (viewpointId === id && selected.includes(id)) {
+      touch("viewpointId");
+      setViewpointId(null);
+      setLimitedThird(false);
+    }
     setSelected((prev) => {
       if (prev.includes(id)) return prev.filter((x) => x !== id);
       if (prev.length >= 16) return prev;
@@ -1543,6 +1552,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
     setStyleSample(empty.styleSample);
     setStyle(empty.style);
     setViewpointId(empty.viewpointId);
+    setLimitedThird(false);
     setInterval(empty.interval);
     setSkipReview(empty.skipReview);
     setEngine(empty.engine);
@@ -1565,9 +1575,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
         style_sample: styleSample,
         style_preset: style,
         viewpoint_name: viewpointChar ? viewpointChar.display_name : "",
-        // 三人称／一人称は選ばせない。視点キャラ未指定なら三人称、
-        // 指定していればそのキャラの一人称（サーバ側でも同じ規則で決める）。
-        viewpoint_person: viewpointChar ? "first" : "third",
+        viewpoint_person: viewpointChar && !limitedThird ? "first" : "third",
         skip_review: skipReview,
         engine,
         model,
@@ -1823,7 +1831,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
             <select
               aria-label={T.novel.viewpointCharacter}
               value={viewpointId == null ? "" : String(viewpointId)}
-              onChange={(e) => { touch("viewpointId"); setViewpointId(e.target.value ? Number(e.target.value) : null); }}
+              onChange={(e) => { touch("viewpointId"); if (!e.target.value) setLimitedThird(false); setViewpointId(e.target.value ? Number(e.target.value) : null); }}
               className="rounded-full px-3 py-2 text-sm font-bold"
               style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
             >
@@ -1840,7 +1848,19 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
                 ))}
             </select>
           </div>
-          <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>{T.novel.viewpointDefaultNote}</p>
+          <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>{limitedThird ? T.novel.limitedThirdNote : T.novel.viewpointDefaultNote}</p>
+          {viewpointChar && (
+            <details className="mt-2 text-sm">
+              <summary className="cursor-pointer font-bold">{T.novel.viewpointDetails}</summary>
+              <label className="mt-2 flex items-center gap-2">
+                <input type="checkbox" checked={limitedThird} onChange={(e) => {
+                  touch("viewpointId");
+                  setLimitedThird(e.target.checked);
+                }} />
+                {T.novel.limitedThird}
+              </label>
+            </details>
+          )}
         </section>
 
         <section>

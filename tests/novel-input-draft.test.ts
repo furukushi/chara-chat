@@ -18,6 +18,7 @@ test("入力途中の内容を保存して読み戻せる", () => {
     seed: "物語の種",
     style: "emotional" as const,
     viewpointId: 3,
+    limitedThird: true,
     interval: { kind: "weekly" as const, minutes: 60, weekdays: [1, 3], time: "21:00" },
     skipReview: true,
     engine: "gemini",
@@ -61,6 +62,8 @@ test("旧控えの person は読み捨て、視点キャラの指定だけ残る
     JSON.stringify({ characterIds: [3], viewpointId: 3, person: "third" }),
   );
   assert.equal(parsed.viewpointId, 3);
+  assert.equal(parsed.limitedThird, false);
+  assert.equal(parseNovelInputDraft('{"limitedThird":true}').limitedThird, false);
   assert.equal("person" in parsed, false);
   // person だけの旧控えは内容なしとして初期値から始める。
   assert.deepEqual(

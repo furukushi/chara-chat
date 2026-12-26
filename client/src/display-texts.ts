@@ -1274,6 +1274,9 @@ export const TEXTS = {
     viewpointCharacter: "視点キャラ",
     viewpointUnspecified: "特定しない",
     viewpointMissing: "視点キャラを選び直してください",
+    viewpointDetails: "詳細設定",
+    limitedThird: "三人称で描写する",
+    limitedThirdNote: "指定したキャラが見聞きしたことや内面を、三人称で描写します。",
     viewpointDefaultNote: "未指定の場合は三人称、指定した場合はそのキャラの一人称になります",
     // 視点キャラを選んでいる時、文体「主観的」の横に赤字で出す。
     styleRecommended: "おすすめ",

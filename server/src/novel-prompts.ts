@@ -193,9 +193,6 @@ const preset = STYLE_PRESETS[novel.stylePreset as keyof typeof STYLE_PRESETS]?? 
 return preset.instruction;
 }
 
-// 視点は作成時の指定で決まる（視点キャラ未指定=三人称、指定=その
-// キャラの一人称。既存作品では保存された指定そのまま）。構想の
-// viewpoint へ指定をそのまま写させる。
 const VIEWPOINT_RULE =
 "視点は作品の条件の「視点の指定」に従うこと。viewpoint には指定された視点キャラ名と人称（first / third）をそのまま入れること（視点キャラ未指定の場合は name を空にし、person は \"third\" にする）。ユーザーの指摘で視点の変更を求められた場合だけ、その指示に従うこと。";
 
@@ -635,6 +632,8 @@ SPEECH_PRIORITY_RULE,
 `視点: ${viewpointText(data.viewpoint.name, data.viewpoint.person)}`,
 data.viewpoint.person === "first"
 ? "一人称のため、視点キャラ以外の内面は直接描かず、視点キャラが見聞きした範囲で描いてください。"
+: data.viewpoint.name
+? "地の文は三人称で、視点キャラの知覚と内面に限定し、他の人物の心情は言動から伝えてください。"
 : "",
 // 出力形式: シーンごとに本文と要約を機械的に
 // 分割できるよう、シーン番号入りの区切りマーカーで出す。分割できない

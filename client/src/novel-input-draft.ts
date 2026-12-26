@@ -19,6 +19,7 @@ export type NovelInputDraft = {
   seed: string;
   styleSample: string;
   style: "objective" | "emotional" | "subjective" | "minimal";
+  limitedThird: boolean;
   viewpointId: number | null;
   interval: {
     kind: "immediate" | "minutes" | "weekly";
@@ -41,6 +42,7 @@ export function emptyNovelInputDraft(): NovelInputDraft {
     seed: "",
     styleSample: "",
     style: "objective",
+    limitedThird: false,
     viewpointId: null,
     interval: { kind: "immediate", minutes: 60, weekdays: [], time: "" },
     skipReview: false,
@@ -70,9 +72,6 @@ export function serializeNovelInputDraft(draft: NovelInputDraft): string {
   return JSON.stringify({ v: 1, ...draft });
 }
 
-// 旧控えに残る person（三人称／一人称の選択）は読み捨てる。視点は
-// viewpointId の有無だけで決まる（未指定=三人称、指定=そのキャラの
-// 一人称）。
 //
 // ------------------------------------------------------------ 読み戻し
 // 保存した文字列を検証しながら組み立て直す。壊れている・形が違う
@@ -109,6 +108,7 @@ export function parseNovelInputDraft(json: string): NovelInputDraft {
         r.style === "emotional" || r.style === "subjective" || r.style === "minimal"
           ? r.style
           : "objective",
+      limitedThird: r.limitedThird === true && typeof r.viewpointId === "number" && Number.isInteger(r.viewpointId) && r.viewpointId > 0,
       viewpointId:
         typeof r.viewpointId === "number" && Number.isInteger(r.viewpointId) && r.viewpointId > 0
           ? r.viewpointId
