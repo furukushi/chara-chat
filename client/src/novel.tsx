@@ -1,3 +1,4 @@
+import { NovelStyles } from "./novel-styles";
 import { loadNovelCharacters } from "./novel-character-pages";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -12,6 +13,7 @@ import {
   type NovelCompletionNoticesData,
 } from "./completion-notice";
 import {
+  styleAfterViewpointChange,
   emptyNovelInputDraft,
   novelInputDraftHasContent,
   parseNovelInputDraft,
@@ -60,7 +62,8 @@ const THEMES = ["王道", "ファンタジー", "SF", "現代ドラマ", "学園
 const STYLE_KEYS = ["objective", "emotional", "subjective", "minimal"] as const;
 type StyleKey = (typeof STYLE_KEYS)[number];
 
-function stylePreset(k: StyleKey): { label: string; desc: string } {
+function stylePreset(k: StyleKey, viewpoint: string): { label: string; desc: string } {
+  if (viewpoint && k === "objective") return { label: "観察的", desc: "視点キャラの目に映る行動や状況を中心に描きます。" };
   return T.novel.stylePresets[k] ?? { label: k, desc: "" };
 }
 
@@ -1323,7 +1326,6 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
   const [seed, setSeed] = useState("");
   const [styleSample, setStyleSample] = useState("");
   const [style, setStyle] = useState<StyleKey>("objective");
-  const [limitedThird, setLimitedThird] = useState(false);
   const [viewpointId, setViewpointId] = useState<number | null>(null);
   // 生成間隔は既定で「都度生成」が選択済みのため、構想レビューを
   // スキップしてもそのまま作成できる（押し直しを要求しない）。
@@ -1394,7 +1396,6 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
     styleSample,
     style,
     viewpointId,
-    limitedThird,
     interval,
     skipReview,
     engine,
@@ -1428,7 +1429,6 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
           if (!touched.has("style")) setStyle(parsed.style);
           if (!touched.has("viewpointId")) {
             setViewpointId(parsed.viewpointId);
-            setLimitedThird(parsed.limitedThird);
           }
           if (!touched.has("interval")) setInterval(parsed.interval);
           if (!touched.has("skipReview")) setSkipReview(parsed.skipReview);
@@ -1520,13 +1520,16 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
     return sortCharactersBy(bySearch, "gojuon");
   }, [characters, categories, catFilter, search]);
 
+  const changeViewpoint = (id: number | null) => {
+    touch("viewpointId");
+    touch("style");
+    setStyle(prev => styleAfterViewpointChange(prev, viewpointId, id));
+    setViewpointId(id);
+  };
+
   const toggle = (id: number) => {
     touch("selected");
-    if (viewpointId === id && selected.includes(id)) {
-      touch("viewpointId");
-      setViewpointId(null);
-      setLimitedThird(false);
-    }
+    if (viewpointId === id && selected.includes(id)) changeViewpoint(null);
     setSelected((prev) => {
       if (prev.includes(id)) return prev.filter((x) => x !== id);
       if (prev.length >= 16) return prev;
@@ -1552,7 +1555,6 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
     setStyleSample(empty.styleSample);
     setStyle(empty.style);
     setViewpointId(empty.viewpointId);
-    setLimitedThird(false);
     setInterval(empty.interval);
     setSkipReview(empty.skipReview);
     setEngine(empty.engine);
@@ -1575,7 +1577,6 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
         style_sample: styleSample,
         style_preset: style,
         viewpoint_name: viewpointChar ? viewpointChar.display_name : "",
-        viewpoint_person: viewpointChar && !limitedThird ? "first" : "third",
         skip_review: skipReview,
         engine,
         model,
@@ -1831,7 +1832,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
             <select
               aria-label={T.novel.viewpointCharacter}
               value={viewpointId == null ? "" : String(viewpointId)}
-              onChange={(e) => { touch("viewpointId"); if (!e.target.value) setLimitedThird(false); setViewpointId(e.target.value ? Number(e.target.value) : null); }}
+              onChange={(e) => changeViewpoint(e.target.value ? Number(e.target.value) : null)}
               className="rounded-full px-3 py-2 text-sm font-bold"
               style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
             >
@@ -1848,43 +1849,12 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
                 ))}
             </select>
           </div>
-          <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>{limitedThird ? T.novel.limitedThirdNote : T.novel.viewpointDefaultNote}</p>
-          {viewpointChar && (
-            <details className="mt-2 text-sm">
-              <summary className="cursor-pointer font-bold">{T.novel.viewpointDetails}</summary>
-              <label className="mt-2 flex items-center gap-2">
-                <input type="checkbox" checked={limitedThird} onChange={(e) => {
-                  touch("viewpointId");
-                  setLimitedThird(e.target.checked);
-                }} />
-                {T.novel.limitedThird}
-              </label>
-            </details>
-          )}
         </section>
 
         <section>
           {fieldLabel(T.novel.style)}
-          <div className="mt-2 flex flex-col gap-2">
-            {STYLE_KEYS.map((k) => (
-              <label
-                key={k}
-                className="flex cursor-pointer items-start gap-2 rounded-3xl px-3 py-2.5"
-                style={{ background: style === k ? "var(--accent-soft)" : "var(--surface)", border: "1px solid var(--border)" }}
-              >
-                <input type="radio" name="novel-style" checked={style === k} onChange={() => { touch("style"); setStyle(k); }} className="mt-0.5 h-5 w-5 shrink-0" />
-                <span>
-                  <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>
-                    {stylePreset(k).label}
-                    {k === "subjective" && viewpointId != null && (
-                      <span className="ml-2" style={{ color: "var(--danger)" }}>{T.novel.styleRecommended}</span>
-                    )}
-                  </span>
-                  <span className="mt-0.5 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{stylePreset(k).desc}</span>
-                </span>
-              </label>
-            ))}
-          </div>
+          <NovelStyles key={viewpointId ?? "none"} hasViewpoint={viewpointId != null} value={style}
+            onChange={k => { touch("style"); setStyle(k); }} />
         </section>
 
         <section>
@@ -8349,11 +8319,11 @@ function NovelSettingsSheet({
               className="mt-2 rounded-full px-3 py-2 text-sm font-bold disabled:opacity-50"
               style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
             >
-              {STYLE_KEYS.map((k) => (
-                <option key={k} value={k}>{stylePreset(k).label}</option>
+              {STYLE_KEYS.filter(k => k !== "subjective" || novel.viewpoint_name || novel.style_preset === k).map((k) => (
+                <option key={k} value={k}>{stylePreset(k, novel.viewpoint_name).label}</option>
               ))}
             </select>
-            <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{stylePreset(style).desc}</p>
+            <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{stylePreset(style, novel.viewpoint_name).desc}</p>
           </section>
           <section>
             {label(T.novel.styleSample)}

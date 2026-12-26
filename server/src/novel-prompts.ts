@@ -8,7 +8,7 @@ import * as schema from "./schema";
 import { findCharacter } from "./core";
 import type { Db } from "./core";
 import {
-STYLE_PRESETS,
+novelStyle,
 TIER_LABELS,
 getLatestMemo,
 getPlanById,
@@ -188,9 +188,8 @@ INPUT_INCOMPLETE_RULE,
 ].join("\n");
 
 
-function styleInstruction(novel: NovelRow): string {
-const preset = STYLE_PRESETS[novel.stylePreset as keyof typeof STYLE_PRESETS]?? STYLE_PRESETS.objective;
-return preset.instruction;
+function styleInstruction(novel: NovelRow, name = novel.viewpointName): string {
+return novelStyle(novel.stylePreset, name).instruction;
 }
 
 const VIEWPOINT_RULE =
@@ -298,7 +297,7 @@ const lines = [
 `テーマ: ${novel.theme || "未指定（AIに任せる）"}`,
 ...genreNotes(novel),
 `物語の種: ${novel.seed || "（未入力。メインキャラとテーマから物語を提案すること）"}`,
-`文体: ${styleInstruction(novel)}`,
+`文体: ${styleInstruction(novel, viewpoint?.name)}`,
 `視点の指定: ${viewpointText(viewpoint?.name ?? novel.viewpointName, viewpoint?.person ?? novel.viewpointPerson)}`,
 ];
 return lines.join("\n");
@@ -621,7 +620,7 @@ batch.length === 1
 ? "あなたは小説を執筆する作家です。指定されたシーンの本文を書いてください。"
 : `あなたは小説を執筆する作家です。指定された範囲（${rangeLabel}）を、連続した一続きとして書いてください。シーンの区切りは保存上の区切りであり、区切りごとに締めを作らないこと。`,
 "人物の行動と心理にも個性を表す。",
-styleInstruction(novel),
+styleInstruction(novel, data.viewpoint.name),
 "今回の時間軸・日時と採用資料に合わせる。別の時間軸の記憶は設計で明示された範囲に限る。",
 "人物ごとの経験や望みによって、同じ出来事でも目に留まるものや受け取り方が変わる。言葉と本心の隔たりは、返事の間、言い直し、行動など、その人物に自然な形で表す。設計や採用資料は執筆の手がかりとし、語り手自身の言葉や目の前の出来事に置き換える。行動や会話から読み取れる心理には余白を残す。",
 SPEECH_RULE,
@@ -835,7 +834,7 @@ async function polishContext(
     `視点: ${viewpointText(vp.name, vp.person)}`,
     ...(includeStyle
       ? [
-          `文体: ${styleInstruction(novel)}`,
+          `文体: ${styleInstruction(novel, vp.name)}`,
           SPEECH_RULE,
           SPEECH_PRIORITY_RULE,
           ...genreNotes(novel),
@@ -1087,7 +1086,7 @@ const user = [
 "## 作品",
 `タイトル: ${novel.title || data?.title || "（タイトル未定）"}`,
 `視点: ${viewpointText(data?.viewpoint.name?? novel.viewpointName, data?.viewpoint.person?? novel.viewpointPerson)}`,
-`文体: ${styleInstruction(novel)}`,
+`文体: ${styleInstruction(novel, data?.viewpoint.name)}`,
 "",
 "## 物語の材料（構想。結末は紹介文に明かさないこと）",
 data? `あらすじ: ${data.synopsis}`: "",

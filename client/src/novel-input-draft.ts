@@ -19,7 +19,6 @@ export type NovelInputDraft = {
   seed: string;
   styleSample: string;
   style: "objective" | "emotional" | "subjective" | "minimal";
-  limitedThird: boolean;
   viewpointId: number | null;
   interval: {
     kind: "immediate" | "minutes" | "weekly";
@@ -42,7 +41,6 @@ export function emptyNovelInputDraft(): NovelInputDraft {
     seed: "",
     styleSample: "",
     style: "objective",
-    limitedThird: false,
     viewpointId: null,
     interval: { kind: "immediate", minutes: 60, weekdays: [], time: "" },
     skipReview: false,
@@ -108,7 +106,6 @@ export function parseNovelInputDraft(json: string): NovelInputDraft {
         r.style === "emotional" || r.style === "subjective" || r.style === "minimal"
           ? r.style
           : "objective",
-      limitedThird: r.limitedThird === true && typeof r.viewpointId === "number" && Number.isInteger(r.viewpointId) && r.viewpointId > 0,
       viewpointId:
         typeof r.viewpointId === "number" && Number.isInteger(r.viewpointId) && r.viewpointId > 0
           ? r.viewpointId
@@ -131,9 +128,16 @@ export function parseNovelInputDraft(json: string): NovelInputDraft {
       engine: asString(r.engine),
       model: asString(r.model),
     };
+    if (draft.viewpointId == null && draft.style === "subjective") draft.style = "objective";
     // 内容が無い控え（長さだけ等）は空として扱い、初期値から始める。
     return novelInputDraftHasContent(draft) ? draft : empty;
   } catch {
     return empty;
   }
+}
+
+export function styleAfterViewpointChange(style: NovelInputDraft["style"], before: number | null, after: number | null) {
+  if (after == null && style === "subjective") return "objective";
+  if (before == null && after != null && style === "objective") return "subjective";
+  return style;
 }

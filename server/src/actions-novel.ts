@@ -11,6 +11,8 @@ import type { Db } from "./core";
 import {
 NOVEL_THEMES,
 STYLE_PRESETS,
+creationPerson,
+novelStyle,
 cancelUnfinishedWork,
 computeNextRunAt,
 clearNovelFail,
@@ -1286,7 +1288,7 @@ createNovel: defineAction({
 // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
 privileged: [privileged.resolveMediatorPaths],
 description:
-"小説を新規作成し、構想前の事前リサーチ（テーマ・物語の種・メインキャラから物語の前提になる現実の事実をWeb検索し、作品メモへ入れる）から開始して、続けて構想生成、構想後の不足情報リサーチと構想批評へ進みます。Web検索は、検索が可能なエンジン（Muse / Antigravity CLI / Claude / Codex CLI / Gemini）ではそのエンジンで有効化され、GitHub Copilot の時だけ仲介が検索します。メインキャラは登録キャラクターから最大16人。engine / model で作品ごとのAI指定ができます（engine = antigravity / claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）。viewpoint_name が空なら三人称。キャラ指定時は viewpoint_person で一人称（first）か三人称限定視点（third）を選べます。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。作成時に選んだ長さ（length_tier と target_chars）だけは覚え、次回の新規作成画面の長さの初期値に引き継ぎます（getNovelCreateDefaults）。",
+"小説を新規作成し、構想前の事前リサーチ（テーマ・物語の種・メインキャラから物語の前提になる現実の事実をWeb検索し、作品メモへ入れる）から開始して、続けて構想生成、構想後の不足情報リサーチと構想批評へ進みます。Web検索は、検索が可能なエンジン（Muse / Antigravity CLI / Claude / Codex CLI / Gemini）ではそのエンジンで有効化され、GitHub Copilot の時だけ仲介が検索します。メインキャラは登録キャラクターから最大16人。engine / model で作品ごとのAI指定ができます（engine = antigravity / claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）。視点未指定なら三人称で主観的は選択不可。視点指定時は objective が三人称限定視点、他は一人称。viewpoint_person は互換用で指定は無視します。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。作成時に選んだ長さ（length_tier と target_chars）だけは覚え、次回の新規作成画面の長さの初期値に引き継ぎます（getNovelCreateDefaults）。",
 request: z.object({
 character_ids: z.array(z.number().int().positive()).min(1).max(16),
 length_tier: z.enum(["scene", "short", "medium", "long"]),
@@ -1300,7 +1302,7 @@ seed: z.string().trim().max(4000),
 style_sample: z.string().max(20000).optional(),
 style_preset: z.enum(["objective", "emotional", "subjective", "minimal"]),
 viewpoint_name: z.string().trim().max(100),
-viewpoint_person: z.enum(["first", "third"]),
+viewpoint_person: z.enum(["first", "third"]).optional(),
 skip_review: z.boolean(),
 engine: z.string().max(20),
 model: novelModelSchema,
@@ -1321,7 +1323,7 @@ if (!c) throw new Error("選択したキャラクターが見つかりません"
 chars.push(c);
 }
 const viewpointName = args.viewpoint_name;
-const viewpointPerson = viewpointName ? args.viewpoint_person : "third";
+const viewpointPerson = creationPerson(args.style_preset, viewpointName);
 const ins = await db
 .insert(schema.novels)
 .values({
@@ -1435,6 +1437,7 @@ getNovelHeader: defineAction({
         lengthTier: schema.novels.lengthTier,
         theme: schema.novels.theme,
         stylePreset: schema.novels.stylePreset,
+        viewpointName: schema.novels.viewpointName,
         skipReview: schema.novels.skipReview,
         isFavorite: schema.novels.isFavorite,
         nextRunAt: schema.novels.nextRunAt,
@@ -1485,7 +1488,7 @@ getNovelHeader: defineAction({
     const agg = sceneAgg[0];
     const lastRead =
       chapterRows.find((ch) => ch.chapterNo === novel.lastReadChapterNo) ?? chapterRows[0] ?? null;
-    const preset = STYLE_PRESETS[novel.stylePreset as keyof typeof STYLE_PRESETS] ?? STYLE_PRESETS.objective;
+    const preset = novelStyle(novel.stylePreset, novel.viewpointName);
     return {
       novel: {
         id: novel.id,
@@ -1523,6 +1526,7 @@ getNovelDetail: defineAction({
       target_chars: z.number().nullable(),
       theme: z.string(),
       seed: z.string(),
+      viewpoint_name: z.string(),
       style_preset: z.string(),
       skip_review: z.boolean(),
       ever_confirmed: z.boolean(),
@@ -1637,6 +1641,7 @@ getNovelDetail: defineAction({
         targetChars: schema.novels.targetChars,
         theme: schema.novels.theme,
         seed: schema.novels.seed,
+        viewpointName: schema.novels.viewpointName,
         stylePreset: schema.novels.stylePreset,
         skipReview: schema.novels.skipReview,
         everConfirmed: schema.novels.everConfirmed,
@@ -1837,6 +1842,7 @@ getNovelDetail: defineAction({
         target_chars: novel.targetChars,
         theme: novel.theme,
         seed: novel.seed,
+        viewpoint_name: novel.viewpointName,
         style_preset: novel.stylePreset,
         skip_review: novel.skipReview === 1,
         ever_confirmed: novel.everConfirmed === 1,
@@ -2196,7 +2202,7 @@ const sceneNoById = new Map(sceneRows.map((s) => [s.id, s.sceneNo]));
 const work = await unfinishedWork(db, novel.id);
 const snapRows = await db.select().from(schema.novelSnapshots).where(eq(schema.novelSnapshots.novelId, novel.id));
 const snap = snapRows[0];
-const preset = STYLE_PRESETS[novel.stylePreset as keyof typeof STYLE_PRESETS]?? STYLE_PRESETS.objective;
+const preset = novelStyle(novel.stylePreset, novel.viewpointName);
 const readerSettings = await getReaderSettings(db, args.device_key);
 const readerDisplayMode = readerSettings.displayMode;
 const readerOrientation = readerSettings.orientation;
@@ -2664,6 +2670,9 @@ if (merged.interval_kind === "immediate") patch.status = "writing";
 }
 if ((args.style_preset !== undefined && args.style_preset !== novel.stylePreset) ||
     (args.style_sample !== undefined && args.style_sample !== novel.styleSample)) patch.styleDesign = "";
+if (args.style_preset === "subjective" && !novel.viewpointName && novel.stylePreset !== "subjective") {
+  throw new Error("主観的な文体には視点キャラを指定してください");
+}
 if (args.style_preset!== undefined) patch.stylePreset = args.style_preset;
 if (args.style_sample!== undefined) {
 // 文体見本は完成した作品でも変更できる。変更は次のシーン生成・再推敲から反映される。

@@ -53,9 +53,9 @@ description: "感情表現を抑え、事実と状況を正確に伝える文章
 instruction: "感情表現を抑え、事実と状況を正確に伝える客観的・説明的な文体で書くこと。出来事の経緯や設定の説明を明快にし、指定の視点から把握できる事実を中心に描くこと。",
 },
 emotional: {
-label: "感情的・叙情的",
+label: "叙情的",
 description: "情景描写と感情の機微を豊かに描く文章。比喩や感覚的な表現が多く、余韻のある読み味になる",
-instruction: "情景描写と感情の機微を豊かに描く感情的・叙情的な文体で書くこと。比喩や感覚的な表現を用い、余韻のある読み味にすること。",
+instruction: "情景描写と感情の機微を豊かに描く叙情的な文体で書くこと。比喩や感覚的な表現を用い、余韻のある読み味にすること。",
 },
 subjective: {
 label: "主観的・内面的",
@@ -75,6 +75,33 @@ instruction: "短い文で描写を削ぎ落としたミニマル・簡素な文
 },
 } as const;
 export type StylePresetKey = keyof typeof STYLE_PRESETS;
+
+// 新規作成時だけ人称を決める。既存作品やレビューで指定された人称は尊重する。
+export function creationPerson(style: StylePresetKey, name: string) {
+  if (!name && style === "subjective") throw new Error("主観的な文体には視点キャラを指定してください");
+  return name && style !== "objective" ? "first" : "third";
+}
+
+const focusedStyles = {
+  objective: {
+    label: "観察的",
+    instruction: "視点人物の目に映る行動や状況を具体的に描き、何に目を留めるかでその人物の心情を伝える。",
+  },
+  subjective: STYLE_PRESETS.subjective,
+  emotional: {
+    label: "叙情的",
+    instruction: "視点人物の心情を、その人ならではの感覚や比喩、目に映る情景の変化に重ね、余韻を残す。",
+  },
+  minimal: {
+    label: "ミニマル",
+    instruction: "視点人物が選ぶ短い言葉と動作で描き、言いよどみや会話の間に心情をにじませる。",
+  },
+};
+
+export function novelStyle(key: string, name: string) {
+  const styles = name ? focusedStyles : STYLE_PRESETS;
+  return styles[key as StylePresetKey] ?? styles.objective;
+}
 
 export const TIER_LABELS: Record<string, string> = {
 scene: "シーン級（〜2,000字）",

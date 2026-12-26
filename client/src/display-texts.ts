@@ -1266,7 +1266,7 @@ export const TEXTS = {
     style: "文体",
     stylePresets: {
       objective: { label: "客観的", desc: "感情表現を抑え、事実と状況を正確に伝える文章。出来事の経緯や設定の説明が明快で、誰の目線にも寄りすぎない" },
-      emotional: { label: "感情的", desc: "情景描写と感情の機微を豊かに描く文章。比喩や感覚的な表現が多く、余韻のある読み味になる" },
+      emotional: { label: "叙情的", desc: "情景描写と感情の機微を豊かに描く文章。比喩や感覚的な表現が多く、余韻のある読み味になる" },
       subjective: { label: "主観的", desc: "視点キャラの内面と感覚に密着した文章。そのキャラがどう感じ、どう受け取ったかを中心に進む" },
       minimal: { label: "ミニマル", desc: "短い文で描写を削ぎ落とした文章。説明を最小限にし、行間と余白で見せる" },
     } as Record<string, { label: string; desc: string }>,
@@ -1274,11 +1274,6 @@ export const TEXTS = {
     viewpointCharacter: "視点キャラ",
     viewpointUnspecified: "特定しない",
     viewpointMissing: "視点キャラを選び直してください",
-    viewpointDetails: "詳細設定",
-    limitedThird: "三人称で描写する",
-    limitedThirdNote: "指定したキャラが見聞きしたことや内面を、三人称で描写します。",
-    viewpointDefaultNote: "未指定の場合は三人称、指定した場合はそのキャラの一人称になります",
-    // 視点キャラを選んでいる時、文体「主観的」の横に赤字で出す。
     styleRecommended: "おすすめ",
     personFirst: "一人称",
     personThird: "三人称",
