@@ -941,6 +941,32 @@ data? planSummaryText(data, {
 return { system, user};
 }
 
+// 通常は文体チェック、シーン級は修正時にだけ候補を探す。
+const NARRATION_CHECK = [
+  "地の文は前後の段落と合わせて読む。主述や修飾の掛かりが追いにくい箇所、程度・推測・強調の重なり、比喩が重なって情景がぼやける箇所を点検する。",
+  "台詞や動作の直後の解説、段落や場面末の総括、繰り返す身体反応や否定対比は、同じ意味をなぞって流れを妨げる場合だけ候補にする。",
+  "語り手の解釈や感情が一歩進む言い直し、ためらい、伏線、余韻を作る反復には役割がある。長さや出現回数だけで判断せず、判断に迷う箇所は残す。",
+];
+
+function narrationFocus(style: string, viewpointName: string): string {
+  switch (style) {
+    case "subjective":
+      return "主観的な語りでは、その瞬間の本人の語彙と判断を基準に、作者による心理分析や本人が意識する理由のない自分の外見描写を点検する。本人なりの考察、思い込み、言い訳、整理しきれない感情、地の文と台詞の語調の違いを生かす。";
+    case "emotional":
+      return viewpointName
+        ? "視点人物ならではの感覚や比喩を生かす。身体反応と感情の説明が重なるときも、心情の揺れを伝える細部は残す。"
+        : "情景と心情の響き合い、人物ごとの感じ方を生かす。比喩の意味を重ねて説明している箇所を点検する。";
+    case "minimal":
+      return viewpointName
+        ? "本人らしい短い言葉や言いさし、沈黙を生かす。言葉の裏を説明しすぎた箇所を点検し、場面の手掛かりは残す。"
+        : "動作や会話の間を生かす。行動の意味を言い直す箇所を点検し、誰が何をしたかを追う手掛かりは残す。";
+    default:
+      return viewpointName
+        ? "視点人物が目を留めた細部を生かす。観察からの推測と他者の内面の断定を区別する。"
+        : "出来事の順序と因果関係を保ち、説明の重複と、誰が何をしたかが曖昧な箇所を点検する。";
+  }
+}
+
 async function polishStylePrompt(db: Db, novel: NovelRow, work: NovelWorkRow, preview?: NovelPromptPreview): Promise<{ system: string; user: string}> {
 const allScenes = preview?.scenes?? await db
 .select()
@@ -965,8 +991,10 @@ const plan = preview ? null : await getPlanById(db, novel.confirmedPlanId ?? nov
 const data = preview?.data ?? (plan ? await planDataFromRow(db, plan) : null);
 const echoLines = scenes.flatMap(designEchoes);
 const system = [
-  "検査対象の全文を読み、指定の文体・視点・人物の話し方からの逸脱を対象シーン番号ごとに指摘する。原文から根拠を短く正確に引用し、理由と修正方針を記す。",
-  "設計上の説明や執筆指示が地の文に混じった箇所も確認する。機械計測は参考とし、場面による緩急や意図的な反復、台詞の個性を尊重する。問題がなければ problems は空配列にする。",
+  "検査対象の全文を読み、文体・視点・人物の話し方の逸脱、設計や執筆指示の混入、地の文の読みやすさを点検する。機械計測は参考にする。",
+  ...NARRATION_CHECK,
+  narrationFocus(novel.stylePreset, data?.viewpoint.name ?? novel.viewpointName),
+  "改善が明確な箇所だけをシーン番号ごとに短く正確に引用し、issue に理由と残すべき表現、最小限の直し方を記す。自然な台詞はそのままにし、問題がなければ problems は空配列にする。",
   ...(instruction ? ["利用者の指示に関わる語り口も点検する。"] : []),
   POLISH_STYLE_JSON_SPEC,
 ].join("\n");
@@ -1027,6 +1055,11 @@ const system = [
 ...(instruction
 ? ["今回は利用者からの指示による再推敲です。問題点の一覧に挙がっていなくても、このシーンに指示に関わる箇所があれば直してください。指示に反する修正はしないでください。"]
 : []),
+...(light ? NARRATION_CHECK : ["地の文の推敲は指摘箇所とその接続、利用者が指定した範囲に限る。"]),
+narrationFocus(novel.stylePreset, viewpointName),
+"地の文の読みやすさは、原文の分量と段落の流れを保ち、まず語順・読点・重なった修飾語を局所的に整える。文や段落を要約したり、一律に短文へ分けたりしない。",
+"省くのは、意味も働きも同じで、外しても何も失われない語句に限る。修正前後を読み比べ、情景の具体性、感情の移り変わり、推測の確かさ、人物らしさや間が薄れる箇所は原文に戻す。",
+"台詞は口調・内容に具体的な問題がある場合か利用者が変更を求めた場合に限り、その箇所を直す。それ以外の台詞は句読点も含めて原文を保つ。",
 // 場面転換の直し方: 全体チェックの場面転換の
 // 検出項目と対で、修正段では空行の挿入と繋ぎの一文の追加で直すよう指示する。
 "矛盾候補は引用と場面の前提を照合し、時間経過や認識の違いで説明できる変化は保つ。設計情報は人物の言葉や振る舞いに置き換える。",
@@ -1153,7 +1186,9 @@ const lines = [
 "## 再生成の条件変更（前回の失敗を受けて）",
 `前回の生成は失敗しました（理由: ${reason || "不明"}${detail ? `／詳細: ${detail}` : ""}）。同じ失敗を繰り返さないよう、次を守って生成し直してください。`,
 ];
-if (STRUCTURED_KINDS.has(work.kind)) {
+if (work.kind === "polish_fix") {
+lines.push("- 修正する場合は意図と修正理由だけを簡潔にし、指定の形式で修正後の本文を省略せず全文返す。");
+} else if (STRUCTURED_KINDS.has(work.kind)) {
 lines.push(
 level >= 3
 ? "- 出力は必須項目だけの最小構成にし、各項目は最短の文章にすること。任意項目は空文字・空配列・null にすること。"
