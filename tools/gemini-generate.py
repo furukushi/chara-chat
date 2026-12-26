@@ -1,41 +1,14 @@
 #!/usr/bin/env python3
-"""Gemini API 生成アダプタ（キャラクターチャット）。
+"""Gemini API で応答を生成し、本文だけを標準出力に返す。
 
-仲介手順（server/src/mediator.ts）から次の形で呼ばれる:
+接続ヘルパーには model、system、prompt をJSONで渡す。
+直接接続では systemInstruction と入力を分ける。検索時の経路とキーの優先順は
+docs/muse-engines.md を参照。キーや代理トークンは出力しない。
 
-    python3 gemini-generate.py --model <モデル名> \
-        --system <system.txt> --user <user.txt> [--web-search] \
-        [--api-key-path <キーファイル>] \
-        [--helper-path <接続ヘルパー>]
-
-- システムプロンプトは Gemini API の systemInstruction へ分離して渡す
-  （ユーザープロンプトと連結しない）。
-- --web-search の時だけ Google 検索グラウンディング
-  （tools: [{"google_search": {}}]）を付ける。付けない時はツール無し。
-- model が "auto" の時は既定モデル（環境変数 CHARA_CHAT_GEMINI_DEFAULT_MODEL、
-  未設定時は gemini-3.8-flash）を使う。
-- 呼び出し経路は2つ。接続ヘルパー（--helper-path / 環境変数
-  CHARA_CHAT_GEMINI_HELPER_PATH で指定。既定パスは無く、
-  未指定時は直接API経路）が在る環境ではそれを優先し、stdin へ {"model","system","prompt"}
-  を渡して生成する（キーはヘルパー側で代理交換され、この
-  アダプタは実キーを読まない）。ヘルパーが無い環境では直接APIを
-  呼ぶ: APIキーは環境変数 GEMINI_API_KEY（次点 GOOGLE_API_KEY）、
-  無ければ --api-key-path / 環境変数
-  CHARA_CHAT_GEMINI_API_KEY_PATH /
-  ~/.config/chara-chat/gemini-api-key のファイルから読む。
-  どちらも無ければ GEMINI_AUTH_ERROR（未設定）で終わる。
-  キーや代理トークンの値は標準出力・標準エラー・例外文へ一切出さない。
-- Web検索（--web-search）は直接API経路でのみ効く。ヘルパー経路は
-  検索指定を受け付けないため、ヘルパーしか無い環境では検索なしで
-  生成する（直接API用のキーも在る場合はそちらを優先する）。
-- 成功時は応答本文だけを標準出力へ出す。失敗時は標準エラーへ
-  分類用の接頭辞付きで1行出し、終了コード1で終わる:
-    GEMINI_AUTH_ERROR ...   キー未設定・無効（仲介は auth_error へ）
-    GEMINI_RATE_LIMITED ... 429 / quota（仲介は rate_limited へ。
-                            retryDelay があれば含める）
-    GEMINI_ERROR ...        その他（仲介は generation_error へ）
-  エラー本文はAPIの応答から message だけを抜き、キーを含み得る
-  項目は出さない。
+生成失敗時は終了コード1。仲介は標準エラーの接頭辞で分類する。
+    GEMINI_AUTH_ERROR    認証が必要
+    GEMINI_RATE_LIMITED  使用量制限
+    GEMINI_ERROR         その他の生成エラー
 """
 
 import argparse
@@ -168,13 +141,13 @@ def read_api_key(key_path_arg: str) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--model", required=True)
-    parser.add_argument("--system", required=True)
-    parser.add_argument("--user", required=True)
-    parser.add_argument("--web-search", action="store_true")
-    parser.add_argument("--api-key-path", default="")
-    parser.add_argument("--helper-path", default="")
+    parser = argparse.ArgumentParser(description="Gemini API で応答を生成し、本文を標準出力に返します。")
+    parser.add_argument("--model", required=True, help="モデル名（auto で既定モデル）")
+    parser.add_argument("--system", required=True, help="システム指示のファイル（UTF-8）")
+    parser.add_argument("--user", required=True, help="ユーザー入力のファイル（UTF-8）")
+    parser.add_argument("--web-search", action="store_true", help="Web検索を許可（直接API接続時のみ）")
+    parser.add_argument("--api-key-path", default="", help="APIキーを保存したファイル")
+    parser.add_argument("--helper-path", default="", help="接続ヘルパーのパス")
     args = parser.parse_args()
 
     model = DEFAULT_MODEL if args.model == "auto" else args.model

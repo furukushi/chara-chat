@@ -1,68 +1,11 @@
 #!/usr/bin/env python3
-"""キャラクターチャット 音声読み上げアダプタ（irodori-cpu 用）。
+"""irodori-cpu で読み上げ音声を生成する。入出力の仕様と例は docs/muse-voice.md を参照。
 
-環境差の吸収境界はこのスクリプトの入出力契約に置く。
-別TTSツールを使う環境では、
-同じ契約のアダプタを環境変数 CHARA_CHAT_TTS_CMD で差し替える。
-
-契約:
-  入力（stdin、JSON 1個）:
-    {
-      "schema_version": 1,
-      "output_dir": "/abs/path",          # 成果物の置き場所（作る）
-      "voice_dir": "/abs/path",           # 声ファイルのフォルダ
-      "bitrate_kbps": 32,                 # MP3 のビットレート
-      "items": [
-        {
-          "job_id": 123,
-          "sentences": ["文1、", "文2。"],  # 正規化・分割済みの合成単位
-          "pause_ms": 500,               # 区間と区間の間に挟む無音（ms）
-          "pauses_ms": [500, 0],         # 区間ごとの無音（任意。各区間の後）
-          "voice_id": "example_voice",
-          "voice_file": "example-voice.voice.gguf",  # voice_dir 相対
-          "instructions": "落ち着いた声で",  # 話し方の自由文（空可）
-          "instructions_list": ["", "疑問の抑揚で"],  # 区間ごとの指示（任意）
-          "speed": 1.0,
-          "seed": 1234
-        }
-      ]
-    }
-  出力（stdout、JSON 1個）:
-    {
-      "schema_version": 1,
-      "engine": "irodori-cpu",
-      "engine_version": "0.2.0",
-      "results": [
-        {
-          "job_id": 123,
-          "ok": true,
-          "file": "/abs/path/voice-123.mp3",  # ホスト内の成果物参照
-          "mime": "audio/mpeg",
-          "duration_ms": 5800,
-          "byte_size": 23949,
-          "sha256": "..."
-        },
-        {
-          "job_id": 124,
-          "ok": false,
-          "error_kind": "voice_missing",  # tool_missing / voice_missing / synth_error
-          "error": "理由",
-          "retryable": false
-        }
-      ]
-    }
-
-合成は irodori-cpu の worker モード（JSON Lines 常駐）でモデルを
-1回だけ読み込み、区間ごとに流す。PCM（48kHz モノラル s16le）を
-区間の間に無音を挟んで結合する。無音は pauses_ms（区間ごと）が
-あればその値、無ければ pause_ms（既定0.3秒。チャットの読み上げは
-区切り記号の後に0.5秒空けるため500、小説は文・段落などの区切りで
-間を変えるため pauses_ms が付く）。最後に ffmpeg で MP3
-（24kHz モノラル）へ変換する。ffmpeg が無い環境では WAV のまま
-返す（mime: audio/wav）。予測長が合成可能範囲（0.5〜60秒）の外で
-弾かれた区間は、duration_scale で長さを範囲内へ寄せて再試行する
-（短い台詞が塊全体を失敗させるのを防ぐ）。シェル引数は文字列連結
-せず、本文や instructions を指示として解釈しない。
+標準入力のJSONを1件読み、全ジョブの結果を1件のJSONで標準出力へ返す。
+worker でモデルを一度だけ読み込み、区間ごとに合成する。予測長が0.5〜60秒の
+範囲を外れた場合は duration_scale を調整して再試行する。
+PCM（48kHz、モノラル、s16le）の区間を pauses_ms または pause_ms の間隔で結合し、
+ffmpeg があれば MP3（24kHz、モノラル）、なければ WAV で保存する。
 """
 
 import base64
