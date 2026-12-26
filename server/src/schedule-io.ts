@@ -122,7 +122,7 @@ export const scheduleInputSchema = z.object({
 
 type ScheduleInput = z.infer<typeof scheduleInputSchema>;
 
-/** スケジュール入力の検証（作成・更新・有効化で共通）。対象グループのなりきり設定もここで弾く。 */
+/** スケジュール入力の検証（作成・更新・有効化で共通）。なりきり設定が有効なグループも対象にできる（スケジュールによる会話ではなりきり設定を無視する）。 */
 export async function validateScheduleInput(db: Db, input: ScheduleInput) {
   if (input.frequency === "weekly" && ![...new Set(input.weekdays)].length) {
     throw new Error("毎週の場合は曜日を1つ以上選んでください");
@@ -133,9 +133,6 @@ export async function validateScheduleInput(db: Db, input: ScheduleInput) {
     const g = grows[0];
     if (!g) throw new Error("対象のグループが見つかりません");
     if (g.status !== "active") throw new Error("解散したグループはスケジュールの対象にできません");
-    if (g.roleplayCharacterId != null) {
-      throw new Error("なりきり設定が有効なグループはスケジュールの対象にできません");
-    }
   } else {
     // 新規チャット型ではカテゴリ未指定を
     // 許可し、その場合は全キャラが抽選対象になる。指定がある場合だけ存在を検証する。

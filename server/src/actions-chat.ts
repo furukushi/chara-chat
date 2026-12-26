@@ -24,7 +24,7 @@ import { characterSettingsFormFields, applySettingsFormToProfile, profileToSetti
 import { finishPost } from "./signal";
 import { requestInfoOut, draftOut, regenBatchOut, lastDoneUpto, segmentDateLabels, charImageUrl, allCategoryRows, categoryIdsByCharacter, categoryNamePath } from "./state-builders";
 import { isTopicPending } from "./topics";
-import { voiceAutoplayWithholdForTarget } from "./voice";
+import { voiceAutoplayWithholdForTarget, voiceButtonExpectedMessageIds } from "./voice";
 import {
 deleteAllCharacterReviews,
 deleteConversationData,
@@ -50,7 +50,7 @@ function videoNotesHash(s: string): string {
 export const chatActions = {
 
   getChatState: defineAction({
-    description: "1対1チャットの履歴と返信リクエスト状態を返します。device_key を渡し、その端末で新しい返信の自動再生がONかつこのチャットの音声が自動生成の場合は、voice_autoplay_eligible=true と、音声自動生成が終わるまで表示を伏せる発言・バッチ（voice_withheld_message_ids / voice_withheld_request_ids）を返し、既読化も保留バッチの手前で止めます。",
+    description: "1対1チャットの履歴と返信リクエスト状態を返します。device_key を渡し、その端末で新しい返信の自動再生がONかつこのチャットの音声が自動生成の場合は、voice_autoplay_eligible=true と、音声自動生成が終わるまで表示を伏せる発言・バッチ（voice_withheld_message_ids / voice_withheld_request_ids）を返し、既読化も保留バッチの手前で止めます。voice_button_message_ids は、吹き出し下に音声ボタンが出る見込みの発言IDで、音声状態の読み込み中に画面側がスケルトンで枠を確保してスクロール位置のずれを防ぐために使います。",
     request: z.object({
       recent: z.boolean().optional(),
       history_before: z.number().int().positive().optional(),
@@ -128,6 +128,8 @@ export const chatActions = {
       voice_autoplay_eligible: z.boolean(),
       voice_withheld_message_ids: z.array(z.number()),
       voice_withheld_request_ids: z.array(z.number()),
+      // 音声ボタンが出る見込みの発言ID（読み込み中のスケルトン表示用）。
+      voice_button_message_ids: z.array(z.number()),
     }),
     privileged: [privileged.checkVoiceAvailability],
     async handler(ctx, args) {
@@ -216,6 +218,13 @@ export const chatActions = {
         voice_autoplay_eligible: voiceWithhold.eligible,
         voice_withheld_message_ids: voiceWithhold.withheldMessageIds,
         voice_withheld_request_ids: voiceWithhold.withheldRequestIds,
+        voice_button_message_ids: await voiceButtonExpectedMessageIds(
+          db,
+          "chat",
+          c,
+          msgs,
+          new Map([[c.id, c]]),
+        ),
       };
     },
   }),

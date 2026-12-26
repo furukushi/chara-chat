@@ -193,6 +193,12 @@ const preset = STYLE_PRESETS[novel.stylePreset as keyof typeof STYLE_PRESETS]?? 
 return preset.instruction;
 }
 
+// 視点は作成時の指定で決まる（視点キャラ未指定=三人称、指定=その
+// キャラの一人称。既存作品では保存された指定そのまま）。構想の
+// viewpoint へ指定をそのまま写させる。
+const VIEWPOINT_RULE =
+"視点は作品の条件の「視点の指定」に従うこと。viewpoint には指定された視点キャラ名と人称（first / third）をそのまま入れること（視点キャラ未指定の場合は name を空にし、person は \"third\" にする）。ユーザーの指摘で視点の変更を求められた場合だけ、その指示に従うこと。";
+
 function viewpointText(name: string, person: string): string {
 if (!name) return person === "first"? "一人称（視点キャラ未指定）": "三人称（全知・客観寄り）";
 return person === "first"? `一人称（視点キャラ: ${name}）`: `三人称（視点キャラ: ${name} に寄せた限定視点）`;
@@ -326,6 +332,7 @@ SCENE_DESIGN_RULE,
 REASONING_RULE,
 RESEARCH_SCOPE_RULE,
 "回想が必要な場合は、場面の重みや文体に応じて再現と要約を使い分ける。",
+VIEWPOINT_RULE,
 PLAN_JSON_SPEC,
 ].join("\n");
 const user = [
@@ -401,6 +408,7 @@ RESEARCH_SCOPE_RULE,
 novel.lengthTier === "long"
 ? "長編では、既にシーン割りがある章（構想直後は第1章のみ）のシーン割りだけを章順に出力する。未設計の後半章のシーンは増やさず、各設計済み章には最低1シーンを割り当てる。"
 : "全章のシーン割りを章順に含め、各章に最低1シーンを割り当てる。章のない作品は chapter を null にする。シーン級は1場面だけとする。",
+VIEWPOINT_RULE,
 PLAN_REVIEW_JSON_SPEC,
 ].join("\n");
 const user = [

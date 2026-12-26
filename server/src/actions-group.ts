@@ -21,7 +21,7 @@ import { effectiveFriendliness, rollGaugeLevel } from "./friendliness";
 import { effectiveTone } from "./tone";
 import { isTopicPending } from "./topics";
 import { deleteConversationData } from "./conversation-deletion";
-import { voiceAutoplayWithholdForTarget } from "./voice";
+import { voiceAutoplayWithholdForTarget, voiceButtonExpectedMessageIds } from "./voice";
 export const groupActions = {
 
   createGroup: defineAction({
@@ -149,7 +149,7 @@ export const groupActions = {
   }),
 
   getGroupState: defineAction({
-    description: "グループチャットの参加者・ログ・リクエスト状態を返します。members には現在の参加者（in_group=true）に加え、参加者変更で外れた元参加者も in_group=false で含めます（過去の発言の名前・画像の参照用。生成には参加しません）。過去のゲスト発言（ゲスト機能は削除済みで新規生成では出ません）には、guest_character_id と、そのキャラの画像URL・テーマカラー（guest_image_url / guest_theme_color）が付く場合があります（過去発言のアイコン表示用）。device_key を渡し、その端末で新しい返信の自動再生がONかつこのグループの音声が自動生成の場合は、voice_autoplay_eligible=true と、音声自動生成が終わるまで表示を伏せる発言・バッチ（voice_withheld_message_ids / voice_withheld_request_ids）を返し、既読化も保留バッチの手前で止めます。",
+    description: "グループチャットの参加者・ログ・リクエスト状態を返します。members には現在の参加者（in_group=true）に加え、参加者変更で外れた元参加者も in_group=false で含めます（過去の発言の名前・画像の参照用。生成には参加しません）。過去のゲスト発言（ゲスト機能は削除済みで新規生成では出ません）には、guest_character_id と、そのキャラの画像URL・テーマカラー（guest_image_url / guest_theme_color）が付く場合があります（過去発言のアイコン表示用）。device_key を渡し、その端末で新しい返信の自動再生がONかつこのグループの音声が自動生成の場合は、voice_autoplay_eligible=true と、音声自動生成が終わるまで表示を伏せる発言・バッチ（voice_withheld_message_ids / voice_withheld_request_ids）を返し、既読化も保留バッチの手前で止めます。voice_button_message_ids は、吹き出し下に音声ボタンが出る見込みの発言IDで、音声状態の読み込み中に画面側がスケルトンで枠を確保してスクロール位置のずれを防ぐために使います。",
     request: z.object({
       recent: z.boolean().optional(),
       history_before: z.number().int().positive().optional(),
@@ -278,6 +278,8 @@ export const groupActions = {
       voice_autoplay_eligible: z.boolean(),
       voice_withheld_message_ids: z.array(z.number()),
       voice_withheld_request_ids: z.array(z.number()),
+      // 音声ボタンが出る見込みの発言ID（読み込み中のスケルトン表示用）。
+      voice_button_message_ids: z.array(z.number()),
     }),
     privileged: [privileged.checkVoiceAvailability],
     async handler(ctx, args) {
@@ -380,6 +382,28 @@ export const groupActions = {
       const { active, latest } = await resolveRequestState(db, "group", g.id);
       const { info, draft } = await resolveInfoAndDraft(db, "group", g.id, active, latest, counts[0]?.count ?? 0);
       const segDates = segmentDateLabels(msgs);
+      // 音声ボタンが出る見込みの発言（スケルトン表示用）。
+      // 話者キャラは参加者・元参加者・過去のゲスト発言の分をまとめて引く。
+      const speakerIds = [
+        ...new Set(
+          msgs
+            .map((m) => m.characterId ?? m.guestCharacterId)
+            .filter((x): x is number => x != null),
+        ),
+      ];
+      const speakerChars = speakerIds.length
+        ? await db
+            .select()
+            .from(schema.characters)
+            .where(inArray(schema.characters.id, speakerIds))
+        : [];
+      const voiceButtonMessageIds = await voiceButtonExpectedMessageIds(
+        db,
+        "group",
+        g,
+        msgs,
+        new Map(speakerChars.map((c) => [c.id, c])),
+      );
       return {
         has_older: window.more,
         group: { id: g.id, name: g.name, status: g.status },
@@ -440,12 +464,13 @@ export const groupActions = {
         voice_autoplay_eligible: voiceWithhold.eligible,
         voice_withheld_message_ids: voiceWithhold.withheldMessageIds,
         voice_withheld_request_ids: voiceWithhold.withheldRequestIds,
+        voice_button_message_ids: voiceButtonMessageIds,
       };
     },
   }),
 
   setGroupRoleplay: defineAction({
-    description: "グループチャットの「なりきり」設定を保存します。なりきるキャラ（参加中のキャラから選択。null で解除）と、「なりきりキャラの台詞」の扱い（continue_mode=true: AIも演じる＝AIがなりきりキャラの台詞も書いて続ける / false: 自分だけが演じる＝AIは他のキャラだけで返信し、なりきりキャラの台詞は書かない）を設定します。どちらの場合も、利用者が発言したらAIは返信します。あわせて「自分も会話に入る」参加設定（self_join / self_name / self_profile、任意）も保存します: self_join=true の間は、なりきりキャラが未選択の時だけ、利用者の発言が会話の参加者の発言として扱われます（なりきりが優先）。self_name は参加者としての名前（空は名前なし）、self_profile は参加者としての短い設定（生成時に名前と一緒に提示され、キャラクターの返事に影響します）。",
+    description: "グループチャットの「なりきり」設定を保存します。なりきるキャラ（参加中のキャラから選択。null で解除）と、「なりきりキャラの台詞」の扱い（continue_mode=true: AIも演じる＝AIがなりきりキャラの台詞も書いて続ける / false: 自分だけが演じる＝AIは他のキャラだけで返信し、なりきりキャラの台詞は書かない）を設定します。どちらの場合も、利用者が発言したらAIは返信します。あわせて「自分も会話に入る」参加設定（self_join / self_name / self_profile、任意）も保存します: self_join=true の間は、なりきりキャラが未選択の時だけ、利用者の発言が会話の参加者の発言として扱われます（なりきりが優先）。self_name は参加者としての名前（空は名前なし）、self_profile は参加者としての短い設定（生成時に名前と一緒に提示され、キャラクターの返事に影響します）。スケジュール（自動生成）の対象グループでも設定でき、スケジュールによる会話ではなりきり設定を無視して全参加キャラが通常通り発言します（手動の会話では従来通りなりきりが効きます）。",
     request: z.object({
       group_id: z.number().int().positive(),
       character_id: z.number().int().positive().nullable(),
@@ -462,21 +487,8 @@ export const groupActions = {
       const g = await getGroupOrThrow(db, args.group_id);
       if (g.status !== "active") throw new Error("解散したグループではなりきり設定を変更できません");
       if (args.character_id !== null) {
-        // スケジューリングとの相互排他: 有効なスケジュールの
-        // 対象グループには、なりきりを設定できない。
-        const scheds = await db
-          .select()
-          .from(schema.schedules)
-          .where(
-            and(
-              eq(schema.schedules.targetType, "existing"),
-              eq(schema.schedules.targetGroupId, g.id),
-              eq(schema.schedules.enabled, 1),
-            ),
-          );
-        if (scheds.length) {
-          throw new Error("このグループはスケジューリング（自動生成）の対象になっているため、なりきりを設定できません。スケジュールを無効にするか、対象を変更してからお試しください。");
-        }
+        // スケジュールの対象グループでもなりきりを設定できる。
+        // スケジュールによる会話ではなりきり設定を無視する。
         const links = await db
           .select()
           .from(schema.groupMembers)

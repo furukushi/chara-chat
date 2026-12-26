@@ -16,7 +16,7 @@ import { useLockBodyScroll, errMsg, formatClock, loudBubbleClass, FIELDS, isTouc
 import type { ChatState } from "./shared";
 import { groupIntoSegments, SegmentBand, NewMessageDivider, ExportSheet, ConfirmSheet } from "./sheets";
 import { Avatar, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice, LoadingIndicator, SendAutoButton } from "./widgets";
-import { ChatVoiceSettingsSheet, VoiceAllPlayBar, VoiceBatchBar, VoiceBubbleButton, useVoiceState } from "./voice";
+import { ChatVoiceSettingsSheet, VoiceAllPlayBar, VoiceBatchBar, VoiceBubbleButton, useVoiceState, voiceSkeletonBatchIds } from "./voice";
 import { AutoplayConfirmDialog, RevealBodyText, TypingIndicator, VoiceGeneratingBanner, useMessageReveal } from "./reveal";
 
 
@@ -308,6 +308,19 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   const chatSegments = groupIntoSegments(data?.messages ?? []);
   // SE再生の刻み（区切り記号の後はSE間隔の3倍・文字送り表示）と読み上げ再生の文字送り（約54ms間隔）用に本文を引く。
   const voiceBodies = new Map((data?.messages ?? []).map((m) => [m.id, m.body]));
+  // 音声状態が届くまでの間、再生ボタンが出る見込みの吹き出し・
+  // 連続再生バーはスケルトンで同じ大きさの枠を確保し、ボタンが
+  // 遅れて出てもスクロール位置がずれないようにする。
+  const voiceButtonIds = new Set(data?.voice_button_message_ids ?? []);
+  const voiceLoading = voice.query.isPending;
+  const voiceSkeletonBatches = voiceSkeletonBatchIds(
+    (data?.messages ?? []).map((m) => ({
+      id: m.id,
+      requestId: m.request_id,
+      selfTyped: m.speaker === "user" && !m.is_topic,
+    })),
+    voiceButtonIds,
+  );
   // 区間フレーム内の発言描画で使うキャラ情報。発言がある時点で data は必ずある。
   const chatCharacter = data?.character;
   // 再生中セル（画面下）へ出す対象チャット。
@@ -554,12 +567,17 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
         )}
         {/* 「最初から全て連続再生」はチャットの一番上（古い側）に置く。 */}
         {data && !data.has_older && (
-          <VoiceAllPlayBar targetKind="chat" targetId={characterId} state={voice.data} bodies={voiceBodies} chat={voiceChatInfo} />
+          <VoiceAllPlayBar targetKind="chat" targetId={characterId} state={voice.data} bodies={voiceBodies} chat={voiceChatInfo} skeleton={voiceLoading && voiceButtonIds.size > 0} />
         )}
         <div className="flex flex-col">
           {chatSegments.map((seg, segIndex) => (
             <Fragment key={seg.segmentNo}>
-              {segIndex > 0 && <SegmentBand date={seg.date} />}
+              {/* 日時の帯は、その区間の発言が1つでも出てから出す。
+                  自動再生・文字送りで区間の発言が全て順番待ちの間は、
+                  次の日付だけ先に見えないようにする。 */}
+              {segIndex > 0 && seg.messages.some((m) => !hiddenIds.has(m.id)) && (
+                <SegmentBand date={seg.date} />
+              )}
               <div
                 className={`relative z-10 flex flex-col gap-3 px-4 py-3 ${segIndex > 0 ? "rounded-t-3xl" : ""} ${segIndex < chatSegments.length - 1 ? "rounded-b-3xl" : ""}`}
                 style={{ background: "var(--segment)" }}
@@ -628,7 +646,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
                 <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{formatClock(m.created_at)}</span>
                 {/* 自分の声: 全体ONの時だけ item が付き、
                     自分で打ったテキストも生成・再生できる。 */}
-                <VoiceBubbleButton targetKind="chat" targetId={characterId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} align="right" voiceOff={voice.data?.resolved_mode === "off"} chat={voiceChatInfo} />
+                <VoiceBubbleButton targetKind="chat" targetId={characterId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} align="right" voiceOff={voice.data?.resolved_mode === "off"} skeleton={voiceLoading && voiceButtonIds.has(m.id)} chat={voiceChatInfo} />
                 {m.id === cancelTargetId && (
                   <CancelSendButton onCancel={() => cancelSend.mutate()} pending={cancelSend.isPending} />
                 )}
@@ -667,7 +685,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
                     </div>
                   )}
                   <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{formatClock(m.created_at)}</span>
-                  <VoiceBubbleButton targetKind="chat" targetId={characterId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} voiceOff={voice.data?.resolved_mode === "off"} chat={voiceChatInfo} />
+                  <VoiceBubbleButton targetKind="chat" targetId={characterId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} voiceOff={voice.data?.resolved_mode === "off"} skeleton={voiceLoading && voiceButtonIds.has(m.id)} chat={voiceChatInfo} />
                   {reviewedMessageIds.has(m.id) && (
                     <MessageReviewHistoryButton onOpen={() => setReviewMessageId(m.id)} />
                   )}
@@ -685,6 +703,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
                   requestId={m.request_id}
                   bodies={voiceBodies}
                   chat={voiceChatInfo}
+                  skeleton={voiceLoading && voiceSkeletonBatches.has(m.request_id)}
                 />
               )}
             </Fragment>

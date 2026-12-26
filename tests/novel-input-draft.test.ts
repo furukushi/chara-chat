@@ -18,7 +18,6 @@ test("入力途中の内容を保存して読み戻せる", () => {
     seed: "物語の種",
     style: "emotional" as const,
     viewpointId: 3,
-    person: "first" as const,
     interval: { kind: "weekly" as const, minutes: 60, weekdays: [1, 3], time: "21:00" },
     skipReview: true,
     engine: "gemini",
@@ -55,4 +54,17 @@ test("壊れた控えは初期値として扱い、読める部分だけ復帰�
   assert.equal(parsed.style, "objective");
   assert.deepEqual(parsed.interval.weekdays, [0]);
   assert.equal(parsed.interval.time, "");
+});
+
+test("旧控えの person は読み捨て、視点キャラの指定だけ残る", () => {
+  const parsed = parseNovelInputDraft(
+    JSON.stringify({ characterIds: [3], viewpointId: 3, person: "third" }),
+  );
+  assert.equal(parsed.viewpointId, 3);
+  assert.equal("person" in parsed, false);
+  // person だけの旧控えは内容なしとして初期値から始める。
+  assert.deepEqual(
+    parseNovelInputDraft(JSON.stringify({ person: "first" })),
+    emptyNovelInputDraft(),
+  );
 });

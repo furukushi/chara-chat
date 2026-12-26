@@ -285,7 +285,7 @@ export function ScheduleEditSheet({
     setError("");
     save.mutate();
   };
-  // 対象グループの選択肢。編集時に現在の対象が選択肢（なりきり無効・解散していない
+  // 対象グループの選択肢。編集時に現在の対象が選択肢（解散していない
   // グループ）に無い場合は、現状が分かるよう注記つきで1件追加する。
   const groupOptions = [...eligibleGroups];
   if (initial?.target_group_id != null && !groupOptions.some((g) => g.id === initial.target_group_id)) {
@@ -313,6 +313,7 @@ export function ScheduleEditSheet({
             onLeft={onClose}
             rightLabel={T.common.next}
             onRight={goNextSchedule}
+            rightDisabled={targetType === "existing" && targetGroupId == null}
             onClose={onClose}
           />
         ) : (
@@ -323,7 +324,7 @@ export function ScheduleEditSheet({
             onLeft={() => setStep(1)}
             rightLabel={save.isPending ? T.common.saving : initial ? T.common.save : T.scheduleEdit.create}
             onRight={submit}
-            rightDisabled={save.isPending}
+            rightDisabled={save.isPending || !name.trim()}
             onClose={onClose}
           />
         )}

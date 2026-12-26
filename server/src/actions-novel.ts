@@ -1286,7 +1286,7 @@ createNovel: defineAction({
 // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
 privileged: [privileged.resolveMediatorPaths],
 description:
-"小説を新規作成し、構想前の事前リサーチ（テーマ・物語の種・メインキャラから物語の前提になる現実の事実をWeb検索し、作品メモへ入れる）から開始して、続けて構想生成、構想後の不足情報リサーチと構想批評へ進みます。Web検索は、検索が可能なエンジン（Muse / Antigravity CLI / Claude / Codex CLI / Gemini）ではそのエンジンで有効化され、GitHub Copilot の時だけ仲介が検索します。メインキャラは登録キャラクターから最大16人。engine / model で作品ごとのAI指定ができます（engine = antigravity / claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。作成時に選んだ長さ（length_tier と target_chars）だけは覚え、次回の新規作成画面の長さの初期値に引き継ぎます（getNovelCreateDefaults）。",
+"小説を新規作成し、構想前の事前リサーチ（テーマ・物語の種・メインキャラから物語の前提になる現実の事実をWeb検索し、作品メモへ入れる）から開始して、続けて構想生成、構想後の不足情報リサーチと構想批評へ進みます。Web検索は、検索が可能なエンジン（Muse / Antigravity CLI / Claude / Codex CLI / Gemini）ではそのエンジンで有効化され、GitHub Copilot の時だけ仲介が検索します。メインキャラは登録キャラクターから最大16人。engine / model で作品ごとのAI指定ができます（engine = antigravity / claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）。視点は viewpoint_name の有無で決まります（空文字なら三人称、視点キャラ名を指定すればそのキャラの一人称。viewpoint_person の指定は保存値に影響しません）。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。作成時に選んだ長さ（length_tier と target_chars）だけは覚え、次回の新規作成画面の長さの初期値に引き継ぎます（getNovelCreateDefaults）。",
 request: z.object({
 character_ids: z.array(z.number().int().positive()).min(1).max(16),
 length_tier: z.enum(["scene", "short", "medium", "long"]),
@@ -1320,8 +1320,12 @@ const c = await findCharacter(db, id);
 if (!c) throw new Error("選択したキャラクターが見つかりません");
 chars.push(c);
 }
-const viewpointName =
-args.viewpoint_name || (args.viewpoint_person === "first"? (chars[0]?.displayName?? ""): (chars[0]?.displayName?? ""));
+// 三人称／一人称は選ばせない。視点キャラ未指定（viewpoint_name が空）
+// なら三人称、指定していればそのキャラの一人称として保存する。
+// viewpoint_person は互換のため受け取るが、保存値はこの規則で決める。
+// 既存作品の保存値（視点キャラありの三人称など）は変更しない。
+const viewpointName = args.viewpoint_name;
+const viewpointPerson = viewpointName ? "first" : "third";
 const ins = await db
 .insert(schema.novels)
 .values({
@@ -1334,7 +1338,7 @@ seed: args.seed,
 styleSample: args.style_sample ?? "",
 stylePreset: args.style_preset,
 viewpointName,
-viewpointPerson: args.viewpoint_person,
+viewpointPerson,
 skipReview: args.skip_review? 1: 0,
 ...sanitizeNovelAi(args.engine, args.model),
 intervalKind: args.length_tier === "scene"? "immediate": args.interval_kind,

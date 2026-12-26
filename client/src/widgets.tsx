@@ -310,43 +310,6 @@ export function VoiceGeneratingBadge({ active }: { active: boolean }) {
   );
 }
 
-/**
- * カテゴリチップ列（個人一覧の行用）。
- * セルの高さを最初から固定するため、カテゴリが
- * 無い時も高さ20pxの空き枠を残し、チップは1行に収める（先頭2件まで表示し、
- * 残りは「+N」。幅が足りなければチップ名を切り詰める）。折り返しでセルの
- * 高さが変わることはない。
- */
-export function CategoryChips({ ids, nameById }: { ids: number[]; nameById: Map<number, string> }) {
-  const names = ids.map((cid) => nameById.get(cid)).filter((n): n is string => !!n);
-  const shown = names.slice(0, 2);
-  const rest = names.length - shown.length;
-  return (
-    <span
-      className="flex h-5 min-w-0 flex-nowrap items-center justify-end gap-1 overflow-hidden"
-      aria-hidden={names.length === 0 || undefined}
-    >
-      {shown.map((name, i) => (
-        <span
-          key={`${name}-${i}`}
-          className="max-w-[7.5rem] min-w-0 truncate rounded-full px-2 py-0.5 text-xs leading-4 font-bold whitespace-nowrap"
-          style={{ background: "var(--surface-alt)", color: "var(--dim)" }}
-        >
-          {name}
-        </span>
-      ))}
-      {rest > 0 && (
-        <span
-          className="shrink-0 rounded-full px-2 py-0.5 text-xs leading-4 font-bold whitespace-nowrap"
-          style={{ background: "var(--surface-alt)", color: "var(--dim)" }}
-        >
-          +{rest}
-        </span>
-      )}
-    </span>
-  );
-}
-
 /** 未読件数バッジ（アバター右上の赤丸）。 */
 export function UnreadBadge({ count }: { count: number }) {
   if (count <= 0) return null;
@@ -372,19 +335,57 @@ export function UnrepliedBadge({ count, status }: { count: number; status: strin
 }
 
 /**
- * 「自動：N」バッジ（一覧の個人行・グループ行で共用）。
+ * 自動投稿の残り回数バッジ（一覧の個人行・グループ行で共用）。
+ * 文字ではなくリピートアイコンと残り回数の数字で示す。
  * 自動投稿が実際に発火し得る状態（サーバ側の auto_topic_active: 自動が
  * オンで、最後の発言がキャラ側で、最後のリクエストが失敗しておらず、
  * 残り回数が残っている）の時だけ表示する。発言がまだ無い会話など、
  * 設定がオンでも発火しない状況では表示しない。残り回数（上限3回から
  * 連続自動投稿回数を引いた数）が0になったら表示しない（行の枠色も
  * 通常に戻る。枠色側の判定は autoFrameActive を使う）。
+ * 意味は aria-label / title と、行ボタンの aria-label 側でも示す。
  */
 export function AutoRemainingBadge({ active, remaining }: { active: boolean; remaining: number }) {
   if (!active || remaining <= 0) return null;
+  const label = T.home.autoBadgeAria(remaining);
   return (
-    <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--info-soft)", color: "var(--info)" }}>
-      {T.home.autoOnBadge(remaining)}
+    <span
+      role="img"
+      aria-label={label}
+      title={label}
+      className="flex h-5 shrink-0 items-center gap-0.5 rounded-full px-1.5 text-xs leading-none font-bold tabular-nums"
+      style={{ background: "var(--info-soft)", color: "var(--info)" }}
+    >
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="m17 2 4 4-4 4" />
+        <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
+        <path d="m7 22-4-4 4-4" />
+        <path d="M21 13v1a4 4 0 0 1-4 4H3" />
+      </svg>
+      <span aria-hidden="true">{remaining}</span>
+    </span>
+  );
+}
+
+/**
+ * スケジュール設定済みバッジ（グループ一覧の行用）。
+ * 文字ではなく青い時計アイコンで示す。意味は aria-label / title と、
+ * 行ボタンの aria-label 側でも示す。
+ */
+export function ScheduleBadge({ scheduled }: { scheduled: boolean }) {
+  if (!scheduled) return null;
+  return (
+    <span
+      role="img"
+      aria-label={T.home.scheduleBadgeAria}
+      title={T.home.scheduleBadgeAria}
+      className="flex h-5 w-6 shrink-0 items-center justify-center rounded-full"
+      style={{ background: "var(--info-soft)", color: "var(--info)" }}
+    >
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 7v5l3 2" />
+      </svg>
     </span>
   );
 }

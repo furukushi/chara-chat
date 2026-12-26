@@ -888,7 +888,6 @@ export const TEXTS = {
     tabGroup: "グループ",
     tabNovel: "小説",
     charactersSectionAria: "個人チャット",
-    charactersHeading: "個人チャット",
     addCharacter: "追加",
     other: "設定",
     otherMenuAria: "設定メニュー",
@@ -903,8 +902,8 @@ export const TEXTS = {
     sortNewest: "更新順",
     sortGojuon: "五十音順",
     sortCategory: "カテゴリ順",
-    openChatAria: (name: string, unread: number) =>
-      `${name}とのチャットを開く${unread > 0 ? `（未読の返信${unread}件）` : ""}`,
+    openChatAria: (name: string, unread: number, autoRemaining: number = 0) =>
+      `${name}とのチャットを開く${unread > 0 ? `（未読の返信${unread}件）` : ""}${autoRemaining > 0 ? `（自動投稿の残り${autoRemaining}回）` : ""}`,
     favoriteMarkAria: "お気に入り",
     settingsAria: (name: string) => `${name}の設定`,
     noCharacters:
@@ -915,12 +914,11 @@ export const TEXTS = {
     importStarted:
       "取り込みを開始しました。反映まで少し時間がかかります。この画面は自動で更新されます。",
     importStartedShort: "取り込みを開始しました。反映まで少し時間がかかります。",
-    // キャラが居ない時の大きな追加ボタン。行き先は見出しの「追加」と同じ。
+    // キャラが居ない時の大きな追加ボタン。行き先は上部の「追加」と同じ。
     addCharacterFull: "キャラクターを追加",
     categoryFilterEmpty:
       "このカテゴリのキャラクターはいません。キャラの設定メニュー「カテゴリを設定」から分類できます。",
     groupsSectionAria: "グループチャット",
-    groupsHeading: "グループチャット",
     createGroup: "追加",
     noGroups:
       "グループはまだありません。",
@@ -929,8 +927,8 @@ export const TEXTS = {
       "お気に入りのグループはまだありません。一覧の「⋯」やグループの設定からお気に入りに登録できます。",
     favoritesOnlyEmptyCharacters:
       "お気に入りのキャラクターはまだありません。一覧の「⋯」やキャラの設定からお気に入りに登録できます。",
-    openGroupAria: (name: string, unread: number) =>
-      `グループ「${name}」を開く${unread > 0 ? `（未読の返信${unread}件）` : ""}`,
+    openGroupAria: (name: string, unread: number, autoRemaining: number = 0, scheduled: boolean = false) =>
+      `グループ「${name}」を開く${unread > 0 ? `（未読の返信${unread}件）` : ""}${autoRemaining > 0 ? `（自動投稿の残り${autoRemaining}回）` : ""}${scheduled ? "（スケジュールが設定されています）" : ""}`,
     groupMenuAria: (name: string) => `グループ「${name}」のメニュー`,
     groupMenuTitle: (name: string) => `グループ「${name}」`,
     groupDelete: "削除",
@@ -938,13 +936,15 @@ export const TEXTS = {
     groupDeleteFailed: "グループの削除に失敗しました",
     groupDissolved: "解散済み（ログの閲覧のみ）",
     // 一覧（個人・グループ共通）で「自動設定」が有効で、自動投稿の
-    // 残り回数が1回以上ある行に付ける表示。「自動：N」の N は残り回数。
-    // 残りが0になった行にはバッジも枠色も付けず、通常表示に戻す
-    // （表示側で出し分けるため、ここでは残り回数を受け取る関数にする）。
-    autoOnBadge: (remaining: number) => `自動：${remaining}`,
+    // 残り回数が1回以上ある行に付ける表示。文字ではなくリピート
+    // アイコンと残り回数の数字で示すため、これは読み上げ・
+    // ツールチップ用の文言。残りが0になった行にはバッジも枠色も
+    // 付けず、通常表示に戻す。
+    autoBadgeAria: (remaining: number) => `自動投稿の残り${remaining}回`,
     // グループ一覧で、そのグループを対象にするスケジュールが1個以上ある
-    // グループの行に付ける表示。自動のバッジと併記できる。
-    scheduleOnBadge: "スケジュール",
+    // グループの行に付ける表示。文字ではなく青い時計アイコンで示すため、
+    // これは読み上げ・ツールチップ用の文言。自動のバッジと併記できる。
+    scheduleBadgeAria: "スケジュールが設定されています",
     prevPage: "前のページ",
     nextPage: "次のページ",
     pageIndicator: (page: number, count: number, total: number) =>
@@ -1073,7 +1073,7 @@ export const TEXTS = {
     heading: "スケジューリング",
     create: SCHEDULE_CREATE,
     description:
-      "決まった時刻になると、対象のグループチャットでキャラクター同士の会話を自動で生成します。",
+      "決まった時刻になると、対象のグループチャットで会話が始まります。",
     loadFailed: "スケジュールの読み込みに失敗しました。",
     empty: "まだスケジュールがありません。「スケジュールを作成」から追加できます。",
     enabledAria: (name: string) => `スケジュール「${name}」の有効・無効`,
@@ -1097,7 +1097,7 @@ export const TEXTS = {
     freqWeekly: "毎週",
     weekdaysAria: "曜日（複数選択可）",
     weekdayAria: (label: string) => `曜日: ${label}`,
-    timesHeading: "生成時刻（複数選択可・日本時間）",
+    timesHeading: "生成時刻（複数選択可）",
     timeAria: (i: number) => `生成時刻${i + 1}`,
     timeDeleteAria: (i: number) => `生成時刻${i + 1}を削除`,
     addTime: "＋ 時刻を追加",
@@ -1111,7 +1111,7 @@ export const TEXTS = {
     targetGroupLabel: "対象のグループチャット",
     targetGroupPlaceholder: "選んでください",
     targetGroupNote:
-      "なりきり設定が有効なグループは対象にできません。フレーバーはグループ側の設定を使います。",
+      "なりきり設定が有効なグループでも選べます。スケジュールによる会話ではなりきり設定を無視します。",
     targetGroupUnavailable: (name: string) => `${name}（現在は対象に選べません）`,
     unknownGroup: "（不明なグループ）",
     drawCategoriesTitle: "抽選するカテゴリ",
@@ -1142,7 +1142,6 @@ export const TEXTS = {
   // ------------------------------------------------------------ 小説
   novel: {
     sectionAria: "小説",
-    heading: "小説",
     createButton: "新規作成",
     sortLabel: "並び替え",
     sortNewest: "新しい順",
@@ -1273,7 +1272,9 @@ export const TEXTS = {
     viewpoint: "視点",
     viewpointCharacter: "視点キャラ",
     viewpointUnspecified: "特定しない",
-    viewpointDefaultNote: "未指定の場合は三人称で、視点キャラはメインキャラの先頭になります",
+    viewpointDefaultNote: "未指定の場合は三人称、指定した場合はそのキャラの一人称になります",
+    // 視点キャラを選んでいる時、文体「主観的」の横に赤字で出す。
+    styleRecommended: "おすすめ",
     personFirst: "一人称",
     personThird: "三人称",
     interval: "生成間隔",
@@ -1308,8 +1309,6 @@ export const TEXTS = {
     titleEditAria: "タイトルを書き直す",
     titleSave: "保存",
     titleCancel: "やめる",
-    metaLine: (tier: string, theme: string, style: string) => `${tier}／テーマ: ${theme}／文体: ${style}`,
-    themeUnspecifiedShort: "未指定",
     failBanner: (stage: string, reason: string) => `生成が止まっています（${stage}）。${reason}`,
     retryButton: "再試行する",
     skipButton: "スキップして先へ進む",
@@ -1413,7 +1412,7 @@ export const TEXTS = {
     frozenMemoEmpty: "確定時のメモはありません。",
     materialHeading: "執筆用資料",
     styleSample: "文体見本（任意）",
-    styleSampleDesc: "真似てほしい文章を貼ると、シーン生成の時の文体の手本として渡します。参考にするのは文の長さと文体だけで内容や固有名詞は真似ません。文字の目安は1,200字以内です。",
+    styleSampleDesc: "文章を貼ると、シーン生成の時の文体の手本として渡します。参考にするのは文の長さと文体だけです。文字の目安は1,200字以内です。",
     styleSamplePlaceholder: "手本にしたい文章（原作の試し読みなど）",
     styleSampleHeading: "文体見本",
     styleSampleEmpty: "文体見本は未設定です。「作品の設定」から設定できます。",
@@ -1617,7 +1616,7 @@ export const TEXTS = {
     // 小説JSONの取り込み（一覧から）
     importButton: "作品を取り込む",
     importTitle: "小説JSONを取り込む",
-    importDesc: "完成した作品を「JSONで出力」したファイルを取り込むと完成済みの作品として再現されます。",
+    importDesc: "作品のjsonファイルを取り込むと完成済みの作品として再現されます。",
     importFileButton: ".jsonファイルを選ぶ",
     importJsonLabel: "書き出しJSON",
     importJsonPlaceholder: '{"format": "chara-chat-novel/1.0", ...}',
@@ -1941,7 +1940,7 @@ export const TEXTS = {
   characterExport: {
     title: "キャラ情報を出力",
     description:
-      "選んだキャラクターの設定JSONを書き出します。1人だけならJSONファイル、複数ならzipファイルです。「画像も書き出す」がオンの場合は、画像も入れたzipファイルとして出力します。",
+      "選んだキャラクターの設定JSONを書き出します。「画像も書き出す」がオンの場合は、画像も出力します。",
     selectAll: "全て選択",
     clearAll: "選択を解除",
     includeImages: "画像も書き出す",
@@ -2148,7 +2147,7 @@ export const TEXTS = {
   // ------------------------------------------------------------ 生成内容の設定シート（モブ・ナレーション）
   groupOptions: {
     title: "オプション設定",
-    intro: "生成される会話に細かい設定を組み込む事が出来ます",
+    intro: "生成される会話に細かい設定を組み込む事が出来ます。",
     mobLabel: "モブ",
     mobDesc: "名前のない人々が会話に入ることがあります。",
     narrationLabel: "ナレーション",
@@ -2290,12 +2289,12 @@ export const TEXTS = {
   // ------------------------------------------------------------ グループ名変更シート
   renameGroup: {
     title: "グループチャットの名前を変える",
-    description: "一覧やグループ画面で表示される名前を変えます。参加者や会話履歴には影響しません。",
+    description: "一覧やグループ画面で表示される名前を変えます。",
     label: "グループ名",
     nameRequired: "グループ名を入力してください。",
     autoTitleLabel: "名前はおまかせ",
     autoTitleDesc:
-      "オンにすると、返信が生成されるたびに内容を要約したタイトルがグループ名に代入されます。",
+      "オンにすると、返信が生成されるたびに自動でタイトルが付きます。",
   },
 
   // ------------------------------------------------------------ 参加者変更シート

@@ -2715,10 +2715,97 @@ function chipStyle(active: boolean): React.CSSProperties {
 }
 
 /**
+ * 音声状態の読み込み中に、再生ボタンと同じ大きさの枠を確保する
+ * スケルトン。本文が先に描かれてボタンが遅れて出ると、吹き出し列の
+ * 高さが増えてスクロール位置がずれるため、ボタンが出る見込みの
+ * 吹き出しでは読み込み前からこの枠を置く。高さは生成済み音声の
+ * 再生行に合わせる（ボタンはテーマ側で最小高さ32px）。
+ */
+function VoiceBubbleSkeleton({ align }: { align: "left" | "center" | "right" }) {
+  const wrapClass =
+    align === "center"
+      ? "mt-1 flex justify-center"
+      : align === "right"
+        ? "mt-1 flex justify-end"
+        : "mt-1 flex";
+  return (
+    <div className={wrapClass} aria-hidden="true">
+      <div className="flex items-center gap-1.5">
+        <span
+          className="h-8 w-[62px] animate-pulse rounded-full"
+          style={{ background: "var(--surface-alt)" }}
+        />
+        <span
+          className="h-8 w-8 animate-pulse rounded-full"
+          style={{ background: "var(--surface-alt)" }}
+        />
+      </div>
+    </div>
+  );
+}
+
+/** 連続再生バーの読み込み中スケルトン（バーと同じ高さの枠）。 */
+function VoiceBarSkeleton({ all = false }: { all?: boolean }) {
+  return (
+    <div
+      className={`my-2 flex flex-wrap items-center gap-1.5 ${all ? "px-4" : ""}`}
+      aria-hidden="true"
+    >
+      <span
+        className={`h-8 animate-pulse rounded-full ${all ? "w-48" : "w-28"}`}
+        style={{ background: "var(--surface-alt)" }}
+      />
+      <span
+        className="h-8 w-24 animate-pulse rounded-full"
+        style={{ background: "var(--surface-alt)" }}
+      />
+    </div>
+  );
+}
+
+/**
+ * 音声状態の読み込み中に連続再生バーのスケルトンを出す生成バッチ
+ * （request_id）の集合。実際のバーは対象2件以上のバッチにだけ出て、
+ * バッチのきっかけになった直前の自分で打った発言（音声ボタンが
+ * 出る分）も件数に入るため、その数え方に合わせる。
+ */
+export function voiceSkeletonBatchIds(
+  messages: readonly { id: number; requestId: number | null; selfTyped: boolean }[],
+  expectedIds: ReadonlySet<number>,
+): Set<number> {
+  const batches = new Map<number, { count: number; expected: boolean }>();
+  let pendingSelfExpected = 0;
+  for (const m of messages) {
+    if (m.requestId != null) {
+      const batch = batches.get(m.requestId) ?? { count: 0, expected: false };
+      if (batch.count === 0 && pendingSelfExpected > 0) {
+        batch.count += pendingSelfExpected;
+        batch.expected = true;
+      }
+      batch.count += 1;
+      if (expectedIds.has(m.id)) batch.expected = true;
+      batches.set(m.requestId, batch);
+      pendingSelfExpected = 0;
+    } else if (m.selfTyped) {
+      if (expectedIds.has(m.id)) pendingSelfExpected += 1;
+    } else {
+      pendingSelfExpected = 0;
+    }
+  }
+  const result = new Set<number>();
+  for (const [requestId, batch] of batches) {
+    if (batch.count >= 2 && batch.expected) result.add(requestId);
+  }
+  return result;
+}
+
+/**
  * 吹き出し下の音声ボタン。状態に応じて生成／生成中／再生／再試行を出す。
  * 全体OFF・ツール無し・対象外（item 無し）では何も出さない。
  * このチャットの音声モードがオフの時も、生成・再生のボタンは
  * 出さない（生成済み音声があっても出さない）。
+ * skeleton=true（ボタンが出る見込みで音声状態を読み込み中）の間は、
+ * item が無くても同じ大きさのスケルトンで枠を確保する。
  */
 export function VoiceBubbleButton({
   targetKind,
@@ -2728,6 +2815,7 @@ export function VoiceBubbleButton({
   body,
   align = "left",
   voiceOff = false,
+  skeleton = false,
   chat,
 }: {
   targetKind: "chat" | "group";
@@ -2741,6 +2829,8 @@ export function VoiceBubbleButton({
   align?: "left" | "center" | "right";
   /** このチャットの音声モードがオフなら生成・再生ボタンを出さない。 */
   voiceOff?: boolean;
+  /** 音声状態の読み込み中にスケルトンで枠を確保するか。 */
+  skeleton?: boolean;
 }) {
   const queryClient = useQueryClient();
   const player = useVoicePlayer();
@@ -2759,7 +2849,9 @@ export function VoiceBubbleButton({
     },
     onError: () => setError(T.voice.requestFailed),
   });
-  if (!item || voiceOff) return null;
+  if (!item || voiceOff) {
+    return skeleton && !voiceOff ? <VoiceBubbleSkeleton align={align} /> : null;
+  }
   const key = `${targetKind}:${targetId}:${messageId}`;
   const isCurrent = player.currentKey === key;
   // 縮小セルのアイコンは、この吹き出しの話者にする。
@@ -3168,8 +3260,11 @@ export function VoiceAllPlayBar(props: {
   state: VoiceState | undefined;
   bodies?: ReadonlyMap<number, string>;
   chat?: PlayChatInfo;
+  /** 音声状態の読み込み中にスケルトンで枠を確保するか。 */
+  skeleton?: boolean;
 }) {
   const { state } = props;
+  if (!state && props.skeleton) return <VoiceBarSkeleton all />;
   // ボタンが何も出ない時（音声オフ・対象なし等）は行自体を出さない。
   // 一番上に常時置くため、空の余白だけが残らないようにする。
   if (!state?.enabled || state.resolved_mode === "off" || !state.items.length) return null;
@@ -3203,6 +3298,7 @@ export function VoiceBatchBar({
   requestId,
   bodies,
   chat,
+  skeleton = false,
 }: {
   targetKind: "chat" | "group";
   targetId: number;
@@ -3212,6 +3308,8 @@ export function VoiceBatchBar({
   chat?: PlayChatInfo;
   /** message_id→本文。SE再生の刻み（区切り記号の後はSE間隔の3倍・文字送り）と、読み上げ再生の文字送り（約54ms間隔）に使う。 */
   bodies?: ReadonlyMap<number, string>;
+  /** 音声状態の読み込み中にスケルトンで枠を確保するか。 */
+  skeleton?: boolean;
 }) {
   const queryClient = useQueryClient();
   const player = useVoicePlayer();
@@ -3242,6 +3340,7 @@ export function VoiceBatchBar({
     generating,
     sequenceItems,
   });
+  if (!state && skeleton) return <VoiceBarSkeleton />;
   if (!enabled || !state || !batch) return null;
   // stale（本文変更・区切り記号の間が0.5秒でない旧音声）も
   // まとめて生成の対象にする。生成済みの最新分はサーバ側で飛ばす。

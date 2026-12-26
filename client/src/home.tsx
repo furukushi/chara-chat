@@ -18,7 +18,7 @@ import { ConfirmSheet, SheetHeader, TopActionBar, useBackdropClose } from "./she
 import { ReviewApprovalCells } from "./review";
 import { ImportApprovalCell } from "./import-approval";
 import { CharacterCreateCells } from "./character-auto-create";
-import { CharacterCheckList, SelectedCharacterIcons, autoFrameActive, Avatar, UnreadBadge, AutoRemainingBadge, CategoryChips, StatusBadge, VoiceGeneratingBadge, UnrepliedBadge, PageNav, LoadingIndicator, ListRefreshOverlay } from "./widgets";
+import { CharacterCheckList, SelectedCharacterIcons, autoFrameActive, Avatar, UnreadBadge, AutoRemainingBadge, ScheduleBadge, StatusBadge, VoiceGeneratingBadge, UnrepliedBadge, PageNav, LoadingIndicator, ListRefreshOverlay } from "./widgets";
 import { CharacterVoiceSheet, VoiceGlobalSettings } from "./voice";
 import { listSnapshotInitialData, readListSnapshot, usePersistListSnapshot, writeListSnapshot } from "./list-snapshot";
 import type { SchedulesData } from "./shared";
@@ -1429,7 +1429,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   const [importBannerDismissedFor, setImportBannerDismissedFor] = useState<string | null>(null);
   const importFinishedKey = importStatus.data?.finished_at ?? null;
 
-  // タブと個人タブのコントロール（見出し・検索・並び替え・カテゴリ）は
+  // タブと個人タブのコントロール（検索・並び替え・カテゴリ）は
   // キャラ一覧の読み込みを待たず先に表示する。
   // 読み込み中は同じ大きさのまま無効化して出し、データが届いた時に
   // 位置や大きさが変わらないようにする。仮のセル（骨格）は出さない:
@@ -1481,8 +1481,9 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       ))}
     </div>
   );
-  // 一覧見出しのボタン列: 個人・グループ両タブとも見出しと同じ行に
-  // 「設定」「お気に入りのみ」「追加」を並べ、追加を一番右に置く。
+  // 一覧上部のボタン列: 見出し文字は置かず、個人タブは左にキャラ名
+  // 検索、その右に「設定」「お気に入りのみ」「追加」を1行に並べる。
+  // グループタブも同じ並びで右寄せにする。追加は一番右。
   // 設定とお気に入りのみはアイコンだけにして一行に収める
   // （名前は aria-label / title で示す）。
   // 追加ボタンは両タブとも「追加」に統一し、文字色は小説タブの
@@ -1536,8 +1537,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     </button>
   );
   const groupControls = (opts: { disabled: boolean; showFavorites: boolean; createDisabled: boolean }) => (
-    <div className="mt-4 flex flex-nowrap items-center gap-2">
-      <h2 className="font-display mr-auto min-w-0 truncate text-xl font-black" style={{ color: "var(--text)" }}>{T.home.groupsHeading}</h2>
+    <div className="mt-4 flex flex-nowrap items-center justify-end gap-2">
       {otherButton(() => setShowGroupOtherMenu(true))}
       {opts.showFavorites &&
         favoritesOnlyButton(groupFavoritesOnly, () => changeGroupFavoritesOnly(!groupFavoritesOnly), opts.disabled)}
@@ -1547,28 +1547,29 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   const personalControls = (disabled: boolean, cats: CategoryItem[], showFilters: boolean) => (
     <>
       <div className="mt-4 flex flex-nowrap items-center gap-2">
-        <h2 className="font-display mr-auto min-w-0 truncate text-xl font-black" style={{ color: "var(--text)" }}>{T.home.charactersHeading}</h2>
+        {showFilters ? (
+          <>
+            <label className="sr-only" htmlFor="char-search">{T.home.searchLabel}</label>
+            <input
+              id="char-search"
+              {...FIELDS.listHomeCharacters.search}
+              type="search"
+              disabled={disabled}
+              value={searchQuery}
+              onChange={(e) => changeSearchQuery(e.target.value)}
+              placeholder={T.home.searchPlaceholder}
+              className="min-w-0 flex-1 rounded-full px-4 py-2 text-sm disabled:opacity-50"
+              style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+            />
+          </>
+        ) : (
+          <span className="flex-1" />
+        )}
         {otherButton(() => setShowOtherMenu(true), disabled)}
         {showFilters &&
           favoritesOnlyButton(charFavoritesOnly, () => changeCharFavoritesOnly(!charFavoritesOnly), disabled)}
         {addButton(T.home.addCharacter, () => go({ kind: "character-add" }), disabled)}
       </div>
-      {showFilters && (
-        <div className="mt-3">
-          <label className="sr-only" htmlFor="char-search">{T.home.searchLabel}</label>
-          <input
-            id="char-search"
-            {...FIELDS.listHomeCharacters.search}
-            type="search"
-            disabled={disabled}
-            value={searchQuery}
-            onChange={(e) => changeSearchQuery(e.target.value)}
-            placeholder={T.home.searchPlaceholder}
-            className="w-full rounded-full px-4 py-2 text-sm disabled:opacity-50"
-            style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
-          />
-        </div>
-      )}
       {/* 並び替え・カテゴリの操作行はスマホ幅でも折り返さず一行に収める。
           幅が足りない分はカテゴリ側が縮み、長いカテゴリ名は省略表示になる。 */}
       {showFilters && (
@@ -1651,10 +1652,9 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // キャラ1件の描画（一覧表示の行のみ）。
   // セルの高さは最初から60pxに固定する。
   // 画像の読み込み完了や順次表示の追加で大きさが変わることはない。
-  const renderCharRow = (c: CharacterItem, categoryNameById: Map<number, string>, eager: boolean = false, anchorId: string = `char-${c.id}`) => {
+  const renderCharRow = (c: CharacterItem, eager: boolean = false, anchorId: string = `char-${c.id}`) => {
     const activityLabel = formatListActivityTime(c.last_activity_at);
     const hasRightBadges =
-      (!c.voice_generating && c.category_ids.length > 0) ||
       c.request_status !== "none" ||
       c.voice_generating ||
       (c.unreplied_count > 0 && c.request_status === "none");
@@ -1677,7 +1677,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
         type="button"
         onClick={() => openView({ kind: "chat", characterId: c.id, unreadFromSeq: c.first_unread_seq })}
         className="list-cell-main flex h-full min-w-0 flex-1 items-center gap-3 text-left"
-        aria-label={T.home.openChatAria(c.display_name, c.unread_count)}
+        aria-label={T.home.openChatAria(c.display_name, c.unread_count, autoFrameActive(c.auto_topic_active, c.auto_topic_remaining) ? c.auto_topic_remaining : 0)}
       >
         <span className="relative block h-10 w-10 shrink-0">
           <Avatar imageUrl={c.image_url} name={c.display_name} themeColor={c.theme_color} size={40} eager={eager} />
@@ -1695,14 +1695,9 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           )}
         </span>
         {(hasRightBadges || activityLabel) && (
-          // 幅の上限はセル基準でここに持つ。チップ側の % 上限は
-          // この右側列（shrink-to-fit）基準になって潰れるため。
           <span className="flex max-w-[45%] shrink-0 flex-col items-end justify-center gap-1">
             {hasRightBadges && (
               <span className="flex max-w-full items-center gap-1.5">
-                {/* 音声生成中タグが出る間はカテゴリチップを引っ込め、
-                    スマホ幅でキャラ名が潰れないようにする。 */}
-                {!c.voice_generating && <CategoryChips ids={c.category_ids} nameById={categoryNameById} />}
                 <StatusBadge status={c.request_status} />
                 <VoiceGeneratingBadge active={c.voice_generating} />
                 <UnrepliedBadge count={c.unreplied_count} status={c.request_status} />
@@ -1804,7 +1799,6 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     cats: CategoryItem[],
     grouped: boolean,
   ) => {
-    const categoryNameById = new Map(cats.map((c) => [c.id, c.name]));
     const nodes: ReactNode[] = [];
     occurrences.forEach((occ, i) => {
       const anchorId = grouped ? `char-${occ.sectionId ?? "none"}-${occ.item.id}` : `char-${occ.item.id}`;
@@ -1815,7 +1809,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       }
       // 閉じた区画のキャラは表示しない（見出しだけ残す）。
       if (grouped && isCategorySectionCollapsed(occ.sectionId)) return;
-      nodes.push(renderCharRow(occ.item, categoryNameById, i < 10, anchorId));
+      nodes.push(renderCharRow(occ.item, i < 10, anchorId));
     });
     return <div className="mt-4 flex flex-col gap-2">{nodes}</div>;
   };
@@ -1853,7 +1847,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
                 type="button"
                 onClick={() => openView({ kind: "group", groupId: g.id, unreadFromSeq: g.first_unread_seq })}
                 className="list-cell-main flex h-full min-w-0 flex-1 items-center gap-3 text-left"
-                aria-label={T.home.openGroupAria(g.name, g.unread_count)}
+                aria-label={T.home.openGroupAria(g.name, g.unread_count, autoFrameActive(g.auto_topic_active, g.auto_topic_remaining) ? g.auto_topic_remaining : 0, g.scheduled)}
               >
                 <span className="flex h-10 shrink-0 -space-x-3">
                   {g.member_image_urls.slice(0, 3).map((url, i) => (
@@ -1869,14 +1863,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
                       </span>
                     )}
                     <AutoRemainingBadge active={g.auto_topic_active} remaining={g.auto_topic_remaining} />
-                    {g.scheduled ? (
-                      <span
-                        className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold"
-                        style={{ background: "var(--info-soft)", color: "var(--info)" }}
-                      >
-                        {T.home.scheduleOnBadge}
-                      </span>
-                    ) : null}
+                    <ScheduleBadge scheduled={g.scheduled} />
                   </span>
                   <span className="block h-5 shrink-0 truncate text-sm leading-5" style={{ color: "var(--dim)" }}>
                     {g.last_message_preview_hidden

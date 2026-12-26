@@ -1026,38 +1026,15 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
   }, [novels.data, novels.isPlaceholderData, sort, take, total, novelPage, items.length]);
   return (
     <section aria-label={T.novel.sectionAria}>
-      <div className="mt-4 flex items-center justify-between">
-        <h2 className="font-display text-xl font-black" style={{ color: "var(--text)" }}>{T.novel.heading}</h2>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowImport(true)}
-            className="rounded-full px-4 py-2 text-sm font-bold"
-            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-          >
-            {T.novel.importButton}
-          </button>
-          {/* キャラが居ない間は、グループタブの「追加」と同様に
-              「新規作成」をグレーアウトする（メインキャラを選べないため）。 */}
-          <button
-            type="button"
-            disabled={createDisabled}
-            onClick={() => go({ kind: "novel-create" })}
-            className="rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent-bg)" }}
-          >
-            {T.novel.createButton}
-          </button>
-        </div>
-      </div>
-      {showImport && <NovelImportSheet onClose={() => setShowImport(false)} />}
-      <div className="mt-3 flex flex-nowrap items-center gap-2">
+      {/* 見出し文字は置かず、並び替え・取り込み・新規作成を1行に並べる。
+          取り込みはアイコンだけにし、名前は aria-label / title で示す。 */}
+      <div className="mt-4 flex flex-nowrap items-center gap-2">
         <label className="shrink-0 text-sm font-bold whitespace-nowrap" style={{ color: "var(--dim)" }} htmlFor="novel-sort">{T.novel.sortLabel}</label>
         <select
           id="novel-sort"
           value={sort}
           onChange={(e) => { setSort(e.target.value as "newest" | "oldest" | "recently_read" | "gojuon"); resetNovelPage(); setNovelRefreshing(true); }}
-          className="min-w-0 shrink truncate rounded-full px-3 py-1.5 text-sm font-bold"
+          className="mr-auto min-w-0 shrink truncate rounded-full px-3 py-1.5 text-sm font-bold"
           style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
         >
           <option value="newest">{T.novel.sortNewest}</option>
@@ -1065,12 +1042,39 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
           <option value="recently_read">{T.novel.sortRecentlyRead}</option>
           <option value="gojuon">{T.novel.sortGojuon}</option>
         </select>
+        <button
+          type="button"
+          onClick={() => setShowImport(true)}
+          aria-label={T.novel.importButton}
+          title={T.novel.importButton}
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+        >
+          {/* インポート: トレイへ下向き矢印で取り込む形。 */}
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M12 3v10" />
+            <path d="m7.5 8.5 4.5 4.5 4.5-4.5" />
+            <path d="M4 15v3.5A2.5 2.5 0 0 0 6.5 21h11A2.5 2.5 0 0 0 20 18.5V15" />
+          </svg>
+        </button>
+        {/* キャラが居ない間は、グループタブの「追加」と同様に
+            「新規作成」をグレーアウトする（メインキャラを選べないため）。 */}
+        <button
+          type="button"
+          disabled={createDisabled}
+          onClick={() => go({ kind: "novel-create" })}
+          className="shrink-0 rounded-full px-3 py-2 text-sm font-bold whitespace-nowrap text-white disabled:opacity-50"
+          style={{ background: "var(--accent-bg)" }}
+        >
+          {T.novel.createButton}
+        </button>
       </div>
+      {showImport && <NovelImportSheet onClose={() => setShowImport(false)} />}
       {novels.isError && (
         <p className="mt-4 text-sm font-bold" style={{ color: "var(--danger)" }}>{T.novel.listLoadFailed}</p>
       )}
       {/* 初回読み込み中は、他の一覧と同じ読み込み表示を中央に出す。
-          見出し・ボタン・並び替えは先に操作できる。前回の一覧が
+          ボタン・並び替えは先に操作できる。前回の一覧が
           ある時はそれを裏に見せ、表に「読み込み中」を重ねる。 */}
       {!novels.data && !novels.isError && <LoadingIndicator label={T.common.loadingList} />}
       <div className="relative">
@@ -1331,7 +1335,6 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
   const [styleSample, setStyleSample] = useState("");
   const [style, setStyle] = useState<StyleKey>("objective");
   const [viewpointId, setViewpointId] = useState<number | null>(null);
-  const [person, setPerson] = useState<"first" | "third">("third");
   // 生成間隔は既定で「都度生成」が選択済みのため、構想レビューを
   // スキップしてもそのまま作成できる（押し直しを要求しない）。
   const [interval, setInterval] = useState<IntervalValue>({ kind: "immediate", minutes: 60, weekdays: [], time: "" });
@@ -1401,7 +1404,6 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
     styleSample,
     style,
     viewpointId,
-    person,
     interval,
     skipReview,
     engine,
@@ -1434,7 +1436,6 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
           if (!touched.has("styleSample")) setStyleSample(parsed.styleSample);
           if (!touched.has("style")) setStyle(parsed.style);
           if (!touched.has("viewpointId")) setViewpointId(parsed.viewpointId);
-          if (!touched.has("person")) setPerson(parsed.person);
           if (!touched.has("interval")) setInterval(parsed.interval);
           if (!touched.has("skipReview")) setSkipReview(parsed.skipReview);
           if (!touched.has("engine")) setEngine(parsed.engine);
@@ -1553,7 +1554,6 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
     setStyleSample(empty.styleSample);
     setStyle(empty.style);
     setViewpointId(empty.viewpointId);
-    setPerson(empty.person);
     setInterval(empty.interval);
     setSkipReview(empty.skipReview);
     setEngine(empty.engine);
@@ -1574,7 +1574,9 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
         style_sample: styleSample,
         style_preset: style,
         viewpoint_name: viewpointChar ? viewpointChar.display_name : "",
-        viewpoint_person: person,
+        // 三人称／一人称は選ばせない。視点キャラ未指定なら三人称、
+        // 指定していればそのキャラの一人称（サーバ側でも同じ規則で決める）。
+        viewpoint_person: viewpointChar ? "first" : "third",
         skip_review: skipReview,
         engine,
         model,
@@ -1825,6 +1827,27 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
         </section>
 
         <section>
+          {fieldLabel(T.novel.viewpoint)}
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <select
+              aria-label={T.novel.viewpointCharacter}
+              value={viewpointId == null ? "" : String(viewpointId)}
+              onChange={(e) => { touch("viewpointId"); setViewpointId(e.target.value ? Number(e.target.value) : null); }}
+              className="rounded-full px-3 py-2 text-sm font-bold"
+              style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+            >
+              <option value="">{T.novel.viewpointUnspecified}</option>
+              {characters
+                .filter((c) => selected.includes(c.id))
+                .map((c) => (
+                  <option key={c.id} value={String(c.id)}>{c.display_name}</option>
+                ))}
+            </select>
+          </div>
+          <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>{T.novel.viewpointDefaultNote}</p>
+        </section>
+
+        <section>
           {fieldLabel(T.novel.style)}
           <div className="mt-2 flex flex-col gap-2">
             {STYLE_KEYS.map((k) => (
@@ -1835,7 +1858,12 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
               >
                 <input type="radio" name="novel-style" checked={style === k} onChange={() => { touch("style"); setStyle(k); }} className="mt-0.5 h-5 w-5 shrink-0" />
                 <span>
-                  <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>{stylePreset(k).label}</span>
+                  <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>
+                    {stylePreset(k).label}
+                    {k === "subjective" && viewpointId != null && (
+                      <span className="ml-2" style={{ color: "var(--danger)" }}>{T.novel.styleRecommended}</span>
+                    )}
+                  </span>
                   <span className="mt-0.5 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{stylePreset(k).desc}</span>
                 </span>
               </label>
@@ -1858,34 +1886,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
           />
         </section>
 
-        <section>
-          {fieldLabel(T.novel.viewpoint)}
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <select
-              aria-label={T.novel.viewpointCharacter}
-              value={viewpointId == null ? "" : String(viewpointId)}
-              onChange={(e) => { touch("viewpointId"); setViewpointId(e.target.value ? Number(e.target.value) : null); }}
-              className="rounded-full px-3 py-2 text-sm font-bold"
-              style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
-            >
-              <option value="">{T.novel.viewpointUnspecified}</option>
-              {characters
-                .filter((c) => selected.includes(c.id))
-                .map((c) => (
-                  <option key={c.id} value={String(c.id)}>{c.display_name}</option>
-                ))}
-            </select>
-            <label className="flex items-center gap-1.5 text-sm font-bold" style={{ color: "var(--text)" }}>
-              <input type="radio" name="novel-person" checked={person === "third"} onChange={() => { touch("person"); setPerson("third"); }} className="h-5 w-5" />
-              {T.novel.personThird}
-            </label>
-            <label className="flex items-center gap-1.5 text-sm font-bold" style={{ color: "var(--text)" }}>
-              <input type="radio" name="novel-person" checked={person === "first"} onChange={() => { touch("person"); setPerson("first"); }} className="h-5 w-5" />
-              {T.novel.personFirst}
-            </label>
-          </div>
-          <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>{T.novel.viewpointDefaultNote}</p>
-        </section>
+        <hr style={{ borderColor: "var(--border)" }} />
 
         <section>
           {fieldLabel(T.novel.interval)}
@@ -2022,7 +2023,9 @@ function PlanDisplay({ plan, subSectionsOpen }: { plan: PlanOut; subSectionsOpen
             <span className="font-bold" style={{ color: "var(--dim)" }}>{T.novel.viewpointLabel}: </span>
             {d.viewpoint.name
               ? `${d.viewpoint.name}（${d.viewpoint.person === "first" ? T.novel.personFirst : T.novel.personThird}）`
-              : T.novel.personThird}
+              : d.viewpoint.person === "first"
+                ? T.novel.personFirst
+                : T.novel.personThird}
           </p>
           <div>
             <h4 className="text-xs font-bold" style={{ color: "var(--dim)" }}>{T.novel.planCharacters}</h4>
@@ -2523,8 +2526,6 @@ function NovelHeaderSkeleton({ back }: { back: () => void }) {
         <span className="h-6 w-2/5 animate-pulse rounded" style={{ background: "var(--surface-alt)" }} aria-hidden="true" />
       </div>
       <div role="status" aria-label={T.common.loadingNovel}>
-        <span className="mt-2 block h-4 w-3/5 animate-pulse rounded" style={{ background: "var(--surface-alt)" }} aria-hidden="true" />
-        <span className="mt-1.5 block h-4 w-2/5 animate-pulse rounded" style={{ background: "var(--surface-alt)" }} aria-hidden="true" />
         <Section title={T.novel.bodyHeading}>
           <div
             className="flex gap-3 rounded-3xl px-4 py-4 sm:gap-4"
@@ -2874,10 +2875,8 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
   const lastReadChapterLabel = head.last_read_chapter
     ? T.novel.chapterDesign(head.last_read_chapter.chapter_no, head.last_read_chapter.title)
     : T.novel.tocWholeTitle;
-  // 本文欄の説明文は、長さ区分（完成時は文字数つき）だけにする:
-  // シーン数・登場キャラは上の段
-  // （状態行・キャラ名行）と重複するため、本文欄には残さない。本文欄に
-  // 出すのはこの文字数の記載と「最後に読んだ章」だけ。
+  // 本文欄の説明文は、長さ区分（完成時は文字数つき）だけにする。
+  // 登場キャラは下の構想に書いてあるため、上部にも本文欄にも出さない。
   const bodyDesc = tierLabel(head.length_tier, head.status, head.body_chars);
 
   return (
@@ -2936,23 +2935,6 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
           ★
         </button>
       </div>
-
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        {statusBadge(head.status)}
-        <span className="text-xs" style={{ color: "var(--dim)" }}>
-          {T.novel.metaLine(tierLabel(head.length_tier, head.status, head.body_chars), head.theme || T.novel.themeUnspecifiedShort, head.style_label)}
-        </span>
-        {head.total_scenes > 0 && (
-          <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>{T.novel.progress(doneScenes, head.total_scenes)}</span>
-        )}
-        {head.next_run_at && head.status === "waiting" && (
-          <span className="text-xs" style={{ color: "var(--dim)" }}>{T.novel.nextRun(formatNextRun(head.next_run_at))}</span>
-        )}
-      </div>
-      <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>
-        {(header.data?.main_character_names ?? []).join("、")}
-        {head.skip_review ? "／構想レビュー: スキップ" : ""}
-      </p>
 
       {/* 本文と表紙は連結して1つの枠にする。
           左に表紙（タップで原寸拡大）と「表紙を設定」ボタン、右に

@@ -1095,6 +1095,11 @@ export const mediatorActions = {
           const isAuto = req.origin === "auto";
           const target = await groupRequestTargets(db, req, doneUpto);
           if (!target.length && !isAuto) continue;
+          // スケジュール等の自動生成（origin=auto）では、なりきり設定が
+          // 有効でも無視する: なりきりキャラも通常の参加者として発言し、
+          // 「自分だけが演じる」でも台詞を書ける。なりきりが効くのは
+          // 利用者のなりきり発言への手動返信だけ。議題自動投稿の回は
+          // 話題（kind=user）への返信になるため、同じく効かない。
           const isRoleplayTurn = target.length > 0 && target[0]!.kind === "character" && !isAuto;
           // 「自分も会話に入る」: 効くのは手動送信の返信生成
           // だけ。なりきり中は無効（なりきりが優先）。スケジュールや「自動」

@@ -52,7 +52,7 @@ export const adminActions = {
   // ----------------------------------------------------- scheduling
 
   listSchedules: defineAction({
-    description: "スケジューリング（自動生成）の一覧を返します。各スケジュールの設定値と対象グループ名に加え、対象に選べるグループ（解散しておらず、なりきり設定が有効でないグループ）の一覧も、グループ一覧と同じ最終活動の新しい順で返します。",
+    description: "スケジューリング（自動生成）の一覧を返します。各スケジュールの設定値と対象グループ名に加え、対象に選べるグループ（解散していないグループ。なりきり設定が有効でも選べます）の一覧も、グループ一覧と同じ最終活動の新しい順で返します。",
     request: z.object({}),
     response: z.object({
       schedules: z.array(scheduleOutSchema),
@@ -77,7 +77,7 @@ export const adminActions = {
         if (cur === undefined || t > cur) lastActivityByGroup.set(m.groupId, t);
       }
       const eligible = groupRows
-        .filter((g) => g.status === "active" && g.roleplayCharacterId == null)
+        .filter((g) => g.status === "active")
         .map((g) => ({
           id: g.id,
           name: g.name,
@@ -94,7 +94,7 @@ export const adminActions = {
 
   createSchedule: defineAction({
     privileged: [privileged.resolveMediatorPaths],
-    description: "自動生成のスケジュールを新規作成します。対象は既存グループ（なりきり設定が有効なグループは選べません）か、毎回新規チャット（カテゴリからランダム抽選。カテゴリ未指定の場合は全キャラから抽選）のどちらかです。新規チャット型では friendliness_level（全体の友好度 1〜5、既定 3）と tone_level（全体のトーン 1〜5、既定 3、友好度とは独立）を指定でき、作成されるグループへそのまま引き継がれます（メンバー別上書きはスケジュール側では決まらないため持ちません）。friendliness_random / tone_random=true のゲージは「ランダム」として保存され、発火してグループを作るたびに 1〜5 を振り直します（レベル側はランダム解除時に戻る固定値として保持されます）。新規チャット型では web_search（Web検索の許可、既定 false）も指定でき、作成されるグループへ引き継がれます（既存グループ型はグループ側の設定に従います）。「冒頭に議題を自動投稿」がオンの場合は、発火時に通常の冒頭生成の代わりに、「自動」ボタンと同じ議題の生成・投稿を行い、そこから掛け合いを始めます。",
+    description: "自動生成のスケジュールを新規作成します。対象は既存グループ（なりきり設定が有効なグループも選べます。スケジュールによる会話ではなりきり設定を無視し、全参加キャラが通常通り発言します）か、毎回新規チャット（カテゴリからランダム抽選。カテゴリ未指定の場合は全キャラから抽選）のどちらかです。新規チャット型では friendliness_level（全体の友好度 1〜5、既定 3）と tone_level（全体のトーン 1〜5、既定 3、友好度とは独立）を指定でき、作成されるグループへそのまま引き継がれます（メンバー別上書きはスケジュール側では決まらないため持ちません）。friendliness_random / tone_random=true のゲージは「ランダム」として保存され、発火してグループを作るたびに 1〜5 を振り直します（レベル側はランダム解除時に戻る固定値として保持されます）。新規チャット型では web_search（Web検索の許可、既定 false）も指定でき、作成されるグループへ引き継がれます（既存グループ型はグループ側の設定に従います）。「冒頭に議題を自動投稿」がオンの場合は、発火時に通常の冒頭生成の代わりに、「自動」ボタンと同じ議題の生成・投稿を行い、そこから掛け合いを始めます。",
     request: scheduleInputSchema,
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
@@ -150,7 +150,7 @@ export const adminActions = {
 
   setScheduleEnabled: defineAction({
     privileged: [privileged.resolveMediatorPaths],
-    description: "自動生成のスケジュールの有効/無効を切り替えます。有効化する時は、対象グループのなりきり設定などを再検証します。",
+    description: "自動生成のスケジュールの有効/無効を切り替えます。有効化する時は、対象グループの状態などを再検証します（なりきり設定が有効でも有効化できます）。",
     request: z.object({ id: z.number().int().positive(), enabled: z.boolean() }),
     response: okResponse,
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
