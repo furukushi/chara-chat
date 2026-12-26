@@ -8,12 +8,16 @@ import {
   CROP_ZOOM_MAX,
   CROP_ZOOM_MIN,
   clampCropOffset,
+  cropRectFromView,
+  cropViewFromRect,
+  normalizeCropRect,
   pinchCropView,
   wheelZoomFactor,
   zoomCropAt,
   type CropFrame,
   type CropPoint,
   type CropView,
+  type ImageCropRect,
 } from "./crop-zoom";
 
 
@@ -34,6 +38,8 @@ const CROP_OUT = 512;
 export type ImageCropHandle = {
   /** 現在の範囲を outW×outH の JPEG に切り取って base64 を返す。失敗時は null。 */
   cropToBase64: () => string | null;
+  /** 現在のトリミング範囲（元画像に対する割合）。保存して再現するために使う。 */
+  cropRect: () => ImageCropRect;
 };
 
 export function ImageCropEditor({
@@ -43,6 +49,7 @@ export function ImageCropEditor({
   outW,
   outH,
   quality = 0.9,
+  initialCrop = null,
   ref,
 }: {
   img: HTMLImageElement;
@@ -51,9 +58,21 @@ export function ImageCropEditor({
   outW: number;
   outH: number;
   quality?: number;
+  /** 前回保存したトリミング範囲。渡すと初期位置をその範囲で開く。 */
+  initialCrop?: ImageCropRect | null;
   ref?: Ref<ImageCropHandle>;
 }) {
-  const [view, setView] = useState<CropView>({ zoom: 1, offset: { x: 0, y: 0 } });
+  const [view, setView] = useState<CropView>(() => {
+    const crop = normalizeCropRect(initialCrop);
+    return crop
+      ? cropViewFromRect(crop, {
+          frameW,
+          frameH,
+          naturalW: img.naturalWidth,
+          naturalH: img.naturalHeight,
+        })
+      : { zoom: 1, offset: { x: 0, y: 0 } };
+  });
   const { zoom, offset } = view;
   // ジェスチャ／ホイールのハンドラは再描画を待たずに連続で来るため、
   // 現在の表示状態は ref にも持って即時に読み書きする。
@@ -76,11 +95,23 @@ export function ImageCropEditor({
     setView(next);
   };
 
-  // 画像が差し替わったら、拡大率と位置を初期状態へ戻す。
+  // 画像が差し替わったら、拡大率と位置を初期状態へ戻す。前回保存した
+  // トリミング範囲（initialCrop）が渡されていれば、その範囲を初期位置
+  // として再現する。
   useEffect(() => {
     pointersRef.current.clear();
     gestureRef.current = null;
-    applyView({ zoom: 1, offset: { x: 0, y: 0 } });
+    const crop = normalizeCropRect(initialCrop);
+    applyView(
+      crop
+        ? cropViewFromRect(crop, {
+            frameW,
+            frameH,
+            naturalW: img.naturalWidth,
+            naturalH: img.naturalHeight,
+          })
+        : { zoom: 1, offset: { x: 0, y: 0 } },
+    );
     // applyView は ref と state の更新だけのため、img の差し替えでだけ行う。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [img]);
@@ -176,6 +207,13 @@ export function ImageCropEditor({
         const base64 = canvas.toDataURL("image/jpeg", quality).split(",")[1] ?? "";
         return base64 || null;
       },
+      cropRect: () =>
+        cropRectFromView(viewRef.current, {
+          frameW,
+          frameH,
+          naturalW: img.naturalWidth,
+          naturalH: img.naturalHeight,
+        }),
     }),
     [img, frameW, frameH, outW, outH, quality, scale, offset],
   );
@@ -338,6 +376,13 @@ export function ImageEditSheet({
   const [imgName, setImgName] = useState("");
   const [error, setError] = useState("");
   const [urlInput, setUrlInput] = useState(sourceImageUrl ?? "");
+  // 現在トリミング対象になっている画像の取得元URL（URLから取得した
+  // 場合だけ。ファイル選択では null）。保存時にトリミング範囲と一緒に
+  // 渡し、次回同じURLを取得した時の初期位置再現に使う。
+  const [fetchedUrl, setFetchedUrl] = useState<string | null>(null);
+  // 前回保存したトリミング範囲（URLが書き換えられていない時だけ
+  // サーバから返る）。トリミングの初期位置として再現する。
+  const [initialCrop, setInitialCrop] = useState<ImageCropRect | null>(null);
   const cropRef = useRef<ImageCropHandle | null>(null);
 
   useEffect(() => {
@@ -347,8 +392,20 @@ export function ImageEditSheet({
   }, [img]);
 
   const save = useMutation({
-    mutationFn: async (payload: { image_base64: string; image_mime: string }) =>
-      await api.updateCharacterImage({ character_id: characterId, image_base64: payload.image_base64, image_mime: payload.image_mime }),
+    mutationFn: async (payload: {
+      image_base64: string;
+      image_mime: string;
+      source_image_url?: string;
+      image_crop?: ImageCropRect;
+    }) =>
+      await api.updateCharacterImage({
+        character_id: characterId,
+        image_base64: payload.image_base64,
+        image_mime: payload.image_mime,
+        ...(payload.source_image_url && payload.image_crop
+          ? { source_image_url: payload.source_image_url, image_crop: payload.image_crop }
+          : {}),
+      }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["home"] });
       queryClient.invalidateQueries({ queryKey: ["chat", characterId] });
@@ -360,9 +417,17 @@ export function ImageEditSheet({
 
   // サーバ側で取得した画像（base64）をデータURLとして読み込み、
   // ファイル選択と同じ状態（トリミング対象）にする共通処理。
-  const applyFetchedImage = (data: { image_base64: string; image_mime: string }, name: string) => {
+  // 前回保存したトリミング範囲が返っていれば初期位置として渡す
+  // （URLが書き換えられていた場合はサーバが null を返す）。
+  const applyFetchedImage = (
+    data: { image_base64: string; image_mime: string; image_crop: ImageCropRect | null },
+    name: string,
+    url: string,
+  ) => {
     const image = new Image();
     image.onload = () => {
+      setInitialCrop(normalizeCropRect(data.image_crop));
+      setFetchedUrl(url);
       setImg(image);
       setImgName(name);
       setError("");
@@ -376,11 +441,14 @@ export function ImageEditSheet({
   // アクションにまとまっている）。取得に失敗した場合はサーバが返した理由を
   // エラーとして表示し、URLは保存されない。
   const fetchFromUrl = useMutation({
-    mutationFn: async (url: string) => await api.fetchCharacterImageFromUrl({ character_id: characterId, url }),
-    onSuccess: (data) => {
+    mutationFn: async (url: string) => ({
+      data: await api.fetchCharacterImageFromUrl({ character_id: characterId, url }),
+      url,
+    }),
+    onSuccess: ({ data, url }) => {
       // 保存されたURL（一覧の source_image_url）を最新化する。
       queryClient.invalidateQueries({ queryKey: ["home"] });
-      applyFetchedImage(data, T.imageEdit.fetchedFromUrlName);
+      applyFetchedImage(data, T.imageEdit.fetchedFromUrlName, url);
     },
     onError: (e) => setError(errMsg(e, T.imageEdit.fetchFromUrlFailed)),
   });
@@ -404,6 +472,10 @@ export function ImageEditSheet({
     const url = URL.createObjectURL(file);
     const image = new Image();
     image.onload = () => {
+      // ファイル選択の画像はURL取得ではないため、トリミング範囲の
+      // 保存・再現の対象にしない。
+      setFetchedUrl(null);
+      setInitialCrop(null);
       setImg(image);
       setImgName(file.name);
       setError("");
@@ -422,7 +494,16 @@ export function ImageEditSheet({
       setError(T.imageEdit.processFailed);
       return;
     }
-    save.mutate({ image_base64: base64, image_mime: "image/jpeg" });
+    // URLから取得した画像は、どうトリミングしたか（範囲）も一緒に
+    // 保存する。次回同じURLを取得した時の初期位置と、JSON書き出し・
+    // 取り込み時の画像再現に使う。
+    save.mutate({
+      image_base64: base64,
+      image_mime: "image/jpeg",
+      ...(fetchedUrl
+        ? { source_image_url: fetchedUrl, image_crop: cropRef.current?.cropRect() }
+        : {}),
+    });
   };
 
   return (
@@ -499,6 +580,7 @@ export function ImageEditSheet({
             outW={CROP_OUT}
             outH={CROP_OUT}
             quality={0.85}
+            initialCrop={initialCrop}
           />
         ) : (
           currentImageUrl && (

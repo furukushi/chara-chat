@@ -62,6 +62,7 @@ export async function applyProfileToCharacter(
   profile: Record<string, unknown>,
   jsonStr: string,
   opts?: {
+    pendingId?: number;
     keepDisplayName?: boolean;
     extraSet?: { sourceProfileId?: string | null; sourceUpdatedAt?: string | null };
     // exactThemeColor: テーマカラーをJSONの値そのまま（未設定なら空）で
@@ -92,13 +93,33 @@ export async function applyProfileToCharacter(
           ? opts.extraSet.sourceUpdatedAt
           : (parts.sourceUpdatedAt ?? existing.sourceUpdatedAt),
       themeColor: opts?.exactThemeColor ? parts.themeColor : parts.themeColor || existing.themeColor,
+      // 設定の更新日時: 設定適用の全経路（手修正・レビュー承認・
+      // 取り消し・再取り込み・自動作成の上書き）がここを通るため、
+      // ここで現在時刻へ進める。
+      settingsUpdatedAt: new Date(),
       ...(opts?.extraSet?.sourceProfileId !== undefined
         ? { sourceProfileId: opts.extraSet.sourceProfileId }
         : {}),
     })
-    .where(eq(schema.characters.id, existing.id))
+    .where(and(
+      eq(schema.characters.id, existing.id),
+      // 画像取得などを待つ間の再編集・候補差し替えも更新時点で検出する。
+      opts?.pendingId == null ? undefined : and(
+        eq(schema.characters.settingsUpdatedAt, existing.settingsUpdatedAt),
+        sql`${schema.characters.sourceJson} IS ${existing.sourceJson}`,
+        sql`${schema.characters.displayName} IS ${existing.displayName}`,
+        sql`${schema.characters.themeColor} IS ${existing.themeColor}`,
+        sql`${schema.characters.voiceProfileJson} IS ${existing.voiceProfileJson}`,
+        sql`${schema.characters.imageBlobKey} IS ${existing.imageBlobKey}`,
+        sql`${schema.characters.imageSha256} IS ${existing.imageSha256}`,
+        sql`${schema.characters.sourceProfileId} IS ${existing.sourceProfileId}`,
+        sql`${schema.characters.sourceUpdatedAt} IS ${existing.sourceUpdatedAt}`,
+        sql`exists (select 1 from ${schema.pendingImportUpdates} where ${schema.pendingImportUpdates.id} = ${opts.pendingId})`,
+      ),
+    ))
     .returning();
-  return rows[0]!;
+  if (!rows[0]) throw new Error("設定または取り込み候補が変更されました。最新の差分を確認してください。");
+  return rows[0];
 }
 
 type RevisionRow = typeof schema.settingRevisions.$inferSelect;

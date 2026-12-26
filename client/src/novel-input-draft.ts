@@ -20,7 +20,6 @@ export type NovelInputDraft = {
   styleSample: string;
   style: "objective" | "emotional" | "subjective" | "minimal";
   viewpointId: number | null;
-  person: "first" | "third";
   interval: {
     kind: "immediate" | "minutes" | "weekly";
     minutes: number | null;
@@ -28,6 +27,7 @@ export type NovelInputDraft = {
     time: string;
   };
   skipReview: boolean;
+  skipPolish: boolean;
   engine: string;
   model: string;
 };
@@ -43,9 +43,9 @@ export function emptyNovelInputDraft(): NovelInputDraft {
     styleSample: "",
     style: "objective",
     viewpointId: null,
-    person: "third",
     interval: { kind: "immediate", minutes: 60, weekdays: [], time: "" },
     skipReview: false,
+    skipPolish: false,
     engine: "",
     model: "",
   };
@@ -60,9 +60,9 @@ export function novelInputDraftHasContent(draft: NovelInputDraft): boolean {
     draft.styleSample.trim() !== "" ||
     draft.style !== "objective" ||
     draft.viewpointId !== null ||
-    draft.person !== "third" ||
     draft.interval.kind !== "immediate" ||
     draft.skipReview ||
+    draft.skipPolish ||
     draft.engine !== ""
   );
 }
@@ -73,6 +73,7 @@ export function serializeNovelInputDraft(draft: NovelInputDraft): string {
   return JSON.stringify({ v: 1, ...draft });
 }
 
+//
 // ------------------------------------------------------------ 読み戻し
 // 保存した文字列を検証しながら組み立て直す。壊れている・形が違う
 // 部分は初期値として扱い、読める部分だけ復帰する。
@@ -112,7 +113,6 @@ export function parseNovelInputDraft(json: string): NovelInputDraft {
         typeof r.viewpointId === "number" && Number.isInteger(r.viewpointId) && r.viewpointId > 0
           ? r.viewpointId
           : null,
-      person: r.person === "first" ? "first" : "third",
       interval: {
         kind:
           interval.kind === "minutes" || interval.kind === "weekly" ? interval.kind : "immediate",
@@ -128,12 +128,20 @@ export function parseNovelInputDraft(json: string): NovelInputDraft {
         time: asString(interval.time),
       },
       skipReview: r.skipReview === true,
+      skipPolish: r.skipPolish === true,
       engine: asString(r.engine),
       model: asString(r.model),
     };
+    if (draft.viewpointId == null && draft.style === "subjective") draft.style = "objective";
     // 内容が無い控え（長さだけ等）は空として扱い、初期値から始める。
     return novelInputDraftHasContent(draft) ? draft : empty;
   } catch {
     return empty;
   }
+}
+
+export function styleAfterViewpointChange(style: NovelInputDraft["style"], before: number | null, after: number | null) {
+  if (after == null && style === "subjective") return "objective";
+  if (before == null && after != null && style === "objective") return "subjective";
+  return style;
 }

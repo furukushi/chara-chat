@@ -16,9 +16,12 @@ import { deviceKey, sortCharactersBy, categoryOccurrencesBy, saveFile, exportFol
 import type { CharSort, GroupItem, CharacterItem, SaveFileResult, View, ScheduleItem, GlobalSettings, Home, HomeTab } from "./shared";
 import { ConfirmSheet, SheetHeader, TopActionBar, useBackdropClose } from "./sheets";
 import { ReviewApprovalCells } from "./review";
+import { ImportApprovalCell } from "./import-approval";
 import { CharacterCreateCells } from "./character-auto-create";
-import { CharacterCheckList, SelectedCharacterIcons, autoFrameActive, Avatar, UnreadBadge, AutoRemainingBadge, CategoryChips, StatusBadge, VoiceGeneratingBadge, UnrepliedBadge, PageNav, LoadingIndicator } from "./widgets";
+import { CharacterCheckList, SelectedCharacterIcons, autoFrameActive, Avatar, UnreadBadge, AutoRemainingBadge, ScheduleBadge, StatusBadge, VoiceGeneratingBadge, UnrepliedBadge, PageNav, LoadingIndicator, ListRefreshOverlay } from "./widgets";
 import { CharacterVoiceSheet, VoiceGlobalSettings } from "./voice";
+import { clearHomeSnapshots, listSnapshotInitialData, readListSnapshot, usePersistListSnapshot, writeListSnapshot } from "./list-snapshot";
+import type { SchedulesData } from "./shared";
 
 
 // localStorage は埋め込み表示で
@@ -30,18 +33,19 @@ import { CharacterVoiceSheet, VoiceGlobalSettings } from "./voice";
 let sessionSort: CharSort | null = null;
 
 // グループ一覧のページ位置。画面遷移で失われないようセッション内に保持する。
-let sessionGroupPage = 0;
+// null は未設定で、再起動直後は前回表示の控えの条件を引き継ぐ（下記）。
+let sessionGroupPage: number | null = null;
 
 // グループ一覧の「お気に入りのみ表示」絞り込み。既定は OFF
 // （全件表示、従来どおり）。画面遷移で失われないようセッション内に保持する。
-let sessionGroupFavoritesOnly = false;
+let sessionGroupFavoritesOnly: boolean | null = null;
 
 // 個人一覧の「お気に入りのみ表示」絞り込み。既定は OFF。セッション内に保持する。
-let sessionCharFavoritesOnly = false;
+let sessionCharFavoritesOnly: boolean | null = null;
 
-// 個人一覧のページ位置（100人/ページ）。100人以下では
+// 個人一覧のページ位置（50人/ページ）。50人以下では
 // ページ送り自体を出さない。画面遷移で失われないようセッション内に保持する。
-let sessionCharPage = 0;
+let sessionCharPage: number | null = null;
 
 // カテゴリ順の区画の折りたたみ。既定は全区画
 // 展開で、閉じた区画のキー（カテゴリIDの文字列、未分類は "none"）だけを
@@ -55,21 +59,22 @@ let sessionHomeTab: HomeTab = "personal";
 // 個人タブの初回表示:
 // 全件取得（listHome）の完了を待たず、サーバが最終表示順のまま返す
 // listHomeCharacters を小さな単位で取得し、届いた分から表示する。
-// 最初の単位は画面1〜2枚分の20人、以降は30人ずつ増やす（全件を
-// 一気に待たない）。全件取得は逐次表示が終わってから少し遅らせて
-// 裏で取り、届いたら通常表示へ切り替わる（セルは同じ高さ・同じ
-// キーで引き継ぐ）。
-const CHAR_CHUNK_FIRST = 20;
-const CHAR_CHUNK_STEP = 30;
-
-// 個人一覧の1ページの人数。検索・カテゴリ
-// 絞り込み・並び替えを適用した後の列をこの人数ごとにページ分けし、
-// 初回取得はそのページ分を1回で取る。
-const CHAR_PAGE_SIZE = 100;
+// 初回は画面上部だけ先に描画し、残りと定期更新は表示ページ内に限定する。
+// 1ページは50人で、初回は8人→残り42人の2単位に分ける。
+const CHAR_CHUNK_FIRST = 8;
+const CHAR_PAGE_SIZE = 50;
+const CHAR_CHUNK_STEP = CHAR_PAGE_SIZE - CHAR_CHUNK_FIRST;
 
 // グループ一覧の1ページの件数。逐次表示（listHomeGroups）も
 // 表示中ページ分だけをこの件数で取得する。
 const GROUP_PAGE_SIZE = 10;
+
+// 一覧へ戻った時の即表示用の控え（list-snapshot.ts）。
+// ページ人数をキーに含め、人数を変えた時に古い切り分けの
+// 控えを読み捨てる。控えは初期表示専用で、戻るたびに
+// 表示ページ分だけを裏で取り直して差し替える。
+const PERSONAL_SNAPSHOT_KEY = `personal-page${CHAR_PAGE_SIZE}`;
+const GROUP_SNAPSHOT_KEY = `group-page${GROUP_PAGE_SIZE}`;
 
 /** 逐次取得の条件。sort が undefined の時は保存済みの表示設定を
  * サーバ側で使う（初回表示で画面がまだ設定を知らないため）。 */
@@ -94,27 +99,105 @@ type ChunkLoad = {
   failed: boolean;
 };
 
+/** 個人一覧の控え。戻った時に復元される条件（検索なし・
+ * カテゴリ絞り込みなし）で表示し終えたページだけを残す。
+ * 検索・絞り込み中の表示は控えを上書きしないため、検索したまま
+ * 離れて戻っても、検索なしの一覧が即表示される。 */
+type PersonalSnapshot = {
+  favoritesOnly: boolean;
+  sort: CharSort;
+  page: number;
+  items: CharacterItem[];
+  total: number;
+  totalCharacters: number;
+  categories: CategoryItem[];
+};
+
+function isPersonalSnapshot(v: unknown): boolean {
+  if (!v || typeof v !== "object") return false;
+  const s = v as Partial<PersonalSnapshot>;
+  return (
+    typeof s.favoritesOnly === "boolean" &&
+    (s.sort === "newest" || s.sort === "gojuon" || s.sort === "category") &&
+    typeof s.page === "number" &&
+    Array.isArray(s.items) &&
+    s.items.length <= CHAR_PAGE_SIZE &&
+    s.items.every(
+      (c) =>
+        c != null &&
+        typeof c.id === "number" &&
+        typeof c.display_name === "string" &&
+        Array.isArray(c.category_ids),
+    ) &&
+    typeof s.total === "number" &&
+    typeof s.totalCharacters === "number" &&
+    Array.isArray(s.categories)
+  );
+}
+
+/** グループ一覧の控え（表示し終えたページ分）。 */
+type GroupSnapshot = {
+  page: number;
+  favoritesOnly: boolean;
+  items: GroupItem[];
+  total: number;
+  totalCharacters: number;
+};
+
+function isGroupSnapshot(v: unknown): boolean {
+  if (!v || typeof v !== "object") return false;
+  const s = v as Partial<GroupSnapshot>;
+  return (
+    typeof s.page === "number" &&
+    typeof s.favoritesOnly === "boolean" &&
+    Array.isArray(s.items) &&
+    s.items.length <= GROUP_PAGE_SIZE &&
+    s.items.every(
+      (g) =>
+        g != null &&
+        typeof g.id === "number" &&
+        typeof g.name === "string" &&
+        Array.isArray(g.member_image_urls),
+    ) &&
+    typeof s.total === "number" &&
+    typeof s.totalCharacters === "number"
+  );
+}
+
 /** グループ一覧の各行の「⋯」から開く吹き出し。
- * 個人タブのセルと同じ Discord 風の形で、項目は赤字の「削除」だけ。
- * 実際の削除は呼び出し側が既存の確認ダイアログを挟んでから
+ * 個人タブのセルと同じ Discord 風の形で、項目は「お気に入りに
+ * 登録／解除」（グループチャット内と同じ文言・アイコン）と赤字の
+ * 「削除」。実際の削除は呼び出し側が既存の確認ダイアログを挟んでから
  * deleteGroup を呼ぶ。 */
 function GroupListMenuPopover({
   group,
   anchor,
   onClose,
   onDelete,
+  favoriteDisabled,
+  onToggleFavorite,
 }: {
   group: GroupItem;
   anchor: PopoverAnchor;
   onClose: () => void;
   onDelete: () => void;
+  favoriteDisabled?: boolean;
+  onToggleFavorite: () => void;
 }) {
   return (
     <CellMenuPopover
       ariaLabel={T.home.groupMenuAria(group.name)}
       anchor={anchor}
       anchorId={`group-${group.id}`}
-      items={[{ label: T.home.groupDelete, icon: popoverIcons.delete, onSelect: onDelete, danger: true }]}
+      items={[
+        {
+          label: group.is_favorite ? T.favorite.remove : T.favorite.add,
+          icon: group.is_favorite ? popoverIcons.favoriteRemove : popoverIcons.favoriteAdd,
+          disabled: favoriteDisabled,
+          onSelect: onToggleFavorite,
+        },
+        { label: T.home.groupDelete, icon: popoverIcons.delete, onSelect: onDelete, danger: true },
+      ]}
       onClose={onClose}
     />
   );
@@ -263,10 +346,11 @@ function ThemeColorSheet({
   );
 }
 
-/** キャラ情報の出力シート。キャラを複数選択でき、「画像も書き出す」が
- * オフの時はフォルダ分けせず「キャラ名.json」をまとめた zip、オンの時は
- * 各キャラのフォルダへ character.json と画像ファイルを入れた zip で出力する。
- * どちらも単体・複数で同じ形にする。
+/** キャラ情報の出力シート。キャラを複数選択できる。1人だけの時は
+ * zip に入れず「キャラ名.json」単体で出力し、複数の時は「キャラ名.json」
+ * をまとめた zip で出力する。「画像も書き出す」がオンの時は、各キャラの
+ * フォルダへ character.json と画像ファイルを入れた zip で出力する
+ * （1人で画像が取得できなかった時だけ、JSON 単体に落とす）。
  * 一覧の並びは個人チャット一覧で現在設定されている並び方（sort）に一致させ、
  * 他のキャラ選択画面と同じカテゴリ絞り込みも持つ。絞り込みで隠れたキャラの
  * 選択状態は保持する（selected は表示対象とは独立に保持される）。 */
@@ -275,7 +359,7 @@ function CharacterExportSheet({ characters, categories, sort, onClose }: { chara
   const [selected, setSelected] = useState<number[]>([]);
   const [includeImages, setIncludeImages] = useState(false);
   const [error, setError] = useState("");
-  // ファイル保存も共有も使えない端末向けのフォールバック: 1人・画像なしの
+  // ファイル保存も共有も使えない端末向けのフォールバック: JSON単体（1人）の
   // 出力の時だけ、JSON本文をそのまま表示してコピーできるようにする
   // （それ以外は zip がバイナリのため対象外で、保存失敗はエラー表示にする）。
   const [fallbackJson, setFallbackJson] = useState<string | null>(null);
@@ -305,9 +389,18 @@ function CharacterExportSheet({ characters, categories, sort, onClose }: { chara
       const res = await api.exportCharactersData({ character_ids: selected });
       const enc = new TextEncoder();
       const byId = new Map(characters.map((c) => [c.id, c]));
-      // 画像なし: フォルダ分けせず「キャラ名.json」をまとめた zip にする
-      // （1人でも複数でも同じ形。同名は連番で分ける）。
+      // 画像なし: 1人だけなら zip に入れず「キャラ名.json」単体で保存し、
+      // 複数ならフォルダ分けせず「キャラ名.json」をまとめた zip にする
+      // （同名は連番で分ける）。
       if (!includeImages) {
+        const only = res.items.length === 1 ? res.items[0] : undefined;
+        if (only) {
+          const result = await saveFile(
+            new Blob([only.json], { type: "application/json" }),
+            `${exportFolderName(only.display_name)}.json`,
+          );
+          return { result, fallbackJson: only.json };
+        }
         const usedNames = new Set<string>();
         const entries: { name: string; data: Uint8Array }[] = [];
         for (const item of res.items) {
@@ -318,7 +411,7 @@ function CharacterExportSheet({ characters, categories, sort, onClose }: { chara
           entries.push({ name: `${fileBase}.json`, data: enc.encode(item.json) });
         }
         const result = await saveFile(buildZipBlob(entries), "characters.zip");
-        return { result, fallbackJson: res.items.length === 1 ? res.items[0]!.json : null };
+        return { result, fallbackJson: null };
       }
       // 画像あり: 従来通り「キャラ名」フォルダに character.json と画像を入れる。
       const usedFolders = new Set<string>();
@@ -343,7 +436,19 @@ function CharacterExportSheet({ characters, categories, sort, onClose }: { chara
           }
         }
       }
-      const result = await saveFile(buildZipBlob(entries), "characters.zip");
+      // 1人で画像が取得できなかった時は、JSON だけの zip にせず
+      // 「キャラ名.json」単体で保存する（保存失敗時の本文表示も付ける）。
+      const only = res.items.length === 1 ? res.items[0] : undefined;
+      if (only && entries.length === 1) {
+        const result = await saveFile(
+          new Blob([only.json], { type: "application/json" }),
+          `${exportFolderName(only.display_name)}.json`,
+        );
+        return { result, fallbackJson: only.json };
+      }
+      // 1人（画像入り）の zip は中身が分かるよう「キャラ名.zip」にする。
+      const zipName = only ? `${exportFolderName(only.display_name)}.zip` : "characters.zip";
+      const result = await saveFile(buildZipBlob(entries), zipName);
       return { result, fallbackJson: null };
     },
     onSuccess: ({ result, fallbackJson: fb }) => {
@@ -356,7 +461,7 @@ function CharacterExportSheet({ characters, categories, sort, onClose }: { chara
       }
       // 共有シートを自分で閉じた場合は失敗ではないので、シートを開いたままにする。
       if (result === "cancelled") return;
-      // 保存も共有もできなかった場合: 1人・画像なしなら本文表示へフォールバックし、
+      // 保存も共有もできなかった場合: JSON単体なら本文表示へフォールバックし、
       // zip の時はエラー表示にする。
       if (fb !== null) {
         setError("");
@@ -518,8 +623,90 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // 一覧上部のタブ: 個人（キャラとの1対1）/ グループ / 小説。
   // 再読み込み後の復元で渡されたタブ（initialTab）を優先する。
   const [homeTab, setHomeTab] = useState<HomeTab>(initialTab ?? sessionHomeTab);
+  // 前回表示した個人一覧の控えが、今の表示条件（ページ・
+  // お気に入りのみ・並び替え）と合えば、それを初期表示にする。
+  // 合わなければ従来通り読み込み表示から始める。控えを出した
+  // 場合は、裏で表示ページ分を取り直して差し替えるまで
+  // 「読み込み中」を重ねる（charRefreshing）。
+  const [initialChunk] = useState<{ params: ChunkParams; load: ChunkLoad | null }>(() => {
+    const snap = readListSnapshot<PersonalSnapshot>(PERSONAL_SNAPSHOT_KEY, isPersonalSnapshot);
+    const params: ChunkParams = {
+      search: "",
+      categoryFilter: "all",
+      // 再起動直後（セッション内未設定）は控えの条件を引き継ぎ、
+      // 前回と同じページ・絞り込みで即表示する。
+      favoritesOnly: sessionCharFavoritesOnly ?? snap?.favoritesOnly ?? false,
+      sort: sessionSort ?? undefined,
+      page: sessionCharPage ?? snap?.page ?? 0,
+    };
+    const usable =
+      snap &&
+      snap.favoritesOnly === params.favoritesOnly &&
+      snap.page === params.page &&
+      (sessionSort === null || sessionSort === snap.sort) &&
+      // キャラが居ない状態の控えは出さない（空状態の表示は
+      // 全件取得側の画面が担うため、従来の読み込みから始める）。
+      (snap.items.length > 0 || (snap.total === 0 && snap.totalCharacters > 0))
+        ? snap
+        : null;
+    return {
+      params,
+      load: usable
+        ? {
+            params,
+            items: usable.items,
+            total: usable.total,
+            totalCharacters: usable.totalCharacters,
+            categories: usable.categories,
+            prefs: { sort: usable.sort },
+            done: true,
+            failed: false,
+          }
+        : null,
+    };
+  });
+  const [chunkParams, setChunkParams] = useState<ChunkParams>(initialChunk.params);
+  const [chunkLoad, setChunkLoad] = useState<ChunkLoad | null>(initialChunk.load);
+  // 前回の一覧の上に重ねる「読み込み中」表示。控えで開いた時と、
+  // タブへ戻った時・条件を変えた時の再取得で出す。定期更新と
+  // 承認・削除などの無効化による再取得では出さない（静かに差し替える）。
+  const [charRefreshing, setCharRefreshing] = useState(initialChunk.load !== null);
+  // グループ一覧も同じく、前回表示したページの控えで開く。
+  const [initialGroupChunk] = useState<GroupSnapshot | null>(() => {
+    const snap = readListSnapshot<GroupSnapshot>(GROUP_SNAPSHOT_KEY, isGroupSnapshot);
+    return snap &&
+      (sessionGroupPage === null || snap.page === sessionGroupPage) &&
+      (sessionGroupFavoritesOnly === null || snap.favoritesOnly === sessionGroupFavoritesOnly)
+      ? snap
+      : null;
+  });
+  const [groupRefreshing, setGroupRefreshing] = useState(initialGroupChunk !== null);
+  // 控え表示後の再取得がまだ終わっていない印。タブを離れて
+  // 中断されても、戻った時に再取得をやり直すために残す。
+  const snapshotRefreshPendingRef = useRef(initialChunk.load !== null);
+  // 次の個人一覧の再取得を静かに行う印（定期更新・無効化経由）。
+  const silentCharRefreshRef = useRef(false);
+  const chunkLoadRef = useRef<ChunkLoad | null>(null);
+  chunkLoadRef.current = chunkLoad;
+  const groupChunkRef = useRef<GroupSnapshot | null>(null);
   const changeHomeTab = (t: HomeTab) => {
     sessionHomeTab = t;
+    // 個人タブへ戻った時は、前回の一覧を見せたまま裏で取り直す。
+    // 初回（控えの再取得が控えている場合）はその取得に任せる。
+    if (
+      t === "personal" &&
+      homeTab !== "personal" &&
+      chunkLoadRef.current?.done &&
+      !snapshotRefreshPendingRef.current
+    ) {
+      setCharRefreshing(true);
+      setChunkParams((prev) => ({ ...prev }));
+    }
+    // グループタブへ戻った時の再取得は取得側の effect が行い、
+    // ここでは「読み込み中」の重ね表示だけを先に出す。
+    if (t === "group" && homeTab !== "group" && groupChunkRef.current) {
+      setGroupRefreshing(true);
+    }
     setHomeTab(t);
     onTabChange(t);
   };
@@ -536,24 +723,16 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // キャラ名検索: 入力がある間だけ、名前に入力文字列を含むキャラに絞る。
   // カテゴリ絞り込み・並び替えと併用する（displayedCharacters の算出で重ねる）。
   const [searchQuery, setSearchQuery] = useState("");
-  const [sort, setSort] = useState<CharSort>(() => sessionSort ?? "oldest");
-  // 逐次取得の条件と途中状態（初回表示のみ。全件取得が済んだ後は使わない）。
-  // 条件の sort は、セッション内に選択が無ければ undefined にして
-  // 保存済みの表示設定をサーバ側で使わせる。
-  const [chunkParams, setChunkParams] = useState<ChunkParams>(() => ({
-    search: "",
-    categoryFilter: "all",
-    favoritesOnly: sessionCharFavoritesOnly,
-    sort: sessionSort ?? undefined,
-    page: sessionCharPage,
-  }));
-  const [chunkLoad, setChunkLoad] = useState<ChunkLoad | null>(null);
-  // 全件取得（listHome）を始めてよいか。逐次取得が終わるまでは始めず、
-  // 先頭の単位の表示を全件取得と競合させない。逐次取得が終わっても
-  // 少し遅らせて裏で取り、表示直後の画像読み込み等と競合させない。
-  // グループタブへ移った時と、逐次取得に失敗した時は待たずに始める。
-  // 小説タブでは始めない（作品一覧は listNovels だけで表示できる）。
+  // 並び替えの初期値は、セッション内の選択→控えの実効値→既定の順。
+  // 取得条件の sort はセッション内に選択が無ければ undefined のままにし、
+  // 保存済みの表示設定をサーバ側で使わせる（控えの並びと食い違えば
+  // 再取得の差し替えで直る）。
+  const [sort, setSort] = useState<CharSort>(
+    () => sessionSort ?? initialChunk.load?.prefs?.sort ?? "newest",
+  );
+  // 全件は書き出しと分割取得の失敗時に限る。
   const [fullHomeWanted, setFullHomeWanted] = useState(false);
+  const [scheduleSheet, setScheduleSheet] = useState<{ mode: "create" } | { mode: "edit"; schedule: ScheduleItem } | null>(null);
   const home = useQuery({
     queryKey: ["home"],
     queryFn: () => api.listHome({ device_key: deviceKey() }),
@@ -574,12 +753,10 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     // 無効化するため、そちらの最新化は従来通り）。
     staleTime: 15000,
     refetchOnWindowFocus: false,
-    // 再入場時はキャッシュがあるため逐次取得が走らず、fullHomeWanted は false のまま。
-    // グループタブは軽量の listHomeGroups で完結させ、70体全件の listHome は
-    // 失敗時のフォールバック以外では起動しない。
-    enabled: (query) => fullHomeWanted || query.state.data !== undefined,
+    // 書き出しやエラー復旧、未取得状態での定期送信カテゴリ選択時に全件取得を使う。
+    enabled: fullHomeWanted || (scheduleSheet !== null && !chunkLoad),
   });
-  const homeLoaded = home.data != null;
+  const homeLoaded = fullHomeWanted && home.data != null;
   // 一覧表示直後に表紙30件分の画像デコードが走り、表示消失の
   // 引き金になり得るため。小説タブを開いた時に通常取得する。
   const [showOtherMenu, setShowOtherMenu] = useState(false);
@@ -608,13 +785,15 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     globalSettingsScrollRef.current?.scrollTo({ top: 0 });
   }, [globalSettingsPage, showGlobalSettings]);
   // グループ一覧のページ。
-  const [groupPage, setGroupPage] = useState(sessionGroupPage);
+  const [groupPage, setGroupPage] = useState(initialGroupChunk?.page ?? sessionGroupPage ?? 0);
   const changeGroupPage = (p: number) => {
     sessionGroupPage = p;
     setGroupPage(p);
   };
   // 「お気に入りのみ表示」トグル。切り替えたら先頭ページへ戻す。
-  const [groupFavoritesOnly, setGroupFavoritesOnly] = useState(sessionGroupFavoritesOnly);
+  const [groupFavoritesOnly, setGroupFavoritesOnly] = useState(
+    initialGroupChunk?.favoritesOnly ?? sessionGroupFavoritesOnly ?? false,
+  );
   const changeGroupFavoritesOnly = (v: boolean) => {
     sessionGroupFavoritesOnly = v;
     setGroupFavoritesOnly(v);
@@ -623,10 +802,10 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // 個人一覧の「お気に入りのみ表示」トグル。切り替えたら先頭ページへ戻し、
   // 逐次取得中は新しい条件で取り直す（restartChunkLoad は定義位置の都合で
   // ここでは呼べないため、切り替え処理は下の changeCharFavoritesOnly）。
-  const [charFavoritesOnly, setCharFavoritesOnly] = useState(sessionCharFavoritesOnly);
-  // 個人一覧のページ（100人/ページ）。検索・カテゴリ絞り込み・並び替えを
+  const [charFavoritesOnly, setCharFavoritesOnly] = useState(initialChunk.params.favoritesOnly);
+  // 個人一覧のページ（50人/ページ）。検索・カテゴリ絞り込み・並び替えを
   // 変えた時は先頭ページへ戻す（resetCharPage）。
-  const [charPage, setCharPage] = useState(sessionCharPage);
+  const [charPage, setCharPage] = useState(initialChunk.params.page);
   const resetCharPage = () => {
     sessionCharPage = 0;
     setCharPage(0);
@@ -650,19 +829,45 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     setCollapsedCategorySections(next);
   };
   // 逐次取得の実行: 個人タブで全件データがまだ無い間、条件（chunkParams）の
-  // 表示中ページの先頭から単位ごとに取得して追加表示する（100人/ページの
+  // 表示中ページの先頭から単位ごとに取得して追加表示する（50人/ページの
   // ページ分けは検索・絞り込み・並び替え適用後の列に対して行う）。
   // タブを離れたら中断し、戻ったら届いた分から再開する。条件が変わったら
   // そのページの先頭から取り直す。
-  // そのページの全単位が届いたら（または失敗したら）全件取得を始める。
-  const chunkLoadRef = useRef<ChunkLoad | null>(null);
-  chunkLoadRef.current = chunkLoad;
+  // 前回と同じ条件の取り直し（一覧へ戻った時・タブへ戻った時・定期更新）は、
+  // 前回の一覧を見せたまま表示ページ分をまとめて取り、届いた時点で
+  // 一度に差し替える（途中で人数が減って増える見え方をしない）。
+  // 戻った時の取り直しでは「読み込み中」を重ね、定期更新と
+  // 無効化経由では静かに差し替える。
   useEffect(() => {
     if (homeLoaded || homeTab !== "personal") return;
     const prev = chunkLoadRef.current;
+    const sameParamsObject = prev !== null && prev.params === chunkParams;
+    // 表示し終えたページがあり、控えの再取得も控えていなければ何もしない。
+    if (sameParamsObject && (prev.done || prev.failed) && !snapshotRefreshPendingRef.current) {
+      return;
+    }
+    // 表示中の条件と新しい条件が同じかどうか。sort が未指定の時は
+    // 保存済みの表示設定（表示中の実効値と同じとみなす）を使う。
+    const prevSort = prev?.prefs?.sort ?? prev?.params.sort;
+    const sameConditions =
+      prev !== null &&
+      prev.params.search === chunkParams.search &&
+      prev.params.categoryFilter === chunkParams.categoryFilter &&
+      prev.params.favoritesOnly === chunkParams.favoritesOnly &&
+      prev.params.page === chunkParams.page &&
+      (chunkParams.sort === undefined || prevSort === undefined || chunkParams.sort === prevSort);
+    // 同じ条件の取り直しは、前回表示を残したまままとめて差し替える。
+    const atomicRefresh = sameConditions && prev !== null && (prev.items.length > 0 || prev.total !== null);
     const resumable =
-      prev && prev.params === chunkParams && !prev.done && !prev.failed ? prev : null;
-    if (prev && prev.params === chunkParams && (prev.done || prev.failed)) return;
+      !atomicRefresh && sameParamsObject && prev && !prev.done && !prev.failed ? prev : null;
+    const silent = silentCharRefreshRef.current;
+    silentCharRefreshRef.current = false;
+    if (prev && (prev.items.length > 0 || prev.total !== null)) {
+      // 前回の一覧が見えている間の取り直し。静かな更新以外は
+      // 「読み込み中」を重ねる（控えで開いた直後は初期値でも出ている）。
+      // 静かな更新が重なっても、出ている重ね表示は消さない。
+      setCharRefreshing((cur) => cur || !silent);
+    }
     let cancelled = false;
     void (async () => {
       const chunkItemKey = (c: CharacterItem) => `${c.category_section_id ?? "none"}:${c.id}`;
@@ -671,6 +876,8 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       let total: number | null = resumable?.total ?? null;
       // 2単位目以降は、最初の応答で分かった実効の並び替えを明示して
       // 条件を固定する（途中で保存設定が変わっても順番を崩さない）。
+      // 同じ条件の取り直しでは実効値を固定せず、保存済みの表示設定や
+      // 選択中の並び替えで取り直して最新へ合わせる。
       let effectiveSort = resumable?.prefs?.sort ?? chunkParams.sort;
       // このページで取る人数（総数が分かるまでは未定）。
       const pageStart = chunkParams.page * CHAR_PAGE_SIZE;
@@ -680,7 +887,9 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
         while (!cancelled && (total === null || fetchedCount < (pageTarget() ?? 0))) {
           const target = pageTarget();
           const limit = Math.min(
-            fetchedCount === 0 ? CHAR_CHUNK_FIRST : CHAR_CHUNK_STEP,
+            // まとめて差し替える取り直しは表示ページ分を一度に取る。
+            // 初回・条件変更時は8人→残り42人の順に届いた分から出す。
+            atomicRefresh ? CHAR_PAGE_SIZE : fetchedCount === 0 ? CHAR_CHUNK_FIRST : CHAR_CHUNK_STEP,
             target === null ? CHAR_PAGE_SIZE : target - fetchedCount,
           );
           const res = await api.listHomeCharacters({
@@ -696,11 +905,13 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           effectiveSort = res.char_sort;
           total = res.total;
           // 保持していたページが総数の範囲外（キャラが減った等）なら、
-          // 最終ページへ寄せて取り直す。
+          // 最終ページへ寄せて取り直す。「読み込み中」は寄せた先の
+          // 取得が届くまで出したままにする。
           if (total > 0 && pageStart >= total) {
             const lastPage = Math.ceil(total / CHAR_PAGE_SIZE) - 1;
             sessionCharPage = lastPage;
             setCharPage(lastPage);
+            snapshotRefreshPendingRef.current = false;
             setChunkParams((prev) => ({ ...prev, page: lastPage }));
             return;
           }
@@ -709,26 +920,43 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           items = [...items, ...added];
           fetchedCount += res.characters.length;
           const done = fetchedCount >= (pageTarget() ?? 0);
-          setChunkLoad({
-            params: chunkParams,
-            items,
-            total,
-            totalCharacters: res.total_characters,
-            categories: res.categories,
-            prefs: { sort: res.char_sort },
-            done,
-            failed: false,
-          });
-          if (done) return;
+          // まとめて差し替える取り直しでは、ページ分がそろうまで
+          // 前回表示のままにする。
+          if (!atomicRefresh || done) {
+            setChunkLoad({
+              params: chunkParams,
+              items,
+              total,
+              totalCharacters: res.total_characters,
+              categories: res.categories,
+              prefs: { sort: res.char_sort },
+              done,
+              failed: false,
+            });
+            // 新しい一覧が出た時点で「読み込み中」の重ね表示を消す
+            // （条件変更時の段階表示では最初の単位で消える）。
+            setCharRefreshing(false);
+          }
+          if (done) {
+            snapshotRefreshPendingRef.current = false;
+            return;
+          }
           if (res.characters.length === 0 || added.length === 0) break;
         }
         // 総数に届かないまま空の単位が返った場合も、全件取得へ切り替える。
-        if (!cancelled) setFullHomeWanted(true);
+        if (!cancelled) {
+          snapshotRefreshPendingRef.current = false;
+          setCharRefreshing(false);
+          setFullHomeWanted(true);
+        }
       } catch {
         if (cancelled) return;
-        // 逐次取得に失敗したら、全件取得に任せる（表示は読み込み中のまま）。
+        snapshotRefreshPendingRef.current = false;
+        setCharRefreshing(false);
+        // 逐次取得に失敗したら、全件取得に任せる。前回の一覧が
+        // 出ている場合はそのまま残し、全件取得の結果で差し替える。
         setChunkLoad((cur) =>
-          cur && cur.params === chunkParams
+          cur && (cur.params === chunkParams || atomicRefresh)
             ? { ...cur, failed: true }
             : {
                 params: chunkParams,
@@ -748,15 +976,31 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       cancelled = true;
     };
   }, [chunkParams, homeTab, homeLoaded]);
-  // 逐次取得が終わったら、全件取得を少し遅らせて裏で始める。
-  // 表示は逐次取得分で既に完結しているため、全件取得はグループ
-  // タブや定期更新のための先読みとして扱う。
-  const chunkDone = chunkLoad?.done === true;
+  // 表示し終えた個人一覧を、次回戻った時の初期表示用に控える。
+  // 戻った時に復元される条件（検索なし・カテゴリ絞り込みなし）の
+  // 時だけ控え、検索・絞り込み中の表示では上書きしない。
   useEffect(() => {
-    if (!chunkDone || homeLoaded || fullHomeWanted) return;
-    const timer = window.setTimeout(() => setFullHomeWanted(true), 800);
-    return () => window.clearTimeout(timer);
-  }, [chunkDone, homeLoaded, fullHomeWanted]);
+    if (chunkLoad === initialChunk.load || !chunkLoad?.done || chunkLoad.failed) return;
+    if (chunkLoad.params.search !== "" || chunkLoad.params.categoryFilter !== "all") return;
+    const effectiveSort = chunkLoad.prefs?.sort ?? chunkLoad.params.sort;
+    if (!effectiveSort || chunkLoad.total === null || chunkLoad.totalCharacters === null) return;
+    writeListSnapshot(PERSONAL_SNAPSHOT_KEY, {
+      favoritesOnly: chunkLoad.params.favoritesOnly,
+      sort: effectiveSort,
+      page: chunkLoad.params.page,
+      items: chunkLoad.items,
+      total: chunkLoad.total,
+      totalCharacters: chunkLoad.totalCharacters,
+      categories: chunkLoad.categories,
+    } satisfies PersonalSnapshot);
+  }, [chunkLoad, initialChunk.load]);
+  // キャラが居ない場合は空状態の画面（全件取得側）へ切り替える。
+  // 逐次表示のままでは「読み込み中」から進まないため。
+  useEffect(() => {
+    if (chunkLoad?.done && chunkLoad.totalCharacters === 0 && !fullHomeWanted) {
+      setFullHomeWanted(true);
+    }
+  }, [chunkLoad, fullHomeWanted]);
   // 逐次取得中に検索・絞り込み・並び替え・ページが変わったら、新しい条件で
   // そのページの先頭から取り直す。全件データがある時は画面側の
   // 絞り込み・並び替え・ページ分けだけで即座に反映できるため何もしない。
@@ -777,17 +1021,28 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // 表示中ページ分（10件）だけを listHomeGroups で取得して先に表示する。
   // ページ送り・お気に入りのみ表示の切り替えでも同じ取得を使い、
   // 届くまでは前のページの表示を残す。失敗したら全件取得に任せる。
-  const [groupChunk, setGroupChunk] = useState<{
-    page: number;
-    favoritesOnly: boolean;
-    items: GroupItem[];
-    total: number;
-    totalCharacters: number;
-  } | null>(null);
+  // 一覧へ戻った時は前回表示したページの控えを即表示し、裏で
+  // 取り直して差し替えるまでの間「読み込み中」を重ねる。
+  // 定期更新と無効化経由の取り直し（groupChunkSeq の増加）では
+  // 重ね表示を出さず静かに差し替える。
+  const [groupChunk, setGroupChunk] = useState<GroupSnapshot | null>(initialGroupChunk);
+  groupChunkRef.current = groupChunk;
   const [groupChunkFailed, setGroupChunkFailed] = useState(false);
   const [groupChunkSeq, setGroupChunkSeq] = useState(0);
+  const lastGroupFetchRef = useRef<{ page: number; favoritesOnly: boolean; seq: number } | null>(null);
   useEffect(() => {
     if (homeLoaded || homeTab !== "group") return;
+    const last = lastGroupFetchRef.current;
+    // ページ・絞り込みが同じで seq だけが進んだ場合は、定期更新か
+    // 無効化経由の静かな取り直し。それ以外（戻った時・タブへ
+    // 戻った時・ページ送り・絞り込み切り替え）は重ね表示を出す。
+    const silent =
+      last !== null &&
+      last.page === groupPage &&
+      last.favoritesOnly === groupFavoritesOnly &&
+      last.seq !== groupChunkSeq;
+    lastGroupFetchRef.current = { page: groupPage, favoritesOnly: groupFavoritesOnly, seq: groupChunkSeq };
+    if (groupChunkRef.current) setGroupRefreshing((cur) => cur || !silent);
     let cancelled = false;
     void (async () => {
       try {
@@ -799,12 +1054,14 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
         });
         if (cancelled) return;
         // 保持していたページが総数の範囲外（グループが減った等）なら、
-        // 最終ページへ寄せて取り直す。
+        // 最終ページへ寄せて取り直す。「読み込み中」は寄せた先の
+        // 取得が届くまで出したままにする。
         if (res.total > 0 && groupPage * GROUP_PAGE_SIZE >= res.total) {
           changeGroupPage(Math.ceil(res.total / GROUP_PAGE_SIZE) - 1);
           return;
         }
         setGroupChunkFailed(false);
+        setGroupRefreshing(false);
         setGroupChunk({
           page: groupPage,
           favoritesOnly: groupFavoritesOnly,
@@ -815,6 +1072,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       } catch {
         if (!cancelled) {
           setGroupChunkFailed(true);
+          setGroupRefreshing(false);
           setFullHomeWanted(true);
         }
       }
@@ -825,9 +1083,58 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     // changeGroupPage はセッション内ストアと state の更新だけ。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [homeLoaded, homeTab, groupPage, groupFavoritesOnly, groupChunkSeq]);
-  // スケジューリング: 一覧と編集シート。
-  const schedulesQuery = useQuery({ queryKey: ["schedules"], queryFn: () => api.listSchedules({}), refetchInterval: 30000, refetchOnWindowFocus: false, enabled: homeTab === "group" });
-  const [scheduleSheet, setScheduleSheet] = useState<{ mode: "create" } | { mode: "edit"; schedule: ScheduleItem } | null>(null);
+  // 表示中のグループ一覧を、次回戻った時の初期表示用に控える。
+  useEffect(() => {
+    if (groupChunk) writeListSnapshot(GROUP_SNAPSHOT_KEY, groupChunk);
+  }, [groupChunk]);
+  // 承認・削除などによる ["home"] の無効化と定期更新を表示ページだけで受ける。
+  // これらは静かな差し替えにし、「読み込み中」の重ね表示は出さない。
+  // 一覧へ戻る時の goHome の無効化でマウント直後に走る分は、
+  // 控え表示後の再取得と二重になるため1回だけ読み捨てる
+  // （戻った時の最新化は控えの再取得が担う）。
+  const [visibleMountSwallow] = useState(
+    () =>
+      new Set<HomeTab>(
+        (["personal", "group"] as const).filter(
+          (t) => queryClient.getQueryState(["home", "visible", t])?.isInvalidated,
+        ),
+      ),
+  );
+  const currentRows = homeTab === "personal" ? chunkLoad?.items : groupChunk?.items;
+  const quickRefresh = currentRows?.some(row => row.voice_generating || row.last_message_preview_hidden);
+  useQuery({
+    queryKey: ["home", "visible", homeTab],
+    enabled: !fullHomeWanted && homeTab !== "novel",
+    initialData: 0,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchInterval: homeTab === "personal" && chunkLoad?.params !== chunkParams ? false : quickRefresh ? 3000 : 20000,
+    queryFn: () => {
+      if (visibleMountSwallow.has(homeTab)) {
+        visibleMountSwallow.delete(homeTab);
+        return Date.now();
+      }
+      if (homeTab === "personal") {
+        silentCharRefreshRef.current = true;
+        setChunkParams(prev => ({ ...prev }));
+      } else setGroupChunkSeq(seq => seq + 1);
+      return Date.now();
+    },
+  });
+  // スケジューリング: 一覧と編集シート。前回の一覧の控えで即表示し、
+  // 裏で取り直して差し替える。
+  const schedulesQuery = useQuery({
+    queryKey: ["schedules"],
+    queryFn: () => api.listSchedules({}),
+    refetchInterval: 30000,
+    refetchOnWindowFocus: false,
+    enabled: homeTab === "group",
+    ...listSnapshotInitialData<SchedulesData>(
+      "schedules",
+      (v) => !!v && typeof v === "object" && Array.isArray((v as SchedulesData).schedules),
+    ),
+  });
+  usePersistListSnapshot("schedules", schedulesQuery.data);
   // 全体設定: 返信が届いたらClaudeへ通知する ON/OFF。サーバ側（meta）に保存する。
   // 返信を考えるAI: reply_engine（antigravity / claude / muse / copilot / codex / gemini）と、
   // エンジンごとのモデル antigravity_model / claude_model / codex_model /
@@ -853,6 +1160,8 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     },
   });
   const settingsNotify = globalSettings.data?.notify_reply ?? false;
+  // エラー通知は既定 ON（未取得の間も ON として表示する）。
+  const settingsNotifyError = globalSettings.data?.notify_error ?? true;
   const settingsEngine = globalSettings.data?.reply_engine ?? "muse";
   const settingsModel = globalSettings.data?.claude_model ?? "sonnet";
   const settingsCopilotModel = globalSettings.data?.copilot_model ?? "auto";
@@ -860,19 +1169,17 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   const settingsGeminiModel = globalSettings.data?.gemini_model ?? "auto";
   const settingsAntigravityModel = globalSettings.data?.antigravity_model ?? "auto";
   const settingsTheme = globalSettings.data?.theme_color ?? "default";
-  // 自動削除（既定 OFF・保持期間90日）とアバター管理連携（既定 OFF。
-  // 既存データのある環境ではサーバ側で ON が維持される）は、未取得の間も
-  // 既定値で表示する。
+  // 自動削除（既定 OFF・保持期間90日）は、未取得の間も既定値で表示する。
   const settingsAutoDelete = globalSettings.data?.group_auto_delete_enabled ?? false;
   const settingsRetentionDays = globalSettings.data?.group_retention_days ?? 90;
-  const settingsAvatarLink = globalSettings.data?.avatar_link_enabled ?? false;
   const settingsPolish = globalSettings.data?.polish_after_generation ?? false;
-  // アバター管理ツールが無い環境では連携トグルと一括取り込みを選択
-  // できない形で出す。未取得の間は有る側に
+  // アバター管理ツール（連携先）が設定されていない環境では一括
+  // 取り込み等を選択できない形で出し、全体設定に連携先設定の
+  // 依頼文を表示する。未取得の間は有る側に
   // 倒し、取得後にグレーアウトへ切り替わるちらつきを避ける。
   const settingsAvatarToolAvailable = globalSettings.data?.avatar_tool_available ?? true;
   // 変更した項目だけを送る。キャッシュ値を
-  // 全項目送ると、別端末で変えたエンジン・モデル・通知・連携・自動削除等を
+  // 全項目送ると、別端末で変えたエンジン・モデル・通知・自動削除等を
   // 古い値で上書きしてしまうため。省略した項目はサーバ側で現在の値を維持する。
   // テーマカラーも同様に、テーマ自体を変更した時だけ送る。
   const saveSettings = (patch: Partial<Omit<GlobalSettings, "engine_status">>) =>
@@ -912,7 +1219,13 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     mutationFn: async (p: { char_sort: CharSort }) => await api.saveListPrefs(p),
   });
   // 表示設定のサーバ値は、全件取得より先に逐次取得の最初の単位でも届く。
-  const serverSort = home.data?.char_sort ?? chunkLoad?.prefs?.sort;
+  // ただし localStorage 控え（initialChunk.load）の値でセッション内の
+  // 並び替えを固定してしまわないよう、サーバ応答のみを反映する。
+  const serverSort = homeLoaded
+    ? home.data?.char_sort
+    : chunkLoad !== initialChunk.load
+      ? chunkLoad?.prefs?.sort
+      : undefined;
   // サーバ保存の並び替えは描画前に反映する（useLayoutEffect）。
   // 描画後だと、初期値の並びで一瞬出てから並び替わるチカつきになる。
   useLayoutEffect(() => {
@@ -967,8 +1280,10 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     if (homeLoaded && pendingCharExport) {
       setPendingCharExport(false);
       setShowCharExport(true);
+    } else if (pendingCharExport && home.isError) {
+      setPendingCharExport(false);
     }
-  }, [homeLoaded, pendingCharExport]);
+  }, [homeLoaded, pendingCharExport, home.isError]);
 
   // 会話を開く時は、一覧キャッシュの未読をその場で0にしてから遷移する。
   // サーバ側の既読化は会話画面の状態取得でも行われるが、一覧へ戻った時に
@@ -979,17 +1294,69 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       queryClient.setQueryData<Home>(["home"], (old) =>
         old ? { ...old, characters: old.characters.map((c) => (c.id === v.characterId ? { ...c, unread_count: 0 } : c)) } : old,
       );
+      // 表示中ページと控えの未読も消す（戻った時に控えの古い
+      // バッジが一瞬出ないように。遷移で画面が消える前に
+      // 控えへ直接書く）。
+      setChunkLoad((cur) =>
+        cur
+          ? { ...cur, items: cur.items.map((c) => (c.id === v.characterId ? { ...c, unread_count: 0 } : c)) }
+          : cur,
+      );
+      const curChunk = chunkLoadRef.current;
+      const curSort = curChunk?.prefs?.sort ?? curChunk?.params.sort;
+      if (
+        curChunk?.done &&
+        !curChunk.failed &&
+        curChunk.params.search === "" &&
+        curChunk.params.categoryFilter === "all" &&
+        curSort &&
+        curChunk.total !== null &&
+        curChunk.totalCharacters !== null
+      ) {
+        writeListSnapshot(PERSONAL_SNAPSHOT_KEY, {
+          favoritesOnly: curChunk.params.favoritesOnly,
+          sort: curSort,
+          page: curChunk.params.page,
+          items: curChunk.items.map((c) => (c.id === v.characterId ? { ...c, unread_count: 0 } : c)),
+          total: curChunk.total,
+          totalCharacters: curChunk.totalCharacters,
+          categories: curChunk.categories,
+        } satisfies PersonalSnapshot);
+      }
     } else if (v.kind === "group") {
       queryClient.setQueryData<Home>(["home"], (old) =>
         old ? { ...old, groups: old.groups.map((g) => (g.id === v.groupId ? { ...g, unread_count: 0 } : g)) } : old,
       );
+      setGroupChunk((cur) =>
+        cur
+          ? { ...cur, items: cur.items.map((g) => (g.id === v.groupId ? { ...g, unread_count: 0 } : g)) }
+          : cur,
+      );
+      const curGroup = groupChunkRef.current;
+      if (curGroup) {
+        writeListSnapshot(GROUP_SNAPSHOT_KEY, {
+          ...curGroup,
+          items: curGroup.items.map((g) => (g.id === v.groupId ? { ...g, unread_count: 0 } : g)),
+        });
+      }
     }
     go(v);
   };
 
   const deleteChar = useMutation({
     mutationFn: async (id: number) => await api.deleteCharacter({ character_id: id }),
-    onSuccess: () => {
+    onSuccess: (_, id) => {
+      clearHomeSnapshots();
+      setChunkLoad((cur) =>
+        cur
+          ? {
+              ...cur,
+              items: cur.items.filter((c) => c.id !== id),
+              total: cur.total !== null ? Math.max(0, cur.total - 1) : null,
+              totalCharacters: cur.totalCharacters !== null ? Math.max(0, cur.totalCharacters - 1) : null,
+            }
+          : cur,
+      );
       setConfirmDeleteChar(null);
       queryClient.invalidateQueries({ queryKey: ["home"] });
     },
@@ -999,7 +1366,17 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // 場合は、そのエラーを確認ダイアログの下ではなく一覧付近に表示して分かるようにする。
   const deleteGroupFromList = useMutation({
     mutationFn: async (id: number) => await api.deleteGroup({ group_id: id }),
-    onSuccess: () => {
+    onSuccess: (_, id) => {
+      clearHomeSnapshots();
+      setGroupChunk((cur) =>
+        cur
+          ? {
+              ...cur,
+              items: cur.items.filter((g) => g.id !== id),
+              total: Math.max(0, cur.total - 1),
+            }
+          : cur,
+      );
       setConfirmDeleteGroup(null);
       setMenuGroup(null);
       setDeleteGroupError("");
@@ -1011,6 +1388,67 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       setDeleteGroupError(errMsg(e, T.home.groupDeleteFailed));
     },
   });
+  // お気に入りの登録／解除: 一覧セルの「⋯」から切り替える
+  // （チャット内と同じ setFavorite）。★・並び順・「お気に入りのみ」
+  // 絞り込みへ即反映するため、全件キャッシュと逐次表示分の両方を
+  // 先に書き換え（楽観更新）、失敗したら元へ戻して知らせる。
+  // 成功後は全件を取り直して並び順を確定し、逐次表示中はその条件で
+  // 取り直す（解除で空いた分へ次の項目が繰り上がる）。
+  const [favoriteError, setFavoriteError] = useState("");
+  const favoriteToggle = useMutation({
+    mutationFn: async (v: { kind: "chat" | "group"; id: number; isFavorite: boolean }) =>
+      await api.setFavorite({ target_kind: v.kind, target_id: v.id, is_favorite: v.isFavorite }),
+    onMutate: (v) => {
+      setFavoriteError("");
+      const prevHome = queryClient.getQueryData<Home>(["home"]);
+      const prevChunk = chunkLoadRef.current;
+      const prevGroupChunk = groupChunk;
+      queryClient.setQueryData<Home>(["home"], (old) =>
+        old
+          ? v.kind === "chat"
+            ? { ...old, characters: old.characters.map((c) => (c.id === v.id ? { ...c, is_favorite: v.isFavorite } : c)) }
+            : { ...old, groups: old.groups.map((g) => (g.id === v.id ? { ...g, is_favorite: v.isFavorite } : g)) }
+          : old,
+      );
+      if (v.kind === "chat") {
+        setChunkLoad((cur) => {
+          if (!cur) return cur;
+          // 「お気に入りのみ」表示中の解除は、その場で一覧から外す
+          // （カテゴリ順では同じキャラが複数区画に出るため全出現を外す）。
+          if (charFavoritesOnly && !v.isFavorite) {
+            const items = cur.items.filter((c) => c.id !== v.id);
+            const removed = cur.items.length - items.length;
+            return { ...cur, items, total: cur.total === null ? null : Math.max(0, cur.total - removed) };
+          }
+          return { ...cur, items: cur.items.map((c) => (c.id === v.id ? { ...c, is_favorite: v.isFavorite } : c)) };
+        });
+      } else {
+        setGroupChunk((cur) => {
+          if (!cur) return cur;
+          if (groupFavoritesOnly && !v.isFavorite) {
+            const items = cur.items.filter((g) => g.id !== v.id);
+            return { ...cur, items, total: Math.max(0, cur.total - (cur.items.length - items.length)) };
+          }
+          return { ...cur, items: cur.items.map((g) => (g.id === v.id ? { ...g, is_favorite: v.isFavorite } : g)) };
+        });
+      }
+      return { prevHome, prevChunk, prevGroupChunk };
+    },
+    onError: (e, _v, context) => {
+      if (context?.prevHome) queryClient.setQueryData<Home>(["home"], context.prevHome);
+      if (context?.prevChunk) setChunkLoad(context.prevChunk);
+      if (context?.prevGroupChunk) setGroupChunk(context.prevGroupChunk);
+      setFavoriteError(errMsg(e, T.favorite.saveFailed));
+    },
+    onSuccess: (_data, v) => {
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+      queryClient.invalidateQueries({ queryKey: v.kind === "chat" ? ["chat", v.id] : ["group", v.id] });
+
+    },
+  });
+  const favoriteErrorBlock = favoriteError ? (
+    <p className="mt-3 text-sm" role="alert" style={{ color: "var(--danger)" }}>{favoriteError}</p>
+  ) : null;
   // ランダム選択は「グループを追加」の
   // キャラ選択で誰も選ばずに次へ進んだ時の確認に移し、スケジュールは
   // グループタブ下部のスケジューリング欄から直接作る。
@@ -1020,7 +1458,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   const [importBannerDismissedFor, setImportBannerDismissedFor] = useState<string | null>(null);
   const importFinishedKey = importStatus.data?.finished_at ?? null;
 
-  // タブと個人タブのコントロール（見出し・検索・並び替え・カテゴリ）は
+  // タブと個人タブのコントロール（検索・並び替え・カテゴリ）は
   // キャラ一覧の読み込みを待たず先に表示する。
   // 読み込み中は同じ大きさのまま無効化して出し、データが届いた時に
   // 位置や大きさが変わらないようにする。仮のセル（骨格）は出さない:
@@ -1072,8 +1510,9 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       ))}
     </div>
   );
-  // 一覧見出しのボタン列: 個人・グループ両タブとも見出しと同じ行に
-  // 「設定」「お気に入りのみ」「追加」を並べ、追加を一番右に置く。
+  // 一覧上部のボタン列: 見出し文字は置かず、個人タブは左にキャラ名
+  // 検索、その右に「設定」「お気に入りのみ」「追加」を1行に並べる。
+  // グループタブも同じ並びで右寄せにする。追加は一番右。
   // 設定とお気に入りのみはアイコンだけにして一行に収める
   // （名前は aria-label / title で示す）。
   // 追加ボタンは両タブとも「追加」に統一し、文字色は小説タブの
@@ -1127,8 +1566,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     </button>
   );
   const groupControls = (opts: { disabled: boolean; showFavorites: boolean; createDisabled: boolean }) => (
-    <div className="mt-4 flex flex-nowrap items-center gap-2">
-      <h2 className="font-display mr-auto min-w-0 truncate text-xl font-black" style={{ color: "var(--text)" }}>{T.home.groupsHeading}</h2>
+    <div className="mt-4 flex flex-nowrap items-center justify-end gap-2">
       {otherButton(() => setShowGroupOtherMenu(true))}
       {opts.showFavorites &&
         favoritesOnlyButton(groupFavoritesOnly, () => changeGroupFavoritesOnly(!groupFavoritesOnly), opts.disabled)}
@@ -1138,28 +1576,29 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   const personalControls = (disabled: boolean, cats: CategoryItem[], showFilters: boolean) => (
     <>
       <div className="mt-4 flex flex-nowrap items-center gap-2">
-        <h2 className="font-display mr-auto min-w-0 truncate text-xl font-black" style={{ color: "var(--text)" }}>{T.home.charactersHeading}</h2>
+        {showFilters ? (
+          <>
+            <label className="sr-only" htmlFor="char-search">{T.home.searchLabel}</label>
+            <input
+              id="char-search"
+              {...FIELDS.listHomeCharacters.search}
+              type="search"
+              disabled={disabled}
+              value={searchQuery}
+              onChange={(e) => changeSearchQuery(e.target.value)}
+              placeholder={T.home.searchPlaceholder}
+              className="min-w-0 flex-1 rounded-full px-4 py-2 text-sm disabled:opacity-50"
+              style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+            />
+          </>
+        ) : (
+          <span className="flex-1" />
+        )}
         {otherButton(() => setShowOtherMenu(true), disabled)}
         {showFilters &&
           favoritesOnlyButton(charFavoritesOnly, () => changeCharFavoritesOnly(!charFavoritesOnly), disabled)}
         {addButton(T.home.addCharacter, () => go({ kind: "character-add" }), disabled)}
       </div>
-      {showFilters && (
-        <div className="mt-3">
-          <label className="sr-only" htmlFor="char-search">{T.home.searchLabel}</label>
-          <input
-            id="char-search"
-            {...FIELDS.listHomeCharacters.search}
-            type="search"
-            disabled={disabled}
-            value={searchQuery}
-            onChange={(e) => changeSearchQuery(e.target.value)}
-            placeholder={T.home.searchPlaceholder}
-            className="w-full rounded-full px-4 py-2 text-sm disabled:opacity-50"
-            style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
-          />
-        </div>
-      )}
       {/* 並び替え・カテゴリの操作行はスマホ幅でも折り返さず一行に収める。
           幅が足りない分はカテゴリ側が縮み、長いカテゴリ名は省略表示になる。 */}
       {showFilters && (
@@ -1174,8 +1613,6 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
             style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
           >
             <option value="newest">{T.home.sortNewest}</option>
-            <option value="oldest">{T.home.sortOldest}</option>
-            <option value="recent">{T.home.sortRecent}</option>
             <option value="gojuon">{T.home.sortGojuon}</option>
             <option value="category">{T.home.sortCategory}</option>
           </select>
@@ -1222,10 +1659,35 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     </span>
   );
 
+  // 一覧セルの最終会話日時の表記（当日: HH:mm、昨日: 昨日、今年: M/D、前年以前: YYYY/M/D）。
+  const formatListActivityTime = (iso: string | null | undefined): string => {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const startOfTarget = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    if (startOfTarget === startOfToday) {
+      return `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+    }
+    const startOfYesterday = startOfToday - 24 * 60 * 60 * 1000;
+    if (startOfTarget === startOfYesterday) return "昨日";
+    if (d.getFullYear() === now.getFullYear()) {
+      return `${d.getMonth() + 1}/${d.getDate()}`;
+    }
+    return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
+  };
+
   // キャラ1件の描画（一覧表示の行のみ）。
   // セルの高さは最初から60pxに固定する。
   // 画像の読み込み完了や順次表示の追加で大きさが変わることはない。
-  const renderCharRow = (c: CharacterItem, categoryNameById: Map<number, string>, eager: boolean = false, anchorId: string = `char-${c.id}`) => (
+  const renderCharRow = (c: CharacterItem, eager: boolean = false, anchorId: string = `char-${c.id}`) => {
+    const activityLabel = formatListActivityTime(c.last_activity_at);
+    const hasRightBadges =
+      c.request_status !== "none" ||
+      c.voice_generating ||
+      (c.unreplied_count > 0 && c.request_status === "none");
+    return (
     <div
       key={anchorId}
       className="list-cell relative flex h-[60px] shrink-0 items-center gap-3 overflow-hidden rounded-2xl px-3 py-2"
@@ -1244,7 +1706,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
         type="button"
         onClick={() => openView({ kind: "chat", characterId: c.id, unreadFromSeq: c.first_unread_seq })}
         className="list-cell-main flex h-full min-w-0 flex-1 items-center gap-3 text-left"
-        aria-label={T.home.openChatAria(c.display_name, c.unread_count)}
+        aria-label={T.home.openChatAria(c.display_name, c.unread_count, autoFrameActive(c.auto_topic_active, c.auto_topic_remaining) ? c.auto_topic_remaining : 0)}
       >
         <span className="relative block h-10 w-10 shrink-0">
           <Avatar imageUrl={c.image_url} name={c.display_name} themeColor={c.theme_color} size={40} eager={eager} />
@@ -1261,12 +1723,25 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
             </span>
           )}
         </span>
-        {/* 音声生成中タグが出る間はカテゴリチップを引っ込め、
-            スマホ幅でキャラ名が潰れないようにする。 */}
-        {!c.voice_generating && <CategoryChips ids={c.category_ids} nameById={categoryNameById} />}
-        <StatusBadge status={c.request_status} />
-        <VoiceGeneratingBadge active={c.voice_generating} />
-        <UnrepliedBadge count={c.unreplied_count} status={c.request_status} />
+        {(hasRightBadges || activityLabel) && (
+          <span className="flex max-w-[45%] shrink-0 flex-col items-end justify-center gap-1">
+            {hasRightBadges && (
+              <span className="flex max-w-full items-center gap-1.5">
+                <StatusBadge status={c.request_status} />
+                <VoiceGeneratingBadge active={c.voice_generating} />
+                <UnrepliedBadge count={c.unreplied_count} status={c.request_status} />
+              </span>
+            )}
+            {activityLabel && (
+              <span
+                className="text-[11px] leading-none whitespace-nowrap tabular-nums"
+                style={{ color: "var(--dim)", opacity: 0.7 }}
+              >
+                {activityLabel}
+              </span>
+            )}
+          </span>
+        )}
       </button>
       {/* 設定ボタンはグループ一覧のセルと同じ「⋯」に統一。 */}
       <button
@@ -1289,7 +1764,8 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
         ⋯
       </button>
     </div>
-  );
+    );
+  };
 
   // カテゴリ順の区画見出しと一覧描画。
   // 区画は直接割り当てられた一番子のカテゴリごとで、親が共通でも
@@ -1352,7 +1828,6 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
     cats: CategoryItem[],
     grouped: boolean,
   ) => {
-    const categoryNameById = new Map(cats.map((c) => [c.id, c.name]));
     const nodes: ReactNode[] = [];
     occurrences.forEach((occ, i) => {
       const anchorId = grouped ? `char-${occ.sectionId ?? "none"}-${occ.item.id}` : `char-${occ.item.id}`;
@@ -1363,7 +1838,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       }
       // 閉じた区画のキャラは表示しない（見出しだけ残す）。
       if (grouped && isCategorySectionCollapsed(occ.sectionId)) return;
-      nodes.push(renderCharRow(occ.item, categoryNameById, i < 10, anchorId));
+      nodes.push(renderCharRow(occ.item, i < 10, anchorId));
     });
     return <div className="mt-4 flex flex-col gap-2">{nodes}</div>;
   };
@@ -1401,7 +1876,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
                 type="button"
                 onClick={() => openView({ kind: "group", groupId: g.id, unreadFromSeq: g.first_unread_seq })}
                 className="list-cell-main flex h-full min-w-0 flex-1 items-center gap-3 text-left"
-                aria-label={T.home.openGroupAria(g.name, g.unread_count)}
+                aria-label={T.home.openGroupAria(g.name, g.unread_count, autoFrameActive(g.auto_topic_active, g.auto_topic_remaining) ? g.auto_topic_remaining : 0, g.scheduled)}
               >
                 <span className="flex h-10 shrink-0 -space-x-3">
                   {g.member_image_urls.slice(0, 3).map((url, i) => (
@@ -1417,14 +1892,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
                       </span>
                     )}
                     <AutoRemainingBadge active={g.auto_topic_active} remaining={g.auto_topic_remaining} />
-                    {g.scheduled ? (
-                      <span
-                        className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold"
-                        style={{ background: "var(--info-soft)", color: "var(--info)" }}
-                      >
-                        {T.home.scheduleOnBadge}
-                      </span>
-                    ) : null}
+                    <ScheduleBadge scheduled={g.scheduled} />
                   </span>
                   <span className="block h-5 shrink-0 truncate text-sm leading-5" style={{ color: "var(--dim)" }}>
                     {g.last_message_preview_hidden
@@ -1436,21 +1904,46 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
                         : ""}
                   </span>
                 </span>
-                {g.unread_count > 0 && (
-                  <span
-                    className="flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full px-1 text-xs font-black text-white"
-                    style={{ background: "var(--danger)" }}
-                  >
-                    {g.unread_count}
-                  </span>
-                )}
-                <StatusBadge status={g.request_status} />
-                <VoiceGeneratingBadge active={g.voice_generating} />
-                {g.unreplied_count > 0 && g.request_status === "none" && (
-                  <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold whitespace-nowrap" style={{ background: "var(--pending-soft)", color: "var(--pending)" }}>
-                    {T.status.unreplied(g.unreplied_count)}
-                  </span>
-                )}
+                {(() => {
+                  const groupActivityLabel = formatListActivityTime(g.last_activity_at);
+                  const hasGroupRightBadges =
+                    g.unread_count > 0 ||
+                    g.request_status !== "none" ||
+                    g.voice_generating ||
+                    (g.unreplied_count > 0 && g.request_status === "none");
+                  if (!hasGroupRightBadges && !groupActivityLabel) return null;
+                  return (
+                    <span className="flex shrink-0 flex-col items-end justify-center gap-1">
+                      {hasGroupRightBadges && (
+                        <span className="flex items-center gap-1.5">
+                          {g.unread_count > 0 && (
+                            <span
+                              className="flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full px-1 text-xs font-black text-white"
+                              style={{ background: "var(--danger)" }}
+                            >
+                              {g.unread_count}
+                            </span>
+                          )}
+                          <StatusBadge status={g.request_status} />
+                          <VoiceGeneratingBadge active={g.voice_generating} />
+                          {g.unreplied_count > 0 && g.request_status === "none" && (
+                            <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold whitespace-nowrap" style={{ background: "var(--pending-soft)", color: "var(--pending)" }}>
+                              {T.status.unreplied(g.unreplied_count)}
+                            </span>
+                          )}
+                        </span>
+                      )}
+                      {groupActivityLabel && (
+                        <span
+                          className="text-[11px] leading-none whitespace-nowrap tabular-nums"
+                          style={{ color: "var(--dim)", opacity: 0.7 }}
+                        >
+                          {groupActivityLabel}
+                        </span>
+                      )}
+                    </span>
+                  );
+                })()}
               </button>
               <button
                 type="button"
@@ -1533,6 +2026,12 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           onSetCategory={() => setCategoryAssignChar(menuChar.character)}
           onVoiceSettings={() => setVoiceChar(menuChar.character)}
           onDelete={() => setConfirmDeleteChar(menuChar.character)}
+          favorite={{
+            isFavorite: menuChar.character.is_favorite,
+            disabled: favoriteToggle.isPending,
+            onToggle: () =>
+              favoriteToggle.mutate({ kind: "chat", id: menuChar.character.id, isFavorite: !menuChar.character.is_favorite }),
+          }}
         />
       )}
       {categoryAssignChar && (
@@ -1576,6 +2075,9 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           anchor={menuGroup.anchor}
           onClose={() => setMenuGroup(null)}
           onDelete={() => setConfirmDeleteGroup(menuGroup.group)}
+          favoriteDisabled={favoriteToggle.isPending}
+          onToggleFavorite={() =>
+            favoriteToggle.mutate({ kind: "group", id: menuGroup.group.id, isFavorite: !menuGroup.group.is_favorite })}
         />
       )}
       {confirmDeleteGroup && (
@@ -1642,8 +2144,30 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           </span>
         </label>
 
+        {/* エラーが出た時にMuseに通知する: 既定 ON。
+            位置は「返信が届いたらMuseに通知する」の直下。
+            ログイン切れ・形式エラーなどで自動再試行・自動修正を
+            使い切って処理が止まった時だけ通知する。 */}
+        <label className="mt-5 flex items-start gap-3">
+          <input
+            type="checkbox"
+            checked={settingsNotifyError}
+            disabled={globalSettings.isPending || saveGlobalSettings.isPending}
+            onChange={(e) => saveSettings({ notify_error: e.target.checked })}
+            aria-label={T.home.notifyError}
+            className="mt-0.5 h-5 w-5 shrink-0"
+            style={{ accentColor: "var(--accent)" }}
+          />
+          <span>
+            <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>{T.home.notifyError}</span>
+            <span className="mt-1 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+              {T.home.notifyErrorDesc}
+            </span>
+          </span>
+        </label>
+
         {/* 生成後に推敲する: 既定 OFF。
-            位置は「返信が届いたらMuseに通知する」の一個下。
+            位置は「エラーが出た時にMuseに通知する」の一個下。
             ON の時は返信生成後に同じ生成エンジンで推敲して補正した
             最終文を保存するため、生成に時間がかかる旨を説明文に書く。 */}
         <label className="mt-5 flex items-start gap-3">
@@ -1664,36 +2188,22 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           </span>
         </label>
 
-        {/* アバター管理との連携: 既定 OFF（既存データの
-            ある環境では ON が維持される）。OFF では一括
-            取り込み・カテゴリ反映の導線をグレーアウトし、受け口も閉じる。
-            手動のJSON取り込みは OFF でも使える。
-            アバター管理ツールが無い（未接続の）環境では選択できない形
-            （グレーアウト）で出し、説明文にはMuseへどう頼むかの
-            文章も添える（この全体設定の説明文だけ。他の導線は短い
-            理由文のまま）。依頼文が読めるよう、グレーアウトは
-            チェックボックスと見出しだけに掛け、説明文は通常の濃さで出す。
-            保存値はそのまま保持し、ツールがある環境へ戻れば
-            従来通り使える。 */}
-        <label className="mt-5 flex items-start gap-3">
-          <input
-            type="checkbox"
-            checked={settingsAvatarLink}
-            disabled={!settingsAvatarToolAvailable || globalSettings.isPending || saveGlobalSettings.isPending}
-            onChange={(e) => saveSettings({ avatar_link_enabled: e.target.checked })}
-            aria-label={T.home.avatarLink}
-            className={`mt-0.5 h-5 w-5 shrink-0 ${settingsAvatarToolAvailable ? "" : "opacity-50"}`}
-            style={{ accentColor: "var(--accent)" }}
-          />
-          <span>
-            <span className={`block text-sm font-bold ${settingsAvatarToolAvailable ? "" : "opacity-50"}`} style={{ color: "var(--text)" }}>{T.home.avatarLink}</span>
+        {/* アバター管理との連携に ON/OFF は無い。連携先が設定されて
+            いれば一括取り込み・カテゴリ反映はボタンを押した時に
+            実行できるため、設定済みの環境ではここに何も出さない。
+            未接続の環境だけ、見出し（グレーアウト）と Muse へ
+            連携先設定を頼む依頼文（通常の濃さ）を表示する
+            （依頼文はこの全体設定だけ。他の導線は短い理由文のまま）。 */}
+        {!settingsAvatarToolAvailable && (
+          <div className="mt-5">
+            <span className="block text-sm font-bold opacity-50" style={{ color: "var(--text)" }}>{T.home.avatarLink}</span>
             <span className="mt-1 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
-              {settingsAvatarToolAvailable ? T.home.avatarLinkDesc : T.home.avatarLinkToolRequired}
+              {T.home.avatarLinkToolRequired}
             </span>
-          </span>
-        </label>
+          </div>
+        )}
 
-        {/* 音声読み上げ: アバター管理の項目より下に置き、
+        {/* 音声読み上げ: 推敲の項目より下に置き、
             設定自体はこのウィンドウ内の別ページで開く。「音声設定」
             ボタンでページを切り替える。 */}
         <div className="mt-5 flex items-center justify-between gap-3">
@@ -1885,7 +2395,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
         <button
           type="button"
           onClick={() => go({ kind: "logs" })}
-          className="px-3 py-1.5 text-xs"
+          className="plain-link-btn px-3 py-1.5 text-xs"
           style={{ color: "var(--dim)", opacity: 0.7 }}
         >
           {T.home.logsLink}
@@ -1899,7 +2409,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   // グループタブは表示中ページ分を先に表示し、小説タブはそのまま
   // 一覧を出す。タブ・検索・並び替え・カテゴリ・追加ボタンは
   // 読み込みを待たず操作できる（条件変更で取り直す）。
-  if (!home.data) {
+  if (!homeLoaded || !home.data) {
     const chunkItems = chunkLoad?.items ?? [];
     const chunkCategories = chunkLoad?.categories ?? [];
     // カテゴリ順かどうかは、届いた項目の実効の並び替え（prefs）が正。
@@ -1911,7 +2421,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       chunkLoad.totalCharacters != null &&
       chunkLoad.totalCharacters > 0;
     // 逐次表示中のページ送り。総数は最初の単位の応答で分かるため、
-    // それ以降は100人を超えていればグループ一覧と同じ形で出す。
+    // それ以降は1ページを超えていればグループ一覧と同じ形で出す。
     // 表示中の項目が属するページは chunkLoad.params.page が正
     // （ページ送り直後、取り直しの最初の単位が届くまでは前のページの
     // 項目が出ているため）。
@@ -1942,6 +2452,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
         {tabBar}
         {importBanners}
         <NovelCompletionNotices go={go} />
+        <ImportApprovalCell />
         <ReviewApprovalCells />
         <CharacterCreateCells />
         {homeTab === "personal" && (
@@ -1951,43 +2462,52 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
               chunkCategories,
               chunkLoad?.totalCharacters == null || chunkLoad.totalCharacters > 0,
             )}
-            {home.error && chunkItems.length === 0 ? (
+            {favoriteErrorBlock}
+            {home.error && chunkItems.length === 0 && !chunkEmpty ? (
               loadErrorBlock
-            ) : chunkEmpty ? (
-              <p className="mt-4 rounded-3xl p-5 text-sm" style={{ background: "var(--surface)", color: "var(--dim)" }}>
-                {searchQuery.trim() !== ""
-                  ? T.home.searchEmpty
-                  : charFavoritesOnly && categoryFilter === "all"
-                    ? T.home.favoritesOnlyEmptyCharacters
-                    : T.home.categoryFilterEmpty}
-              </p>
-            ) : chunkItems.length > 0 ? (
-              <>
-                {renderCharacterList(
-                  chunkItems.map((c) => ({ item: c, sectionId: c.category_section_id })),
-                  chunkCategories,
-                  chunkGrouped,
-                )}
-                {!chunkLoad?.done && (
-                  <p className="mt-4 text-center text-sm" role="status" style={{ color: "var(--dim)" }}>
-                    {T.common.loading}
+            ) : chunkEmpty || chunkItems.length > 0 ? (
+              // 前回の一覧を裏に見せたまま、再取得中は表に
+              // 「読み込み中」を重ねる（操作は妨げない）。
+              <div className="relative">
+                {chunkEmpty ? (
+                  <p className="mt-4 rounded-3xl p-5 text-sm" style={{ background: "var(--surface)", color: "var(--dim)" }}>
+                    {(chunkLoad?.params.search ?? searchQuery).trim() !== ""
+                      ? T.home.searchEmpty
+                      : (chunkLoad?.params.favoritesOnly ?? charFavoritesOnly) &&
+                          (chunkLoad?.params.categoryFilter ?? categoryFilter) === "all"
+                        ? T.home.favoritesOnlyEmptyCharacters
+                        : T.home.categoryFilterEmpty}
                   </p>
+                ) : (
+                  <>
+                    {renderCharacterList(
+                      chunkItems.map((c) => ({ item: c, sectionId: c.category_section_id })),
+                      chunkCategories,
+                      chunkGrouped,
+                    )}
+                    {!chunkLoad?.done && !charRefreshing && (
+                      <p className="mt-4 text-center text-sm" role="status" style={{ color: "var(--dim)" }}>
+                        {T.common.loading}
+                      </p>
+                    )}
+                    <PageNav page={chunkPage} pageCount={chunkPageCount} total={chunkTotal} onChange={changeCharPage} />
+                    {home.error && (
+                      <div className="mt-4 text-center">
+                        <p className="text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
+                        <button
+                          type="button"
+                          onClick={() => void home.refetch()}
+                          className="mt-2 rounded-full px-5 py-2 font-bold"
+                          style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+                        >
+                          {T.common.reload}
+                        </button>
+                      </div>
+                    )}
+                  </>
                 )}
-                <PageNav page={chunkPage} pageCount={chunkPageCount} total={chunkTotal} onChange={changeCharPage} />
-                {home.error && (
-                  <div className="mt-4 text-center">
-                    <p className="text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
-                    <button
-                      type="button"
-                      onClick={() => void home.refetch()}
-                      className="mt-2 rounded-full px-5 py-2 font-bold"
-                      style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-                    >
-                      {T.common.reload}
-                    </button>
-                  </div>
-                )}
-              </>
+                <ListRefreshOverlay show={charRefreshing} />
+              </div>
             ) : (
               homeLoadingBlock
             )}
@@ -2001,27 +2521,58 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
               showFavorites: true,
               createDisabled: groupChunk?.totalCharacters === 0,
             })}
+            {favoriteErrorBlock}
             {deleteGroupError && (
               <p className="mt-3 text-sm" role="alert" style={{ color: "var(--danger)" }}>{deleteGroupError}</p>
             )}
             {groupChunk ? (
-              groupChunk.total === 0 ? (
-                <p className="mt-3 text-sm" style={{ color: "var(--dim)" }}>
-                  {groupFavoritesOnly ? T.home.favoritesOnlyEmpty : T.home.noGroups}
-                </p>
-              ) : (
-                <>
-                  <div className="mt-3 flex flex-col gap-3">
-                    {groupChunk.items.map((g) => renderGroupRow(g))}
+              // 前回の一覧を裏に見せたまま、再取得中は表に
+              // 「読み込み中」を重ねる（操作は妨げない）。
+              <div className="relative">
+                {groupChunk.total === 0 ? (
+                  groupChunk.favoritesOnly ? (
+                    <p className="mt-3 rounded-3xl p-5 text-sm" style={{ background: "var(--surface)", color: "var(--dim)" }}>
+                      {T.home.favoritesOnlyEmpty}
+                    </p>
+                  ) : (
+                    <p className="mt-3 text-sm" style={{ color: "var(--dim)" }}>
+                      {T.home.noGroups}
+                    </p>
+                  )
+                ) : (
+                  <>
+                    <div className="mt-3 flex flex-col gap-3">
+                      {groupChunk.items.map((g) => renderGroupRow(g))}
+                    </div>
+                    <PageNav
+                      page={groupChunk.page}
+                      pageCount={Math.max(1, Math.ceil(groupChunk.total / GROUP_PAGE_SIZE))}
+                      total={groupChunk.total}
+                      onChange={changeGroupPage}
+                    />
+                  </>
+                )}
+                {(home.error || groupChunkFailed) && (
+                  <div className="mt-4 text-center">
+                    <p className="text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGroupChunkFailed(false);
+                        setGroupRefreshing(true);
+                        setGroupChunkSeq((seq) => seq + 1);
+                        setFullHomeWanted(true);
+                        void home.refetch();
+                      }}
+                      className="mt-2 rounded-full px-5 py-2 font-bold"
+                      style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+                    >
+                      {T.common.reload}
+                    </button>
                   </div>
-                  <PageNav
-                    page={groupChunk.page}
-                    pageCount={Math.max(1, Math.ceil(groupChunk.total / GROUP_PAGE_SIZE))}
-                    total={groupChunk.total}
-                    onChange={changeGroupPage}
-                  />
-                </>
-              )
+                )}
+                <ListRefreshOverlay show={groupRefreshing} />
+              </div>
             ) : home.error || groupChunkFailed ? (
               <div className="px-4 py-12 text-center">
                 <p className="text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
@@ -2053,6 +2604,11 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           />
           </>
         )}
+        {homeTab !== "novel" && (
+          <p className="mt-10 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+            {T.home.footerNote}
+          </p>
+        )}
         {homeTab === "novel" && (
           <NovelListSection
             go={go}
@@ -2068,7 +2624,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
   const { characters, groups, categories } = home.data;
 
   // グループ一覧は更新された順（最終発言時刻の降順。自動生成分も含む）に並べ、
-  // 10件ごとにページ分けする。個人一覧は100人ごと。
+  // 10件ごとにページ分けする。個人一覧は50人ごと。
   // お気に入り: お気に入りのグループは常に前に並び、
   // お気に入り同士の中では従来通り最終活動順に従う。
   const sortedGroups = [...groups].sort((a, b) => {
@@ -2116,7 +2672,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
           item,
           sectionId: null as number | null,
         }));
-  // 100人/ページのページ分け。検索・カテゴリ
+  // 50人/ページのページ分け。検索・カテゴリ
   // 絞り込み・並び替えを適用した後の列に対して分ける。カテゴリ順では
   // 出現列に対して分けるため、区画がページを跨ぐことがある（次の
   // ページの先頭でも区画見出しを出す）。100件以下ではページ送り自体を
@@ -2133,11 +2689,13 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       {tabBar}
       {importBanners}
       <NovelCompletionNotices go={go} />
-      <ReviewApprovalCells />
+      <ImportApprovalCell />
+        <ReviewApprovalCells />
       <CharacterCreateCells />
       {homeTab === "personal" && (
       <section aria-label={T.home.charactersSectionAria}>
         {personalControls(false, categories, characters.length > 0)}
+        {favoriteErrorBlock}
 
         {characters.length === 0 ? (
           <div className="mt-4 rounded-3xl p-5" style={{ background: "var(--surface)" }}>
@@ -2160,18 +2718,16 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
               <button
                 type="button"
                 onClick={() => importKick.mutate()}
-                disabled={!settingsAvatarLink || !settingsAvatarToolAvailable || importKick.isPending || importStatus.data?.state === "running"}
+                disabled={!settingsAvatarToolAvailable || importKick.isPending || importStatus.data?.state === "running"}
                 className="rounded-full px-4 py-2.5 font-bold disabled:opacity-50"
                 style={{ background: "var(--surface-alt)", color: "var(--text)" }}
               >
-                {settingsAvatarLink && settingsAvatarToolAvailable && importStatus.data?.state === "running" ? T.importStatus.running : T.home.bulkImport}
+                {settingsAvatarToolAvailable && importStatus.data?.state === "running" ? T.importStatus.running : T.home.bulkImport}
               </button>
-              {!settingsAvatarToolAvailable ? (
+              {!settingsAvatarToolAvailable && (
                 <p className="text-xs" style={{ color: "var(--dim)" }}>{T.home.avatarToolRequired}</p>
-              ) : !settingsAvatarLink ? (
-                <p className="text-xs" style={{ color: "var(--dim)" }}>{T.home.bulkImportLinkOff}</p>
-              ) : null}
-              {settingsAvatarLink && settingsAvatarToolAvailable && importStatus.data?.state === "running" && (
+              )}
+              {settingsAvatarToolAvailable && importStatus.data?.state === "running" && (
                 <p className="text-xs" style={{ color: "var(--dim)" }}>{T.importStatus.runningNote}</p>
               )}
               {/* 結果表示は閉じたらどの画面でも再表示しない。バナーの
@@ -2221,6 +2777,7 @@ export function HomeView({ go, initialTab, onTabChange }: { go: (v: View) => voi
       <>
       <section aria-label={T.home.groupsSectionAria}>
         {groupControls({ disabled: false, showFavorites: groups.length > 0, createDisabled: characters.length < 1 })}
+        {favoriteErrorBlock}
         {groups.length === 0 ? (
           <p className="mt-3 text-sm" style={{ color: "var(--dim)" }}>
             {T.home.noGroups}

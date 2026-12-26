@@ -5,8 +5,9 @@ import { addAppLog } from "./app-log";
 import { PENDING_MAX_KICKS, PENDING_STALE_MS, TEN_MIN_MS } from "./core";
 import type { Db } from "./core";
 import { kickMediator } from "./mediator";
-import { formatResumeAt, rateLimitResumeAt } from "./rate-limit";
+import { formatResumeAt, rateLimitResumeAt, isGeminiQuotaExhausted, geminiQuotaExhaustedDetail, QUOTA_EXHAUSTED_REASON } from "./rate-limit";
 import { elapsedContext, formatFailureLog, redactFailureDetail } from "./failure-detail";
+import { notifyErrorStopped } from "./notify";
 
 // ------------------------------------------------------- キャラクター自動作成
 //
@@ -106,8 +107,10 @@ export function stripCharacterCreateReviewPrompt(promptText: string): string {
 /**
  * 失敗を確定させる前に、同じ工程を1度だけ自動で再試行する。
  * 形式修正後も形式違反だった場合・タイムアウト・通常の生成エラー等、
- * ログイン切れ（auth_error）・使用量上限（rate_limited）の保留を除く
- * 全ての失敗が対象で、再試行は形式修正の続きではなく工程そのものの
+ * ログイン切れ（auth_error）・使用量上限（rate_limited）の保留と、
+ * Gemini のクレジット不足・クォータ枯渇（quota_exhausted。再試行せず
+ * エラーとして止める）を除く全ての失敗が対象で、再試行は形式修正の
+ * 続きではなく工程そのものの
  * やり直し（形式違反が再び出れば形式修正も改めて1回入る）。
  * 上限に達している・状態条件に合わない場合は何もせず false を返す。
  */
@@ -117,9 +120,9 @@ export async function retryCharacterCreateDraftOnce(
   draft: CharacterCreateDraftRow,
   reason: string,
   detail: string,
-  opts: { fromStatuses?: ("pending" | "processing")[]; engine?: string } = {},
+  opts: { fromStatuses?: ("pending" | "processing" | "rate_wait")[]; engine?: string } = {},
 ): Promise<boolean> {
-  if (reason === "auth_error" || reason === "rate_limited") return false;
+  if (reason === "auth_error" || reason === "rate_limited" || reason === QUOTA_EXHAUSTED_REASON) return false;
   const safeDetail = redactFailureDetail(detail.trim());
   const res = await db
     .update(schema.characterCreateDrafts)
@@ -186,7 +189,7 @@ export async function failCharacterCreateDraft(
   draft: CharacterCreateDraftRow,
   reason: string,
   detail: string,
-  opts: { fromStatuses?: ("pending" | "processing")[]; engine?: string; note?: string } = {},
+  opts: { fromStatuses?: ("pending" | "processing" | "rate_wait")[]; engine?: string; note?: string } = {},
 ): Promise<boolean> {
   const safeDetail = redactFailureDetail(detail.trim());
   const where = opts.fromStatuses?.length
@@ -218,6 +221,17 @@ export async function failCharacterCreateDraft(
       note: opts.note ?? "結果: 生成に失敗しました。入力は残っています。",
     }),
   );
+  // 自動再試行を使い切った失敗確定なので通知する（全体設定
+  // 「エラーが出た時にMuseに通知する」、既定 ON）。
+  if (reason !== "auth_error" && reason !== "rate_limited" && reason !== "cancelled") {
+    await notifyErrorStopped(db, {
+      key: `character-create:${draft.id}:${draft.attemptId}:failed`,
+      what: `キャラクター自動作成「${draft.name}」の${draft.phase === "review" ? "設定見直し" : "生成"}`,
+      reason,
+      detail: safeDetail,
+      hint: "入力は残っています。アプリから作り直せます。",
+    });
+  }
   return true;
 }
 
@@ -229,8 +243,11 @@ export const AUTO_CREATE_REVIEW_HISTORY_FEEDBACK = "生成後の設定見直し�
  * （awaiting_approval）にする。自動再試行（1度）でも解消しなかった
  * 場合にここへ来る。失敗理由は fail_reason / fail_detail に残し、
  * 確認画面で見直しに失敗した旨と「見直しを再実行」ボタンを表示する。
- * ログイン切れ・使用量上限はここへ来ず、保留（auth_wait / rate_wait）
- * で再開する。状態条件に合わなければ何もせず false を返す。
+ * ログイン切れ・一時的な使用量上限はここへ来ず、保留（auth_wait /
+ * rate_wait）で再開する。Gemini のクレジット不足・クォータ枯渇
+ * （quota_exhausted）は再試行せず、理由を残してここで止める
+ * （制限待ちに入っていた行からの確定も受ける）。
+ * 状態条件に合わなければ何もせず false を返す。
  */
 export async function finishCharacterCreateReviewFallback(
   db: Db,
@@ -255,7 +272,7 @@ export async function finishCharacterCreateReviewFallback(
         eq(schema.characterCreateDrafts.id, draft.id),
         eq(schema.characterCreateDrafts.attemptId, draft.attemptId),
         eq(schema.characterCreateDrafts.phase, "review"),
-        inArray(schema.characterCreateDrafts.status, ["pending", "processing"]),
+        inArray(schema.characterCreateDrafts.status, ["pending", "processing", "rate_wait"]),
       ),
     )
     .returning({ id: schema.characterCreateDrafts.id });
@@ -279,6 +296,15 @@ export async function finishCharacterCreateReviewFallback(
     "character_create_draft",
     draft.id,
   );
+  // 見直し失敗のまま確認待ち＝利用者が見に行かないと進まない停止状態
+  // なので通知する（通常の完成・確認待ちでは通知しない）。
+  await notifyErrorStopped(db, {
+    key: `character-create:${draft.id}:${draft.attemptId}:review-fallback`,
+    what: `キャラクター自動作成「${draft.name}」の生成後の設定見直し`,
+    reason,
+    detail: safeDetail,
+    hint: "生成直後の設定のまま確認待ちになっています。確認画面から見直しだけ再実行できます。",
+  });
   return true;
 }
 
@@ -494,6 +520,21 @@ export async function sweepCharacterCreateDrafts(ctx: Ctx, db: Db): Promise<numb
     .from(schema.characterCreateDrafts)
     .where(eq(schema.characterCreateDrafts.status, "rate_wait"));
   for (const d of heldRate) {
+    // Gemini のクレジット不足・クォータ枯渇で制限待ちに入っている
+    // ものは、再開予定を待たず quota_exhausted のエラーとして止める
+    // （見直し工程は生成直後の設定のまま確認待ち、生成工程は失敗）。
+    if (isGeminiQuotaExhausted("", d.failReason || "rate_limited", d.failDetail)) {
+      const detail = geminiQuotaExhaustedDetail(d.failDetail);
+      const ok =
+        d.phase === "review"
+          ? await finishCharacterCreateReviewFallback(db, d, QUOTA_EXHAUSTED_REASON, detail, "gemini")
+          : await failCharacterCreateDraft(db, d, QUOTA_EXHAUSTED_REASON, detail, {
+              fromStatuses: ["rate_wait"],
+              engine: "gemini",
+            });
+      if (ok) released += 1;
+      continue;
+    }
     const heldAt = (d.finishedAt ?? d.createdAt).getTime();
     if (now < rateLimitResumeAt(d.failDetail, heldAt)) continue;
     const res = await db

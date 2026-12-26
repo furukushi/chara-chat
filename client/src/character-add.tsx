@@ -46,11 +46,10 @@ type InputDraftSection = "auto" | "manual" | "importJson";
 /**
  * アバター管理からの一括取り込みの導線。「取り込んで作成」の展開の
  * 一番下に置く（以前は個人タブの「その他」にあった）。
- * アバター管理との連携（全体設定、既定 OFF。既存データのある環境では
- * サーバ側で ON が維持される）が未連携の時はグレーアウトして出し、
- * 理由を添える。アバター管理ツールが無い環境でも同じく
- * グレーアウト表示のまま、理由は「アバター管理ツールが必要です」に
- * する（カテゴリ反映の導線と同じ形）。
+ * 連携に ON/OFF は無く、連携先が設定されていれば押した時に
+ * 取り込める。連携先が未設定の環境ではグレーアウトして出し、
+ * 理由は「アバター管理ツールが必要です」にする
+ * （カテゴリ反映の導線と同じ形）。
  */
 function BulkImportSection() {
   const { importKick, importStatus, dismissImport, now: importNow } = useImportStatus();
@@ -60,11 +59,9 @@ function BulkImportSection() {
     staleTime: 60000,
     refetchOnWindowFocus: false,
   });
-  const avatarLinkEnabled = globalSettings.data?.avatar_link_enabled ?? false;
   // 未取得の間は有る側に倒し、取得後にグレーアウトへ切り替わる
   // ちらつきを避ける（一覧・全体設定と同じ扱い）。
   const avatarToolAvailable = globalSettings.data?.avatar_tool_available ?? true;
-  const avatarLinkUsable = avatarLinkEnabled && avatarToolAvailable;
   const importRunning = importStatus.data?.state === "running";
   return (
     <div className="mt-5 border-t pt-4" style={{ borderColor: "var(--border)" }}>
@@ -72,15 +69,15 @@ function BulkImportSection() {
       <button
         type="button"
         onClick={() => importKick.mutate()}
-        disabled={!avatarLinkUsable || importKick.isPending || importRunning}
+        disabled={!avatarToolAvailable || importKick.isPending || importRunning}
         className="mt-2 w-full rounded-full px-4 py-2.5 font-bold disabled:opacity-50"
         style={{ background: "var(--surface-alt)", color: "var(--text)" }}
       >
-        {avatarLinkUsable && importRunning ? T.importStatus.running : T.home.bulkImport}
+        {avatarToolAvailable && importRunning ? T.importStatus.running : T.home.bulkImport}
       </button>
-      {!avatarLinkUsable && (
+      {!avatarToolAvailable && (
         <p className="mt-2 text-xs" style={{ color: "var(--dim)" }}>
-          {avatarToolAvailable ? T.home.bulkImportLinkOff : T.home.bulkImportToolRequired}
+          {T.home.bulkImportToolRequired}
         </p>
       )}
       {importRunning && (
@@ -373,7 +370,13 @@ export function CharacterAddView({
   const importChar = useMutation({
     mutationFn: async (text: string) => await api.importCharacter({ json: text, image_url: extractProfileImageUrl(text) }),
     onSuccess: (r, text) => {
-      setDone(r.is_new ? T.importSheet.addedNotice(r.display_name) : T.importSheet.updatedNotice(r.display_name));
+      setDone(
+        r.status === "added"
+          ? T.importSheet.addedNotice(r.display_name)
+          : r.status === "pending"
+            ? T.importSheet.pendingNotice(r.display_name)
+            : T.importSheet.unchangedNotice(r.display_name),
+      );
       // 貼り付けたJSONを取り込んだ時だけ、その入力を控えから消す
       // （ファイル取り込みでは入力欄の内容に触れない）。
       if (text === draftRef.current.importJson) {
@@ -381,6 +384,7 @@ export function CharacterAddView({
         setRestoredSections((prev) => ({ ...prev, importJson: false }));
       }
       queryClient.invalidateQueries({ queryKey: ["home"] });
+      queryClient.invalidateQueries({ queryKey: ["pendingImports"] });
     },
     onError: (e) => setError(errMsg(e, T.importSheet.importFailed)),
   });
@@ -396,9 +400,10 @@ export function CharacterAddView({
     setDone("");
     setFileBusy(true);
     let added = 0;
-    let updated = 0;
+    let pendingCount = 0;
+    let unchanged = 0;
     let attempted = 0;
-    let lastResult: { display_name: string; is_new: boolean } | null = null;
+    let lastResult: { display_name: string; status: "added" | "pending" | "unchanged" } | null = null;
     let firstError: unknown = null;
     const failedNames: string[] = [];
     for (const file of files) {
@@ -442,8 +447,9 @@ export function CharacterAddView({
         const entryText = typeof entry === "string" ? entry : JSON.stringify(entry);
         try {
           const r = await api.importCharacter({ json: entryText, image_url: extractProfileImageUrl(entryText) });
-          if (r.is_new) added += 1;
-          else updated += 1;
+          if (r.status === "added") added += 1;
+          else if (r.status === "pending") pendingCount += 1;
+          else unchanged += 1;
           lastResult = r;
         } catch (e) {
           firstError ??= e;
@@ -456,14 +462,21 @@ export function CharacterAddView({
     }
     setFileBusy(false);
     queryClient.invalidateQueries({ queryKey: ["home"] });
+    queryClient.invalidateQueries({ queryKey: ["pendingImports"] });
     if (attempted === 1 && failedNames.length === 0 && lastResult) {
-      setDone(lastResult.is_new ? T.importSheet.addedNotice(lastResult.display_name) : T.importSheet.updatedNotice(lastResult.display_name));
+      setDone(
+        lastResult.status === "added"
+          ? T.importSheet.addedNotice(lastResult.display_name)
+          : lastResult.status === "pending"
+            ? T.importSheet.pendingNotice(lastResult.display_name)
+            : T.importSheet.unchangedNotice(lastResult.display_name),
+      );
     } else if (attempted === 1 && failedNames.length === 1) {
       setError(errMsg(firstError, T.importSheet.importFailed));
     } else if (failedNames.length > 0) {
-      setError(T.importSheet.multiPartial(added, updated, failedNames));
+      setError(T.importSheet.multiPartial(added, pendingCount, unchanged, failedNames));
     } else {
-      setDone(T.importSheet.multiDone(added, updated));
+      setDone(T.importSheet.multiDone(added, pendingCount, unchanged));
     }
   };
 

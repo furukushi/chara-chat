@@ -1,28 +1,10 @@
 #!/usr/bin/env python3
-"""Antigravity CLI ログイン常駐ヘルパー（キャラクターチャット）。
+"""Antigravity CLI の認証を別プロセスで最大30分間待機する。
 
-`agy login --no-browser` は認証URLを出して認可コードの貼り付けを
-標準入力で待つ。エージェントのシェル実行から直接起動すると、実行
-セッションの終了や標準入力の EOF で、利用者がコードを貼る前に
-プロセスが終了してしまう（2026-12-23 に2回発生）。
-
-このヘルパーは監視プロセス（supervisor）を新しいセッションで
-切り離して常駐させ、agy の標準入力を開いたまま保持する:
-
-    python3 antigravity-login.py start        # 常駐開始、認証URLを表示
-    python3 antigravity-login.py submit-code  # 認可コードを標準入力から渡す
-    python3 antigravity-login.py status       # 状態確認
-    python3 antigravity-login.py stop         # 常駐を止める
-
-- 状態は ~/.local/state/chara-chat/antigravity-login/ に置く
-  （環境変数 CHARA_CHAT_ANTIGRAVITY_LOGIN_STATE_DIR で上書き可）。
-  認証URL・状態・ログ・認可コードの一時ファイルが入るため 0700。
-- 認可コードは引数ではなく標準入力で受け（プロセス一覧に出さない）、
-  一時ファイル経由で監視プロセスへ渡す。監視プロセスは読んだ直後に
-  一時ファイルを消し、コード自体はログへ書かない。
-- 認証情報はファイル保存に統一する
-  （AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1。生成アダプタと同じ）。
-- 常駐は最大30分で自動終了する（認可コードの有効期限内）。
+start で表示したURLを開き、認可コードを submit-code の標準入力に渡す。
+コードは引数やログに残さず、監視プロセスが読み取った直後に一時ファイルを削除する。
+状態フォルダ（権限0700）は CHARA_CHAT_ANTIGRAVITY_LOGIN_STATE_DIR で変更できる。
+生成時と同じく AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 を使う。
 """
 
 import argparse
@@ -316,16 +298,16 @@ def cmd_supervise(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    start = sub.add_parser("start")
+    start = sub.add_parser("start", help="認証URLを表示して待機")
     start.add_argument("--bin", default="")
     start.set_defaults(func=cmd_start)
-    submit = sub.add_parser("submit-code")
+    submit = sub.add_parser("submit-code", help="標準入力から認可コードを送信")
     submit.set_defaults(func=cmd_submit_code)
-    status = sub.add_parser("status")
+    status = sub.add_parser("status", help="現在の状態を表示")
     status.set_defaults(func=cmd_status)
-    stop = sub.add_parser("stop")
+    stop = sub.add_parser("stop", help="待機を終了")
     stop.set_defaults(func=cmd_stop)
     supervise = sub.add_parser("_supervise")
     supervise.add_argument("--bin", default="")

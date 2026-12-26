@@ -16,9 +16,9 @@ import { sweepTimeouts } from "./failures";
 import { dedupeBucketKey, kickMediator } from "./mediator";
 import { notifyAuthFailure } from "./notify";
 import { looksLikeRefusal } from "./output-split";
-import { sweepRegenTimeouts, regenFailureContext, isRegenLocked, resolveFrozenContext, renderRegenSystemPrompt, ensureOriginalRegeneration, parseRegenOutput, parseSettingsEntries, parseParsedLines, regenBatchInfo, setRegenLock, clearRegenLock, stripLegacyGuestInstructions } from "./regen";
+import { sweepRegenTimeouts, regenFailureContext, isRegenLocked, resolveFrozenContext, renderRegenSystemPrompt, ensureOriginalRegeneration, parseRegenOutput, parseSettingsEntries, parseParsedLines, regenBatchInfo, setRegenLock, clearRegenLock, stripLegacyGuestInstructions, notifyRegenerationFailed } from "./regen";
 import { REPLY_ENGINES, MODEL_NAME_MAX, MODEL_NAME_PATTERN, normalizeReplyAi, engineLabel, replyAiLabel, clearEngineAuthError } from "./reply-ai";
-import { rateLimitResumeAt, formatResumeAt } from "./rate-limit";
+import { rateLimitResumeAt, formatResumeAt, normalizeGeminiQuotaFailure } from "./rate-limit";
 import { formatFailureLog, redactFailureDetail } from "./failure-detail";
 import { activeRequest } from "./requests";
 import { regenCandidateOut, lastDoneUpto } from "./state-builders";
@@ -125,6 +125,7 @@ async function sanitizePendingRegeneration(
         context: regenFailureContext(regen),
       }),
     );
+    await notifyRegenerationFailed(db, regen, "generation_error", detail);
     return null;
   }
   if (stripped !== regen.systemPrompt) {
@@ -410,6 +411,7 @@ export const regenActions = {
             note: "生成結果の検証で失敗として確定しました。",
           }),
         );
+        await notifyRegenerationFailed(db, regen, reason, safeDetail);
         invalidateGenerationQueries(ctx, undefined, [["regenHistory"]]);
         return { accepted: true, saved_messages: 0 };
       };
@@ -438,7 +440,7 @@ export const regenActions = {
   }),
 
   failRegeneration: defineAction({
-    description: "仲介用: 再生成の段の失敗を記録します（理由: timeout / generation_error / rate_limited / auth_error など）。engine にはその item の engine を渡してください（通知・ログにエンジン名を出すため。省略時はその段に保存された engine を使います）。pending・processing の段にだけ受理されます。失敗した段は履歴に「失敗」として残り、他の段は続行されます。auth_error は通常生成と同じく通知されます。ただし理由が auth_error（生成AIのログイン切れ）の場合は失敗として確定せず、その段は保留（ログイン待ち）としてキューに残り、再ログイン後に自動で再開します（他の段はそのまま続行されます）。理由が rate_limited（生成AIの使用量上限。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）の場合も失敗として確定せず、その段は制限待ちとしてキューに残り、詳細に含まれるリセット時刻（解釈できなければ1時間後、クレジット枯渇らしい場合は24時間後）に自動で再開します。",
+    description: "仲介用: 再生成の段の失敗を記録します（理由: timeout / generation_error / rate_limited / auth_error など）。engine にはその item の engine を渡してください（通知・ログにエンジン名を出すため。省略時はその段に保存された engine を使います）。pending・processing の段にだけ受理されます。失敗した段は履歴に「失敗」として残り、他の段は続行されます。auth_error は通常生成と同じく通知されます。ただし理由が auth_error（生成AIのログイン切れ）の場合は失敗として確定せず、その段は保留（ログイン待ち）としてキューに残り、再ログイン後に自動で再開します（他の段はそのまま続行されます）。理由が rate_limited（生成AIの使用量上限。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）の場合も失敗として確定せず、その段は制限待ちとしてキューに残り、詳細に含まれるリセット時刻（解釈できなければ1時間後、クレジット枯渇らしい場合は24時間後）に自動で再開します。理由が quota_exhausted（Gemini APIのクレジット不足・クォータ枯渇など、クレジットを増やすか上限・課金設定を見直さない限り復帰しない使用制限）の場合は制限待ちにせず、その段を再試行せずエラーとして即座に止めます（Geminiの使用制限がこの種類と分かる detail の場合も、サーバ側で quota_exhausted へ読み替えます）。一時的なレート制限は従来通り rate_limited の制限待ちです。",
     request: z.object({
       regeneration_id: z.number().int().positive(),
       reason: z.string().trim().min(1).max(100),
@@ -452,14 +454,19 @@ export const regenActions = {
       const regen = rows[0];
       if (!regen || (regen.status !== "pending" && regen.status !== "processing")) return { ok: false };
       if (!(await regenerationSourceIsCurrent(ctx, db, regen))) return { ok: false };
-      const detail = redactFailureDetail((args.detail ?? "").trim());
-      if (args.reason === "auth_error") {
+      const { reason, detail: normalizedDetail } = normalizeGeminiQuotaFailure(
+        args.engine ?? regen.engine,
+        args.reason,
+        (args.detail ?? "").trim(),
+      );
+      const detail = redactFailureDetail(normalizedDetail);
+      if (reason === "auth_error") {
         // ログイン切れ保留: 失敗として残さず auth_wait にし、保留の開始
         // 時刻を finished_at へ記録する（再開判定に使う）。started_at は
         // 戻す（processing タイムアウトの見張りに掛からないように）。
         await db
           .update(schema.regenerations)
-          .set({ status: "auth_wait", error: detail ? `${args.reason}: ${detail}` : args.reason, startedAt: null, finishedAt: new Date() })
+          .set({ status: "auth_wait", error: detail ? `${reason}: ${detail}` : reason, startedAt: null, finishedAt: new Date() })
           .where(eq(schema.regenerations.id, regen.id));
         // 全体ログへ保留を記録する（通常生成の保留記録と同じ扱い）。
         await appendRegenerationLog(
@@ -475,14 +482,14 @@ export const regenActions = {
             note: `${engineLabel(args.engine ?? regen.engine)}のログイン切れ。失敗として確定せず保留し、再ログイン後に自動で再開します。`,
           }),
         );
-      } else if (args.reason === "rate_limited") {
+      } else if (reason === "rate_limited") {
         // 使用量上限の制限待ち: 失敗として残さず rate_wait
         // にし、保留の開始時刻を finished_at へ記録する（再開予定時刻の
         // 算出に使う）。再開は releaseRateHeldRegenerations が担う。
         const now = Date.now();
         await db
           .update(schema.regenerations)
-          .set({ status: "rate_wait", error: detail ? `${args.reason}: ${detail}` : args.reason, startedAt: null, finishedAt: new Date(now) })
+          .set({ status: "rate_wait", error: detail ? `${reason}: ${detail}` : reason, startedAt: null, finishedAt: new Date(now) })
           .where(eq(schema.regenerations.id, regen.id));
         await appendRegenerationLog(
           db,
@@ -500,14 +507,14 @@ export const regenActions = {
       } else {
         await db
           .update(schema.regenerations)
-          .set({ status: "failed", error: detail ? `${args.reason}: ${detail}` : args.reason, finishedAt: new Date() })
+          .set({ status: "failed", error: detail ? `${reason}: ${detail}` : reason, finishedAt: new Date() })
           .where(eq(schema.regenerations.id, regen.id));
         await appendRegenerationLog(
           db,
           regen,
           "失敗",
           formatFailureLog({
-            reason: args.reason,
+            reason: reason,
             engine: args.engine ?? regen.engine,
             engineNote: regen.modelLabel,
             detail,
@@ -515,9 +522,11 @@ export const regenActions = {
           }),
         );
       }
-      if (args.reason === "auth_error") {
+      if (reason === "auth_error") {
         const name = await targetLabel(db, regen.targetKind, regen.targetId, "request");
         await notifyAuthFailure(db, `${name}の再生成`, args.engine ?? regen.engine);
+      } else if (reason !== "rate_limited") {
+        await notifyRegenerationFailed(db, regen, reason, detail);
       }
       invalidateGenerationQueries(ctx, undefined, [["regenHistory"]]);
       return { ok: true };

@@ -184,6 +184,64 @@ export function App() {
   useEffect(() => {
     if (themeColor) cacheThemeColor(themeColor);
   }, [themeColor]);
+  // iOS 等では、モーダル内パネルがスクロール不要（内容が収まっている）の時に
+  // パネル上をドラッグすると html/body の overflow: hidden を突き抜けて背面が
+  // 動いてしまう。モーダル表示中の touchmove で、実際にスクロール可能な要素の
+  // 内側（または range 入力）でなければ既定のスクロールを止める。
+  useEffect(() => {
+    const MODAL_SELECTOR = ".sheet-overlay, [aria-modal='true']";
+    const isScrollable = (el: HTMLElement): boolean => {
+      const style = window.getComputedStyle(el);
+      const canY =
+        (style.overflowY === "auto" || style.overflowY === "scroll") &&
+        el.scrollHeight > el.clientHeight + 1;
+      const canX =
+        (style.overflowX === "auto" || style.overflowX === "scroll") &&
+        el.scrollWidth > el.clientWidth + 1;
+      return canY || canX;
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (!document.querySelector(MODAL_SELECTOR)) return;
+      const target =
+        e.target instanceof Element
+          ? e.target
+          : ((e.target as Node | null)?.parentElement ?? null);
+      if (!target) {
+        e.preventDefault();
+        return;
+      }
+      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
+      const modal = target.closest(MODAL_SELECTOR);
+      if (!modal) {
+        e.preventDefault();
+        return;
+      }
+      let cur: HTMLElement | null = target instanceof HTMLElement ? target : target.parentElement;
+      while (cur && cur !== modal) {
+        if (isScrollable(cur)) return;
+        cur = cur.parentElement;
+      }
+      e.preventDefault();
+    };
+    let attached = false;
+    const syncListener = () => {
+      const hasModal = document.querySelector(MODAL_SELECTOR) !== null;
+      if (hasModal && !attached) {
+        document.addEventListener("touchmove", onTouchMove, { passive: false });
+        attached = true;
+      } else if (!hasModal && attached) {
+        document.removeEventListener("touchmove", onTouchMove);
+        attached = false;
+      }
+    };
+    syncListener();
+    const observer = new MutationObserver(syncListener);
+    observer.observe(document.body, { childList: true, subtree: true });
+    return () => {
+      observer.disconnect();
+      if (attached) document.removeEventListener("touchmove", onTouchMove);
+    };
+  }, []);
   // 一覧へ戻るたびに最新の状態を取り直す。
   // 並び替え・未読などの表示が、手動更新なしで常に最新になるようにする。
   const goHome = () => {

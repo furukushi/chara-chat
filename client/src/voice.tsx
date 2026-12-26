@@ -6,11 +6,11 @@
 // 読み上げの代わりに指定SEを再生し、ツール無しの環境でも再生できる。
 // 単体再生中に押すと一時停止ではなく停止して最初まで戻る。
 // 読み上げを設定している台詞も、再生時はSEと同じように1文字ずつ
-// 表示する（間隔は音声にかかわらず70ms）。
+// 表示する（間隔は音声にかかわらず約54ms）。
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { bytesToBase64, fileToBase64 } from "@hatch/space-sdk/client";
 import { api } from "./api";
 import type { ApiResponse } from "./api";
@@ -119,10 +119,12 @@ function usePrepareVoiceSamples(
  * 自動生成は返信が生成されたタイミングでサーバ側が行うため、
  * 開いた時には依頼しない。
  */
-export function useVoiceState(targetKind: "chat" | "group", targetId: number) {
+export function useVoiceState(targetKind: "chat" | "group", targetId: number, fromSeq: number | undefined) {
   const query = useQuery({
-    queryKey: ["voice-state", targetKind, targetId],
-    queryFn: () => api.getVoiceState({ target_kind: targetKind, target_id: targetId }),
+    queryKey: ["voice-state", targetKind, targetId, fromSeq],
+    enabled: fromSeq !== undefined,
+    queryFn: () => api.getVoiceState({ target_kind: targetKind, target_id: targetId, from_seq: fromSeq }),
+    placeholderData: keepPreviousData,
     refetchInterval: (q) => {
       const items = q.state.data?.items ?? [];
       return items.some((i) => i.status === "queued" || i.status === "running") ? 3000 : 15000;
@@ -228,7 +230,7 @@ interface PlayItem {
   silent?: boolean;
   /**
    * 読み上げの吹き出し本文。渡すと再生時にSEと同じように1文字ずつ
-   * 表示する（間隔は音声の長さ・再生速度にかかわらず70ms固定）。サンプル再生など吹き出しでない
+   * 表示する（間隔は音声の長さ・再生速度にかかわらず約54ms固定）。サンプル再生など吹き出しでない
    * 読み上げには渡さない。
    */
   text?: string;
@@ -311,14 +313,16 @@ interface PlayerState {
   queue: PlayItem[];
   /**
    * 再生中セルの表示内容。チャットの音声を再生中（取得中・連続再生の
-   * 間も含む）だけ入り、停止・終了で消える。hasNext は連続再生で
-   * 次の会話が残っている時だけ true（「次へ」アイコンの表示条件）。
+   * 間も含む）だけ入り、停止・終了で消える。showNext は「次へ」
+   * アイコンの表示条件で、次が残っている時だけでなく、個人・
+   * グループの連続再生で最後の会話を再生中も true（その時は
+   * nextKind が "stop" で、押すと再生を止める）。
    */
   nowPlaying: {
     chat: PlayChatInfo;
-    hasNext: boolean;
-    /** 「次へ」の行き先の単位（読み上げ用ラベル用）。 */
-    nextKind: "chat" | "scene" | "chunk" | "chapter";
+    showNext: boolean;
+    /** 「次へ」の行き先の単位（読み上げ用ラベル用）。"stop" は最後の会話で押すと止まる場合。 */
+    nextKind: "chat" | "scene" | "chunk" | "chapter" | "stop";
     /** 今再生中の番号と全体の数（まとめて再生で8個なら1/8）。 */
     index: number;
     total: number;
@@ -330,7 +334,9 @@ interface PlayerState {
   /** 再生中なら停止して最初まで戻し、そうでなければ最初から再生する。 */
   toggle: (key: string, url: string, se?: SePlayback, text?: string, chat?: PlayChatInfo) => void;
   /**
-   * 連続再生の次へ即座に移る（再生中セルの「次へ」）。小説で
+   * 連続再生の次へ即座に移る（再生中セルの「次へ」）。個人・
+   * グループの連続再生で最後の会話を再生中の時は、次が無くても
+   * ボタンを出したままにし、押すと再生を止める。小説で
    * 音声設定の「小説の再生表示」がシーン分け（既定）の時は次のシーンの
    * 分かれ目の塊へ、塊分けの時は従来通り次の塊へ移る。章単位再生の
    * 章の終わりでは次の章へ移り、次の章に音声があれば再生し、
@@ -393,10 +399,11 @@ const SE_DELIMITER_PAUSE_MULTIPLIER = 3;
 /**
  * 読み上げ再生時の文字表示間隔。
  * SEと同じように1文字ずつ表示し、間隔は音声の長さ・再生速度に
- * かかわらず70ms固定にする。区切り記号（改行含む）の後の間も
- * SEと同じく間隔の3倍（210ms）を1回分だけ空ける。
+ * かかわらず約54ms固定にする（従来70msの約1.3倍速）。区切り記号
+ * （改行含む）の後の間もSEと同じく間隔の3倍（約162ms）を1回分
+ * だけ空ける。無音の高速文字送りとSE再生の間隔は変えない。
  */
-const TTS_REVEAL_INTERVAL_MS = 70;
+const TTS_REVEAL_INTERVAL_MS = 70 / 1.3;
 // 区切り記号と閉じ括弧。サーバ側 server/src/voice.ts の
 // DELIMITER_CHARS / CLOSER_CHARS と同じ集合に保つこと。
 const SE_DELIMITER_CHARS = new Set([..."。！？、!?，．.；;：:…‥"]);
@@ -546,7 +553,7 @@ function buildSeSteps(
 }
 
 // 再生に合わせた文字送り表示の状態（吹き出しキー→表示済み文字数）。
-// SE再生と読み上げ再生で共通（読み上げは70ms間隔。）。
+// SE再生と読み上げ再生で共通（読み上げは約54ms間隔。）。
 // 再生器の React 状態にすると刻みごとに画面全体が描き直されるため、
 // 外部ストアにして該当の吹き出しだけが描き直される形にする。
 // キーが無い吹き出しは全文表示、0 はまだ1文字も出ていない状態
@@ -711,7 +718,7 @@ export function useVoiceItemProgress(): VoiceItemProgress | null {
 
 /**
  * 吹き出し本文。SE再生中・読み上げ再生中は刻みに合わせて1文字ずつ
- * 表示し（SEの間引いた文字も同じ様に1文字ずつ。読み上げは70ms間隔）、
+ * 表示し（SEの間引いた文字も同じ様に1文字ずつ。読み上げは約54ms間隔）、
  * まだ出ていない分は場所だけ確保して隠す（吹き出しの大きさが
  * 変わらないように）。再生していない時は全文をそのまま出す。
  * data-voice-play-key は、連続再生で再生が始まった時にその
@@ -719,7 +726,7 @@ export function useVoiceItemProgress(): VoiceItemProgress | null {
  */
 export function SeTypewriterText({ playKey, body }: { playKey: string; body: string }) {
   // 自分の吹き出しの表示文字数だけを購読する。全体の版数を購読すると
-  // 70msごとの刻みで画面内の全吹き出しが描き直され、iOSでは再生中の
+  // 約54msごとの刻みで画面内の全吹き出しが描き直され、iOSでは再生中の
   // 処理を圧迫して音の途切れの一因になる。
   const upTo = useSyncExternalStore(
     subscribeSeReveal,
@@ -865,6 +872,10 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
   const blobCacheRef = useRef(new Map<string, Promise<Blob>>());
   // 再生要求の世代。古い取得が後から届いても再生を上書きしない。
   const tokenRef = useRef(0);
+  // 現在の audio 要素の src に紐づいている再生トークン。次へ等で
+  // 取得待ちの間や SE・無音再生中に、直前の音声の timeupdate /
+  // loadedmetadata が新しい項目のシーク位置や長さを上書きするのを防ぐ。
+  const audioBoundTokenRef = useRef<number | null>(null);
   const objectUrlRef = useRef<string | null>(null);
   const currentItemRef = useRef<PlayItem | null>(null);
   // SE再生（WebAudio）用: 重複ありでは間隔がSEの長さより短くても
@@ -986,7 +997,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
     [playlistTiming],
   );
 
-  // 読み上げの文字送り（70ms間隔）を指定位置から送り直す。
+  // 読み上げの文字送り（約54ms間隔）を指定位置から送り直す。
   // 再生開始時とシーク時に共用する。
   const scheduleTtsReveal = useCallback((item: PlayItem, offsetSec: number, token: number) => {
     for (const timer of seRevealTimersRef.current) window.clearTimeout(timer);
@@ -1152,6 +1163,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
       // （間のタイマー自身から呼ばれた場合もここで消える）。
       clearGap();
       stopSe();
+      audio.pause();
       levelEnvelopeRef.current = null;
       // 別の項目へ移る時は、前のSEの一時停止位置の控えを捨てる。
       if (sePausedRef.current && sePausedRef.current.key !== item.key) {
@@ -1164,6 +1176,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
       const revealEntries = revealEntriesFor(item, resumeAt);
       if (revealEntries.length) setSeReveal(revealEntries);
       const token = ++tokenRef.current;
+      audioBoundTokenRef.current = null;
       loadingRef.current = true;
       currentItemRef.current = item;
       setCurrentItem(item);
@@ -1415,6 +1428,9 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
         const objectUrl = URL.createObjectURL(blob);
         const previous = objectUrlRef.current;
         objectUrlRef.current = objectUrl;
+        // src を差し替える時点でこの再生トークンに紐づける。これが無いと
+        // timeupdate 等のガードが常に不一致になり、シーク表示が止まる。
+        audioBoundTokenRef.current = token;
         audio.src = objectUrl;
         audio.playbackRate = rateRef.current;
         if (resumeAt > 0) {
@@ -1453,7 +1469,7 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
               publishSeek(audio.currentTime, audio.duration);
               if (item.text !== undefined) {
                 // 読み上げもSEと同じように1文字ずつ表示する。間隔は
-                // 音声の長さ・再生速度にかかわらず70ms固定で、区切り
+                // 音声の長さ・再生速度にかかわらず約54ms固定で、区切り
                 // 記号の後はその3倍空ける。
                 // 取得待ちの間ではなく、実際に再生が始まった時点から
                 // 送る。異常復帰・シーク（resumeAt>0）では再生位置の
@@ -1568,7 +1584,9 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
 
   // 再生中セルの「次へ」。今の会話（SE・
   // 読み上げ・連続再生の間の待ち）を止めて、連続再生の次の会話を
-  // 間を空けずに再生する。次が無ければ何もしない。一時停止中は
+  // 間を空けずに再生する。個人・グループの連続再生で最後の会話を
+  // 再生中は「次へ」を消さず、押すと再生を止める（単体再生と
+  // 1件だけの連続再生では出さない）。一時停止中は
   // 次の塊の頭へ移るだけで、再開するまで鳴らさない。
   // 小説で音声設定の「小説の再生表示」がシーン分け（既定）の時は、今の
   // シーンの残りの塊を飛ばして、次のシーンの分かれ目の塊へ移る
@@ -1622,6 +1640,18 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
       }
       recoverCountRef.current = 0;
       startItem(head);
+      return;
+    }
+    // 個人・グループの連続再生の最後の会話: 次が無いので再生を止める。
+    // 小説は従来通り（章の終わりの処理は下、最後の章では何もしない）。
+    if (
+      current &&
+      !current.novel &&
+      current.continuous &&
+      queue.length === 0 &&
+      playlistRef.current.length > 1
+    ) {
+      stop();
       return;
     }
     // 章の終わり: 次の章へ移る。再生開始時点の控えではなく最新の
@@ -2019,7 +2049,9 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
     // シーン番号を出し、次のシーンが残っている時に「次へ」を出す。
     // 塊分けは従来通り塊番号と次の塊の有無。章単位再生の章の終わり
     // （次のシーン・塊が無い時）は、次の章がある限り「次へ」を
-    // 消さず、次の章への移動にする。
+    // 消さず、次の章への移動にする。個人・グループの連続再生では
+    // 最後の会話でも「次へ」を消さず、押すと再生を止める
+    // （単体再生と1件だけの連続再生では出さない）。
     const sceneMode =
       currentItem?.novel === true &&
       novelPlaybackUnit === "scene" &&
@@ -2031,7 +2063,13 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
             item.novel && item.sceneGroup && item.sceneGroup !== currentItem.sceneGroup,
         )
       : queue.length > 0;
-    const hasNext = queueHasNext || !!currentItem?.novelNextChapter;
+    const nextStops =
+      !queueHasNext &&
+      !currentItem?.novelNextChapter &&
+      currentItem?.continuous === true &&
+      !currentItem.novel &&
+      (queuePos?.total ?? 1) > 1;
+    const showNext = queueHasNext || !!currentItem?.novelNextChapter || nextStops;
     return {
       currentKey,
       playing,
@@ -2041,14 +2079,16 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
       nowPlaying: currentItem?.chat
         ? {
             chat: currentItem.chat,
-            hasNext,
-            nextKind: !queueHasNext && currentItem.novelNextChapter
-              ? "chapter"
-              : currentItem.novel
-                ? sceneMode
-                  ? "scene"
-                  : "chunk"
-                : "chat",
+            showNext,
+            nextKind: nextStops
+              ? "stop"
+              : !queueHasNext && currentItem.novelNextChapter
+                ? "chapter"
+                : currentItem.novel
+                  ? sceneMode
+                    ? "scene"
+                    : "chunk"
+                  : "chat",
             index: position?.index ?? queuePos?.index ?? 1,
             total: position?.total ?? queuePos?.total ?? 1,
             novel: currentItem.novel === true,
@@ -2070,8 +2110,12 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
       <audio
         ref={audioRef}
         preload="auto"
-        onPlay={() => setPlaying(true)}
+        onPlay={() => {
+          if (audioBoundTokenRef.current !== tokenRef.current) return;
+          setPlaying(true);
+        }}
         onPause={() => {
+          if (audioBoundTokenRef.current !== tokenRef.current) return;
           // 連続再生の間は再生中表示を保つ（終わった直後の pause で
           // 停止表示へ戻さない）。停止時は先に間を取り消してから
           // pause するため、ここは通常通り効く。
@@ -2083,8 +2127,18 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
             setPlaying(false);
           }
         }}
-        onEnded={onEnded}
+        onEnded={() => {
+          if (audioBoundTokenRef.current !== tokenRef.current) return;
+          onEnded();
+        }}
         onLoadedMetadata={(e) => {
+          if (
+            seActiveRef.current ||
+            silentActiveRef.current ||
+            audioBoundTokenRef.current !== tokenRef.current
+          ) {
+            return;
+          }
           const item = playlistRef.current[playlistIndexRef.current];
           if (item && !item.se && Number.isFinite(e.currentTarget.duration)) {
             item.durationMs = e.currentTarget.duration * 1000;
@@ -2092,10 +2146,18 @@ export function VoicePlayerProvider({ children }: { children: ReactNode }) {
           publishSeek(e.currentTarget.currentTime, e.currentTarget.duration);
         }}
         onTimeUpdate={(e) => {
+          if (
+            seActiveRef.current ||
+            silentActiveRef.current ||
+            audioBoundTokenRef.current !== tokenRef.current
+          ) {
+            return;
+          }
           lastTimeRef.current = e.currentTarget.currentTime;
           publishSeek(e.currentTarget.currentTime, e.currentTarget.duration);
         }}
         onError={() => {
+          if (audioBoundTokenRef.current !== tokenRef.current) return;
           if (currentItemRef.current) recover();
         }}
         className="hidden"
@@ -2553,17 +2615,19 @@ export function NowPlayingBar({
             </svg>
           )}
         </button>
-        {nowPlaying.hasNext && (
+        {nowPlaying.showNext && (
           <button
             type="button"
             aria-label={
-              nowPlaying.nextKind === "scene"
-                ? T.voice.nowPlayingNextScene
-                : nowPlaying.nextKind === "chunk"
-                  ? T.voice.nowPlayingNextChunk
-                  : nowPlaying.nextKind === "chapter"
-                    ? T.voice.nowPlayingNextChapter
-                    : T.voice.nowPlayingNext
+              nowPlaying.nextKind === "stop"
+                ? T.voice.nowPlayingNextStop
+                : nowPlaying.nextKind === "scene"
+                  ? T.voice.nowPlayingNextScene
+                  : nowPlaying.nextKind === "chunk"
+                    ? T.voice.nowPlayingNextChunk
+                    : nowPlaying.nextKind === "chapter"
+                      ? T.voice.nowPlayingNextChapter
+                      : T.voice.nowPlayingNext
             }
             onClick={() => player.next()}
             className="now-playing-btn now-playing-control-btn flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
@@ -2660,10 +2724,97 @@ function chipStyle(active: boolean): React.CSSProperties {
 }
 
 /**
+ * 音声状態の読み込み中に、再生ボタンと同じ大きさの枠を確保する
+ * スケルトン。本文が先に描かれてボタンが遅れて出ると、吹き出し列の
+ * 高さが増えてスクロール位置がずれるため、ボタンが出る見込みの
+ * 吹き出しでは読み込み前からこの枠を置く。高さは生成済み音声の
+ * 再生行に合わせる（ボタンはテーマ側で最小高さ32px）。
+ */
+function VoiceBubbleSkeleton({ align }: { align: "left" | "center" | "right" }) {
+  const wrapClass =
+    align === "center"
+      ? "mt-1 flex justify-center"
+      : align === "right"
+        ? "mt-1 flex justify-end"
+        : "mt-1 flex";
+  return (
+    <div className={wrapClass} aria-hidden="true">
+      <div className="flex items-center gap-1.5">
+        <span
+          className="h-8 w-[62px] animate-pulse rounded-full"
+          style={{ background: "var(--surface-alt)" }}
+        />
+        <span
+          className="h-8 w-8 animate-pulse rounded-full"
+          style={{ background: "var(--surface-alt)" }}
+        />
+      </div>
+    </div>
+  );
+}
+
+/** 連続再生バーの読み込み中スケルトン（バーと同じ高さの枠）。 */
+function VoiceBarSkeleton({ all = false }: { all?: boolean }) {
+  return (
+    <div
+      className={`my-2 flex flex-wrap items-center gap-1.5 ${all ? "px-4" : ""}`}
+      aria-hidden="true"
+    >
+      <span
+        className={`h-8 animate-pulse rounded-full ${all ? "w-48" : "w-28"}`}
+        style={{ background: "var(--surface-alt)" }}
+      />
+      <span
+        className="h-8 w-24 animate-pulse rounded-full"
+        style={{ background: "var(--surface-alt)" }}
+      />
+    </div>
+  );
+}
+
+/**
+ * 音声状態の読み込み中に連続再生バーのスケルトンを出す生成バッチ
+ * （request_id）の集合。実際のバーは対象2件以上のバッチにだけ出て、
+ * バッチのきっかけになった直前の自分で打った発言（音声ボタンが
+ * 出る分）も件数に入るため、その数え方に合わせる。
+ */
+export function voiceSkeletonBatchIds(
+  messages: readonly { id: number; requestId: number | null; selfTyped: boolean }[],
+  expectedIds: ReadonlySet<number>,
+): Set<number> {
+  const batches = new Map<number, { count: number; expected: boolean }>();
+  let pendingSelfExpected = 0;
+  for (const m of messages) {
+    if (m.requestId != null) {
+      const batch = batches.get(m.requestId) ?? { count: 0, expected: false };
+      if (batch.count === 0 && pendingSelfExpected > 0) {
+        batch.count += pendingSelfExpected;
+        batch.expected = true;
+      }
+      batch.count += 1;
+      if (expectedIds.has(m.id)) batch.expected = true;
+      batches.set(m.requestId, batch);
+      pendingSelfExpected = 0;
+    } else if (m.selfTyped) {
+      if (expectedIds.has(m.id)) pendingSelfExpected += 1;
+    } else {
+      pendingSelfExpected = 0;
+    }
+  }
+  const result = new Set<number>();
+  for (const [requestId, batch] of batches) {
+    if (batch.count >= 2 && batch.expected) result.add(requestId);
+  }
+  return result;
+}
+
+/**
  * 吹き出し下の音声ボタン。状態に応じて生成／生成中／再生／再試行を出す。
  * 全体OFF・ツール無し・対象外（item 無し）では何も出さない。
  * このチャットの音声モードがオフの時も、生成・再生のボタンは
  * 出さない（生成済み音声があっても出さない）。
+ * skeleton=true（ボタンが出る見込みで音声状態を読み込み中）の間は、
+ * item が無くても同じ大きさのスケルトンで枠を確保する。
  */
 export function VoiceBubbleButton({
   targetKind,
@@ -2673,6 +2824,7 @@ export function VoiceBubbleButton({
   body,
   align = "left",
   voiceOff = false,
+  skeleton = false,
   chat,
 }: {
   targetKind: "chat" | "group";
@@ -2681,11 +2833,13 @@ export function VoiceBubbleButton({
   item: VoiceItem | undefined;
   /** 対象チャット（再生中セルの表示用）。 */
   chat?: PlayChatInfo;
-  /** 吹き出し本文。SE再生の刻み（区切り記号の後はSE間隔の3倍・文字送り）と、読み上げ再生の文字送り（70ms間隔）に使う。 */
+  /** 吹き出し本文。SE再生の刻み（区切り記号の後はSE間隔の3倍・文字送り）と、読み上げ再生の文字送り（約54ms間隔）に使う。 */
   body?: string;
   align?: "left" | "center" | "right";
   /** このチャットの音声モードがオフなら生成・再生ボタンを出さない。 */
   voiceOff?: boolean;
+  /** 音声状態の読み込み中にスケルトンで枠を確保するか。 */
+  skeleton?: boolean;
 }) {
   const queryClient = useQueryClient();
   const player = useVoicePlayer();
@@ -2704,7 +2858,9 @@ export function VoiceBubbleButton({
     },
     onError: () => setError(T.voice.requestFailed),
   });
-  if (!item || voiceOff) return null;
+  if (!item || voiceOff) {
+    return skeleton && !voiceOff ? <VoiceBubbleSkeleton align={align} /> : null;
+  }
   const key = `${targetKind}:${targetId}:${messageId}`;
   const isCurrent = player.currentKey === key;
   // 縮小セルのアイコンは、この吹き出しの話者にする。
@@ -3113,8 +3269,11 @@ export function VoiceAllPlayBar(props: {
   state: VoiceState | undefined;
   bodies?: ReadonlyMap<number, string>;
   chat?: PlayChatInfo;
+  /** 音声状態の読み込み中にスケルトンで枠を確保するか。 */
+  skeleton?: boolean;
 }) {
   const { state } = props;
+  if (!state && props.skeleton) return <VoiceBarSkeleton all />;
   // ボタンが何も出ない時（音声オフ・対象なし等）は行自体を出さない。
   // 一番上に常時置くため、空の余白だけが残らないようにする。
   if (!state?.enabled || state.resolved_mode === "off" || !state.items.length) return null;
@@ -3148,6 +3307,7 @@ export function VoiceBatchBar({
   requestId,
   bodies,
   chat,
+  skeleton = false,
 }: {
   targetKind: "chat" | "group";
   targetId: number;
@@ -3155,8 +3315,10 @@ export function VoiceBatchBar({
   requestId: number | null;
   /** 対象チャット（再生中セルの表示用）。 */
   chat?: PlayChatInfo;
-  /** message_id→本文。SE再生の刻み（区切り記号の後はSE間隔の3倍・文字送り）と、読み上げ再生の文字送り（70ms間隔）に使う。 */
+  /** message_id→本文。SE再生の刻み（区切り記号の後はSE間隔の3倍・文字送り）と、読み上げ再生の文字送り（約54ms間隔）に使う。 */
   bodies?: ReadonlyMap<number, string>;
+  /** 音声状態の読み込み中にスケルトンで枠を確保するか。 */
+  skeleton?: boolean;
 }) {
   const queryClient = useQueryClient();
   const player = useVoicePlayer();
@@ -3187,6 +3349,7 @@ export function VoiceBatchBar({
     generating,
     sequenceItems,
   });
+  if (!state && skeleton) return <VoiceBarSkeleton />;
   if (!enabled || !state || !batch) return null;
   // stale（本文変更・区切り記号の間が0.5秒でない旧音声）も
   // まとめて生成の対象にする。生成済みの最新分はサーバ側で飛ばす。
@@ -5067,7 +5230,7 @@ function VoicesSection({
   const sortedVoices = sortByDisplayName(data.voices);
   return (
     <>
-      {/* 声ファイルの置き場所の正式なパス（他の環境でも同じ場所に .voice.gguf を置いて登録すれば使える）。 */}
+      {/* 声ファイルの置き場所（サーバが環境ごとに解決したパス。ここへ .voice.gguf を置いて登録すれば使える）。 */}
       <p className="mt-1 text-xs break-all" style={{ color: "var(--dim)" }}>
         {T.voice.voiceDirDesc(data.voice_dir)}
       </p>

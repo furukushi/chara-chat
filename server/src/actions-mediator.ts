@@ -6,13 +6,14 @@ import { and, asc, eq, gt, inArray, lte, ne, or } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import { okResponse, beginTopicResponse } from "./action-shared";
-import { ensureGenerationPromptLog, findGenerationLog, requestTargetName, addAppLog, appendGenerationLog, addPolishLog } from "./app-log";
+import { ensureGenerationPromptLog, findGenerationLog, requestTargetName, targetLabel, addAppLog, appendGenerationLog, addPolishLog } from "./app-log";
 import { getDb, getTargetOrThrow, getMeta, findCharacter, getMetaMany, stripLoudMarker, stripDialogueQuoteWrap, setMeta, invalidateGenerationQueries } from "./core";
 import type { Db, RequestRow } from "./core";
 import { briefDiff, parseRevisionDiff, collectDiff } from "./diff";
 import type { DiffEntry } from "./diff";
 import { sweepTimeouts, failRequestRow, failReviewRow, markReviewNoChange, holdRequestForAuth, holdReviewForAuth, holdRequestForRateLimit, holdReviewForRateLimit } from "./failures";
 import { elapsedContext, formatFailureLog } from "./failure-detail";
+import { normalizeGeminiQuotaFailure } from "./rate-limit";
 import { parseFlavors } from "./flavor-history";
 import { maybeNotifyReply, notifyAuthFailure, readNotifyOutbox, NOTIFY_OUTBOX_KEY } from "./notify";
 import { looksLikeRefusal, splitGroupOutput } from "./output-split";
@@ -23,7 +24,7 @@ import { isPolishAfterGenerationEnabled } from "./global-prefs";
 import { buildPolishPrompts } from "./polish";
 import { buildChatPrompt, buildGroupPrompt } from "./chat-prompts";
 import { buildManualReviewPrompt, buildRereviewPrompt, buildTidyReviewPrompt, reviewJsonSpec } from "./review-prompts";
-import { readReplyAiSettings, REPLY_ENGINES, recordEngineAuthError, clearEngineAuthError, clearGlobalEngineAuthError, normalizeReplyAi } from "./reply-ai";
+import { readReplyAiSettings, REPLY_ENGINES, clearEngineAuthError, clearGlobalEngineAuthError, normalizeReplyAi } from "./reply-ai";
 import { activeRequest, closeOutAutoRequest } from "./requests";
 import { sweepReviewTimeouts, INTENT_MARKER, NO_CHANGE_MARKER, reviewKindLabelPrefix } from "./reviews";
 import { runSignalAll, finishPost } from "./signal";
@@ -368,6 +369,8 @@ async function finalizeReplyOutput(
  * rate_limited は既存生成と同様にログイン待ち・制限待ちとして保留し
  * （原文は預かったまま。再開時は推敲用 item が再び出る）、それ以外の
  * 失敗では原文のまま保存して生成を完了させる（生成全体は失敗させない）。
+ * Gemini のクレジット不足・クォータ枯渇（quota_exhausted）は保留せず、
+ * 推敲だけを諦めて原文のまま保存する（理由はログに残す）。
  * failPolishRequest と、推敲中リクエストへの failRequest（仲介の
  * 読み替え漏れへの安全弁）が共通で通る。
  */
@@ -380,6 +383,7 @@ async function settlePolishFailure(
   engine: string | undefined,
 ): Promise<boolean> {
   if (req.polishDraft == null) return false;
+  ({ reason, detail } = normalizeGeminiQuotaFailure(engine, reason, detail));
   if (reason === "auth_error" || reason === "rate_limited") {
     const ok =
       reason === "auth_error"
@@ -874,13 +878,18 @@ export const mediatorActions = {
       }
       const wasPending = (await topicPendingStartedAt(db, args.target_kind, args.target_id)) > 0;
       if (wasPending) {
-        const reason = args.reason?.trim() || "aborted";
-        const detail = args.detail?.trim();
+        const { reason, detail } = normalizeGeminiQuotaFailure(
+          "",
+          args.reason?.trim() || "aborted",
+          args.detail?.trim() ?? "",
+        );
         if (reason === "auth_error") {
           // 議題生成は仲介（Claude）固定のため、Claude のログイン切れとして
-          // 赤色表示用に記録する。
-          await recordEngineAuthError(db, "claude");
+          // 記録し、他の生成と同じく通知する（全体設定「エラーが出た時に
+          // Museに通知する」、既定 ON。記録は notifyAuthFailure が行う）。
           await holdTopicPending(db, args.target_kind, args.target_id, detail ?? "");
+          const name = await targetLabel(db, args.target_kind, args.target_id, "topic");
+          await notifyAuthFailure(db, `${name}の議題生成`, "claude");
         } else if (reason === "rate_limited") {
           await holdTopicForRateLimit(db, args.target_kind, args.target_id, detail ?? "");
         } else {
@@ -1093,6 +1102,11 @@ export const mediatorActions = {
           const isAuto = req.origin === "auto";
           const target = await groupRequestTargets(db, req, doneUpto);
           if (!target.length && !isAuto) continue;
+          // スケジュール等の自動生成（origin=auto）では、なりきり設定が
+          // 有効でも無視する: なりきりキャラも通常の参加者として発言し、
+          // 「自分だけが演じる」でも台詞を書ける。なりきりが効くのは
+          // 利用者のなりきり発言への手動返信だけ。議題自動投稿の回は
+          // 話題（kind=user）への返信になるため、同じく効かない。
           const isRoleplayTurn = target.length > 0 && target[0]!.kind === "character" && !isAuto;
           // 「自分も会話に入る」: 効くのは手動送信の返信生成
           // だけ。なりきり中は無効（なりきりが優先）。スケジュールや「自動」
@@ -1391,7 +1405,7 @@ export const mediatorActions = {
   }),
 
   failRequest: defineAction({
-    description: "仲介用: 生成の失敗を記録します（理由: timeout / generation_error / rate_limited など）。detail には生成コマンドの終了コードとエラー出力の末尾を原文で渡してください（失敗原因の追跡用にそのまま保存されます）。engine にはその item の engine を渡してください（通知・ログにエンジン名を出すため）。pending・processing のリクエストにだけ受理され、失敗の確定と同時に対象だった利用者発言をログから削除して戻し下書きを作成します。ただし理由が auth_error（生成AIのログイン切れ）の場合は失敗として確定せず、リクエストは保留（ログイン待ち）としてキューに残り、対象の利用者発言も下書きに戻らず生成待ちのままになります。再ログイン後は自動で再開します。理由が rate_limited（生成AIの使用量上限。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）の場合も失敗として確定せず、リクエストは制限待ちとしてキューに残り、detail に含まれるリセット時刻（解釈できなければ1時間後、クレジット枯渇らしい場合は24時間後）に自動で再開します。推敲用 item（polish=true）の失敗は failPolishRequest へ渡してください（誤ってこちらへ渡しても、推敲中リクエストについては同じ扱いになります）。",
+    description: "仲介用: 生成の失敗を記録します（理由: timeout / generation_error / rate_limited など）。detail には生成コマンドの終了コードとエラー出力の末尾を原文で渡してください（失敗原因の追跡用にそのまま保存されます）。engine にはその item の engine を渡してください（通知・ログにエンジン名を出すため）。pending・processing のリクエストにだけ受理され、失敗の確定と同時に対象だった利用者発言をログから削除して戻し下書きを作成します。ただし理由が auth_error（生成AIのログイン切れ）の場合は失敗として確定せず、リクエストは保留（ログイン待ち）としてキューに残り、対象の利用者発言も下書きに戻らず生成待ちのままになります。再ログイン後は自動で再開します。理由が rate_limited（生成AIの使用量上限。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）の場合も失敗として確定せず、リクエストは制限待ちとしてキューに残り、detail に含まれるリセット時刻（解釈できなければ1時間後、クレジット枯渇らしい場合は24時間後）に自動で再開します。理由が quota_exhausted（Gemini APIのクレジット不足・クォータ枯渇など、クレジットを増やすか上限・課金設定を見直さない限り復帰しない使用制限）の場合は制限待ちにせず、再試行せずエラーとして即座に止めます（Geminiの使用制限がこの種類と分かる detail の場合も、サーバ側で quota_exhausted へ読み替えます）。一時的なレート制限は従来通り rate_limited の制限待ちです。推敲用 item（polish=true）の失敗は failPolishRequest へ渡してください（誤ってこちらへ渡しても、推敲中リクエストについては同じ扱いになります）。",
     request: z.object({
       request_id: z.number().int().positive(),
       reason: z.string().trim().min(1).max(100),
@@ -1415,12 +1429,13 @@ export const mediatorActions = {
         const ok = await settlePolishFailure(ctx, db, req, args.reason, (args.detail ?? "").trim(), args.engine);
         return { ok };
       }
+      const { reason, detail } = normalizeGeminiQuotaFailure(args.engine, args.reason, (args.detail ?? "").trim());
       const ok =
-        args.reason === "auth_error"
-          ? await holdRequestForAuth(db, req, (args.detail ?? "").trim(), args.engine)
-          : args.reason === "rate_limited"
-            ? await holdRequestForRateLimit(db, req, (args.detail ?? "").trim(), args.engine)
-            : await failRequestRow(db, req, args.reason, (args.detail ?? "").trim(), {
+        reason === "auth_error"
+          ? await holdRequestForAuth(db, req, detail, args.engine)
+          : reason === "rate_limited"
+            ? await holdRequestForRateLimit(db, req, detail, args.engine)
+            : await failRequestRow(db, req, reason, detail, {
                 fromStatuses: ["pending", "processing"],
                 // エンジン・詳細（終了コード・エラー末尾）も生成ログへ残す。
                 // 理由だけでは、モデル未対応等の実際の原因が
@@ -1429,8 +1444,8 @@ export const mediatorActions = {
                 closeOut: true,
               });
       if (ok) {
-        // ログイン切れ（トークン切れ）は全体設定にかかわらず Claude へ通知する。
-        if (args.reason === "auth_error") {
+        // ログイン切れ（トークン切れ）は全体設定「エラーが出た時にMuseに通知する」（既定 ON）に従って通知する。
+        if (reason === "auth_error") {
           const name = await requestTargetName(db, req);
           await notifyAuthFailure(db, `${name}への返信`, args.engine);
         }
@@ -1441,7 +1456,7 @@ export const mediatorActions = {
   }),
 
   failPolishRequest: defineAction({
-    description: "仲介用: 推敲用 item（getWorkItems の polish=true）の失敗を記録します。reason / detail / engine の渡し方は failRequest と同じです。理由が auth_error の場合はログイン待ち、rate_limited の場合は制限待ちとして保留され、原文は預かったまま再開時に推敲用 item が再び出ます。それ以外の理由では推敲だけを諦め、原文のまま保存して生成を完了させます（生成全体は失敗しません。通知・音声自動生成はその原文に対して行われます）。推敲中（原文を預かっている）でないリクエストには受理されません。",
+    description: "仲介用: 推敲用 item（getWorkItems の polish=true）の失敗を記録します。reason / detail / engine の渡し方は failRequest と同じです。理由が auth_error の場合はログイン待ち、rate_limited の場合は制限待ちとして保留され、原文は預かったまま再開時に推敲用 item が再び出ます。quota_exhausted（Gemini APIのクレジット不足・クォータ枯渇）の場合は保留も再試行もせず、推敲だけを諦めて原文のまま保存します。それ以外の理由でも推敲だけを諦め、原文のまま保存して生成を完了させます（生成全体は失敗しません。通知・音声自動生成はその原文に対して行われます）。推敲中（原文を預かっている）でないリクエストには受理されません。",
     request: z.object({
       request_id: z.number().int().positive(),
       reason: z.string().trim().min(1).max(100),
@@ -2056,7 +2071,7 @@ export const mediatorActions = {
   }),
 
   failReview: defineAction({
-    description: "仲介用: レビューの見直し失敗を記録します（理由: timeout / generation_error / rate_limited など）。detail には生成コマンドの終了コードとエラー出力の末尾を原文で渡してください（失敗原因の追跡用にそのまま保存されます）。engine にはその item の engine を渡してください（通知・ログにエンジン名を出すため）。pending・processing のレビューにだけ受理され、設定は変更しません。ただし理由が auth_error（生成AIのログイン切れ）の場合は失敗として確定せず、レビューは保留（ログイン待ち）としてキューに残り、再ログイン後に自動で再開します。理由が rate_limited（生成AIの使用量上限。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）の場合も失敗として確定せず、レビューは制限待ちとしてキューに残り、detail に含まれるリセット時刻（解釈できなければ1時間後、クレジット枯渇らしい場合は24時間後）に自動で再開します。推敲用 item（polish=true）の失敗は failPolishRequest へ渡してください（誤ってこちらへ渡しても、推敲中リクエストについては同じ扱いになります）。",
+    description: "仲介用: レビューの見直し失敗を記録します（理由: timeout / generation_error / rate_limited など）。detail には生成コマンドの終了コードとエラー出力の末尾を原文で渡してください（失敗原因の追跡用にそのまま保存されます）。engine にはその item の engine を渡してください（通知・ログにエンジン名を出すため）。pending・processing のレビューにだけ受理され、設定は変更しません。ただし理由が auth_error（生成AIのログイン切れ）の場合は失敗として確定せず、レビューは保留（ログイン待ち）としてキューに残り、再ログイン後に自動で再開します。理由が rate_limited（生成AIの使用量上限。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）の場合も失敗として確定せず、レビューは制限待ちとしてキューに残り、detail に含まれるリセット時刻（解釈できなければ1時間後、クレジット枯渇らしい場合は24時間後）に自動で再開します。理由が quota_exhausted（Gemini APIのクレジット不足・クォータ枯渇など、クレジットを増やすか上限・課金設定を見直さない限り復帰しない使用制限）の場合は制限待ちにせず、再試行せずエラーとして即座に止めます（Geminiの使用制限がこの種類と分かる detail の場合も、サーバ側で quota_exhausted へ読み替えます）。一時的なレート制限は従来通り rate_limited の制限待ちです。推敲用 item（polish=true）の失敗は failPolishRequest へ渡してください（誤ってこちらへ渡しても、推敲中リクエストについては同じ扱いになります）。",
     request: z.object({
       review_id: z.number().int().positive(),
       reason: z.string().trim().min(1).max(100),
@@ -2070,17 +2085,18 @@ export const mediatorActions = {
       const rev = rrows[0];
       if (!rev || (rev.status !== "pending" && rev.status !== "processing")) return { ok: false };
       if (!(await reviewSourceIsCurrent(ctx, db, rev))) return { ok: false };
+      const { reason, detail } = normalizeGeminiQuotaFailure(args.engine, args.reason, (args.detail ?? "").trim());
       const ok =
-        args.reason === "auth_error"
-          ? await holdReviewForAuth(db, rev, (args.detail ?? "").trim(), args.engine)
-          : args.reason === "rate_limited"
-            ? await holdReviewForRateLimit(db, rev, (args.detail ?? "").trim(), args.engine)
-            : await failReviewRow(db, rev, args.reason, (args.detail ?? "").trim(), {
+        reason === "auth_error"
+          ? await holdReviewForAuth(db, rev, detail, args.engine)
+          : reason === "rate_limited"
+            ? await holdReviewForRateLimit(db, rev, detail, args.engine)
+            : await failReviewRow(db, rev, reason, detail, {
                 fromStatuses: ["pending", "processing"],
                 engine: args.engine,
               });
-      if (ok && args.reason === "auth_error") {
-        // ログイン切れ（トークン切れ）は全体設定にかかわらず Claude へ通知する。
+      if (ok && reason === "auth_error") {
+        // ログイン切れ（トークン切れ）は全体設定「エラーが出た時にMuseに通知する」（既定 ON）に従って通知する。
         const c = await findCharacter(db, rev.characterId);
         await notifyAuthFailure(db, `${c?.displayName ?? "キャラクター"}の設定見直し`, args.engine);
       }
@@ -2092,7 +2108,7 @@ export const mediatorActions = {
   // ----------------------------------------------------- 通知の受け渡し（配送cron用・v2.3）
 
   getPendingNotifications: defineAction({
-    description: "通知配送用: 未送信のClaude向け通知（返信到着・ログイン切れ）の一覧を返します。配送cron（chara-chat-notify-delivery）が読み取り、ackNotifications で受け渡し済みにした上で、各 text を原文のまま最終報告としてユーザーのチャットへ配送します。",
+    description: "通知配送用: 未送信のClaude向け通知（返信到着・ログイン切れ・エラー停止）の一覧を返します。配送cron（chara-chat-notify-delivery）が読み取り、ackNotifications で受け渡し済みにした上で、各 text を原文のまま最終報告としてユーザーのチャットへ配送します。",
     request: z.object({}),
     response: z.object({ items: z.array(z.object({ id: z.string(), text: z.string() })) }),
     async handler(ctx) {

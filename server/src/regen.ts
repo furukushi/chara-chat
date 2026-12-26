@@ -1,13 +1,14 @@
 import { and, asc, eq, inArray } from "drizzle-orm";
 import * as schema from "./schema";
-import { findGenerationLog, appendRegenerationLog } from "./app-log";
+import { findGenerationLog, appendRegenerationLog, targetLabel } from "./app-log";
+import { notifyErrorStopped } from "./notify";
 import { findCharacter, getMeta, setMeta, TEN_MIN_MS, stripLoudMarker, stripDialogueQuoteWrap } from "./core";
 import type { Db, RequestRow, CharacterRow } from "./core";
 import { sha256Hex } from "./images-fetch";
 import { splitGroupOutput } from "./output-split";
 import { ANTIGRAVITY_MODEL_LABELS, CLAUDE_MODEL_LABELS, COPILOT_MODEL_LABELS, CODEX_MODEL_LABELS, GEMINI_MODEL_LABELS, normalizeReplyAi, readReplyAiSettings, replyAiLabel } from "./reply-ai";
 import { groupMemberRows } from "./state-builders";
-import { rateLimitResumeAt } from "./rate-limit";
+import { rateLimitResumeAt, isGeminiQuotaExhausted, geminiQuotaExhaustedDetail, QUOTA_EXHAUSTED_REASON } from "./rate-limit";
 import { elapsedContext, formatFailureLog } from "./failure-detail";
 import { RELATION_APPLICATION_LINES, RELATION_BLOCK_HEADING, RELATION_BLOCK_OLD_HEADING } from "./profile";
 import { settingsTextWithRelations } from "./character-relations";
@@ -913,6 +914,29 @@ export function regenFailureContext(r: RegenRow): string[] {
   ];
 }
 
+/**
+ * 再生成の段が失敗確定したことの通知（全体設定「エラーが出た時にMuseに
+ * 通知する」、既定 ON）。同じバッチの複数段が同じ理由で失敗しても
+ * 30分に1件までに抑える。ログイン切れ・制限待ちは保留になるため対象外。
+ */
+export async function notifyRegenerationFailed(
+  db: Db,
+  r: RegenRow,
+  reason: string,
+  detail: string,
+): Promise<void> {
+  if (reason === "auth_error" || reason === "rate_limited" || reason === "cancelled") return;
+  const name = await targetLabel(db, r.targetKind, r.targetId, "request");
+  await notifyErrorStopped(db, {
+    key: `regeneration:${r.requestId}:${reason}`,
+    what: `${name}の再生成`,
+    reason,
+    detail,
+    hint: "失敗した段は再生成履歴に残っています。",
+    dedupeWindowMs: 30 * 60 * 1000,
+  });
+}
+
 /** 再生成の見張り: processing のまま10分を超えた段を failed(timeout) に確定する。 */
 export async function sweepRegenTimeouts(db: Db) {
   const cutoff = Date.now() - TEN_MIN_MS;
@@ -938,6 +962,7 @@ export async function sweepRegenTimeouts(db: Db) {
           context: regenFailureContext(r),
         }),
       );
+      await notifyRegenerationFailed(db, r, "timeout", "処理開始から10分を超えたため、失敗として確定しました。");
     }
   }
 }
@@ -981,6 +1006,34 @@ export async function releaseRateHeldRegenerations(db: Db): Promise<number> {
     .where(eq(schema.regenerations.status, "rate_wait"));
   let released = 0;
   for (const r of held) {
+    // Gemini のクレジット不足・クォータ枯渇で制限待ちに入っている
+    // 段は、再開予定を待たず quota_exhausted の失敗として確定させる。
+    if (isGeminiQuotaExhausted(r.engine, "rate_limited", r.error)) {
+      const detail = geminiQuotaExhaustedDetail(r.error.replace(/^rate_limited:\s*/, ""));
+      const res = await db
+        .update(schema.regenerations)
+        .set({ status: "failed", error: `${QUOTA_EXHAUSTED_REASON}: ${detail}`, finishedAt: new Date(now) })
+        .where(and(eq(schema.regenerations.id, r.id), eq(schema.regenerations.status, "rate_wait")))
+        .returning({ id: schema.regenerations.id });
+      if (res.length) {
+        await appendRegenerationLog(
+          db,
+          r,
+          "失敗",
+          formatFailureLog({
+            reason: QUOTA_EXHAUSTED_REASON,
+            engine: r.engine,
+            engineNote: r.modelLabel,
+            detail,
+            context: regenFailureContext(r),
+            note: "制限待ちにしていた使用制限が、クレジットを増やすか上限・課金設定を見直さない限り復帰しない種類のため、再試行せずエラーとして止めました。",
+          }),
+        );
+        await notifyRegenerationFailed(db, r, QUOTA_EXHAUSTED_REASON, detail);
+        released += 1;
+      }
+      continue;
+    }
     const heldAt = (r.finishedAt ?? r.createdAt).getTime();
     if (now < rateLimitResumeAt(r.error, heldAt)) continue;
     const res = await db

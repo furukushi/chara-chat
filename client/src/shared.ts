@@ -7,6 +7,7 @@ import type { CategorySortNode, CharSort } from "../../server/src/character-list
 import { api } from "./api";
 import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
+import { listSnapshotInitialData, usePersistListSnapshot } from "./list-snapshot";
 
 
 export const FIELDS = actionFields<typeof Actions>();
@@ -23,6 +24,7 @@ export type ChatState = ApiResponse<typeof api, "getChatState">;
 export type GroupState = ApiResponse<typeof api, "getGroupState">;
 export type RequestInfo = ChatState["request"];
 export type GlobalSettings = ApiResponse<typeof api, "getGlobalSettings">;
+type ImportStatus = ApiResponse<typeof api, "getImportStatus">;
 
 export type HomeTab = "personal" | "group" | "novel";
 
@@ -222,6 +224,7 @@ export type QueueItem = QueueData["items"][number];
 const FAIL_REASONS: Record<string, string> = {
   timeout: T.failReasons.timeout,
   rate_limited: T.failReasons.rateLimited,
+  quota_exhausted: T.failReasons.quotaExhausted,
   auth_error: T.failReasons.authError,
   generation_error: T.failReasons.generationError,
   pending_timeout: T.failReasons.pendingTimeout,
@@ -324,7 +327,13 @@ export function useImportStatus() {
     queryFn: () => api.getImportStatus({}),
     refetchInterval: (q) => (q.state.data?.state === "running" ? 5000 : 15000),
     refetchOnWindowFocus: false,
+    // 一覧へ戻った時に前回の取り込みバナーを即表示し、裏で取り直す。
+    ...listSnapshotInitialData<ImportStatus>(
+      "import-status",
+      (v) => !!v && typeof v === "object" && typeof (v as ImportStatus).state === "string",
+    ),
   });
+  usePersistListSnapshot("import-status", importStatus.data);
   const prevImportStateRef = useRef<string | undefined>(undefined);
   useEffect(() => {
     const st = importStatus.data?.state;
@@ -465,6 +474,7 @@ function characterSortKeys(c: CharacterItem) {
     displayName: c.display_name,
     isFavorite: c.is_favorite,
     lastActivityAt: c.last_activity_at,
+    settingsUpdatedAt: c.settings_updated_at,
     categoryIds: c.category_ids,
   };
 }

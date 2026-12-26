@@ -1,7 +1,8 @@
+import { historyWindow, messageCount } from "./history-window";
 import { removeCatchphrase } from "./speech";
 import { defineAction, z } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, eq, gt, gte, inArray } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import { okResponse, createCharacterResponse } from "./action-shared";
@@ -11,7 +12,9 @@ import { getDb, getCharacterOrThrow, getMeta, objRec, setMeta, strVal } from "./
 import { sweepTimeouts } from "./failures";
 import { parseFlavors } from "./flavor-history";
 import { validImageMime, sha256Hex, fetchImageBytesDetailed } from "./images-fetch";
-import { replaceCharacterImage, withProfileSourceImageUrl, insertCharacterFromParts } from "./import-profile";
+import { replaceCharacterImage, withProfileSourceImageUrl, insertCharacterFromParts, profileSourceImageFileUrl } from "./import-profile";
+import { normalizeCropRect, profileImageCrop, withProfileImageCrop } from "./image-crop";
+import { deletePendingImportForCharacter } from "./pending-import";
 import { parseAvatarProfile, parseJsonRecord, buildExportProfileJson, profileToParts, uniqueDisplayName } from "./profile";
 import { formatAllCharacterRelationsPreview } from "./character-relations";
 import { regenBatchInfo, isRegenLocked } from "./regen";
@@ -19,9 +22,9 @@ import { applyMarkRead, resolveRequestState, resolveInfoAndDraft, activeRequest,
 import { applyProfileToCharacter } from "./reviews";
 import { characterSettingsFormFields, applySettingsFormToProfile, profileToSettingsForm, settingsFormResponseFields } from "./settings-form";
 import { finishPost } from "./signal";
-import { requestInfoOut, draftOut, regenBatchOut, unrepliedFromRows, lastDoneUpto, segmentDateLabels, charImageUrl, allCategoryRows, categoryIdsByCharacter, categoryNamePath } from "./state-builders";
+import { requestInfoOut, draftOut, regenBatchOut, lastDoneUpto, segmentDateLabels, charImageUrl, allCategoryRows, categoryIdsByCharacter, categoryNamePath } from "./state-builders";
 import { isTopicPending } from "./topics";
-import { voiceAutoplayWithholdForTarget } from "./voice";
+import { readVoiceSettings, voiceAutoplayWithholdForTarget, voiceButtonExpectedMessageIds } from "./voice";
 import {
 deleteAllCharacterReviews,
 deleteConversationData,
@@ -47,12 +50,16 @@ function videoNotesHash(s: string): string {
 export const chatActions = {
 
   getChatState: defineAction({
-    description: "1対1チャットの履歴と返信リクエスト状態を返します。device_key を渡し、その端末で新しい返信の自動再生がONかつこのチャットの音声が自動生成の場合は、voice_autoplay_eligible=true と、音声自動生成が終わるまで表示を伏せる発言・バッチ（voice_withheld_message_ids / voice_withheld_request_ids）を返し、既読化も保留バッチの手前で止めます。",
+    description: "1対1チャットの履歴と返信リクエスト状態を返します。device_key を渡し、その端末で新しい返信の自動再生がONかつこのチャットの音声が自動生成の場合は、voice_autoplay_eligible=true と、音声自動生成が終わるまで表示を伏せる発言・バッチ（voice_withheld_message_ids / voice_withheld_request_ids）を返し、既読化も保留バッチの手前で止めます。voice_button_message_ids は、吹き出し下に音声ボタンが出る見込みの発言IDで、音声状態の読み込み中に画面側がスケルトンで枠を確保してスクロール位置のずれを防ぐために使います。",
     request: z.object({
+      recent: z.boolean().optional(),
+      history_before: z.number().int().positive().optional(),
+      history_from: z.number().int().positive().optional(),
       character_id: z.number().int().positive(),
       device_key: z.string().max(128).optional(),
     }),
     response: z.object({
+      has_older: z.boolean(),
       character: z.object({
         id: z.number(),
         name: z.string(),
@@ -121,18 +128,27 @@ export const chatActions = {
       voice_autoplay_eligible: z.boolean(),
       voice_withheld_message_ids: z.array(z.number()),
       voice_withheld_request_ids: z.array(z.number()),
+      // 音声ボタンが出る見込みの発言ID（読み込み中のスケルトン表示用）。
+      voice_button_message_ids: z.array(z.number()),
     }),
     privileged: [privileged.checkVoiceAvailability],
     async handler(ctx, args) {
       const db = getDb(ctx);
       await sweepTimeouts(db);
       const c = await getCharacterOrThrow(db, args.character_id);
-      const msgs = await db
-        .select()
-        .from(schema.messages)
-        .where(eq(schema.messages.characterId, c.id))
-        .orderBy(asc(schema.messages.seq));
+      const log = schema.messages;
+      const owner = eq(log.characterId, c.id);
+      const [window, done] = await Promise.all([
+        historyWindow(db, "chat", c.id, c.lastReadSeq, args),
+        lastDoneUpto(db, "chat", c.id),
+      ]);
+      const [msgs, counts] = await Promise.all([
+        db.select().from(log).where(and(owner, gte(log.seq, window.from))).orderBy(log.seq),
+        db.select({ count: messageCount }).from(log).where(and(owner, gt(log.seq, done), eq(log.speaker, "user"))),
+      ]);
+      const settings = await readVoiceSettings(db);
       const voiceWithhold = await voiceAutoplayWithholdForTarget(ctx, db, {
+        settings: Promise.resolve(settings),
         targetKind: "chat",
         targetId: c.id,
         voiceMode: c.voiceMode,
@@ -155,15 +171,11 @@ export const chatActions = {
           ? Math.min(maxSeq, voiceWithhold.firstWithheldSeq - 1)
           : maxSeq;
       await applyMarkRead(db, "chat", c.id, c.lastReadSeq, readUpto);
-      // 未返信数は、読み込み済みの発言行から数える（同じ表の再読み込みをしない）。
-      const un = unrepliedFromRows(
-        msgs.filter((m) => m.speaker === "user"),
-        await lastDoneUpto(db, "chat", c.id),
-      );
       const { active, latest } = await resolveRequestState(db, "chat", c.id);
-      const { info, draft } = await resolveInfoAndDraft(db, "chat", c.id, active, latest, un.count);
+      const { info, draft } = await resolveInfoAndDraft(db, "chat", c.id, active, latest, counts[0]?.count ?? 0);
       const segDates = segmentDateLabels(msgs);
       return {
+        has_older: window.more,
         character: {
           id: c.id,
           name: c.name,
@@ -208,6 +220,13 @@ export const chatActions = {
         voice_autoplay_eligible: voiceWithhold.eligible,
         voice_withheld_message_ids: voiceWithhold.withheldMessageIds,
         voice_withheld_request_ids: voiceWithhold.withheldRequestIds,
+        voice_button_message_ids: await voiceButtonExpectedMessageIds(
+          db,
+          "chat",
+          c,
+          msgs,
+          settings,
+        ),
       };
     },
   }),
@@ -397,6 +416,7 @@ export const chatActions = {
       }
       await deleteConversationData(ctx, db, "chat", c.id, { deleteCharacterLogs: true });
       await deleteAllCharacterReviews(db, c.id);
+      await deletePendingImportForCharacter(ctx, db, c.id);
       if (c.imageBlobKey) {
         try {
           await ctx.blobs.delete(c.imageBlobKey);
@@ -426,11 +446,20 @@ export const chatActions = {
   }),
 
   updateCharacterImage: defineAction({
-    description: "キャラクターの画像を差し替えます（アプリ内でトリミング済みの画像base64を受け取り、実体を保存します）。一覧・チャット・グループの表示に即時反映されます。",
+    description: "キャラクターの画像を差し替えます（アプリ内でトリミング済みの画像base64を受け取り、実体を保存します）。一覧・チャット・グループの表示に即時反映されます。画像変更シートで画像URLから取得してトリミングした場合は、source_image_url（取得したURL）と image_crop（元画像に対する割合のトリミング範囲 x / y / width / height）をあわせて渡すと、保持JSONの代表画像へ範囲を保存します（同じURLを再取得した時の初期位置の再現と、JSON書き出し・取り込み時の画像再現に使います）。保存済みの画像URLと source_image_url が一致しない場合は範囲を保存しません。",
     request: z.object({
       character_id: z.number().int().positive(),
       image_base64: z.string().min(1).max(2_000_000),
       image_mime: z.string().trim().min(1).max(100),
+      source_image_url: z.string().trim().min(1).max(2048).optional(),
+      image_crop: z
+        .object({
+          x: z.number().min(0).max(1),
+          y: z.number().min(0).max(1),
+          width: z.number().gt(0).max(1),
+          height: z.number().gt(0).max(1),
+        })
+        .optional(),
     }),
     response: z.object({ image_url: z.string().nullable() }),
     async handler(ctx, args) {
@@ -442,9 +471,39 @@ export const chatActions = {
       if (!bytes.length) throw new Error("画像データを読み取れませんでした");
       // 途中で切れた壊れた画像は保存しない（表示が崩れる原因になるため）。
       if (validImageMime(bytes) !== args.image_mime) throw new Error("画像データが壊れているため保存できませんでした（もう一度選び直してください）");
-      const key = `char-image/custom-${c.id}-${Date.now()}`;
+      const key = `char-image/custom-${c.id}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
       await ctx.blobs.put(key, bytes, { contentType: args.image_mime });
       await replaceCharacterImage(ctx, db, c, key, await sha256Hex(bytes));
+      // URLから取得してトリミングした場合は、取得先URLとトリミング範囲を
+      // 保存確定時点で保持JSONへ記録する。ローカルファイルから差し替えた
+      // 場合は古いURL/cropを残さないようクリアする。
+      const crop = args.image_crop ? normalizeCropRect(args.image_crop) : null;
+      const profile = parseAvatarProfile(c.sourceJson);
+      if (profile) {
+        if (args.source_image_url) {
+          let nextProfile = withProfileSourceImageUrl(profile, args.source_image_url);
+          if (crop) nextProfile = withProfileImageCrop(nextProfile, crop, args.source_image_url);
+          await db
+            .update(schema.characters)
+            .set({ sourceJson: JSON.stringify(nextProfile, null, 2) })
+            .where(eq(schema.characters.id, c.id));
+        } else if (profileSourceImageFileUrl(profile) || profileImageCrop(profile)) {
+          const nextProfile = withProfileImageCrop(profile, null);
+          if (Array.isArray(nextProfile["images"])) {
+            for (const img of nextProfile["images"] as unknown[]) {
+              if (img && typeof img === "object") {
+                const entry = img as Record<string, unknown>;
+                if (typeof entry["file"] === "string" && /^https?:\/\//.test(entry["file"])) delete entry["file"];
+                if (typeof entry["url"] === "string" && /^https?:\/\//.test(entry["url"])) delete entry["url"];
+              }
+            }
+          }
+          await db
+            .update(schema.characters)
+            .set({ sourceJson: JSON.stringify(nextProfile, null, 2) })
+            .where(eq(schema.characters.id, c.id));
+        }
+      }
       await addAppLog(db, "settings", `キャラ設定を変更: ${c.displayName}`, "キャラクター画像を変更しました。", "character", c.id);
       ctx.invalidateQueries();
       return { image_url: await charImageUrl(ctx, { ...c, imageBlobKey: key }) };
@@ -452,12 +511,23 @@ export const chatActions = {
   }),
 
   fetchCharacterImageFromUrl: defineAction({
-    description: "画像変更シートの「URLから取得」: 指定された画像URLをキャラクターの保持JSON（代表画像の file）へ保存し、同時にサーバ側でその画像を取得して返します（トリミング用）。取得に失敗した場合はURLを保存しません。取得した画像をそのまま保存はせず、利用者がトリミングして updateCharacterImage で保存するまではキャラの表示画像は変わりません。",
+    description: "画像変更シートの「URLから取得」: 指定された画像URLをサーバ側で取得して返します（トリミング用）。取得した画像をそのまま保存はせず、利用者がトリミングして updateCharacterImage で保存するまではキャラの表示画像や保持JSONは変わりません。指定URLが保存済みの画像URLと同じで、前回そのURLからトリミング保存した範囲（代表画像の crop）がある場合は image_crop にその範囲を返し、トリミングの初期位置を再現できます。",
     request: z.object({
       character_id: z.number().int().positive(),
       url: z.string().trim().min(1, "画像URLを入力してください").max(2048),
     }),
-    response: z.object({ image_base64: z.string(), image_mime: z.string() }),
+    response: z.object({
+      image_base64: z.string(),
+      image_mime: z.string(),
+      image_crop: z
+        .object({
+          x: z.number(),
+          y: z.number(),
+          width: z.number(),
+          height: z.number(),
+        })
+        .nullable(),
+    }),
     // 画像取得の内部アドレス遮断で、取得先ホスト名の名前解決（privileged）を使う。
     privileged: [privileged.resolveHostAddresses],
     async handler(ctx, args) {
@@ -492,25 +562,24 @@ export const chatActions = {
             throw new Error(`画像を取得できませんでした（${got.detail}）`);
         }
       }
-      // 取得できたので、そのURLをキャラの保持JSONへ保存する（次にシートを
-      // 開いた時の入力欄の初期値になり、再取得の元情報にもなる）。保持JSONが
-      // avatar-profile 形式でないキャラでは保存先が無いため、取得だけを行う。
+      // プレビュー取得の段階では sourceJson を書き換えない（キャンセル時に
+      // 元のURLや取り込み待ちの baseHash を壊さないため）。保存は
+      // updateCharacterImage で確定する。
       const profile = parseAvatarProfile(c.sourceJson);
-      if (profile) {
-        const updated = withProfileSourceImageUrl(profile, args.url);
-        await db
-          .update(schema.characters)
-          .set({ sourceJson: JSON.stringify(updated, null, 2) })
-          .where(eq(schema.characters.id, c.id));
-        await addAppLog(db, "settings", `キャラ設定を変更: ${c.displayName}`, "画像URLを保存しました。", "character", c.id);
-      }
-      ctx.invalidateQueries();
-      return { image_base64: Buffer.from(got.bytes).toString("base64"), image_mime: got.mime };
+      const imageCrop =
+        profile && profileSourceImageFileUrl(profile) === args.url
+          ? profileImageCrop(profile)
+          : null;
+      return {
+        image_base64: Buffer.from(got.bytes).toString("base64"),
+        image_mime: got.mime,
+        image_crop: imageCrop,
+      };
     },
   }),
 
   getCharacterSettings: defineAction({
-    description: "キャラクターの設定を閲覧用に返します（表示名・元の名前・設定本文・テーマカラー・取り込み元プロファイルID・登録日時・画像URL）。読み取り専用で、生成には影響しません。",
+    description: "キャラクターの設定を閲覧用に返します（表示名・元の名前・設定本文・テーマカラー・取り込み元プロファイルID・登録日時・更新日時・画像URL）。更新日時（settings_updated_at）は設定が最後に変わった時刻で、手修正・レビュー承認・取り消し・再取り込み・自動作成の上書きで進み、表示名変更・画像・カテゴリなどの設定外の変更では動きません。読み取り専用で、生成には影響しません。",
     request: z.object({ character_id: z.number().int().positive() }),
     response: z.object({
       id: z.number(),
@@ -520,6 +589,7 @@ export const chatActions = {
       theme_color: z.string(),
       source_profile_id: z.string().nullable(),
       created_at: z.string(),
+      settings_updated_at: z.string(),
       image_url: z.string().nullable(),
     }),
     async handler(ctx, args) {
@@ -534,13 +604,14 @@ export const chatActions = {
         theme_color: c.themeColor,
         source_profile_id: c.sourceProfileId,
         created_at: c.createdAt.toISOString(),
+        settings_updated_at: c.settingsUpdatedAt.toISOString(),
         image_url: await charImageUrl(ctx, c),
       };
     },
   }),
 
   exportCharactersData: defineAction({
-    description: "キャラ情報の出力用: 指定したキャラクター（複数可）について、このアプリ内に保持している設定JSON（取り込み時の元JSON、またはこのアプリで作成・編集した設定JSON）を character.json の中身として返します。元JSONを保持していないキャラクターは、保持している現在の設定から avatar-profile 形式に組み立てたJSONを返します。どちらの場合も、そのキャラの現在のカテゴリ割り当てを共通JSON形式の categories（名前パスの配列の配列、直接付けた一番深いカテゴリだけ）として含めます。画像のバイト列は含みません（画像はクライアント側が表示用URLから取得して一緒に出力します）。",
+    description: "キャラ情報の出力用: 指定したキャラクター（複数可）について、このアプリ内に保持している設定JSON（取り込み時の元JSON、またはこのアプリで作成・編集した設定JSON）を character.json の中身として返します。元JSONを保持していないキャラクターは、保持している現在の設定から avatar-profile 形式に組み立てたJSONを返します。どちらの場合も、そのキャラの現在のカテゴリ割り当てを共通JSON形式の categories（名前パスの配列の配列、直接付けた一番深いカテゴリだけ）として含めます。画像のバイト列は含みません（画像はクライアント側が表示用URLから取得して一緒に出力します）。画像URLから取得してトリミング保存したキャラでは、代表画像の crop にトリミング範囲（元画像に対する割合）が含まれ、取り込み時にその範囲で画像を再現します。",
     request: z.object({
       character_ids: z.array(z.number().int().positive()).min(1).max(200),
     }),

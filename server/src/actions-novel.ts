@@ -11,6 +11,8 @@ import type { Db } from "./core";
 import {
 NOVEL_THEMES,
 STYLE_PRESETS,
+creationPerson,
+novelStyle,
 cancelUnfinishedWork,
 computeNextRunAt,
 clearNovelFail,
@@ -31,6 +33,9 @@ novelMainCharacters,
 parseJsonArraySafe,
 parseJsonObjectSafe,
 planDataFromRow,
+reservePolishRecheck,
+SKIPPABLE_NOVEL_STAGES,
+skipNovelStage,
 resolveNovelAi,
 splitSourceFromBody,
 startPreResearch,
@@ -1008,9 +1013,13 @@ listNovels: defineAction({
 description:
 "小説の作品一覧を、一覧表示に必要な項目だけ返します（本文・構想・メモ・紹介文などは含みません。作品の詳細は getNovel で取ります）。各作品に状態・進捗（生成済みシーン数／全シーン数）・次回生成予定・お気に入り・要対応や再試行待ちの印が付きます。生成仕事がログイン待ち（auth_wait。GeminiはAPIキー認証待ち）・制限待ち（rate_wait）の時は work_status と、その保留を作ったエンジン work_engine（理由表示用）と、制限待ちの再開予定 work_resume_at が付きます。構想が出来上がって利用者の確認待ちの作品（status=reviewing で未完了の仕事が無く要対応でもない）には awaiting_confirmation が付きます。cover_url は一覧表示用の表紙URLで、縮小版があれば縮小版（cover_has_thumb=true）、無ければ原寸を指します。並び替えは新しい順（newest、作成が新しい作品が上）／古い順（oldest、作成が古い作品が上）／最近読んだ順（recently_read、最後に開いた作品が上）／五十音順（gojuon、タイトルの五十音順）で、既定は新しい順です。お気に入りは並び替えによらず常に前に並びます。",
 request: z.object({
+page: z.number().int().nonnegative().optional(),
+page_size: z.number().int().min(1).max(100).optional(),
+take: z.number().int().min(1).max(100).optional(),
 sort: z.enum(["newest", "oldest", "recently_read", "gojuon"]).default("newest"),
 }),
 response: z.object({
+total: z.number(),
 novels: z.array(
 z.object({
 id: z.number(),
@@ -1052,8 +1061,7 @@ const db = getDb(ctx);
 // 出す列だけを読む（seed・執筆用資料・文体見本・紹介文・推敲データ等の
 // 重い列は読まない）。表紙は縮小版があればそちらを返し、原寸（生成表紙
 // は数MB）は一覧では読ませない。
-const [rows, sceneAgg, mainRows, workRows, charCountRows] = await Promise.all([
-db
+const allRows = await db
 .select({
 id: schema.novels.id,
 title: schema.novels.title,
@@ -1070,7 +1078,28 @@ createdAt: schema.novels.createdAt,
 lastViewedAt: schema.novels.lastViewedAt,
 })
 .from(schema.novels)
-.orderBy(asc(schema.novels.id)),
+.orderBy(asc(schema.novels.id));
+// 並び替え: 新しい順は作成時刻の新しい順、最近読んだ順は最終閲覧時刻の
+// 新しい順、五十音順はタイトルの五十音順。古い順は新しい順の列を
+// そのまま逆順にする（作成時刻が同じ作品同士の並びも逆になる、
+// 従来の作成順・降順と同じ）。お気に入りは並び替えによらず常に前に
+// 寄せる（キャラ一覧の sortCharactersBy と同じ規則: 並べ替えた列を、
+// お気に入りかどうかで安定分割して前に寄せる）。
+allRows.sort((a, b) => {
+if (args.sort === "gojuon") {
+const byName = a.title.localeCompare(b.title, "ja");
+return byName !== 0 ? byName : b.createdAt.getTime() - a.createdAt.getTime();
+}
+if (args.sort === "recently_read") return (b.lastViewedAt?.getTime() ?? 0) - (a.lastViewedAt?.getTime() ?? 0) || b.createdAt.getTime() - a.createdAt.getTime();
+return b.createdAt.getTime() - a.createdAt.getTime();
+});
+if (args.sort === "oldest") allRows.reverse();
+const ordered = [...allRows.filter((n) => n.isFavorite === 1), ...allRows.filter((n) => n.isFavorite !== 1)];
+const size = args.page_size ?? 30;
+const start = Math.min(args.page ?? 0, Math.max(0, Math.ceil(ordered.length / size) - 1)) * size;
+const rows = args.page === undefined ? ordered : ordered.slice(start, start + Math.min(size, args.take ?? size));
+const ids = rows.map(n => n.id);
+const [sceneAgg, mainRows, workRows, charCountRows] = await Promise.all([
 db
 .select({
 novelId: schema.novelScenes.novelId,
@@ -1079,10 +1108,12 @@ done: sql<number>`sum(case when ${schema.novelScenes.status} = 'done' then 1 els
 bodyChars: sql<number>`coalesce(sum(case when ${schema.novelScenes.status} = 'done' then length(${schema.novelScenes.body}) else 0 end), 0)`,
 })
 .from(schema.novelScenes)
+.where(inArray(schema.novelScenes.novelId, ids))
 .groupBy(schema.novelScenes.novelId),
 db
 .select({ novelId: schema.novelMainCharacters.novelId, characterId: schema.novelMainCharacters.characterId })
 .from(schema.novelMainCharacters)
+.where(inArray(schema.novelMainCharacters.novelId, ids))
 .orderBy(asc(schema.novelMainCharacters.novelId), asc(schema.novelMainCharacters.sortOrder)),
 db
 .select({
@@ -1096,7 +1127,7 @@ finishedAt: schema.novelWorkItems.finishedAt,
 createdAt: schema.novelWorkItems.createdAt,
 })
 .from(schema.novelWorkItems)
-.where(inArray(schema.novelWorkItems.status, ["pending", "processing", "auth_wait", "rate_wait"]))
+.where(and(inArray(schema.novelWorkItems.novelId, ids), inArray(schema.novelWorkItems.status, ["pending", "processing", "auth_wait", "rate_wait"])))
 .orderBy(asc(schema.novelWorkItems.id)),
 db.select({ n: sql<number>`count(*)` }).from(schema.characters),
 ]);
@@ -1173,28 +1204,10 @@ work && work.status === "rate_wait"
 cover_url: coverUrls[i] ?? null,
 cover_has_thumb: n.coverThumbBlobKey != null,
 main_character_names: namesByNovel.get(n.id) ?? [],
-_fav: n.isFavorite,
-_created: n.createdAt.getTime(),
-_viewed: n.lastViewedAt?.getTime() ?? 0,
+
 };
 });
-// 並び替え: 新しい順は作成時刻の新しい順、最近読んだ順は最終閲覧時刻の
-// 新しい順、五十音順はタイトルの五十音順。古い順は新しい順の列を
-// そのまま逆順にする（作成時刻が同じ作品同士の並びも逆になる、
-// 従来の作成順・降順と同じ）。お気に入りは並び替えによらず常に前に
-// 寄せる（キャラ一覧の sortCharactersBy と同じ規則: 並べ替えた列を、
-// お気に入りかどうかで安定分割して前に寄せる）。
-out.sort((a, b) => {
-if (args.sort === "gojuon") {
-const byName = a.title.localeCompare(b.title, "ja");
-return byName !== 0 ? byName : b._created - a._created;
-}
-if (args.sort === "recently_read") return b._viewed - a._viewed || b._created - a._created;
-return b._created - a._created;
-});
-if (args.sort === "oldest") out.reverse();
-const ordered = [...out.filter((n) => n._fav === 1), ...out.filter((n) => n._fav !== 1)];
-return { novels: ordered.map(({ _fav, _created, _viewed, ...rest }) => rest), has_characters: (charCountRows[0]?.n ?? 0) > 0 };
+return { novels: out, total: ordered.length, has_characters: (charCountRows[0]?.n ?? 0) > 0 };
 },
 }),
 
@@ -1275,7 +1288,7 @@ createNovel: defineAction({
 // 仲介起動時のパス解決（環境変数化）に privileged を使う（他アクションと統一）。
 privileged: [privileged.resolveMediatorPaths],
 description:
-"小説を新規作成し、構想前の事前リサーチ（テーマ・物語の種・メインキャラから物語の前提になる現実の事実をWeb検索し、作品メモへ入れる）から開始して、続けて構想生成、構想後の不足情報リサーチと構想批評へ進みます。Web検索は、検索が可能なエンジン（Muse / Antigravity CLI / Claude / Codex CLI / Gemini）ではそのエンジンで有効化され、GitHub Copilot の時だけ仲介が検索します。メインキャラは登録キャラクターから最大16人。engine / model で作品ごとのAI指定ができます（engine = antigravity / claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。作成時に選んだ長さ（length_tier と target_chars）だけは覚え、次回の新規作成画面の長さの初期値に引き継ぎます（getNovelCreateDefaults）。",
+"skip_polish が true の場合は本文完成後の自動推敲を省略します（既定は false）。小説を新規作成し、構想前の事前リサーチ（テーマ・物語の種・メインキャラから物語の前提になる現実の事実をWeb検索し、作品メモへ入れる）から開始して、続けて構想生成、構想後の不足情報リサーチと構想批評へ進みます。Web検索は、検索が可能なエンジン（Muse / Antigravity CLI / Claude / Codex CLI / Gemini）ではそのエンジンで有効化され、GitHub Copilot の時だけ仲介が検索します。メインキャラは登録キャラクターから最大16人。engine / model で作品ごとのAI指定ができます（engine = antigravity / claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）。視点未指定なら三人称で主観的は選択不可。視点指定時は objective が三人称限定視点、他は一人称。viewpoint_person は互換用で指定は無視します。文体見本は作成時点から設定でき、最初のシーン生成から使われます。構想レビューのスキップを選んだ場合は、生成間隔の指定が必須です（シーン級は一括生成のため除く）。作成時に選んだ長さ（length_tier と target_chars）だけは覚え、次回の新規作成画面の長さの初期値に引き継ぎます（getNovelCreateDefaults）。",
 request: z.object({
 character_ids: z.array(z.number().int().positive()).min(1).max(16),
 length_tier: z.enum(["scene", "short", "medium", "long"]),
@@ -1289,8 +1302,9 @@ seed: z.string().trim().max(4000),
 style_sample: z.string().max(20000).optional(),
 style_preset: z.enum(["objective", "emotional", "subjective", "minimal"]),
 viewpoint_name: z.string().trim().max(100),
-viewpoint_person: z.enum(["first", "third"]),
+viewpoint_person: z.enum(["first", "third"]).optional(),
 skip_review: z.boolean(),
+skip_polish: z.boolean().optional(),
 engine: z.string().max(20),
 model: novelModelSchema,
 ...intervalShape,
@@ -1309,8 +1323,8 @@ const c = await findCharacter(db, id);
 if (!c) throw new Error("選択したキャラクターが見つかりません");
 chars.push(c);
 }
-const viewpointName =
-args.viewpoint_name || (args.viewpoint_person === "first"? (chars[0]?.displayName?? ""): (chars[0]?.displayName?? ""));
+const viewpointName = args.viewpoint_name;
+const viewpointPerson = creationPerson(args.style_preset, viewpointName);
 const ins = await db
 .insert(schema.novels)
 .values({
@@ -1323,8 +1337,9 @@ seed: args.seed,
 styleSample: args.style_sample ?? "",
 stylePreset: args.style_preset,
 viewpointName,
-viewpointPerson: args.viewpoint_person,
+viewpointPerson,
 skipReview: args.skip_review? 1: 0,
+skipPolish: args.skip_polish? 1: 0,
 ...sanitizeNovelAi(args.engine, args.model),
 intervalKind: args.length_tier === "scene"? "immediate": args.interval_kind,
 intervalMinutes: args.interval_minutes,
@@ -1400,6 +1415,7 @@ getNovelHeader: defineAction({
       theme: z.string(),
       style_label: z.string(),
       skip_review: z.boolean(),
+      skip_polish: z.boolean(),
       is_favorite: z.boolean(),
       next_run_at: z.string().nullable(),
       body_chars: z.number(),
@@ -1424,7 +1440,9 @@ getNovelHeader: defineAction({
         lengthTier: schema.novels.lengthTier,
         theme: schema.novels.theme,
         stylePreset: schema.novels.stylePreset,
+        viewpointName: schema.novels.viewpointName,
         skipReview: schema.novels.skipReview,
+        skipPolish: schema.novels.skipPolish,
         isFavorite: schema.novels.isFavorite,
         nextRunAt: schema.novels.nextRunAt,
         lastReadChapterNo: schema.novels.lastReadChapterNo,
@@ -1474,7 +1492,7 @@ getNovelHeader: defineAction({
     const agg = sceneAgg[0];
     const lastRead =
       chapterRows.find((ch) => ch.chapterNo === novel.lastReadChapterNo) ?? chapterRows[0] ?? null;
-    const preset = STYLE_PRESETS[novel.stylePreset as keyof typeof STYLE_PRESETS] ?? STYLE_PRESETS.objective;
+    const preset = novelStyle(novel.stylePreset, novel.viewpointName);
     return {
       novel: {
         id: novel.id,
@@ -1484,6 +1502,7 @@ getNovelHeader: defineAction({
         theme: novel.theme,
         style_label: preset.label,
         skip_review: novel.skipReview === 1,
+        skip_polish: novel.skipPolish === 1,
         is_favorite: novel.isFavorite === 1,
         next_run_at: novel.nextRunAt ? novel.nextRunAt.toISOString() : null,
         body_chars: agg?.bodyChars ?? 0,
@@ -1512,8 +1531,10 @@ getNovelDetail: defineAction({
       target_chars: z.number().nullable(),
       theme: z.string(),
       seed: z.string(),
+      viewpoint_name: z.string(),
       style_preset: z.string(),
       skip_review: z.boolean(),
+      skip_polish: z.boolean(),
       ever_confirmed: z.boolean(),
       engine: z.string(),
       model: z.string(),
@@ -1528,6 +1549,7 @@ getNovelDetail: defineAction({
       fail_reason: z.string(),
       fail_detail: z.string(),
       needs_attention: z.boolean(),
+      skip_available: z.boolean(),
       retry_wait: z.boolean(),
       polish_stage: z.string(),
       material_text: z.string(),
@@ -1625,8 +1647,10 @@ getNovelDetail: defineAction({
         targetChars: schema.novels.targetChars,
         theme: schema.novels.theme,
         seed: schema.novels.seed,
+        viewpointName: schema.novels.viewpointName,
         stylePreset: schema.novels.stylePreset,
         skipReview: schema.novels.skipReview,
+        skipPolish: schema.novels.skipPolish,
         everConfirmed: schema.novels.everConfirmed,
         engine: schema.novels.engine,
         model: schema.novels.model,
@@ -1825,8 +1849,10 @@ getNovelDetail: defineAction({
         target_chars: novel.targetChars,
         theme: novel.theme,
         seed: novel.seed,
+        viewpoint_name: novel.viewpointName,
         style_preset: novel.stylePreset,
         skip_review: novel.skipReview === 1,
+        skip_polish: novel.skipPolish === 1,
         ever_confirmed: novel.everConfirmed === 1,
         engine: novel.engine,
         model: novel.model,
@@ -1841,6 +1867,7 @@ getNovelDetail: defineAction({
         fail_reason: novel.failReason,
         fail_detail: novel.failDetail,
         needs_attention: novel.needsAttention === 1,
+        skip_available: novel.needsAttention === 1 && SKIPPABLE_NOVEL_STAGES.has(novel.failStage),
         retry_wait: !work && novel.needsAttention === 0 && novel.failStage !== "",
         polish_stage: novel.polishStage,
         material_text: novel.materialText,
@@ -1971,6 +1998,7 @@ style_label: z.string(),
 viewpoint_name: z.string(),
 viewpoint_person: z.string(),
 skip_review: z.boolean(),
+skip_polish: z.boolean(),
 ever_confirmed: z.boolean(),
 engine: z.string(),
 model: z.string(),
@@ -2183,7 +2211,7 @@ const sceneNoById = new Map(sceneRows.map((s) => [s.id, s.sceneNo]));
 const work = await unfinishedWork(db, novel.id);
 const snapRows = await db.select().from(schema.novelSnapshots).where(eq(schema.novelSnapshots.novelId, novel.id));
 const snap = snapRows[0];
-const preset = STYLE_PRESETS[novel.stylePreset as keyof typeof STYLE_PRESETS]?? STYLE_PRESETS.objective;
+const preset = novelStyle(novel.stylePreset, novel.viewpointName);
 const readerSettings = await getReaderSettings(db, args.device_key);
 const readerDisplayMode = readerSettings.displayMode;
 const readerOrientation = readerSettings.orientation;
@@ -2208,6 +2236,7 @@ style_label: preset.label,
 viewpoint_name: novel.viewpointName,
 viewpoint_person: novel.viewpointPerson,
 skip_review: novel.skipReview === 1,
+skip_polish: novel.skipPolish === 1,
 ever_confirmed: novel.everConfirmed === 1,
 engine: novel.engine,
 model: novel.model,
@@ -2604,13 +2633,14 @@ return { ok: true};
 updateNovelSettings: defineAction({
 privileged: [privileged.resolveMediatorPaths],
 description:
-"小説の作品設定を変更します。生成間隔と文体と文体見本と作品ごとのAI指定（engine = antigravity / claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）は変更できます（間隔は次回予定を変更時刻から数え直し、文体と文体見本は次のシーン生成から反映）。文体見本は完成した作品でも変更できます。長さ・テーマ・物語の種・メインキャラの変更はレビュー中のみで、事前リサーチから構想を作り直します。確定前にキャラが削除されて要対応になった作品では、状態によらずメインキャラを外す／差し替えることができ、その場合も事前リサーチから構想を作り直します。",
+"小説の作品設定を変更します。推敲開始前は skip_polish で自動推敲の省略を切り替えられます。生成間隔と文体と文体見本と作品ごとのAI指定（engine = antigravity / claude / muse / copilot / codex / gemini、空文字で全体設定に従う。model はそのエンジンのモデルで、選択肢に無いモデル名の自由入力も可。英数字と . _ - / : @ + のみ、100文字まで。空文字で全体設定のそのエンジン用モデル）は変更できます（間隔は次回予定を変更時刻から数え直し、文体と文体見本は次のシーン生成から反映）。文体見本は完成した作品でも変更できます。長さ・テーマ・物語の種・メインキャラの変更はレビュー中のみで、事前リサーチから構想を作り直します。確定前にキャラが削除されて要対応になった作品では、状態によらずメインキャラを外す／差し替えることができ、その場合も事前リサーチから構想を作り直します。",
 request: z.object({
 novel_id: novelIdArg,
 interval_kind: z.enum(["immediate", "minutes", "weekly"]).optional(),
 interval_minutes: z.number().int().positive().max(10080).nullable().optional(),
 weekly_weekdays: z.array(z.number().int().min(0).max(6)).max(7).optional(),
 weekly_time: z.string().max(5).optional(),
+skip_polish: z.boolean().optional(),
 style_preset: z.enum(["objective", "emotional", "subjective", "minimal"]).optional(),
 // 文体見本: 構造変更ではないためレビュー中以外でも変更でき、
 // 次のシーン生成から反映される。空文字で見本を消せる。
@@ -2629,6 +2659,12 @@ const db = getDb(ctx);
 const novel = await getNovelOrThrow(db, args.novel_id);
 const work = await unfinishedWork(db, novel.id);
 const patch: Partial<NovelRow> = {};
+if (args.skip_polish !== undefined && args.skip_polish !== (novel.skipPolish === 1)) {
+  if (novel.status === "done" || novel.status === "polishing" || novel.polishStage) {
+    throw new Error("推敲の開始後は自動推敲の設定を変更できません。");
+  }
+  patch.skipPolish = args.skip_polish ? 1 : 0;
+}
 if (args.interval_kind!== undefined) {
 const merged = {
 interval_kind: args.interval_kind,
@@ -2651,6 +2687,9 @@ if (merged.interval_kind === "immediate") patch.status = "writing";
 }
 if ((args.style_preset !== undefined && args.style_preset !== novel.stylePreset) ||
     (args.style_sample !== undefined && args.style_sample !== novel.styleSample)) patch.styleDesign = "";
+if (args.style_preset === "subjective" && !novel.viewpointName && novel.stylePreset !== "subjective") {
+  throw new Error("主観的な文体には視点キャラを指定してください");
+}
 if (args.style_preset!== undefined) patch.stylePreset = args.style_preset;
 if (args.style_sample!== undefined) {
 // 文体見本は完成した作品でも変更できる。変更は次のシーン生成・再推敲から反映される。
@@ -2719,6 +2758,15 @@ return { ok: true};
 }
 await updateNovel(db, novel.id, patch);
 const fresh = await getNovelOrThrow(db, novel.id);
+// 構想確定済みの作品でも、作品設定から生成に使うAIを変更したら
+// スナップショットのAIも同じ値へ更新し、執筆・推敲の再開から即座に反映させる。
+if ((args.engine !== undefined || args.model !== undefined) && fresh.confirmedPlanId != null) {
+  const ai = await resolveNovelAi(db, fresh);
+  await db
+    .update(schema.novelSnapshots)
+    .set({ engine: ai.engine, model: ai.model })
+    .where(eq(schema.novelSnapshots.novelId, fresh.id));
+}
 if (fresh.status === "writing" && args.interval_kind === "immediate") {
 await kickWriting(db, fresh);
 ctx.invalidateQueries();
@@ -2860,7 +2908,8 @@ const allDoneCheck = await db
 .where(eq(schema.novelScenes.novelId, novel.id));
 const allDone = allDoneCheck.length > 0 && allDoneCheck.every((s) => s.status === "done");
 if (from === "polishing" || allDone) {
-await updateNovel(db, novel.id, { status: "polishing", pausedFrom: ""});
+// 最終シーンの保存中に停止した場合も、執筆完了時の自動推敲設定を適用する。
+await updateNovel(db, novel.id, { status: from === "polishing" ? "polishing" : "writing", pausedFrom: ""});
 await kickWriting(db, await getNovelOrThrow(db, novel.id));
 } else if (novel.intervalKind === "immediate" || novel.lengthTier === "scene") {
 await updateNovel(db, novel.id, { status: "writing", pausedFrom: "", nextRunAt: null});
@@ -2940,6 +2989,7 @@ const payload = JSON.parse(last.payloadJson || "{}") as Record<string, unknown>;
 delete payload.json_fix;
 delete payload.auto_retry;
 delete payload.retry_feedback;
+delete payload.input_incomplete_streak;
 return payload;
 } catch {
 return {};
@@ -3010,9 +3060,10 @@ return { ok: true};
 
 requestRePolish: defineAction({
 description:
-"完成した小説について、利用者の指示（直してほしい点）を添えて推敲をもう一度実行します。対象の章（chapter_no）を指定すると、その章だけを推敲の対象にします。指定しない場合は従来通り作品全体が対象です。指示と章の指定は併用でき、どちらか一方だけでも実行できます。作品は推敲中に戻り、推敲の進み具合をリセットして全体チェックからやり直します（シーン級は修正段のみ）。指示は各段の生成に渡され、再推敲の開始・指示・対象の章・各段の結果は推敲履歴に残ります。再推敲が終わると作品は再び完成になり、紹介文も作り直されます。",
+"自動推敲を省いた完成作品では、automatic=true で指示も章も指定せずに初回の自動推敲を開始できます。通常は完成した小説について、利用者の指示（直してほしい点）を添えて推敲をもう一度実行します。対象の章（chapter_no）を指定すると、その章だけを推敲の対象にします。指定しない場合は従来通り作品全体が対象です。指示と章の指定は併用でき、どちらか一方だけでも実行できます。作品は推敲中に戻り、推敲の進み具合をリセットして全体チェックからやり直します（シーン級は修正段のみ）。指示は各段の生成に渡され、再推敲の開始・指示・対象の章・各段の結果は推敲履歴に残ります。再推敲が終わると作品は再び完成になり、紹介文も作り直されます。",
 request: z.object({
 novel_id: novelIdArg,
+automatic: z.boolean().optional(),
 instruction: z.string().trim().max(2000).default(""),
 chapter_no: z.number().int().positive().nullable().default(null),
 }),
@@ -3027,7 +3078,13 @@ if (novel.needsAttention === 1) throw new Error("要対応の状態です。先�
 if (await unfinishedWork(db, novel.id)) throw new Error("生成中です。終わってからお試しください");
 const instruction = args.instruction.trim();
 const chapterNo = args.chapter_no ?? null;
-if (!instruction && chapterNo == null) throw new Error("直してほしい点を入力するか、対象の章を選んでください");
+if (args.automatic) {
+if (instruction || chapterNo != null) throw new Error("自動推敲では指示や章を指定できません");
+const [record] = await db.select({ id: schema.novelPolishRecords.id })
+.from(schema.novelPolishRecords)
+.where(eq(schema.novelPolishRecords.novelId, novel.id)).limit(1);
+if (novel.skipPolish !== 1 || record) throw new Error("自動推敲をカットした未推敲の作品でだけ実行できます");
+} else if (!instruction && chapterNo == null) throw new Error("直してほしい点を入力するか、対象の章を選んでください");
 if (chapterNo != null) {
 const chapters = await db
 .select()
@@ -3035,21 +3092,8 @@ const chapters = await db
 .where(eq(schema.novelChapters.novelId, novel.id));
 if (!chapters.some((c) => c.chapterNo === chapterNo)) throw new Error("指定された章が見つかりません");
 }
-// 再推敲の開始と利用者の指示・対象の章を推敲履歴に残す（stage は履歴
-// 表示の分類として全体チェックに寄せる）。
-await db.insert(schema.novelPolishRecords).values({
-novelId: novel.id,
-stage: "overall",
-chapterNo,
-intent:
-chapterNo != null
-? instruction
-? `再推敲の開始（第${chapterNo}章のみ・利用者の指示）`
-: `再推敲の開始（第${chapterNo}章のみ）`
-: "再推敲の開始（利用者の指示）",
-detail: instruction,
-});
-await updateNovel(db, novel.id, {
+const [started] = await db.update(schema.novels).set({
+updatedAt: new Date(),
 status: "polishing",
 polishStage: "",
 polishData: JSON.stringify({
@@ -3061,6 +3105,22 @@ user_instruction: instruction,
 target_chapter_no: chapterNo ?? 0,
 }),
 nextRunAt: null,
+}).where(and(eq(schema.novels.id, novel.id), eq(schema.novels.status, "done")))
+.returning({ id: schema.novels.id });
+if (!started) throw new Error("作品の状態が変わりました。再読み込みしてください");
+// 再推敲の開始と利用者の指示・対象の章を推敲履歴に残す（stage は履歴
+// 表示の分類として全体チェックに寄せる）。
+await db.insert(schema.novelPolishRecords).values({
+novelId: novel.id,
+stage: "overall",
+chapterNo,
+intent: args.automatic ? "自動推敲の開始" :
+chapterNo != null
+? instruction
+? `再推敲の開始（第${chapterNo}章のみ・利用者の指示）`
+: `再推敲の開始（第${chapterNo}章のみ）`
+: "再推敲の開始（利用者の指示）",
+detail: instruction,
 });
 await kickWriting(db, await getNovelOrThrow(db, novel.id));
 // 再推敲の開始も共通経路で即時に合図する（requestNovelCover と同じ対策。
@@ -3068,6 +3128,47 @@ await kickWriting(db, await getNovelOrThrow(db, novel.id));
 await runSignalAll(ctx, db);
 ctx.invalidateQueries();
 return { ok: true};
+},
+}),
+
+requestPolishRecheck: defineAction({
+description:
+"推敲中の小説で、入力切り詰め等により全体チェックが未点検になったシーンの再点検を予約します。scene_nos で対象シーンを指定してください。再点検は全体チェックを一巡した後、文体チェックの前に実行され、推敲履歴に「全体チェック（再点検）」として残ります。切り詰め申告が混入した問題点は推敲データから取り除かれ、修正段の材料にはなりません。本文は変更しません。要対応で止まっている作品でも予約でき、その場合は再試行（retryNovel）後に通常の全体チェックへ続いて再点検が実行されます。",
+request: z.object({
+novel_id: novelIdArg,
+scene_nos: z.array(z.number().int().positive()).min(1).max(100),
+}),
+response: z.object({ ok: z.literal(true), scene_nos: z.array(z.number()) }),
+privileged: [privileged.resolveMediatorPaths],
+async handler(ctx, args): Promise<{ ok: true; scene_nos: number[] }> {
+const db = getDb(ctx);
+const novel = await getNovelOrThrow(db, args.novel_id);
+if (novel.status !== "polishing") throw new Error("推敲中の作品でだけ再点検を予約できます");
+const reserved = await reservePolishRecheck(
+  db, novel, args.scene_nos, "入力切り詰め等で全体チェックが未点検のため",
+);
+if (novel.needsAttention !== 1 && !(await unfinishedWork(db, novel.id))) {
+  await kickWriting(db, await getNovelOrThrow(db, novel.id));
+  await runSignalAll(ctx, db);
+}
+ctx.invalidateQueries();
+return { ok: true, scene_nos: reserved };
+},
+}),
+
+skipNovelStage: defineAction({
+description:
+"エラーで要対応になっている小説の工程のうち、スキップしても文章が読めるもの（推敲の全体チェック／文体チェック／修正、整合性検査、要約、執筆用資料、構想批評、文体設計、紹介文、表紙）をスキップして先へ進めます。本文生成・構想生成など成果物そのものの工程はスキップできません。スキップした範囲は推敲履歴・全体ログに記録され、推敲のチェックは後から再点検予約（requestPolishRecheck）や章指定の再推敲でやり直せます。本文は変更しません。",
+request: z.object({ novel_id: novelIdArg }),
+response: z.object({ ok: z.literal(true), stage: z.string(), detail: z.string() }),
+privileged: [privileged.resolveMediatorPaths],
+async handler(ctx, args): Promise<{ ok: true; stage: string; detail: string }> {
+const db = getDb(ctx);
+const novel = await getNovelOrThrow(db, args.novel_id);
+const result = await skipNovelStage(db, novel);
+await runSignalAll(ctx, db);
+ctx.invalidateQueries();
+return { ok: true, ...result };
 },
 }),
 
@@ -3418,6 +3519,7 @@ styleSample: src.styleSample,
 viewpointName: src.viewpointName,
 viewpointPerson: src.viewpointPerson,
 skipReview: src.skipReview,
+skipPolish: src.skipPolish,
 everConfirmed: src.everConfirmed,
 // 「構想に戻す」と同じく、複製側は自動確定せずレビュー中で止める。
 autoConfirmDisabled: 1,
@@ -3649,6 +3751,7 @@ style_preset: novel.stylePreset,
 viewpoint_name: novel.viewpointName,
 viewpoint_person: novel.viewpointPerson,
 skip_review: novel.skipReview === 1,
+skip_polish: novel.skipPolish === 1,
 engine: novel.engine,
 model: novel.model,
 interval_kind: novel.intervalKind,
@@ -3839,7 +3942,8 @@ const stylePreset = (Object.keys(STYLE_PRESETS) as string[]).includes(strVal(n.s
 : "objective";
 const viewpointIn = objRec(planIn.viewpoint);
 const viewpointPerson =
-strVal(n.viewpoint_person) === "first" || strVal(viewpointIn.person) === "first" ? "first" : "third";
+(strVal(n.viewpoint_person) || strVal(viewpointIn.person)) === "first" ? "first" : "third";
+const planPerson = strVal(viewpointIn.person) || viewpointPerson;
 const intervalKind = (["immediate", "minutes", "weekly"] as const).includes(
 strVal(n.interval_kind) as "immediate",
 )
@@ -3864,9 +3968,10 @@ typeof n.target_chars === "number" && Number.isInteger(n.target_chars) && n.targ
 theme: strVal(n.theme),
 seed: strVal(n.seed),
 stylePreset,
-viewpointName: strVal(n.viewpoint_name) || strVal(viewpointIn.name),
+viewpointName: typeof n.viewpoint_name === "string" ? n.viewpoint_name : strVal(viewpointIn.name),
 viewpointPerson,
 skipReview: n.skip_review === true ? 1 : 0,
+skipPolish: n.skip_polish === true ? 1 : 0,
 everConfirmed: 1,
 ...sanitizeNovelAi(strVal(n.engine), strVal(n.model)),
 intervalKind,
@@ -4008,8 +4113,8 @@ synopsis: strVal(planIn.synopsis),
 ending: strVal(planIn.ending),
 chaptersJson: JSON.stringify(effChapters),
 scenesJson: JSON.stringify(effScenes),
-viewpointName: strVal(n.viewpoint_name) || strVal(viewpointIn.name),
-viewpointPerson,
+viewpointName: typeof viewpointIn.name === "string" ? viewpointIn.name : strVal(n.viewpoint_name),
+viewpointPerson: planPerson === "first" ? "first" : "third",
 reasoning: strVal(planIn.reasoning),
 disclosuresJson: JSON.stringify(
 (Array.isArray(planIn.disclosures) ? planIn.disclosures : [])

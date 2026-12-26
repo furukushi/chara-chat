@@ -11,6 +11,7 @@ import { collectDiff, parseRevisionDiff, type DiffEntry } from "./diff";
 import { SETTINGS_GUIDE, TIDY_REVIEW_FEEDBACK } from "./settings-guide";
 import { runSignalAll } from "./signal";
 import { countGarbleInValue, garbleDetail, garbleRepairNote, isSmallGarble, repairGarbledValue } from "./json-fix";
+import { notifyErrorStopped } from "./notify";
 export const reviewActions = {
 
   submitReview: defineAction({
@@ -362,7 +363,10 @@ export const reviewActions = {
       // （承認待ちの間待たされている pending も含む）。自動レビューは
       // 廃止済みで実行されず、自動作成の履歴行は完了分だけのため除く。
       const inProgressRows = await db
-        .select()
+        .select({
+          id: schema.reviews.id, characterId: schema.reviews.characterId, reviewKind: schema.reviews.reviewKind,
+          targetKind: schema.reviews.targetKind, status: schema.reviews.status,
+        })
         .from(schema.reviews)
         .where(
           and(
@@ -373,7 +377,7 @@ export const reviewActions = {
         .orderBy(asc(schema.reviews.id));
       const charIds = [...new Set([...rows, ...inProgressRows].map((r) => r.characterId))];
       const chars = charIds.length
-        ? await db.select().from(schema.characters).where(inArray(schema.characters.id, charIds))
+        ? await db.select({ id: schema.characters.id, displayName: schema.characters.displayName }).from(schema.characters).where(inArray(schema.characters.id, charIds))
         : [];
       const nameById = new Map(chars.map((c) => [c.id, c.displayName]));
       const revRows = rows.length
@@ -619,6 +623,13 @@ export const reviewActions = {
             "review",
             rev.id,
           );
+          await notifyErrorStopped(db, {
+            key: `review:${rev.id}`,
+            what: `${name}のレビューでの設定見直し`,
+            reason: "garbled",
+            detail: garbleDetail(g),
+            hint: "設定は変更されていません。もう一度レビューを実行してください。",
+          });
           failed += 1;
         }
       }
@@ -663,6 +674,13 @@ export const reviewActions = {
             "character_create_draft",
             d.id,
           );
+          await notifyErrorStopped(db, {
+            key: `character-create:${d.id}:${d.attemptId}:failed`,
+            what: `キャラクター自動作成「${d.name}」の生成`,
+            reason: "garbled",
+            detail: garbleDetail(g),
+            hint: "入力は残っています。作り直してください。",
+          });
           failed += 1;
         }
       }

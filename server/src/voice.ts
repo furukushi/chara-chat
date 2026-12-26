@@ -57,6 +57,7 @@ import { getDeviceMeta, getMetaMany, objRec, parseJsonRecord, strVal } from "./c
 import type { CharacterRow, Db, GroupRow } from "./core";
 import { addAppLog } from "./app-log";
 import { sha256Hex } from "./images-fetch";
+import { notifyErrorStopped } from "./notify";
 
 export const VOICE_TOOL_REQUIRED_MESSAGE =
   "音声生成ツールがこの環境に導入されていません。Museに「キャラクターチャットの音声読み上げに使えるよう、音声生成ツール（irodori-cpu）を導入して設定して」と頼んでください。";
@@ -227,6 +228,7 @@ export async function voiceAutoplayWithheldBatches(
   db: Db,
   args: {
     deviceKey?: string;
+    settings?: Promise<VoiceSettings>;
     chats: readonly VoiceWithholdTarget[];
     groups: readonly VoiceWithholdTarget[];
   },
@@ -238,7 +240,7 @@ export async function voiceAutoplayWithheldBatches(
     group: new Map(),
   };
   const [settings, autoplayRaw] = await Promise.all([
-    readVoiceSettings(db),
+    args.settings ?? readVoiceSettings(db),
     getDeviceMeta(db, "voice_autoplay", args.deviceKey),
   ]);
   if (!settings.enabled || autoplayRaw !== "1") return empty;
@@ -424,6 +426,7 @@ export async function voiceAutoplayWithholdForTarget(
     targetId: number;
     voiceMode: VoiceMode;
     deviceKey?: string;
+    settings: Promise<VoiceSettings>;
     messages: readonly VoiceWithholdMessage[];
   },
 ): Promise<{
@@ -435,6 +438,7 @@ export async function voiceAutoplayWithholdForTarget(
   const target = { id: args.targetId, voiceMode: args.voiceMode };
   const withheld = await voiceAutoplayWithheldBatches(ctx, db, {
     deviceKey: args.deviceKey,
+    settings: args.settings,
     chats: args.targetKind === "chat" ? [target] : [],
     groups: args.targetKind === "group" ? [target] : [],
   });
@@ -2276,6 +2280,107 @@ export async function resolveSpeaker(
   return resolveMobVoice(rc, group, m.speakerName || "モブ");
 }
 
+/**
+ * 吹き出し下に音声ボタン（生成／生成中／再生／再試行、または
+ * SE・声が無い旨の表示）が出る見込みの発言ID。
+ * チャット画面は本文を先に描き、音声状態（getVoiceState）は
+ * 後から届くため、ボタンが遅れて出ると吹き出し列の高さが増えて
+ * スクロール位置がずれる。本文と同じ応答でこの見込みを渡し、
+ * 画面側が読み込み中だけ同じ大きさのスケルトンで枠を確保する。
+ * 判定は resolveSpeaker の分類に合わせるが、声ファイル・
+ * 音声生成ツールの実在確認（privileged）はしない。登録簿に
+ * 声・SEがあるかまでで判定するため、実体が無い環境では
+ * スケルトンが消える分だけずれる（通常の環境では一致する）。
+ */
+export async function voiceButtonExpectedMessageIds(
+  db: Db,
+  targetKind: VoiceTargetKind,
+  target: CharacterRow | GroupRow,
+  messages: readonly (MessageRow | GroupMessageRow)[],
+  settings: VoiceSettings,
+  characterById?: ReadonlyMap<number, CharacterRow>,
+): Promise<number[]> {
+  if (!messages.length || !settings.enabled || resolveVoiceMode(settings, target.voiceMode) === "off") {
+    return [];
+  }
+  const [voiceRows, seRows, roleRows] = await Promise.all([
+    db.select({ id: schema.voices.id }).from(schema.voices),
+    db.select({ id: schema.soundEffects.id }).from(schema.soundEffects),
+    db.select().from(schema.voiceRoles),
+  ]);
+  const voiceIds = new Set(voiceRows.map((v) => v.id));
+  const seIds = new Set(seRows.map((s) => s.id));
+  // 内蔵SEは未用意の環境でも getVoiceState 側で用意されるため常に対象。
+  seIds.add(BUILTIN_SE_ID);
+  const roleVoiceId = (purpose: VoiceRolePurpose) =>
+    roleRows.find((r) => r.purpose === purpose)?.voiceId ?? "";
+  const characterExpected = (character: CharacterRow): boolean => {
+    const profile = parseVoiceProfile(character.voiceProfileJson);
+    const { state, voiceId, mode } = voiceProfileState(profile);
+    if (state !== "assigned") return false;
+    return mode === "se" ? seIds.has(profile?.se.id ?? "") : voiceIds.has(voiceId);
+  };
+  const selfExpected = (): boolean => {
+    if (!settings.selfEnabled) return false;
+    const voiceId = target.selfVoiceId ?? roleVoiceId("self");
+    return voiceId !== "" && voiceIds.has(voiceId);
+  };
+  const group = targetKind === "group" ? (target as GroupRow) : null;
+  const mobAssignments = group
+    ? await db
+        .select()
+        .from(schema.mobVoiceAssignments)
+        .where(eq(schema.mobVoiceAssignments.groupId, group.id))
+    : [];
+  const mobAssignmentByName = new Map(mobAssignments.map((a) => [a.speakerName, a]));
+  const mobOverrides = group ? (parseJsonRecord(group.voiceOverridesJson) ?? {}) : {};
+  const mobExpected = (speakerName: string): boolean => {
+    if (!group || group.mobVoice === "skip") return false;
+    const overrideId = strVal(mobOverrides[speakerName]);
+    if (overrideId) return voiceIds.has(overrideId);
+    const assigned = mobAssignmentByName.get(speakerName);
+    if (assigned) {
+      const role = assigned.roleId
+        ? roleRows.find((r) => r.id === assigned.roleId)
+        : undefined;
+      return voiceIds.has(role ? role.voiceId : assigned.voiceId);
+    }
+    return roleRows.some(
+      (r) => r.purpose === "mob" && r.voiceId !== "" && voiceIds.has(r.voiceId),
+    );
+  };
+  // getVoiceState は最新1000件までしか返さないため、期待IDも同じ上限に揃える。
+  const targetMessages = messages.length > 1000 ? messages.slice(-1000) : messages;
+  const expected: number[] = [];
+  for (const message of targetMessages) {
+    let shows = false;
+    if (targetKind === "chat") {
+      const m = message as MessageRow;
+      shows =
+        m.speaker === "character"
+          ? characterExpected(target as CharacterRow)
+          : isUserTypedMessage("chat", m) && selfExpected();
+    } else if (group) {
+      const m = message as GroupMessageRow;
+      if (isUserTypedMessage("group", m) && !isRoleplayGroupMessage(m)) {
+        shows = selfExpected();
+      } else if (m.kind === "narration") {
+        shows =
+          group.narrationVoice !== "skip" && voiceIds.has(roleVoiceId("narrator"));
+      } else if (m.kind !== "user" && m.kind !== "raw") {
+        const characterId = m.characterId ?? m.guestCharacterId;
+        const character =
+          characterId != null ? characterById?.get(characterId) : undefined;
+        shows = character
+          ? characterExpected(character)
+          : mobExpected(m.speakerName || "モブ");
+      }
+    }
+    if (shows) expected.push(message.id);
+  }
+  return expected;
+}
+
 // ------------------------------------------------------- 仕事の作成
 
 export interface VoiceJobPayload {
@@ -2678,6 +2783,38 @@ export async function cancelPendingVoiceJobsForCharacter(
 const VOICE_CLAIM_TIMEOUT_MS = 10 * 60 * 1000;
 const VOICE_MAX_ATTEMPTS = 3;
 
+/**
+ * 音声仕事が失敗確定したことの通知（全体設定「エラーが出た時にMuseに
+ * 通知する」、既定 ON）。同じ対象・同じ理由の繰り返し（小説の塊ごと等）は
+ * 30分に1件までに抑える。自動再試行が残っている段階では呼ばない。
+ */
+export async function notifyVoiceJobFailed(
+  db: Db,
+  job: { targetType: string; targetId: number },
+  errorKind: string,
+  detail: string,
+): Promise<void> {
+  let what = "音声生成";
+  if (job.targetType === "dm") {
+    const rows = await db.select().from(schema.characters).where(eq(schema.characters.id, job.targetId));
+    what = `${rows[0]?.displayName ?? "（削除済みのキャラクター）"}（1対1）の音声生成`;
+  } else if (job.targetType === "group") {
+    const rows = await db.select().from(schema.groups).where(eq(schema.groups.id, job.targetId));
+    what = `グループ「${rows[0]?.name ?? "（削除済みのグループ）"}」の音声生成`;
+  } else if (job.targetType === "novel") {
+    const rows = await db.select().from(schema.novels).where(eq(schema.novels.id, job.targetId));
+    what = `小説「${rows[0]?.title || "（タイトル未定）"}」の音声生成`;
+  }
+  await notifyErrorStopped(db, {
+    key: `voice:${job.targetType}:${job.targetId}:${errorKind}`,
+    what,
+    reason: errorKind,
+    detail,
+    hint: "画面の再試行ボタンからやり直せます。",
+    dedupeWindowMs: 30 * 60 * 1000,
+  });
+}
+
 /** 取得期限を過ぎた running を pending へ戻す（試行上限で failed）。 */
 export async function reclaimStaleVoiceJobs(db: Db): Promise<void> {
   const stale = await db
@@ -2691,10 +2828,14 @@ export async function reclaimStaleVoiceJobs(db: Db): Promise<void> {
     );
   for (const job of stale) {
     if (job.attempts >= VOICE_MAX_ATTEMPTS) {
-      await db
+      const failed = await db
         .update(schema.voiceJobs)
         .set({ ...VOICE_JOB_TERMINAL_SCRUB, status: "failed", errorKind: "timeout", errorDetail: "音声生成が時間内に完了しませんでした", finishedAt: new Date() })
-        .where(and(eq(schema.voiceJobs.id, job.id), eq(schema.voiceJobs.status, "running")));
+        .where(and(eq(schema.voiceJobs.id, job.id), eq(schema.voiceJobs.status, "running")))
+        .returning({ id: schema.voiceJobs.id });
+      if (failed.length) {
+        await notifyVoiceJobFailed(db, job, "timeout", "音声生成が時間内に完了しませんでした");
+      }
     } else {
       await db
         .update(schema.voiceJobs)

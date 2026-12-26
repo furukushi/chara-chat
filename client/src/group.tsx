@@ -1,3 +1,5 @@
+import { clearHomeSnapshots } from "./list-snapshot";
+import { useHistoryRange, useOlderMessages } from "./history-window";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
@@ -18,7 +20,7 @@ import { errMsg, FIELDS, sortCharactersBy, useLockBodyScroll, formatClock, loudB
 import type { CharacterSettingsTarget, GroupState, CharacterItem } from "./shared";
 import { groupIntoSegments, SegmentBand, NewMessageDivider, ExportSheet, ConfirmSheet, SheetHeader, TopActionBar } from "./sheets";
 import { Avatar, CharacterCheckList, SelectedCharacterIcons, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice, LoadingIndicator, SendAutoButton } from "./widgets";
-import { ChatVoiceSettingsSheet, VoiceAllPlayBar, VoiceBatchBar, VoiceBubbleButton, useVoiceState } from "./voice";
+import { ChatVoiceSettingsSheet, VoiceAllPlayBar, VoiceBatchBar, VoiceBubbleButton, useVoiceState, voiceSkeletonBatchIds } from "./voice";
 import { AutoplayConfirmDialog, RevealBodyText, TypingIndicator, VoiceGeneratingBanner, useMessageReveal } from "./reveal";
 
 
@@ -1033,9 +1035,10 @@ function GroupComposer({
 export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; unreadFromSeq: number | null; back: () => void }) {
   const queryClient = useQueryClient();
   useLockBodyScroll();
+  const range = useHistoryRange();
   const state = useQuery({
     queryKey: ["group", groupId],
-    queryFn: () => api.getGroupState({ group_id: groupId, device_key: deviceKey() }),
+    queryFn: () => api.getGroupState({ ...range.current, group_id: groupId, device_key: deviceKey() }),
     // 返信の到着はサーバ側の無効化ではなく定期再取得で拾う
     // （無効化のたびに再読み込みされる症状のため）。返信待ちと
     // 音声自動生成の表示保留中は短くする。
@@ -1067,7 +1070,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   const [showFlavors, setShowFlavors] = useState(false);
   const [showGroupAutoTopic, setShowGroupAutoTopic] = useState(false);
   const [showVoiceSettings, setShowVoiceSettings] = useState(false);
-  const voice = useVoiceState("group", groupId);
+  const voice = useVoiceState("group", groupId, state.data?.messages[0]?.seq);
   const [reviewMode, setReviewMode] = useState(false);
   const [selectedReviewId, setSelectedReviewId] = useState<number | null>(null);
   const [reviewError, setReviewError] = useState("");
@@ -1093,6 +1096,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   // バッチ削除の確認ダイアログの対象と、削除範囲の件数（表示用に押下時点で数える）。
   const [deleteSheet, setDeleteSheet] = useState<{ requestId: number; messageCount: number; batchCount: number; hasActive: boolean } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const older = useOlderMessages(range, scrollRef, state.data, state.isFetching, state.refetch);
   const dividerRef = useRef<HTMLDivElement | null>(null);
   const initialScrollDoneRef = useRef(false);
   const prevMsgCountRef = useRef(0);
@@ -1171,6 +1175,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
   const del = useMutation({
     mutationFn: async () => await api.deleteGroup({ group_id: groupId }),
     onSuccess: () => {
+      clearHomeSnapshots();
       queryClient.invalidateQueries({ queryKey: ["home"] });
       back();
     },
@@ -1241,8 +1246,23 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
     }
   };
   const groupSegments = groupIntoSegments(data?.messages ?? []);
-  // SE再生の刻み（区切り記号の後はSE間隔の3倍・文字送り表示）と読み上げ再生の文字送り（70ms間隔）用に本文を引く。
+  // SE再生の刻み（区切り記号の後はSE間隔の3倍・文字送り表示）と読み上げ再生の文字送り（約54ms間隔）用に本文を引く。
   const voiceBodies = new Map((data?.messages ?? []).map((m) => [m.id, m.body]));
+  // 音声状態が届くまでの間、再生ボタンが出る見込みの吹き出し・
+  // 連続再生バーはスケルトンで同じ大きさの枠を確保し、ボタンが
+  // 遅れて出てもスクロール位置がずれないようにする。
+  const voiceButtonIds = new Set(data?.voice_button_message_ids ?? []);
+  const voiceLoading = voice.query.isPending;
+  const voiceSkeletonBatches = voiceSkeletonBatchIds(
+    (data?.messages ?? []).map((m) => ({
+      id: m.id,
+      requestId: m.request_id,
+      selfTyped:
+        (m.kind === "user" && !m.ai_authored && !m.is_topic) ||
+        (m.kind === "character" && m.user_authored),
+    })),
+    voiceButtonIds,
+  );
   // 自動レビュー: 1対1と同じく、その回の生成バッチの最後の発言の後ろに
   // 「レビュー結果」ボタンを置く（表示はその回に自動レビューが走ったか
   // どうかだけで決まり、現在の ON/OFF には連動しない）。
@@ -1371,12 +1391,21 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
       markGroupReadMutate(visibleUptoSeq);
     }
   }, [visibleUptoSeq, markGroupReadMutate]);
+  const newestVisibleSeq = useMemo(() => {
+    let max = 0;
+    for (const m of data?.messages ?? []) {
+      if (!reveal.hiddenIds.has(m.id) && m.seq > max) max = m.seq;
+    }
+    return max;
+  }, [data?.messages, reveal.hiddenIds]);
+  const prevNewestSeqRef = useRef(0);
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || !state.data) return;
     if (!initialScrollDoneRef.current) {
       initialScrollDoneRef.current = true;
       prevMsgCountRef.current = visibleCount;
+      prevNewestSeqRef.current = newestVisibleSeq;
       if (unreadFromSeq != null && dividerRef.current) {
         const target = dividerRef.current;
         const delta = target.getBoundingClientRect().top - el.getBoundingClientRect().top;
@@ -1386,13 +1415,15 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
       el.scrollTop = el.scrollHeight;
       return;
     }
-    if (visibleCount !== prevMsgCountRef.current || showTyping) {
-      prevMsgCountRef.current = visibleCount;
+    const grewAtBottom = newestVisibleSeq > prevNewestSeqRef.current;
+    prevMsgCountRef.current = visibleCount;
+    prevNewestSeqRef.current = newestVisibleSeq;
+    if (grewAtBottom || showTyping) {
       if (el.scrollHeight - el.scrollTop - el.clientHeight < 480) {
         el.scrollTop = el.scrollHeight;
       }
     }
-  }, [visibleCount, showTyping, state.data, unreadFromSeq]);
+  }, [visibleCount, newestVisibleSeq, showTyping, state.data, unreadFromSeq]);
   // なりきり中のキャラ（未設定・削除済みの場合は null）。
   const roleplayMember =
     data && data.roleplay_character_id != null ? memberById.get(data.roleplay_character_id) ?? null : null;
@@ -1467,25 +1498,22 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
           <div className="mt-2 flex flex-wrap items-center gap-2">
             {/* 参加者一覧には現在の参加者だけを出す。元参加者は
                 members に過去発言の名前・画像の参照用として含まれているだけで、
-                ここには表示しない。参加者が5人以上の時は画面を圧迫しないよう
-                アイコンだけの表示にする（名前は title で残す）。 */}
+                ここには表示しない。人数によらずアイコンだけの表示にする
+                （名前は title で残す）。 */}
             {(() => {
               const currentMembers = data.members.filter((m) => m.in_group);
-              const iconOnly = currentMembers.length >= 5;
               return currentMembers.map((m) => (
                 <span
                   key={m.character_id}
                   title={m.display_name}
-                  // アイコンだけの時は右余白も左・上下と同じ1（4px）にする。
+                  // 右余白も左・上下と同じ1（4px）にする。
                   // 広いと名前があった場所のセル地がアイコン右に少し見える。
                   // 実効レベルバッジが出る時だけ、文字の右に余白を残す。
                   className={`flex items-center gap-1.5 rounded-full py-1 pl-1 text-xs font-bold ${
-                    !iconOnly
-                      ? "pr-3"
-                      : (m.friendliness_override !== null || m.tone_override !== null) &&
-                          (m.effective_friendliness !== 3 || m.effective_tone !== 3)
-                        ? "pr-2"
-                        : "pr-1"
+                    (m.friendliness_override !== null || m.tone_override !== null) &&
+                    (m.effective_friendliness !== 3 || m.effective_tone !== 3)
+                      ? "pr-2"
+                      : "pr-1"
                   }`}
                   style={{ background: "var(--surface)", color: m.present ? "var(--text)" : "var(--dim)" }}
                 >
@@ -1505,7 +1533,6 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                     menuAnchorId={`group-char-icon-chip-${m.character_id}`}
                     menuExpanded={iconMenu?.anchorId === `group-char-icon-chip-${m.character_id}`}
                   />
-                  {!iconOnly && <>{m.display_name}{!m.present ? T.group.deletedSuffix : ""}</>}
                   {/* メンバー別の上書きがあるキャラは、アイコンの横に実効レベルを
                       [友:3 ト:3] の簡潔表示で出す。
                       値 3 の項目はバッジ側で出さず、両方 3 ならバッジ自体が
@@ -1603,7 +1630,12 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
       )}
 
 
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-none py-3" style={{ touchAction: "pan-y" }}>
+      <div ref={scrollRef} onScroll={older.onScroll} className="min-h-0 flex-1 overflow-y-auto overscroll-none py-3" style={{ touchAction: "pan-y", overflowAnchor: "none" }}>
+        {data?.has_older && (
+          <button type="button" className="mx-auto block px-4 py-2 text-sm" disabled={state.isFetching} onClick={older.load}>
+            以前のメッセージを読み込む
+          </button>
+        )}
         {state.isPending && <LoadingIndicator label={T.common.loadingChat} className="flex h-full flex-col items-center justify-center gap-3" />}
         {state.error && <p className="py-8 text-center text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>}
         {data && data.messages.length === 0 && (
@@ -1612,13 +1644,18 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
           </p>
         )}
         {/* 「最初から全て連続再生」はチャットの一番上（古い側）に置く。 */}
-        {data && (
-          <VoiceAllPlayBar targetKind="group" targetId={groupId} state={voice.data} bodies={voiceBodies} chat={voiceChatInfo} />
+        {data && !data.has_older && (
+          <VoiceAllPlayBar targetKind="group" targetId={groupId} state={voice.data} bodies={voiceBodies} chat={voiceChatInfo} skeleton={voiceLoading && voiceButtonIds.size > 0} />
         )}
         <div className="flex flex-col">
           {groupSegments.map((seg, segIndex) => (
             <Fragment key={seg.segmentNo}>
-              {segIndex > 0 && <SegmentBand date={seg.date} />}
+              {/* 日時の帯は、その区間の発言が1つでも出てから出す。
+                  自動再生・文字送りで区間の発言が全て順番待ちの間は、
+                  次の日付だけ先に見えないようにする。 */}
+              {segIndex > 0 && seg.messages.some((m) => !hiddenIds.has(m.id)) && (
+                <SegmentBand date={seg.date} />
+              )}
               <div
                 className={`relative z-10 flex flex-col gap-3 px-4 py-3 ${segIndex > 0 ? "rounded-t-3xl" : ""} ${segIndex < groupSegments.length - 1 ? "rounded-b-3xl" : ""}`}
                 style={{ background: "var(--segment)" }}
@@ -1645,6 +1682,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                   requestId={m.request_id}
                   bodies={voiceBodies}
                   chat={voiceChatInfo}
+                  skeleton={voiceLoading && voiceSkeletonBatches.has(m.request_id)}
                 />
               ) : null;
             // 再生成ボタン: レビューモードの時だけ、バッチの
@@ -1719,7 +1757,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                     </div>
                     <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{T.group.topicTime(formatClock(m.created_at))}</span>
                     {/* 自分の声: 全体ONの時だけ item が付く。 */}
-                    <VoiceBubbleButton targetKind="group" targetId={groupId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} align="right" voiceOff={voice.data?.resolved_mode === "off"} chat={voiceChatInfo} />
+                    <VoiceBubbleButton targetKind="group" targetId={groupId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} align="right" voiceOff={voice.data?.resolved_mode === "off"} skeleton={voiceLoading && voiceButtonIds.has(m.id)} chat={voiceChatInfo} />
                     {m.id === cancelTargetId && (
                       <CancelSendButton onCancel={() => cancelSend.mutate()} pending={cancelSend.isPending} />
                     )}
@@ -1739,7 +1777,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                       <RevealBodyText playKey={`group:${groupId}:${m.id}`} body={m.body} />
                     </p>
                   </div>
-                  <VoiceBubbleButton targetKind="group" targetId={groupId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} align="center" voiceOff={voice.data?.resolved_mode === "off"} chat={voiceChatInfo} />
+                  <VoiceBubbleButton targetKind="group" targetId={groupId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} align="center" voiceOff={voice.data?.resolved_mode === "off"} skeleton={voiceLoading && voiceButtonIds.has(m.id)} chat={voiceChatInfo} />
                   {autoReviewBtn}
                   {voiceBatchBar}
                 </Fragment>
@@ -1831,7 +1869,7 @@ export function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; u
                   {/* なりきり発言はキャラの発言として、なりきったキャラの
                       音声設定で生成・再生できる。自分の声の
                       ON/OFFにはよらない。 */}
-                  <VoiceBubbleButton targetKind="group" targetId={groupId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} voiceOff={voice.data?.resolved_mode === "off"} chat={voiceChatInfo} />
+                  <VoiceBubbleButton targetKind="group" targetId={groupId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} voiceOff={voice.data?.resolved_mode === "off"} skeleton={voiceLoading && voiceButtonIds.has(m.id)} chat={voiceChatInfo} />
                   {reviewedMessageIds.has(m.id) && (
                     <MessageReviewHistoryButton onOpen={() => setReviewMessageId(m.id)} />
                   )}

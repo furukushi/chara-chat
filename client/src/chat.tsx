@@ -1,3 +1,4 @@
+import { useHistoryRange, useOlderMessages } from "./history-window";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
@@ -15,7 +16,7 @@ import { useLockBodyScroll, errMsg, formatClock, loudBubbleClass, FIELDS, isTouc
 import type { ChatState } from "./shared";
 import { groupIntoSegments, SegmentBand, NewMessageDivider, ExportSheet, ConfirmSheet } from "./sheets";
 import { Avatar, RequestBanner, TopicCard, CancelSendButton, DismissibleNotice, LoadingIndicator, SendAutoButton } from "./widgets";
-import { ChatVoiceSettingsSheet, VoiceAllPlayBar, VoiceBatchBar, VoiceBubbleButton, useVoiceState } from "./voice";
+import { ChatVoiceSettingsSheet, VoiceAllPlayBar, VoiceBatchBar, VoiceBubbleButton, useVoiceState, voiceSkeletonBatchIds } from "./voice";
 import { AutoplayConfirmDialog, RevealBodyText, TypingIndicator, VoiceGeneratingBanner, useMessageReveal } from "./reveal";
 
 
@@ -106,9 +107,10 @@ function ChatComposer({
 export function ChatView({ characterId, unreadFromSeq, back }: { characterId: number; unreadFromSeq: number | null; back: () => void }) {
   const queryClient = useQueryClient();
   useLockBodyScroll();
+  const range = useHistoryRange();
   const state = useQuery({
     queryKey: ["chat", characterId],
-    queryFn: () => api.getChatState({ character_id: characterId, device_key: deviceKey() }),
+    queryFn: () => api.getChatState({ ...range.current, character_id: characterId, device_key: deviceKey() }),
     // 返信の到着はサーバ側の無効化ではなく定期再取得で拾う
     // （無効化のたびに再読み込みされる症状のため）。返信待ちと
     // 音声自動生成の表示保留中は短くする。
@@ -132,7 +134,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   const [chatMenuAnchor, setChatMenuAnchor] = useState<PopoverAnchor | null>(null);
   const [showChatAutoTopic, setShowChatAutoTopic] = useState(false);
   const [showVoiceSettings, setShowVoiceSettings] = useState(false);
-  const voice = useVoiceState("chat", characterId);
+  const voice = useVoiceState("chat", characterId, state.data?.messages[0]?.seq);
   const [showExport, setShowExport] = useState(false);
   const [showFlavors, setShowFlavors] = useState(false);
   const [reviewMode, setReviewMode] = useState(false);
@@ -153,6 +155,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
   // バッチ削除の確認ダイアログの対象と、削除範囲の件数（表示用に押下時点で数える）。
   const [deleteSheet, setDeleteSheet] = useState<{ requestId: number; messageCount: number; batchCount: number; hasActive: boolean } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const older = useOlderMessages(range, scrollRef, state.data, state.isFetching, state.refetch);
   const dividerRef = useRef<HTMLDivElement | null>(null);
   const initialScrollDoneRef = useRef(false);
   const prevMsgCountRef = useRef(0);
@@ -303,8 +306,21 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
     }
   };
   const chatSegments = groupIntoSegments(data?.messages ?? []);
-  // SE再生の刻み（区切り記号の後はSE間隔の3倍・文字送り表示）と読み上げ再生の文字送り（70ms間隔）用に本文を引く。
+  // SE再生の刻み（区切り記号の後はSE間隔の3倍・文字送り表示）と読み上げ再生の文字送り（約54ms間隔）用に本文を引く。
   const voiceBodies = new Map((data?.messages ?? []).map((m) => [m.id, m.body]));
+  // 音声状態が届くまでの間、再生ボタンが出る見込みの吹き出し・
+  // 連続再生バーはスケルトンで同じ大きさの枠を確保し、ボタンが
+  // 遅れて出てもスクロール位置がずれないようにする。
+  const voiceButtonIds = new Set(data?.voice_button_message_ids ?? []);
+  const voiceLoading = voice.query.isPending;
+  const voiceSkeletonBatches = voiceSkeletonBatchIds(
+    (data?.messages ?? []).map((m) => ({
+      id: m.id,
+      requestId: m.request_id,
+      selfTyped: m.speaker === "user" && !m.is_topic,
+    })),
+    voiceButtonIds,
+  );
   // 区間フレーム内の発言描画で使うキャラ情報。発言がある時点で data は必ずある。
   const chatCharacter = data?.character;
   // 再生中セル（画面下）へ出す対象チャット。
@@ -373,12 +389,21 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
       markChatReadMutate(visibleUptoSeq);
     }
   }, [visibleUptoSeq, markChatReadMutate]);
+  const newestVisibleSeq = useMemo(() => {
+    let max = 0;
+    for (const m of data?.messages ?? []) {
+      if (!reveal.hiddenIds.has(m.id) && m.seq > max) max = m.seq;
+    }
+    return max;
+  }, [data?.messages, reveal.hiddenIds]);
+  const prevNewestSeqRef = useRef(0);
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || !state.data) return;
     if (!initialScrollDoneRef.current) {
       initialScrollDoneRef.current = true;
       prevMsgCountRef.current = visibleCount;
+      prevNewestSeqRef.current = newestVisibleSeq;
       // 「新着」区切りがある時は、開いた直後に区切りの位置が見えるようにする。
       if (unreadFromSeq != null && dividerRef.current) {
         const target = dividerRef.current;
@@ -389,14 +414,16 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
       el.scrollTop = el.scrollHeight;
       return;
     }
-    if (visibleCount !== prevMsgCountRef.current || showTyping) {
-      prevMsgCountRef.current = visibleCount;
-      // 下端付近を見ている時だけ、新着・「…」に合わせて下へ送る。
+    const grewAtBottom = newestVisibleSeq > prevNewestSeqRef.current;
+    prevMsgCountRef.current = visibleCount;
+    prevNewestSeqRef.current = newestVisibleSeq;
+    if (grewAtBottom || showTyping) {
+      // 下端付近を見ている時だけ、新着・「…」に合わせて下へ送る（上への履歴遡りでは動かさない）。
       if (el.scrollHeight - el.scrollTop - el.clientHeight < 480) {
         el.scrollTop = el.scrollHeight;
       }
     }
-  }, [visibleCount, showTyping, state.data, unreadFromSeq]);
+  }, [visibleCount, newestVisibleSeq, showTyping, state.data, unreadFromSeq]);
   // 自動レビュー: その回の生成バッチ（request_id が同じ生成発言の並び）の
   // 最後の発言の後ろに「レビュー結果」ボタンを置く。表示の有無は、その回に
   // 自動レビューが走ったかどうかだけで決まる（現在の ON/OFF には連動しない）。
@@ -535,7 +562,12 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
       )}
 
 
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-none py-3" style={{ touchAction: "pan-y" }}>
+      <div ref={scrollRef} onScroll={older.onScroll} className="min-h-0 flex-1 overflow-y-auto overscroll-none py-3" style={{ touchAction: "pan-y", overflowAnchor: "none" }}>
+        {data?.has_older && (
+          <button type="button" className="mx-auto block px-4 py-2 text-sm" disabled={state.isFetching} onClick={older.load}>
+            以前のメッセージを読み込む
+          </button>
+        )}
         {state.isPending && <LoadingIndicator label={T.common.loadingChat} className="flex h-full flex-col items-center justify-center gap-3" />}
         {state.error && <p className="py-8 text-center text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>}
         {data && data.messages.length === 0 && (
@@ -545,13 +577,18 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
           </p>
         )}
         {/* 「最初から全て連続再生」はチャットの一番上（古い側）に置く。 */}
-        {data && (
-          <VoiceAllPlayBar targetKind="chat" targetId={characterId} state={voice.data} bodies={voiceBodies} chat={voiceChatInfo} />
+        {data && !data.has_older && (
+          <VoiceAllPlayBar targetKind="chat" targetId={characterId} state={voice.data} bodies={voiceBodies} chat={voiceChatInfo} skeleton={voiceLoading && voiceButtonIds.size > 0} />
         )}
         <div className="flex flex-col">
           {chatSegments.map((seg, segIndex) => (
             <Fragment key={seg.segmentNo}>
-              {segIndex > 0 && <SegmentBand date={seg.date} />}
+              {/* 日時の帯は、その区間の発言が1つでも出てから出す。
+                  自動再生・文字送りで区間の発言が全て順番待ちの間は、
+                  次の日付だけ先に見えないようにする。 */}
+              {segIndex > 0 && seg.messages.some((m) => !hiddenIds.has(m.id)) && (
+                <SegmentBand date={seg.date} />
+              )}
               <div
                 className={`relative z-10 flex flex-col gap-3 px-4 py-3 ${segIndex > 0 ? "rounded-t-3xl" : ""} ${segIndex < chatSegments.length - 1 ? "rounded-b-3xl" : ""}`}
                 style={{ background: "var(--segment)" }}
@@ -620,7 +657,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
                 <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{formatClock(m.created_at)}</span>
                 {/* 自分の声: 全体ONの時だけ item が付き、
                     自分で打ったテキストも生成・再生できる。 */}
-                <VoiceBubbleButton targetKind="chat" targetId={characterId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} align="right" voiceOff={voice.data?.resolved_mode === "off"} chat={voiceChatInfo} />
+                <VoiceBubbleButton targetKind="chat" targetId={characterId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} align="right" voiceOff={voice.data?.resolved_mode === "off"} skeleton={voiceLoading && voiceButtonIds.has(m.id)} chat={voiceChatInfo} />
                 {m.id === cancelTargetId && (
                   <CancelSendButton onCancel={() => cancelSend.mutate()} pending={cancelSend.isPending} />
                 )}
@@ -659,7 +696,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
                     </div>
                   )}
                   <span className="mt-0.5 text-xs" style={{ color: "var(--dim)" }}>{formatClock(m.created_at)}</span>
-                  <VoiceBubbleButton targetKind="chat" targetId={characterId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} voiceOff={voice.data?.resolved_mode === "off"} chat={voiceChatInfo} />
+                  <VoiceBubbleButton targetKind="chat" targetId={characterId} messageId={m.id} item={voice.byMessage.get(m.id)} body={m.body} voiceOff={voice.data?.resolved_mode === "off"} skeleton={voiceLoading && voiceButtonIds.has(m.id)} chat={voiceChatInfo} />
                   {reviewedMessageIds.has(m.id) && (
                     <MessageReviewHistoryButton onOpen={() => setReviewMessageId(m.id)} />
                   )}
@@ -677,6 +714,7 @@ export function ChatView({ characterId, unreadFromSeq, back }: { characterId: nu
                   requestId={m.request_id}
                   bodies={voiceBodies}
                   chat={voiceChatInfo}
+                  skeleton={voiceLoading && voiceSkeletonBatches.has(m.request_id)}
                 />
               )}
             </Fragment>

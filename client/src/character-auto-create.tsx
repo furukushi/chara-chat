@@ -5,10 +5,11 @@ import type { ApiResponse } from "./api";
 import { TEXTS as T } from "./display-texts";
 import { FIELDS, errMsg, labelFrom } from "./shared";
 import { CharacterAutoCreateForm } from "./character-auto-form";
-import { ConfirmSheet, SheetHeader, useBackdropClose } from "./sheets";
+import { ConfirmSheet, SendingOverlay, SheetHeader, useBackdropClose } from "./sheets";
 import { CharacterDraftEditForm } from "./settings-form";
 import { formatDateTime } from "./review";
 import { CollapsibleFrame } from "./widgets";
+import { listSnapshotInitialData, usePersistListSnapshot } from "./list-snapshot";
 
 // キャラクター自動作成の画面部品。
 // - CharacterCreateCells: 一覧上部の状態セルと、押した時の詳細・確認シート
@@ -17,7 +18,8 @@ import { CollapsibleFrame } from "./widgets";
 // ここで扱う。生成は仲介（Muse）が行い、その後に全体設定のAIが
 // 設定を見直してから確認待ちになる。
 
-type DraftListItem = ApiResponse<typeof api, "listCharacterCreateDrafts">["drafts"][number];
+type DraftList = ApiResponse<typeof api, "listCharacterCreateDrafts">;
+type DraftListItem = DraftList["drafts"][number];
 type DraftDetail = ApiResponse<typeof api, "getCharacterCreateDraft">;
 
 function cellText(d: DraftListItem): string {
@@ -58,7 +60,13 @@ export function CharacterCreateCells() {
     queryKey: ["characterCreateDrafts"],
     queryFn: () => api.listCharacterCreateDrafts({}),
     refetchInterval: 10000,
+    // 一覧へ戻った時に前回の作成中・確認待ちセルを即表示し、裏で取り直す。
+    ...listSnapshotInitialData<DraftList>(
+      "character-create-drafts",
+      (v) => !!v && typeof v === "object" && Array.isArray((v as DraftList).drafts),
+    ),
   });
+  usePersistListSnapshot("character-create-drafts", q.data);
   const drafts = q.data?.drafts ?? [];
   if (drafts.length === 0 && openId === null) return null;
   return (
@@ -121,9 +129,10 @@ function DetailRow({ label, value }: { label: string; value: string }) {
  * 一人称・一般的な二人称・話し方・話し方の補足規則・挨拶の例・
  * 他キャラとの関係・特徴の出やすさ・反応・振る舞いの特徴・
  * 行動・態度の補足（profile.ts の設定本文＋character-relations.ts の
- * 関係節と対応）。生成対象外（テーマカラー・参考リンク・
- * 参考リンクのまとめ・参考動画URL）は末尾に「表示・参考資料」と
- * 区別して出す。関係が無いキャラでは関係の欄自体を出さない。 */
+ * 関係節と対応）。テーマカラーは設定フォームと同じく挨拶の例の下に
+ * 出し、生成対象外の参考資料（参考リンク・参考リンクのまとめ・
+ * 参考動画URL）は末尾に「参考資料」と区別して出す。関係が無い
+ * キャラでは関係の欄自体を出さない。 */
 function DraftProfileDetail({ form }: { form: NonNullable<DraftDetail["form"]> }) {
   const E = T.settingsEdit;
   const relations = (form.character_relations ?? []).filter(
@@ -131,7 +140,6 @@ function DraftProfileDetail({ form }: { form: NonNullable<DraftDetail["form"]> }
   );
   const traits = form.traits.filter((tr) => tr.label.trim());
   const hasReference =
-    !!form.theme_color ||
     form.background_links.some((l) => l.trim()) ||
     !!form.link_summary.trim() ||
     form.video_urls.some((l) => l.trim());
@@ -162,6 +170,19 @@ function DraftProfileDetail({ form }: { form: NonNullable<DraftDetail["form"]> }
       <DetailRow label={E.labelSpeechStyle} value={form.speech_style} />
       <DetailRow label={E.labelSpeechMemo} value={form.speech_memo} />
       <DetailRow label={E.labelGreeting} value={form.greeting} />
+      {form.theme_color && (
+        <div className="mt-3">
+          <p className="text-xs font-bold" style={{ color: "var(--dim)" }}>{E.labelThemeColor}</p>
+          <p className="mt-0.5 flex items-center gap-2 text-sm" style={{ color: "var(--text)" }}>
+            <span
+              aria-hidden="true"
+              className="inline-block h-4 w-4 shrink-0 rounded-full"
+              style={{ background: form.theme_color, border: "1px solid var(--border)" }}
+            />
+            {form.theme_color}
+          </p>
+        </div>
+      )}
       {relations.length > 0 && (
         <div className="mt-3">
           <p className="text-xs font-bold" style={{ color: "var(--dim)" }}>{E.sectionRelations}</p>
@@ -221,19 +242,6 @@ function DraftProfileDetail({ form }: { form: NonNullable<DraftDetail["form"]> }
               {E.tagNotForGeneration}
             </span>
           </p>
-          {form.theme_color && (
-            <div className="mt-3">
-              <p className="text-xs font-bold" style={{ color: "var(--dim)" }}>{E.labelThemeColor}</p>
-              <p className="mt-0.5 flex items-center gap-2 text-sm" style={{ color: "var(--text)" }}>
-                <span
-                  aria-hidden="true"
-                  className="inline-block h-4 w-4 shrink-0 rounded-full"
-                  style={{ background: form.theme_color, border: "1px solid var(--border)" }}
-                />
-                {form.theme_color}
-              </p>
-            </div>
-          )}
           <DetailRow label={E.labelLinks} value={form.background_links.join("\n")} />
           <DetailRow label={E.labelLinkSummary} value={form.link_summary} />
           <DetailRow label={E.labelVideoUrls} value={form.video_urls.join("\n")} />
@@ -616,6 +624,7 @@ function CharacterCreateDraftSheet({
           onCancel={() => setConfirm(null)}
         />
       )}
+      {rereview.isPending && <SendingOverlay label={T.characterAutoCreate.rereviewSending} />}
     </div>
   );
 }

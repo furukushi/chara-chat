@@ -1,7 +1,8 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { TEXTS as T } from "./display-texts";
+import { formatElapsed, useNow } from "./shared";
 
 
 /** ウィンドウ外（背景オーバーレイ）を押して閉じる処理の共通部品。
@@ -35,6 +36,56 @@ export function useBackdropClose(onClose: () => void) {
       onClose();
     },
   };
+}
+
+/** 送信中表示。送信している間だけ描画する（呼び出し側が送信中かどうかで
+ * 出し分ける）。画面全体を覆って戻る・閉じる等の操作を受け付けず、
+ * 送信アニメーション（…）と経過時間を表示する。キャラ自動作成の
+ * 送信中表示と同じ形で、レビュー・整理・再レビュー等の送信でも共用する。
+ * 表示が始まったらフォーカスを移し、入力欄のキーボードを閉じる
+ * （表示の裏で入力が続かないようにする）。 */
+export function SendingOverlay({ label }: { label: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [startedAt] = useState(() => Date.now());
+  const now = useNow(true);
+  const elapsedSec = Math.max(0, Math.floor((now - startedAt) / 1000));
+  useEffect(() => {
+    ref.current?.focus();
+  }, []);
+  return (
+    <div
+      ref={ref}
+      tabIndex={-1}
+      role="alertdialog"
+      aria-modal="true"
+      aria-label={label}
+      aria-busy="true"
+      className="loading-fade fixed inset-0 z-[70] flex touch-none items-center justify-center px-4 outline-none"
+      style={{ background: "rgba(0, 0, 0, 0.55)" }}
+      onClick={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <div
+        className="flex w-full max-w-xs flex-col items-center gap-3 rounded-3xl px-5 py-6 text-center"
+        style={{ background: "var(--surface)", color: "var(--text)" }}
+      >
+        <span className="loading-dots" aria-hidden="true">
+          <span />
+          <span />
+          <span />
+        </span>
+        <p className="text-base font-bold" role="status">
+          {label}
+          <span className="ml-2 text-sm tabular-nums" style={{ color: "var(--dim)" }}>
+            {formatElapsed(elapsedSec)}
+          </span>
+        </p>
+        <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+          {T.common.sendingNote}
+        </p>
+      </div>
+    </div>
+  );
 }
 
 /** チャット画面内の「新着」区切り。未読の先頭発言の直前に置く。 */

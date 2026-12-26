@@ -98,7 +98,7 @@ parts.push(`「外見の特徴」\n${appearance.map((e) => `${e.key}: ${e.value}
 // background.link_summary は参考リンクのまとめ（アバター管理側で
 // リンクから作られるメモ）であり、人物設定の補足ではないため
 // 生成本文には入れない。保持JSON内の既存値はそのまま残し、
-// フォームの表示・参考資料で確認・編集できる。
+// フォームの参考資料で確認・編集できる。
 const relationParts: (string | null)[] = [];
 relationParts.push(section("利用者との関係", bg["user_relationship"]));
 relationParts.push(section("利用者の呼び方", profile["call_user_as"]));

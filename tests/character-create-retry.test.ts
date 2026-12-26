@@ -48,7 +48,7 @@ test("最初の生成でテーマカラーを指定させ、見直しでは保�
   });
   assert.match(systemPrompt, /"theme_color": "#rrggbb/);
   assert.match(systemPrompt, /テーマカラー候補がある場合は原則その色/);
-  assert.match(systemPrompt, /画像が無い場合は、公式のイメージカラー/);
+  assert.match(systemPrompt, /画像が無い場合は、公開情報にあるイメージカラー/);
   assert.match(systemPrompt, /人物像・性格・雰囲気から判別して決める/);
   assert.match(userPrompt, /テーマカラー候補がある場合は theme_color に原則その色/);
 

@@ -32,6 +32,7 @@ const characterLightSelect = {
   autoTopicEnabled: schema.characters.autoTopicEnabled,
   autoTopicCount: schema.characters.autoTopicCount,
   voiceMode: schema.characters.voiceMode,
+  settingsUpdatedAt: schema.characters.settingsUpdatedAt,
   sourceImageFile: sql<string | null>`case
     when instr(${schema.characters.sourceJson}, '"images"') > 0
       and json_valid(${schema.characters.sourceJson})
@@ -63,6 +64,7 @@ type CharacterLightRow = {
   autoTopicEnabled: number;
   autoTopicCount: number;
   voiceMode: VoiceMode;
+  settingsUpdatedAt: Date;
   sourceImageFile: string | null;
 };
 
@@ -376,6 +378,7 @@ async function buildCharacterItems(
       category_section_id: null as number | null,
       first_unread_seq: st.firstUnreadSeq,
       last_activity_at: adj ? adj.lastActivityAt : st.lastActivityAt,
+      settings_updated_at: c.settingsUpdatedAt.toISOString(),
       last_message_preview: previewHidden ? "" : st.lastMessagePreview,
       last_message_preview_hidden: previewHidden,
       auto_topic_enabled: c.autoTopicEnabled === 1,
@@ -509,25 +512,25 @@ const groupOut = z.object({
 });
 
 /** 保存済みの一覧表示設定（並び替え）を meta から読む。
- * 旧形式（種類＋昇順／降順）で保存されていた値は、新しい5項目のうち
- * 同じ並びになるものへ読み替える（追加順・降順→新しい順、追加順・
- * 昇順→古い順）。廃止した並び（最近使用した順・五十音順・カテゴリ順の
- * 降順）は、同じ種類の通常の並びへ寄せる。未保存時の既定は古い順
- * （旧形式の既定＝追加順・昇順と同じ）。 */
+ * 項目は更新順（newest）／五十音順／カテゴリ順の3項目で、
+ * 既定は更新順。更新順へ統合して廃止した「最近話した順」
+ * （recent）で保存されていた場合は更新順へ読み替える。廃止した
+ * 「古い順」（oldest）と、旧形式（種類＋昇順／降順）や
+ * 未保存・不明値は既定へ戻す（旧形式の追加順・降順だけは
+ * 更新順と同じ newest として引き継ぐ）。 */
 async function readListPrefs(db: Db): Promise<CharSort> {
   const prefs = await getMetaMany(db, ["pref_char_sort", "pref_char_sort_dir"]);
   const savedSortRaw = prefs.get("pref_char_sort") ?? "";
   if (
     savedSortRaw === "newest" ||
-    savedSortRaw === "oldest" ||
-    savedSortRaw === "recent" ||
     savedSortRaw === "gojuon" ||
     savedSortRaw === "category"
   ) {
     return savedSortRaw;
   }
-  // 旧形式の「追加順」（未保存・不明値も従来は追加順扱い）。
-  return prefs.get("pref_char_sort_dir") === "desc" ? "newest" : "oldest";
+  // 「最近話した順」（recent）は更新順へ統合済みのため読み替える。
+  // それ以外（古い順・旧形式・未保存・不明値）も既定の更新順。
+  return "newest";
 }
 
 const categoriesOut = z.array(
@@ -538,7 +541,7 @@ export const homeActions = {
     description: "キャラ一覧とグループ一覧（未返信数・リクエスト状態・音声生成中かどうかつき）を返します。request_status は一覧セルの状態タグ用で、none / pending（返信待ち）/ processing（生成中）/ polishing（推敲中。生成後に推敲する設定で原文を預かっている間）/ failed（失敗）のいずれかです。voice_generating はそのチャットに生成待ち・生成中の音声仕事が1件でもあれば true で、一覧セルの「音声生成中」タグ表示用です。device_key を渡し、その端末で新しい返信の自動再生がONの場合は、音声自動生成中の返信について last_message_preview を空にし last_message_preview_hidden=true を返します。その間は保留中の返信をまだ出来ていないものとして扱い、unread_count に数えず（新着バッジは出ません）、last_activity_at も保留分を除いた時刻にするため新着順でも前に移動しません。自動再生を切れば保留が解け、バッジと並び順は通常通りに戻ります。",
     request: z.object({ device_key: z.string().max(128).optional() }),
     response: z.object({
-      char_sort: z.enum(["newest", "oldest", "recent", "gojuon", "category"]),
+      char_sort: z.enum(["newest", "gojuon", "category"]),
       categories: categoriesOut,
       characters: z.array(characterOut),
       groups: z.array(groupOut),
@@ -653,12 +656,12 @@ export const homeActions = {
   // 画面がまだ設定を知らないため）。応答には毎回、実効の表示設定と
   // カテゴリ一覧を含める（画面のコントロールを先行表示するため）。
   listHomeCharacters: defineAction({
-    description: "キャラ一覧を最終表示順（検索・カテゴリ絞り込み・お気に入りのみ表示・並び替え適用済み）のまま、offset から limit 人分だけ返します。個人タブの初回表示用で、画面は先頭の20人から順に単位を増やして取得し、届いた分から表示します。favorites_only=true の時はお気に入りのキャラだけに絞ります。各キャラの request_status は一覧セルの状態タグ用で、none / pending（返信待ち）/ processing（生成中）/ polishing（推敲中）/ failed（失敗）のいずれかです。device_key を渡し、その端末で新しい返信の自動再生がONの場合は、音声自動生成中の返信について last_message_preview を空にし last_message_preview_hidden=true を返します。その間は保留中の返信をまだ出来ていないものとして扱い、unread_count に数えず（新着バッジは出ません）、last_activity_at も保留分を除いた時刻にするため新着順でも前に移動しません。自動再生を切れば保留が解け、バッジと並び順は通常通りに戻ります。",
+    description: "キャラ一覧を最終表示順（検索・カテゴリ絞り込み・お気に入りのみ表示・並び替え適用済み）のまま、offset から limit 人分だけ返します。個人タブの初回表示用で、画面は表示ページ（50人）を先頭の8人→残り42人の順に取得し、届いた分から表示します。favorites_only=true の時はお気に入りのキャラだけに絞ります。各キャラの request_status は一覧セルの状態タグ用で、none / pending（返信待ち）/ processing（生成中）/ polishing（推敲中）/ failed（失敗）のいずれかです。device_key を渡し、その端末で新しい返信の自動再生がONの場合は、音声自動生成中の返信について last_message_preview を空にし last_message_preview_hidden=true を返します。その間は保留中の返信をまだ出来ていないものとして扱い、unread_count に数えず（新着バッジは出ません）、last_activity_at も保留分を除いた時刻にするため新着順でも前に移動しません。自動再生を切れば保留が解け、バッジと並び順は通常通りに戻ります。",
     request: z.object({
       device_key: z.string().max(128).optional(),
       offset: z.number().int().min(0).max(100000),
       limit: z.number().int().min(1).max(100),
-      sort: z.enum(["newest", "oldest", "recent", "gojuon", "category"]).optional(),
+      sort: z.enum(["newest", "gojuon", "category"]).optional(),
       search: z.string().max(200).optional(),
       // "all" = 全員 / "none" = 未分類のみ / 数値 = そのカテゴリ（子孫含む）。
       category_filter: z.union([z.literal("all"), z.literal("none"), z.number().int().positive()]).optional(),
@@ -672,7 +675,7 @@ export const homeActions = {
       total: z.number(),
       total_characters: z.number(),
       offset: z.number(),
-      char_sort: z.enum(["newest", "oldest", "recent", "gojuon", "category"]),
+      char_sort: z.enum(["newest", "gojuon", "category"]),
       categories: categoriesOut,
     }),
     privileged: [privileged.checkVoiceAvailability],
@@ -687,6 +690,7 @@ export const homeActions = {
             displayName: schema.characters.displayName,
             isFavorite: schema.characters.isFavorite,
             voiceMode: schema.characters.voiceMode,
+            settingsUpdatedAt: schema.characters.settingsUpdatedAt,
           })
           .from(schema.characters)
           .orderBy(asc(schema.characters.id)),
@@ -694,11 +698,12 @@ export const homeActions = {
         categoryIdsByCharacter(db),
       ]);
       const sort = args.sort ?? prefs;
-      // 最近話した順の時だけ、最終発言時刻の集計を読む。
+      // 更新順の時だけ、最終発言時刻の集計を読む（設定の更新日時と
+      // 比べて新しい方で判定するため）。
       let lastActivityById = new Map<number, string | null>();
       let cachedWithheld: VoiceAutoplayWithheld | null = null;
       let cachedWithheldAdj: Awaited<ReturnType<typeof withheldListAdjustments>> | null = null;
-      if (sort === "recent") {
+      if (sort === "newest") {
         const rows = await db
           .select({
             characterId: schema.messages.characterId,
@@ -736,6 +741,7 @@ export const homeActions = {
         displayName: c.displayName,
         isFavorite: c.isFavorite === 1,
         lastActivityAt: lastActivityById.get(c.id) ?? null,
+        settingsUpdatedAt: c.settingsUpdatedAt.toISOString(),
         categoryIds: catMap.get(c.id) ?? [],
       });
       // カテゴリ順は区画（カテゴリ名の欄）付きの出現列で切る。複数
@@ -856,7 +862,7 @@ export const homeActions = {
       );
       // 音声自動生成中の返信は未着扱い: その時刻では前に移動しないよう、
       // 保留分を除いた最終活動時刻へ差し替える（並び順の確定前に
-      // 全グループ分で判定する。listHomeCharacters の最近話した順と同じ）。
+      // 全グループ分で判定する。listHomeCharacters の更新順と同じ）。
       const withheld = await voiceAutoplayWithheldBatches(ctx, db, {
         deviceKey: args.device_key,
         chats: [],
@@ -978,9 +984,9 @@ export const homeActions = {
   }),
 
   saveListPrefs: defineAction({
-    description: "キャラ一覧の並び替え（新しい順／古い順／最近話した順／五十音順／カテゴリ順）の選択をサーバ側に保存し、次回開いた時も保持します。表示形式は一覧表示のみです。",
+    description: "キャラ一覧の並び替え（更新順／五十音順／カテゴリ順）の選択をサーバ側に保存し、次回開いた時も保持します。更新順は、設定の更新日時（手修正・レビュー適用・再取り込みなどで設定が最後に変わった時刻）と最後に話した日時のうち新しい方が新しいキャラが上です。表示形式は一覧表示のみです。",
     request: z.object({
-      char_sort: z.enum(["newest", "oldest", "recent", "gojuon", "category"]),
+      char_sort: z.enum(["newest", "gojuon", "category"]),
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {

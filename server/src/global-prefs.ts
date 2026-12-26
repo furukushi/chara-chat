@@ -1,6 +1,5 @@
 import { getMetaMany, setMeta } from "./core";
 import type { Db } from "./core";
-import * as schema from "./schema";
 
 // 全体設定のうち、デバイスによらない項目（生成後の
 // 推敲は 追加）。
@@ -8,15 +7,14 @@ import * as schema from "./schema";
 // - グループの自動削除: 既定 OFF（"1" の時だけ ON。壊れた値で勝手に
 // 消えないようにする）
 // - 保持期間: 既定 90日（選択肢は 7 / 30 / 60 / 90 / 180日）
-// - アバター管理との連携: 既定 OFF（既定を
-// ON から OFF へ変更）。ただし既存環境の現在の状態は維持する:
-// 設定が未保存でも既存データ（キャラまたはグループ）がある環境は、
-// 従来どおり連携 ON として扱い、その時点で "1" を明示保存して
-// 固定する。データが無い新規環境は OFF として扱い "0" を保存する
-// （後から手動取り込みでキャラが増えても勝手に ON へ倒れない）。
+// アバター管理との連携に ON/OFF は無い（2026-12-25 廃止）。連携先
+// slug（env-defaults.ts / 環境変数）が設定されていれば、一括
+// 取り込み・カテゴリ反映はボタンを押した時に実行でき、受け口
+// （importCharactersBulk）も閉じない。旧保存値
+// pref_avatar_link_enabled は読まないため、OFF で保存されていた
+// 環境でもそのまま取り込める。
 export const GROUP_AUTO_DELETE_KEY = "pref_group_auto_delete";
 export const GROUP_RETENTION_DAYS_KEY = "pref_group_retention_days";
-export const AVATAR_LINK_KEY = "pref_avatar_link_enabled";
 // 生成後に推敲する: 既定 OFF（"1" の時だけ ON）。
 // ON の時は 1対1・グループ返信の生成後に、同じ生成エンジンで推敲パスを
 // 1回実行し、補正後の最終文を保存する（actions-mediator.ts の
@@ -34,7 +32,6 @@ export const GROUP_RETENTION_DEFAULT_DAYS: GroupRetentionDays = 90;
 export type GlobalPrefs = {
   groupAutoDeleteEnabled: boolean;
   groupRetentionDays: GroupRetentionDays;
-  avatarLinkEnabled: boolean;
   polishAfterGeneration: boolean;
 };
 
@@ -46,44 +43,16 @@ export function normalizeRetentionDays(raw: string | undefined): GroupRetentionD
     : GROUP_RETENTION_DEFAULT_DAYS;
 }
 
-/**
- * 連携設定が未保存の時の既定値の決め方（純関数。検証で直接使えるよう分離）。
- * 既存データがある環境は従来どおり ON、データが無い新規環境は OFF。
- */
-export function defaultAvatarLinkEnabled(hasExistingData: boolean): boolean {
-  return hasExistingData;
-}
-
-/**
- * アバター管理との連携の有効・無効を決める。保存値（"1" / "0"）があれば
- * それが正。未保存の場合は既存データの有無で既定を決め、その値を明示
- * 保存して固定する（既存環境が既定変更で勝手に OFF へ倒れないためと、
- * 新規環境で後からデータが増えても勝手に ON へ倒れないため）。
- */
-async function resolveAvatarLinkEnabled(db: Db, raw: string | undefined): Promise<boolean> {
-  if (raw === "1") return true;
-  if (raw === "0") return false;
-  const [charRows, groupRows] = await Promise.all([
-    db.select({ id: schema.characters.id }).from(schema.characters).limit(1),
-    db.select({ id: schema.groups.id }).from(schema.groups).limit(1),
-  ]);
-  const enabled = defaultAvatarLinkEnabled(charRows.length > 0 || groupRows.length > 0);
-  await setMeta(db, AVATAR_LINK_KEY, enabled ? "1" : "0");
-  return enabled;
-}
-
-/** 全体設定をまとめて読む（meta への1クエリ＋連携未保存時の移行）。 */
+/** 全体設定をまとめて読む（meta への1クエリ）。 */
 export async function readGlobalPrefs(db: Db): Promise<GlobalPrefs> {
   const values = await getMetaMany(db, [
     GROUP_AUTO_DELETE_KEY,
     GROUP_RETENTION_DAYS_KEY,
-    AVATAR_LINK_KEY,
     POLISH_AFTER_GENERATION_KEY,
   ]);
   return {
     groupAutoDeleteEnabled: values.get(GROUP_AUTO_DELETE_KEY) === "1",
     groupRetentionDays: normalizeRetentionDays(values.get(GROUP_RETENTION_DAYS_KEY)),
-    avatarLinkEnabled: await resolveAvatarLinkEnabled(db, values.get(AVATAR_LINK_KEY)),
     polishAfterGeneration: values.get(POLISH_AFTER_GENERATION_KEY) === "1",
   };
 }
@@ -93,24 +62,12 @@ export async function isPolishAfterGenerationEnabled(db: Db): Promise<boolean> {
   return (await readGlobalPrefs(db)).polishAfterGeneration;
 }
 
-/** アバター管理との連携が有効か（既定 OFF、既存データのある環境は ON を維持）。 */
-export async function isAvatarLinkEnabled(db: Db): Promise<boolean> {
-  return (await readGlobalPrefs(db)).avatarLinkEnabled;
-}
-
-export const AVATAR_LINK_DISABLED_MESSAGE =
-  "アバター管理との連携が無効になっています。全体設定で「アバター管理との連携」をONにしてください。";
-
-/** 連携が無効なら、その旨のエラーで拒否する（一括取り込みの受け口用）。 */
-export async function assertAvatarLinkEnabled(db: Db): Promise<void> {
-  if (!(await isAvatarLinkEnabled(db))) throw new Error(AVATAR_LINK_DISABLED_MESSAGE);
-}
-
 /**
  * 連携キック系アクション（requestImport / kickInitialImport /
  * requestCategoryPush）の共通応答。従来の { ok: true } に、開始したか
- * （started）と連携の有効・無効（avatar_link_enabled）を追加した形で、
- * 連携が無効な時は仲介を開始せず started=false と理由文を返す。
+ * （started）を追加した形で、連携先が設定されていない時は仲介を
+ * 開始せず started=false と理由文を返す。avatar_link_enabled は
+ * 連携 ON/OFF 廃止前の呼び出し側との互換用で、常に true。
  * 既存の呼び出し側は ok だけ見ても従来どおり動く。
  */
 export type AvatarLinkKickResult = {
@@ -120,27 +77,17 @@ export type AvatarLinkKickResult = {
   message: string;
 };
 
-export function avatarLinkDisabledResult(): AvatarLinkKickResult {
-  return {
-    ok: true,
-    started: false,
-    avatar_link_enabled: false,
-    message: AVATAR_LINK_DISABLED_MESSAGE,
-  };
-}
-
 export const AVATAR_TOOL_REQUIRED_MESSAGE = "アバター管理ツールが必要です";
 
 /**
- * アバター管理ツールがこの実行環境に無い時の連携キック結果。連携設定
- * 自体は保存値のまま（avatar_link_enabled には保存値を返す）で、
- * 仲介は開始しない。
+ * アバター管理ツール（連携先）がこの実行環境に設定されていない時の
+ * 連携キック結果。仲介は開始しない。
  */
-export function avatarToolUnavailableResult(linkEnabled: boolean): AvatarLinkKickResult {
+export function avatarToolUnavailableResult(): AvatarLinkKickResult {
   return {
     ok: true,
     started: false,
-    avatar_link_enabled: linkEnabled,
+    avatar_link_enabled: true,
     message: AVATAR_TOOL_REQUIRED_MESSAGE,
   };
 }

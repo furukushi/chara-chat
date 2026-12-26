@@ -417,7 +417,7 @@ export const PROMPT_CATALOG: PromptCatalogEntry[] = [
     id: "voice",
     category: "その他",
     title: "音声読み上げ指示",
-    description: "話し方と、本文の記号・語彙で発火する感情付けから、読み上げへの指示を組む。例文は各ルールが発火する形にしてある。",
+    description: "話し方と、本文の記号・語彙で発火する感情付けから、読み上げへの指示を組む。",
     groups: [
       single("target", "対象", [
         { value: "chat", label: "チャット" },
@@ -825,6 +825,7 @@ async function novelPreview(
 function voicePreview(options: Options): PromptPreviewSection[] {
   const emotion = val(options, "emotion", "weak") as VoiceEmotionLevel;
   const isNovel = val(options, "target", "chat") === "novel";
+  // body は感情付けの各ルールを発火させるための内部材料で、画面には出さない。
   const body = isNovel
     ? "地の文の段落。\n「ねえ、聞いて！！ 本当なの？ …うん、そうだよ〜」"
     : "（ささやきながら）（泣きながら）（怒りながら）（照れながら）ねえ、聞いて！！ 本当なの？ …うん、そうだよ〜 www";
@@ -844,7 +845,6 @@ function voicePreview(options: Options): PromptPreviewSection[] {
   return [
     { label: "読み上げ指示", text: instructions },
     { label: "効いた感情付け", text: prepared.styleLabel || "（なし）" },
-    { label: "読み上げ本文（例文）", text: prepared.sentences.join("\n") },
   ];
 }
 

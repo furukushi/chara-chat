@@ -91,7 +91,7 @@ function PromptEntry({ entry }: { entry: CatalogEntry }) {
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
+        className="collapsible-header flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
       >
         <span className="min-w-0">
           <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>

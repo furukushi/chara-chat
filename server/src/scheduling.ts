@@ -75,9 +75,10 @@ async function fireExistingSchedule(ctx: Ctx, db: Db, s: ScheduleRow, slotKey: s
     );
     return null;
   }
-  if (g.roleplayCharacterId != null) {
-    return skip(`グループ「${g.name}」になりきり設定が有効なため、この回は生成しませんでした。`);
-  }
+  // なりきり設定が有効でも発火する。スケジュールによる会話では
+  // なりきり設定を無視し、全参加キャラが通常通り発言する
+  // （自動生成 origin=auto のプロンプト組み立てがなりきりを効かせない。
+  // 議題自動投稿の回も話題への返信として同様に効かせない）。
   // 選び直しの適用ロック中は自動生成しない（ロックは
   // スケジューラの自動生成も従う）。
   if (await isRegenLocked(db, "group", g.id)) {

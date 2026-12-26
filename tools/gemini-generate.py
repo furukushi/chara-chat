@@ -1,46 +1,21 @@
 #!/usr/bin/env python3
-"""Gemini API 生成アダプタ（キャラクターチャット）。
+"""Gemini API で応答を生成し、本文だけを標準出力に返す。
 
-仲介手順（server/src/mediator.ts）から次の形で呼ばれる:
+接続ヘルパーには model、system、prompt をJSONで渡す。
+直接接続では systemInstruction と入力を分ける。検索時の経路とキーの優先順は
+docs/muse-engines.md を参照。キーや代理トークンは出力しない。
 
-    python3 gemini-generate.py --model <モデル名> \
-        --system <system.txt> --user <user.txt> [--web-search] \
-        [--api-key-path <キーファイル>] \
-        [--helper-path <接続ヘルパー>]
-
-- システムプロンプトは Gemini API の systemInstruction へ分離して渡す
-  （ユーザープロンプトと連結しない）。
-- --web-search の時だけ Google 検索グラウンディング
-  （tools: [{"google_search": {}}]）を付ける。付けない時はツール無し。
-- model が "auto" の時は既定モデル（環境変数 CHARA_CHAT_GEMINI_DEFAULT_MODEL、
-  未設定時は gemini-3.8-flash）を使う。
-- 呼び出し経路は2つ。接続ヘルパー（--helper-path / 環境変数
-  CHARA_CHAT_GEMINI_HELPER_PATH で指定。既定パスは無く、
-  未指定時は直接API経路）が在る環境ではそれを優先し、stdin へ {"model","system","prompt"}
-  を渡して生成する（キーはヘルパー側で代理交換され、この
-  アダプタは実キーを読まない）。ヘルパーが無い環境では直接APIを
-  呼ぶ: APIキーは環境変数 GEMINI_API_KEY（次点 GOOGLE_API_KEY）、
-  無ければ --api-key-path / 環境変数
-  CHARA_CHAT_GEMINI_API_KEY_PATH /
-  ~/.config/chara-chat/gemini-api-key のファイルから読む。
-  どちらも無ければ GEMINI_AUTH_ERROR（未設定）で終わる。
-  キーや代理トークンの値は標準出力・標準エラー・例外文へ一切出さない。
-- Web検索（--web-search）は直接API経路でのみ効く。ヘルパー経路は
-  検索指定を受け付けないため、ヘルパーしか無い環境では検索なしで
-  生成する（直接API用のキーも在る場合はそちらを優先する）。
-- 成功時は応答本文だけを標準出力へ出す。失敗時は標準エラーへ
-  分類用の接頭辞付きで1行出し、終了コード1で終わる:
-    GEMINI_AUTH_ERROR ...   キー未設定・無効（仲介は auth_error へ）
-    GEMINI_RATE_LIMITED ... 429 / quota（仲介は rate_limited へ。
-                            retryDelay があれば含める）
-    GEMINI_ERROR ...        その他（仲介は generation_error へ）
-  エラー本文はAPIの応答から message だけを抜き、キーを含み得る
-  項目は出さない。
+生成失敗時は終了コード1。仲介は標準エラーの接頭辞で分類する。
+    GEMINI_AUTH_ERROR    認証が必要
+    GEMINI_QUOTA_EXHAUSTED  クレジット不足・クォータ枯渇（再試行せずエラーで止める）
+    GEMINI_RATE_LIMITED  一時的な使用量制限
+    GEMINI_ERROR         その他の生成エラー
 """
 
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
@@ -61,8 +36,9 @@ DEFAULT_HELPER_PATH = ""
 
 
 def fail(prefix: str, message: str) -> "SystemExit":
-    # 改行を潰して1行にする（仲介が末尾を detail へそのまま入れるため）。
-    text = " ".join(str(message).split())[:500]
+    # 改行を潰して1行にする（仲介が末尾500字程度を detail へ入れるため、
+    # 接頭辞を含めて収まる長さに切る）。
+    text = " ".join(str(message).split())[:460]
     print(f"{prefix} {text}", file=sys.stderr)
     return SystemExit(1)
 
@@ -94,16 +70,95 @@ def has_direct_key(key_path_arg: str) -> bool:
         return False
 
 
-def classify_error(status: int, detail: str, retry_delay: str = "") -> "SystemExit":
-    message = f"HTTP {status} {detail}".strip()
+# クレジット・課金・上限そのものが原因で、待っても復帰しない文面。
+# サーバ側（server/src/rate-limit.ts の isGeminiQuotaExhausted）と
+# 同じ判定に揃える。
+HARD_QUOTA_PATTERNS = [
+    r"prepay(?:ment)? credits? (?:are )?depleted",
+    r"credits? (?:are )?depleted",
+    r"insufficient (?:credits?|balance|funds)",
+    r"credit balance",
+    r"balance is (?:too low|depleted|insufficient)",
+    r"payment_required",
+    r"(?:monthly )?(?:spending|spend) cap",
+    r"billing account has exceeded",
+    r"billing (?:account )?(?:is )?(?:not configured|disabled|inactive)",
+    r"requires billing",
+    r"enable billing",
+    r"budget (?:has been )?exceeded",
+    # そのモデルにクォータ自体が無い（limit: 0）は待っても復帰しない。
+    r"\blimit:\s*0\b",
+]
+
+
+def is_quota_exhausted(status: int, lowered: str) -> bool:
+    """クレジット不足・クォータ枯渇（再試行せず止める種類）かどうか。
+
+    分単位・日単位の上限と分かる文面（quotaId の PerMinute / PerDay
+    等）は待てば復帰するため対象外。ただしクレジット枯渇等の文面や
+    limit: 0 はそれより優先する。一時的なレート制限だけの文面
+    （rate limit 等）も対象外で、制限待ちに載せる。
+    """
+    if status == 402:
+        return True
+    if any(re.search(p, lowered) for p in HARD_QUOTA_PATTERNS):
+        return True
+    if re.search(
+        r"perminute|per minute|requests per minute|tokens per minute"
+        r"|perday|per day|daily quota|requests per day",
+        lowered,
+    ):
+        return False
+    return bool(
+        re.search(
+            r"exceeded your current quota|quota exceeded|quota_exhausted"
+            r"|exceeded[^.]*\bquota\b|\bquota\b[^.]*exceeded",
+            lowered,
+        )
+    )
+
+
+def classify_error(
+    status: int,
+    detail: str,
+    retry_delay: str = "",
+    quota_ids: "list[str] | None" = None,
+) -> "SystemExit":
+    # quotaId / retryDelay は分類の手掛かりのため、本文より前に置いて
+    # 長さ制限で落ちないようにする。
+    head = f"HTTP {status}"
+    for quota_id in quota_ids or []:
+        head += f" quotaId={quota_id}"
     if retry_delay:
-        message += f" retryDelay={retry_delay}"
-    lowered = detail.lower()
+        head += f" retryDelay={retry_delay}"
+    message = f"{head} {detail}".strip()
+    lowered = message.lower()
+    if is_quota_exhausted(status, lowered):
+        return fail("GEMINI_QUOTA_EXHAUSTED", message)
     if status in (401, 403) or "api key" in lowered or "api_key" in lowered:
         return fail("GEMINI_AUTH_ERROR", message)
     if status == 429 or "quota" in lowered or "rate limit" in lowered or "resource_exhausted" in lowered:
         return fail("GEMINI_RATE_LIMITED", message)
     return fail("GEMINI_ERROR", message)
+
+
+def parse_error_payload(payload: object) -> "tuple[str, str, list[str]]":
+    """APIのエラー応答から message・retryDelay・quotaId だけを抜く。"""
+    detail = ""
+    retry_delay = ""
+    quota_ids: list[str] = []
+    error = payload.get("error", {}) if isinstance(payload, dict) else {}
+    if isinstance(error, dict):
+        detail = str(error.get("message", ""))
+        for item in error.get("details", []) or []:
+            if not isinstance(item, dict):
+                continue
+            if item.get("retryDelay"):
+                retry_delay = str(item["retryDelay"])
+            for violation in item.get("violations", []) or []:
+                if isinstance(violation, dict) and violation.get("quotaId"):
+                    quota_ids.append(str(violation["quotaId"]))
+    return detail, retry_delay, quota_ids
 
 
 def generate_via_helper(helper_path: str, model: str, system_prompt: str, user_prompt: str) -> dict:
@@ -127,13 +182,15 @@ def generate_via_helper(helper_path: str, model: str, system_prompt: str, user_p
         error = payload["error"]
         status = error.get("status") if isinstance(error.get("status"), int) else 0
         detail = ""
+        retry_delay = ""
+        quota_ids: list[str] = []
         body = error.get("body")
         if isinstance(body, str):
             try:
-                detail = str(json.loads(body).get("error", {}).get("message", ""))
+                detail, retry_delay, quota_ids = parse_error_payload(json.loads(body))
             except (ValueError, AttributeError):
                 detail = ""
-        raise classify_error(status, detail)
+        raise classify_error(status, detail, retry_delay, quota_ids)
     if proc.returncode != 0 or not isinstance(payload, dict):
         raise fail(
             "GEMINI_ERROR",
@@ -168,13 +225,13 @@ def read_api_key(key_path_arg: str) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--model", required=True)
-    parser.add_argument("--system", required=True)
-    parser.add_argument("--user", required=True)
-    parser.add_argument("--web-search", action="store_true")
-    parser.add_argument("--api-key-path", default="")
-    parser.add_argument("--helper-path", default="")
+    parser = argparse.ArgumentParser(description="Gemini API で応答を生成し、本文を標準出力に返します。")
+    parser.add_argument("--model", required=True, help="モデル名（auto で既定モデル）")
+    parser.add_argument("--system", required=True, help="システム指示のファイル（UTF-8）")
+    parser.add_argument("--user", required=True, help="ユーザー入力のファイル（UTF-8）")
+    parser.add_argument("--web-search", action="store_true", help="Web検索を許可（直接API接続時のみ）")
+    parser.add_argument("--api-key-path", default="", help="APIキーを保存したファイル")
+    parser.add_argument("--helper-path", default="", help="接続ヘルパーのパス")
     args = parser.parse_args()
 
     model = DEFAULT_MODEL if args.model == "auto" else args.model
@@ -220,16 +277,14 @@ def main() -> int:
     except urllib.error.HTTPError as e:
         detail = ""
         retry_delay = ""
+        quota_ids: list[str] = []
         try:
-            error_payload = json.loads(e.read().decode("utf-8"))
-            error = error_payload.get("error", {}) if isinstance(error_payload, dict) else {}
-            detail = str(error.get("message", ""))
-            for item in error.get("details", []) or []:
-                if isinstance(item, dict) and item.get("retryDelay"):
-                    retry_delay = str(item["retryDelay"])
+            detail, retry_delay, quota_ids = parse_error_payload(
+                json.loads(e.read().decode("utf-8"))
+            )
         except Exception:
             detail = ""
-        raise classify_error(e.code, detail, retry_delay)
+        raise classify_error(e.code, detail, retry_delay, quota_ids)
     except urllib.error.URLError as e:
         raise fail("GEMINI_ERROR", f"Gemini APIへ接続できませんでした: {e.reason}")
 

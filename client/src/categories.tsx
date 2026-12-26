@@ -137,8 +137,9 @@ export function CategoryFilterSelect({
   );
 }
 
-/** セレクトの選択肢表示用の階段式ラベル（深さぶん全角スペースで字下げする）。 */
-function categoryOptionLabel(cat: CategoryItem, depth: number): string {
+/** セレクトの選択肢表示用の階段式ラベル（深さぶん全角スペースで字下げする）。
+ * 他キャラとの関係の相手選択のカテゴリ見出し（optgroup）でも使う。 */
+export function categoryOptionLabel(cat: CategoryItem, depth: number): string {
   return depth > 0 ? `${"　".repeat(depth)}└ ${cat.name}` : cat.name;
 }
 
@@ -379,10 +380,9 @@ export function CategoryManageSheet({ categories, onClose }: { categories: Categ
 /**
  * カテゴリをアバター管理へ反映する導線。カテゴリ管理ウィンドウの
  * 一番下に置く（以前はキャラクターを追加する画面にあった）。
- * アバター管理との連携（全体設定、既定 OFF。既存データのある環境では
- * サーバ側で ON が維持される）が未連携の時はグレーアウトして出し、
- * 理由を添える。アバター管理ツールが無い環境でも同じく
- * グレーアウト表示のまま、理由は「アバター管理ツールが必要です」にする。
+ * 連携に ON/OFF は無く、連携先が設定されていれば押した時に
+ * 反映できる。連携先が未設定の環境ではグレーアウトして出し、
+ * 理由は「アバター管理ツールが必要です」にする。
  */
 function CategoryPushSection() {
   const { pushKick, pushStatus, now: pushNow } = useCategoryPushStatus();
@@ -392,24 +392,22 @@ function CategoryPushSection() {
     staleTime: 60000,
     refetchOnWindowFocus: false,
   });
-  const avatarLinkEnabled = globalSettings.data?.avatar_link_enabled ?? false;
   const avatarToolAvailable = globalSettings.data?.avatar_tool_available ?? true;
-  const avatarLinkUsable = avatarLinkEnabled && avatarToolAvailable;
   return (
     <div className="mt-5 border-t pt-4" style={{ borderColor: "var(--border)" }}>
       <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.categoryPush.desc}</p>
       <button
         type="button"
         onClick={() => pushKick.mutate()}
-        disabled={!avatarLinkUsable || pushKick.isPending || pushStatus.data?.state === "running"}
+        disabled={!avatarToolAvailable || pushKick.isPending || pushStatus.data?.state === "running"}
         className="mt-2 w-full rounded-full px-4 py-2.5 font-bold disabled:opacity-50"
         style={{ background: "var(--surface-alt)", color: "var(--text)" }}
       >
         {pushStatus.data?.state === "running" ? T.categoryPush.running : T.categoryPush.button}
       </button>
-      {!avatarLinkUsable && (
+      {!avatarToolAvailable && (
         <p className="mt-2 text-xs" style={{ color: "var(--dim)" }}>
-          {avatarToolAvailable ? T.categoryPush.linkOff : T.categoryPush.toolRequired}
+          {T.categoryPush.toolRequired}
         </p>
       )}
       {pushStatus.data?.state === "running" && (

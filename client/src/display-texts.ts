@@ -19,9 +19,8 @@ const IMPORT_FAILED = "取り込みに失敗しました。";
 const GROUP_DELETE_DESC =
   "このグループを削除します。履歴に加え、生成・再生成記録、関連する全体ログ、レビュー履歴、関連する音声も消えます。元には戻せません。";
 const SCHEDULE_CREATE = "スケジュールを作成";
-// アバター管理連携の導線（一括取り込み・カテゴリ反映）を未連携時に
-// グレーアウト表示する時の理由文。連携OFFとツール無しで出し分ける。
-const AVATAR_LINK_OFF = "全体設定で「アバター管理との連携」をONにすると使えます";
+// アバター管理連携の導線（一括取り込み・カテゴリ反映）を、連携先が
+// 未設定の時にグレーアウト表示する時の理由文。
 const AVATAR_TOOL_REQUIRED = "アバター管理ツールが必要です";
 // レビューまわりで名前空間をまたいで使う同一文言（通常レビュー・設定全体
 // レビュー・レビュー履歴・自動レビューの結果で共通）。
@@ -31,6 +30,8 @@ const REVIEW_FAILED = "レビューの送信に失敗しました";
 const REVIEW_REQUIRED = "指摘を入力してください。";
 const REVIEW_SUBMIT = "レビューを送る";
 const REVIEW_SENDING = "送信中…";
+// 送信中表示（画面を覆う表示）の注記。キャラ作成・レビュー送信などで共通。
+const SENDING_NOTE = "完了するまでこの画面を離れないでください。";
 const REVIEW_GOOD_REGISTERED =
   "グッドとして記録しました。設定の見直しは行いません。";
 const REVIEW_NO_CHANGE_NOTE = "見直しの結果、設定の変更はありませんでした。";
@@ -160,6 +161,8 @@ export const TEXTS = {
     stepOutput: "出力の設定",
     // 開閉できる枠（CollapsibleFrame）の見出しボタンの読み上げ名。
     sectionToggleAria: (title: string, open: boolean) => `「${title}」を${open ? "閉じる" : "開く"}`,
+    // 送信中表示の注記（SendingOverlay）。
+    sendingNote: SENDING_NOTE,
   },
 
   // ------------------------------------------------------------ 失敗通知（setFailureNoticeText）
@@ -173,6 +176,7 @@ export const TEXTS = {
     timeout: "タイムアウト（10分以内に生成が終わりませんでした）",
     pendingTimeout: "返信の生成が始まらないまま時間切れになりました。時間をおいて再度お試しください",
     rateLimited: "生成AIの利用上限に達しました。時間をおいて再度お試しください",
+    quotaExhausted: "Gemini APIのクレジット不足・クォータ枯渇（使用制限）です。クレジットを増やすか上限・課金設定を見直してください。",
     authError: "生成に使うAIのログインセッションが切れています。再ログインしてください。",
     generationError: GENERATION_FAILED,
     fallback: GENERATION_FAILED,
@@ -297,6 +301,7 @@ export const TEXTS = {
     originalName: "元の名前",
     sourceProfileId: "取り込み元ID",
     createdAt: "登録日時",
+    updatedAt: "更新日時",
     settingsTextHeading: "設定本文（生成に使われる内容）",
     reviewHeading: "設定全体へのレビュー",
     reviewDesc:
@@ -306,7 +311,6 @@ export const TEXTS = {
     reviewRequired: REVIEW_REQUIRED,
     reviewSubmit: REVIEW_SUBMIT,
     reviewSending: REVIEW_SENDING,
-    reviewRegistered: REVIEW_REGISTERED,
     reviewFailed: REVIEW_FAILED,
     reviewOpenHistory: "レビュー履歴を見る",
     // 指示書に沿って整理: 結果は他のレビューと同じく承認待ちにする。
@@ -317,7 +321,6 @@ export const TEXTS = {
     tidyGuideHide: "指示書を閉じる",
     tidyButton: "整理を実行する",
     tidySending: "登録中…",
-    tidyRegistered: "整理を登録しました。終わるとメインページに確認待ちが表示されます。",
     tidyFailed: "整理の登録に失敗しました",
     awaitingNote: "承認待ちのレビュー結果があります。メインページの確認待ちセルかレビュー履歴で差分を確認してください。",
     tidyOpenHistory: "レビュー履歴で確認する",
@@ -345,7 +348,7 @@ export const TEXTS = {
     sectionSpeech: "話し方",
     sectionAppearance: "外見の特徴",
     sectionFlavor: "反応・振る舞い",
-    sectionDetail: "表示・参考資料",
+    sectionDetail: "参考資料",
     tagNotForGeneration: "会話・小説生成対象外",
     supplementExists: "補足あり",
     appearanceNote: "会話や行動に関わる外見の特徴",
@@ -376,7 +379,6 @@ export const TEXTS = {
     labelSpeechMemo: "話し方の補足規則",
     placeholderSpeechMemo: "話し方に書いていない言葉遣いのルール",
     labelThemeColor: "テーマカラー",
-    themeColorNote: "アバターの枠色に使います。未設定時は通常色です。",
     themeColorUnset: "未設定",
     themeColorClear: "未設定に戻す",
     themeColorPickAria: "テーマカラーを選ぶ",
@@ -419,8 +421,6 @@ export const TEXTS = {
     sectionRelations: "他キャラとの関係",
     relationsNote: "特定の相手に対する関係性・呼び方・接し方を設定します。既定では同席するグループチャットや小説でのみ反映されます。",
     relationsGroupQuickLabel: "このグループの相手からすぐ追加",
-    relationsGroupOptgroup: "このグループの参加者",
-    relationsOtherOptgroup: "その他の登録キャラ",
     relationsSelectPlaceholder: "登録キャラから選ぶ（または下で自由入力）",
     relationsTargetNamePlaceholder: "相手の名前（自由入力も可）",
     relationsTargetNameAria: (i: number) => `他キャラとの関係${i + 1}の相手名`,
@@ -508,11 +508,45 @@ export const TEXTS = {
     dismissAria: "取り込み結果の表示を閉じる",
   },
 
+  // ------------------------------------------------------------ 取り込み待ちの承認
+  importApproval: {
+    stale: "現在の設定と取り込み時の設定が一致するか確認できません。再度取り込んで差分を確認してください。",
+    cellText: (count: number) => `取り込み待ちのキャラが${count}人います`,
+    cellButton: "確認",
+    cellAria: (count: number) => `取り込み待ちのキャラ${count}人の変更を確認する`,
+    sheetTitle: "取り込み待ちの確認",
+    sheetAria: "取り込み待ちの確認",
+    closeAria: "取り込み待ちの確認を閉じる",
+    note: "名前を押すと差分が見られます。承認すると変更を取り入れ、却下すると変更しません。",
+    approveAll: "全て承認",
+    rejectAll: "全て却下",
+    approveAllTopAria: "全て承認（上部）",
+    rejectAllTopAria: "全て却下（上部）",
+    approveAllBottomAria: "全て承認（下部）",
+    rejectAllBottomAria: "全て却下（下部）",
+    approvingAll: "承認中…",
+    rejectingAll: "却下中…",
+    approve: "承認",
+    reject: "却下",
+    approving: "承認中…",
+    rejecting: "却下中…",
+    itemAria: (name: string) => `${name}の差分を見る`,
+    approveAria: (name: string) => `${name}の変更を承認する`,
+    rejectAria: (name: string) => `${name}の変更を却下する`,
+    loadFailed: "差分を読み込めませんでした",
+    approveFailed: "承認に失敗しました",
+    rejectFailed: "却下に失敗しました",
+    imageFailedNote: (name: string) =>
+      `「${name}」は設定を取り入れましたが、画像を取得できませんでした。次回の一括取り込みで付け直しを試みます。`,
+    allImageFailedNote: (count: number) =>
+      `${count}人は設定を取り入れましたが、画像を取得できませんでした。次回の一括取り込みで付け直しを試みます。`,
+    allFailedNote: (names: string[]) => `処理できなかったキャラがいます（${names.join("、")}）。`,
+  },
+
   // ------------------------------------------------------------ カテゴリのアバター管理への反映
   categoryPush: {
     button: "カテゴリをアバター管理へ反映",
     desc: "このアプリで登録したカテゴリ割り当てをアバター管理の同名プロファイルへ適用します。",
-    linkOff: AVATAR_LINK_OFF,
     toolRequired: AVATAR_TOOL_REQUIRED,
     running: "反映中…",
     runningBanner: (elapsed: string) =>
@@ -552,6 +586,7 @@ export const TEXTS = {
       pending_timeout: "見直しが始まらないまま時間切れになりました",
       auth_error: "生成に使うAIのログインセッションが切れています。再ログインすると直ります",
       rate_limited: "生成AIの利用上限に達しました",
+      quota_exhausted: "Gemini APIのクレジット不足・クォータ枯渇（使用制限）です。クレジットを増やすか上限・課金設定を見直してください",
       generation_error: "生成に失敗しました",
       invalid_json: "見直し結果がJSONとして読み取れませんでした",
       invalid_format: "見直し結果の形式が avatar-profile ではありませんでした",
@@ -856,7 +891,6 @@ export const TEXTS = {
     tabGroup: "グループ",
     tabNovel: "小説",
     charactersSectionAria: "個人チャット",
-    charactersHeading: "個人チャット",
     addCharacter: "追加",
     other: "設定",
     otherMenuAria: "設定メニュー",
@@ -868,40 +902,36 @@ export const TEXTS = {
     searchLabel: "キャラ名で検索",
     searchPlaceholder: "キャラ名で検索",
     searchEmpty: "検索に一致するキャラクターはいません。",
-    sortNewest: "新しい順",
-    sortOldest: "古い順",
-    sortRecent: "最近話した順",
+    sortNewest: "更新順",
     sortGojuon: "五十音順",
     sortCategory: "カテゴリ順",
-    openChatAria: (name: string, unread: number) =>
-      `${name}とのチャットを開く${unread > 0 ? `（未読の返信${unread}件）` : ""}`,
+    openChatAria: (name: string, unread: number, autoRemaining: number = 0) =>
+      `${name}とのチャットを開く${unread > 0 ? `（未読の返信${unread}件）` : ""}${autoRemaining > 0 ? `（自動投稿の残り${autoRemaining}回）` : ""}`,
     favoriteMarkAria: "お気に入り",
     settingsAria: (name: string) => `${name}の設定`,
     noCharacters:
       "まだキャラクターがいません。「キャラクターを追加」から作成するか、アバター管理から一括取り込みできます。",
     bulkImport: "アバター管理から一括取り込み",
-    bulkImportDesc: "アバター総合管理の現在のプロファイルをまとめて取り込みます（画像つき）",
-    bulkImportLinkOff: AVATAR_LINK_OFF,
+    bulkImportDesc: "アバター総合管理の現在のプロファイルをまとめて取り込みます。新規キャラは登録され、既存キャラの変更は取り込み待ちになります",
     bulkImportToolRequired: AVATAR_TOOL_REQUIRED,
     importStarted:
       "取り込みを開始しました。反映まで少し時間がかかります。この画面は自動で更新されます。",
     importStartedShort: "取り込みを開始しました。反映まで少し時間がかかります。",
-    // キャラが居ない時の大きな追加ボタン。行き先は見出しの「追加」と同じ。
+    // キャラが居ない時の大きな追加ボタン。行き先は上部の「追加」と同じ。
     addCharacterFull: "キャラクターを追加",
     categoryFilterEmpty:
       "このカテゴリのキャラクターはいません。キャラの設定メニュー「カテゴリを設定」から分類できます。",
     groupsSectionAria: "グループチャット",
-    groupsHeading: "グループチャット",
     createGroup: "追加",
     noGroups:
       "グループはまだありません。",
     favoritesOnly: "お気に入りのみ",
     favoritesOnlyEmpty:
-      "お気に入りのグループはまだありません。グループを開いて設定からお気に入りに登録できます。",
+      "お気に入りのグループはまだありません。一覧の「⋯」やグループの設定からお気に入りに登録できます。",
     favoritesOnlyEmptyCharacters:
-      "お気に入りのキャラクターはまだありません。キャラを開いて設定からお気に入りに登録できます。",
-    openGroupAria: (name: string, unread: number) =>
-      `グループ「${name}」を開く${unread > 0 ? `（未読の返信${unread}件）` : ""}`,
+      "お気に入りのキャラクターはまだありません。一覧の「⋯」やキャラの設定からお気に入りに登録できます。",
+    openGroupAria: (name: string, unread: number, autoRemaining: number = 0, scheduled: boolean = false) =>
+      `グループ「${name}」を開く${unread > 0 ? `（未読の返信${unread}件）` : ""}${autoRemaining > 0 ? `（自動投稿の残り${autoRemaining}回）` : ""}${scheduled ? "（スケジュールが設定されています）" : ""}`,
     groupMenuAria: (name: string) => `グループ「${name}」のメニュー`,
     groupMenuTitle: (name: string) => `グループ「${name}」`,
     groupDelete: "削除",
@@ -909,13 +939,15 @@ export const TEXTS = {
     groupDeleteFailed: "グループの削除に失敗しました",
     groupDissolved: "解散済み（ログの閲覧のみ）",
     // 一覧（個人・グループ共通）で「自動設定」が有効で、自動投稿の
-    // 残り回数が1回以上ある行に付ける表示。「自動：N」の N は残り回数。
-    // 残りが0になった行にはバッジも枠色も付けず、通常表示に戻す
-    // （表示側で出し分けるため、ここでは残り回数を受け取る関数にする）。
-    autoOnBadge: (remaining: number) => `自動：${remaining}`,
+    // 残り回数が1回以上ある行に付ける表示。文字ではなくリピート
+    // アイコンと残り回数の数字で示すため、これは読み上げ・
+    // ツールチップ用の文言。残りが0になった行にはバッジも枠色も
+    // 付けず、通常表示に戻す。
+    autoBadgeAria: (remaining: number) => `自動投稿の残り${remaining}回`,
     // グループ一覧で、そのグループを対象にするスケジュールが1個以上ある
-    // グループの行に付ける表示。自動のバッジと併記できる。
-    scheduleOnBadge: "スケジュール",
+    // グループの行に付ける表示。文字ではなく青い時計アイコンで示すため、
+    // これは読み上げ・ツールチップ用の文言。自動のバッジと併記できる。
+    scheduleBadgeAria: "スケジュールが設定されています",
     prevPage: "前のページ",
     nextPage: "次のページ",
     pageIndicator: (page: number, count: number, total: number) =>
@@ -926,7 +958,10 @@ export const TEXTS = {
     globalSettingsHeading: "全体設定",
     notifyReply: "返信が届いたらMuseに通知する",
     notifyReplyDesc:
-      "ONにするとキャラからの返信が届いた時に、Museからメッセージが送られます。なおログイン切れで生成に失敗した場合はOFFでも通知されます。",
+      "ONにするとキャラからの返信が届いた時に、Museからメッセージが送られます。",
+    notifyError: "エラーが出た時にMuseに通知する",
+    notifyErrorDesc:
+      "ONにすると、ログイン切れや形式エラーなどで処理が止まり、確認が必要になった時に、Museからメッセージが送られます。自動で再試行・修正している間は送られません。",
     advanced: "上級者向け",
     promptsButton: "プロンプトを見る",
     replyEngine: "返信を考えるAI",
@@ -959,11 +994,11 @@ export const TEXTS = {
     engineGeminiCaution:
       "Gemini APIへの接続設定が必要です。キャラ設定と会話履歴を分けて渡します。従量課金では思考トークンも料金に含まれ、無料枠では入力と返答が製品改善に使われる場合があります。Web検索はAPIキーを直接使う場合のみ有効です。",
     globalSettingsSaveFailed: "設定の保存に失敗しました。もう一度お試しください。",
+    // 連携先が未設定の時だけ、全体設定にこの見出しと依頼文を出す
+    // （連携のON/OFFは無く、設定済みなら何も出さない）。
     avatarLink: "アバター管理との連携",
-    avatarLinkDesc:
-      "ONの時は、アバター管理からの一括取り込みとカテゴリの反映が使えます。OFFにするとそれらの導線はグレーアウトし、連携先からの受け取りも止まります。書き出しJSONを貼る手動の取り込みはOFFでも使えます。",
     avatarToolRequired: AVATAR_TOOL_REQUIRED,
-    // 未接続時のMuseへの依頼文は全体設定のこの説明文だけに出す。
+    // 未接続時のMuseへの依頼文は全体設定のこの表示だけに出す。
     // 一括取り込み・カテゴリ反映など他の導線は短い理由文のまま。
     // 依頼文は、そのままMuseへ送っても誤解されない形にする
     // （連携先の特定と設定、見つからない場合の提案まで含める）。
@@ -1041,7 +1076,7 @@ export const TEXTS = {
     heading: "スケジューリング",
     create: SCHEDULE_CREATE,
     description:
-      "決まった時刻になると、対象のグループチャットでキャラクター同士の会話を自動で生成します。",
+      "決まった時刻になると、対象のグループチャットで会話が始まります。",
     loadFailed: "スケジュールの読み込みに失敗しました。",
     empty: "まだスケジュールがありません。「スケジュールを作成」から追加できます。",
     enabledAria: (name: string) => `スケジュール「${name}」の有効・無効`,
@@ -1065,7 +1100,7 @@ export const TEXTS = {
     freqWeekly: "毎週",
     weekdaysAria: "曜日（複数選択可）",
     weekdayAria: (label: string) => `曜日: ${label}`,
-    timesHeading: "生成時刻（複数選択可・日本時間）",
+    timesHeading: "生成時刻（複数選択可）",
     timeAria: (i: number) => `生成時刻${i + 1}`,
     timeDeleteAria: (i: number) => `生成時刻${i + 1}を削除`,
     addTime: "＋ 時刻を追加",
@@ -1079,7 +1114,7 @@ export const TEXTS = {
     targetGroupLabel: "対象のグループチャット",
     targetGroupPlaceholder: "選んでください",
     targetGroupNote:
-      "なりきり設定が有効なグループは対象にできません。フレーバーはグループ側の設定を使います。",
+      "なりきり設定が有効なグループでも選べます。スケジュールによる会話ではなりきり設定を無視します。",
     targetGroupUnavailable: (name: string) => `${name}（現在は対象に選べません）`,
     unknownGroup: "（不明なグループ）",
     drawCategoriesTitle: "抽選するカテゴリ",
@@ -1110,7 +1145,6 @@ export const TEXTS = {
   // ------------------------------------------------------------ 小説
   novel: {
     sectionAria: "小説",
-    heading: "小説",
     createButton: "新規作成",
     sortLabel: "並び替え",
     sortNewest: "新しい順",
@@ -1234,14 +1268,15 @@ export const TEXTS = {
     style: "文体",
     stylePresets: {
       objective: { label: "客観的", desc: "感情表現を抑え、事実と状況を正確に伝える文章。出来事の経緯や設定の説明が明快で、誰の目線にも寄りすぎない" },
-      emotional: { label: "感情的", desc: "情景描写と感情の機微を豊かに描く文章。比喩や感覚的な表現が多く、余韻のある読み味になる" },
+      emotional: { label: "叙情的", desc: "情景描写と感情の機微を豊かに描く文章。比喩や感覚的な表現が多く、余韻のある読み味になる" },
       subjective: { label: "主観的", desc: "視点キャラの内面と感覚に密着した文章。そのキャラがどう感じ、どう受け取ったかを中心に進む" },
       minimal: { label: "ミニマル", desc: "短い文で描写を削ぎ落とした文章。説明を最小限にし、行間と余白で見せる" },
     } as Record<string, { label: string; desc: string }>,
     viewpoint: "視点",
     viewpointCharacter: "視点キャラ",
     viewpointUnspecified: "特定しない",
-    viewpointDefaultNote: "未指定の場合は三人称で、視点キャラはメインキャラの先頭になります",
+    viewpointMissing: "視点キャラを選び直してください",
+    styleRecommended: "おすすめ",
     personFirst: "一人称",
     personThird: "三人称",
     interval: "生成間隔",
@@ -1251,6 +1286,10 @@ export const TEXTS = {
     intervalMinutesOptions: { "5": "5分", "30": "30分", "60": "1時間", "360": "6時間", "720": "12時間", "1440": "24時間" } as Record<string, string>,
     weekdays: ["日", "月", "火", "水", "木", "金", "土"],
     intervalNotNeeded: "シーン級は一括生成のため、生成間隔は指定しません",
+    skipPolish: "推敲をカットする",
+    skipPolishDesc: "本文を書き終えたら推敲を省いて完成にします。トークン消費は減りますが文章の正確さが下がることがあります。",
+    autoPolish: "自動推敲",
+    polishSkipped: "自動推敲をカットして完成しました。",
     skipReview: "構想レビューをスキップ",
     skipReviewDesc: "構想が揃った時点で、確認を待たず自動で確定して執筆へ進みます。",
     aiSetting: "生成に使うAI",
@@ -1276,10 +1315,12 @@ export const TEXTS = {
     titleEditAria: "タイトルを書き直す",
     titleSave: "保存",
     titleCancel: "やめる",
-    metaLine: (tier: string, theme: string, style: string) => `${tier}／テーマ: ${theme}／文体: ${style}`,
-    themeUnspecifiedShort: "未指定",
     failBanner: (stage: string, reason: string) => `生成が止まっています（${stage}）。${reason}`,
     retryButton: "再試行する",
+    skipButton: "スキップして先へ進む",
+    skipConfirmTitle: "この工程をスキップしますか",
+    skipConfirmBody: "スキップした範囲は推敲履歴・履歴に記録されます。本文は変更されません。推敲のチェックは後から再点検できます。",
+    skipDo: "スキップする",
     missingCharactersTitle: "確定前に削除されたキャラクターが含まれています",
     missingCharactersBody: "この作品は停止しています。作品の設定から該当キャラを外す／差し替えてください。AI追加キャラの場合は、構想レビューで削除や差し替えを指摘しても復帰できます。",
     confirmPlanButton: "構想を確定する",
@@ -1377,7 +1418,7 @@ export const TEXTS = {
     frozenMemoEmpty: "確定時のメモはありません。",
     materialHeading: "執筆用資料",
     styleSample: "文体見本（任意）",
-    styleSampleDesc: "真似てほしい文章を貼ると、シーン生成の時の文体の手本として渡します。参考にするのは文の長さと文体だけで内容や固有名詞は真似ません。文字の目安は1,200字以内です。",
+    styleSampleDesc: "文章を貼ると、シーン生成の時の文体の手本として渡します。参考にするのは文の長さと文体だけです。文字の目安は1,200字以内です。",
     styleSamplePlaceholder: "手本にしたい文章（原作の試し読みなど）",
     styleSampleHeading: "文体見本",
     styleSampleEmpty: "文体見本は未設定です。「作品の設定」から設定できます。",
@@ -1487,7 +1528,7 @@ export const TEXTS = {
     // 生成設定（生成間隔とAIだけを後から変更するシート）
     genSettingsButton: "生成設定",
     genSettingsTitle: "生成設定",
-    genSettingsDesc: "生成間隔と生成に使うAIを変更できます。変更は次の生成から反映されます。",
+    genSettingsDesc: "生成間隔と生成に使うAIを変更できます。推敲の開始前は、自動推敲の設定も変更できます。変更は次の生成から反映されます。",
     completedSettingsNote: "完成した作品では、生成間隔・文体・生成に使うAIは変更できません。",
     sectionToggleAria: (title: string, open: boolean) => `「${title}」を${open ? "閉じる" : "開く"}`,
     polishHeading: "推敲",
@@ -1581,7 +1622,7 @@ export const TEXTS = {
     // 小説JSONの取り込み（一覧から）
     importButton: "作品を取り込む",
     importTitle: "小説JSONを取り込む",
-    importDesc: "完成した作品を「JSONで出力」したファイルを取り込むと完成済みの作品として再現されます。",
+    importDesc: "作品のjsonファイルを取り込むと完成済みの作品として再現されます。",
     importFileButton: ".jsonファイルを選ぶ",
     importJsonLabel: "書き出しJSON",
     importJsonPlaceholder: '{"format": "chara-chat-novel/1.0", ...}',
@@ -1701,6 +1742,9 @@ export const TEXTS = {
     addedNotice: (name: string) => `「${name}」を追加しました。`,
     updatedNotice: (name: string) =>
       `「${name}」の設定を更新しました（会話履歴は保持されています）。`,
+    pendingNotice: (name: string) =>
+      `「${name}」は既に登録されているため、取り込み待ちに追加しました。一覧の通知から差分を確認できます。`,
+    unchangedNotice: (name: string) => `「${name}」に変更はありませんでした。`,
     importFailed: "取り込みに失敗しました",
     jsonRequired: "JSONを貼ってください。",
     importButton: "取り込む",
@@ -1708,10 +1752,10 @@ export const TEXTS = {
     fileImporting: "ファイルを取り込んでいます…",
     fileReadFailed: "ファイルを読み取れませんでした。",
     fileNoCharacters: "ファイルに取り込めるキャラクターが含まれていません。",
-    multiDone: (added: number, updated: number) =>
-      `ファイルから取り込みました（追加 ${added}件・更新 ${updated}件）。`,
-    multiPartial: (added: number, updated: number, failedNames: string[]) =>
-      `追加 ${added}件・更新 ${updated}件を取り込みましたが、${failedNames.length}件は取り込めませんでした（${failedNames.join("、")}）。`,
+    multiDone: (added: number, pending: number, unchanged: number) =>
+      `ファイルから取り込みました（追加 ${added}件・取り込み待ち ${pending}件・変更なし ${unchanged}件）。`,
+    multiPartial: (added: number, pending: number, unchanged: number, failedNames: string[]) =>
+      `追加 ${added}件・取り込み待ち ${pending}件・変更なし ${unchanged}件でしたが、${failedNames.length}件は取り込めませんでした（${failedNames.join("、")}）。`,
     // 入力途中の控えの復帰
     restoredNotice: "前回の入力を復帰しました。",
     draftLoading: "入力途中の控えを確認しています…",
@@ -1757,26 +1801,22 @@ export const TEXTS = {
     tipsTitle: "入力のコツ",
     tipsCloseAria: "入力のコツを閉じる",
     tipsIntro:
-      "名前と説明を手掛かりに、性格・話し方・特徴などの細かい設定を組み立てます。作品名だけでも、調べて補います。作り込みたい時は次のポイントを参考にしてください。",
+      "細かい設定が決まっていない場合は概要だけ書き、残りの設定はおまかせと書くと補完してくれます。\nまた作成後に内容をレビューして直してもらう事も出来ます。",
     tipsItems: [
       {
         heading: "1. 箇条書き・メモ書きでOK",
-        body: "きれいな文章に整える必要はありません。思いついた要素を箇条書きで並べるだけで良いです",
+        body: "きれいな文章に整える必要はありません。思いついた要素を箇条書きで並べるだけで良いです。",
       },
       {
         heading: "2. 口調・セリフ例があると精度が上がる",
         body: "一人称や喋り方(敬語・タメ語など)に加えて、具体的なセリフ例を入れると話し方がぶれにくくなります。性格は「優しい」だけでなく「困っている人を見ると放っておけない」のように行動で書くと特徴が活きます。",
       },
       {
-        heading: "3. 足りない設定はAIが補う",
-        body: "作品名など手掛かりがあれば調べて補い、オリジナルでも方向性に沿って不足を考えます。決めてほしい部分や変えてほしくない部分は明記してください。\nまた作成後に内容をレビューして直してもらう事も出来ます。",
-      },
-      {
-        heading: "4. 設定資料や参考URLがあれば貼る",
+        heading: "3. 設定資料や参考URLがあれば貼る",
         body: "手元に設定メモやプロフィール資料、参考になるページのURLなどがある場合は、そのまま貼り付けると具体的な情報を拾いやすくなります。",
       },
       {
-        heading: "5. 画像を入れる",
+        heading: "4. 画像を入れる",
         body: "画像を指定すると、髪型や服装など見た目の特徴も読み取って設定へ反映されます。",
       },
     ],
@@ -1799,7 +1839,7 @@ export const TEXTS = {
     imageNote: "入れると、見た目のヒントとして作成に使われ、承認後はキャラクターの画像になります。",
     submit: "後はMuseに任せる",
     submitting: "登録中…",
-    submittingNote: "完了するまでこの画面を離れないでください。",
+    submittingNote: SENDING_NOTE,
     submitFailed: "登録に失敗しました",
     // 一覧上部の状態セル
     creatingCell: (name: string) => `「${name}」を作成中です`,
@@ -1906,7 +1946,7 @@ export const TEXTS = {
   characterExport: {
     title: "キャラ情報を出力",
     description:
-      "選んだキャラクターの設定JSONを書き出します。「画像も書き出す」がオンの場合は画像も入れたzipファイルとして出力します。",
+      "選んだキャラクターの設定JSONを書き出します。「画像も書き出す」がオンの場合は、画像も出力します。",
     selectAll: "全て選択",
     clearAll: "選択を解除",
     includeImages: "画像も書き出す",
@@ -2113,7 +2153,7 @@ export const TEXTS = {
   // ------------------------------------------------------------ 生成内容の設定シート（モブ・ナレーション）
   groupOptions: {
     title: "オプション設定",
-    intro: "生成される会話に細かい設定を組み込む事が出来ます",
+    intro: "生成される会話に細かい設定を組み込む事が出来ます。",
     mobLabel: "モブ",
     mobDesc: "名前のない人々が会話に入ることがあります。",
     narrationLabel: "ナレーション",
@@ -2255,12 +2295,12 @@ export const TEXTS = {
   // ------------------------------------------------------------ グループ名変更シート
   renameGroup: {
     title: "グループチャットの名前を変える",
-    description: "一覧やグループ画面で表示される名前を変えます。参加者や会話履歴には影響しません。",
+    description: "一覧やグループ画面で表示される名前を変えます。",
     label: "グループ名",
     nameRequired: "グループ名を入力してください。",
     autoTitleLabel: "名前はおまかせ",
     autoTitleDesc:
-      "オンにすると、返信が生成されるたびに内容を要約したタイトルがグループ名に代入されます。",
+      "オンにすると、返信が生成されるたびに自動でタイトルが付きます。",
   },
 
   // ------------------------------------------------------------ 参加者変更シート
@@ -2302,7 +2342,7 @@ export const TEXTS = {
     voiceWaitingPlaceholder: "音声生成中です（表示されるまで投稿できません）",
     roleplayPlaceholder: (name: string) => `${name}として発言する`,
     selfJoinPlaceholder: "参加者として発言する",
-    inputPlaceholder: "話題や指示を書く（例: 初めて会った時の話をして）",
+    inputPlaceholder: "話題や指示を書く",
     post: "投稿",
     speak: "発言",
     waitingError: "掛け合いが来るまで投稿できません。",
@@ -2397,6 +2437,7 @@ export const TEXTS = {
     nowPlayingPause: "一時停止する",
     nowPlayingResume: "再生を再開する",
     nowPlayingNext: "連続再生の次の会話を再生",
+    nowPlayingNextStop: "最後の会話のため再生を止める",
     nowPlayingNextScene: "次のシーンを再生",
     nowPlayingNextChunk: "次の塊を再生",
     nowPlayingNextChapter: "次の章へ進む",

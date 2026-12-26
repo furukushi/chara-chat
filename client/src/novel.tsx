@@ -1,3 +1,5 @@
+import { NovelStyles } from "./novel-styles";
+import { loadNovelCharacters } from "./novel-character-pages";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { bytesToBase64 } from "@hatch/space-sdk/client";
@@ -11,6 +13,7 @@ import {
   type NovelCompletionNoticesData,
 } from "./completion-notice";
 import {
+  styleAfterViewpointChange,
   emptyNovelInputDraft,
   novelInputDraftHasContent,
   parseNovelInputDraft,
@@ -19,11 +22,12 @@ import {
 import type { NovelInputDraft } from "./novel-input-draft";
 import { EngineWarning, ModelPicker, isValidModelName } from "./engine-picker";
 import { formatDateTime } from "./review";
-import { ConfirmSheet, SheetHeader, TopActionBar, useBackdropClose } from "./sheets";
+import { ConfirmSheet, SendingOverlay, SheetHeader, TopActionBar, useBackdropClose } from "./sheets";
 import { charMatchesFilter, CategoryFilterSelect } from "./categories";
 import type { CategoryFilter } from "./categories";
 import { deviceKey as readerDeviceKey, errMsg, FIELDS, saveFile, scrollToPageTop, sortCharactersBy, useScrollToTopOnMount, type View } from "./shared";
-import { CharacterCheckList, PageNav, SelectedCharacterIcons, LoadingIndicator, useLoadingFadeOut } from "./widgets";
+import { CharacterCheckList, PageNav, SelectedCharacterIcons, LoadingIndicator, ListRefreshOverlay, useLoadingFadeOut } from "./widgets";
+import { clearListSnapshot, listSnapshotInitialData, readListSnapshot, usePersistListSnapshot, writeListSnapshot } from "./list-snapshot";
 import { ImageCropEditor, type ImageCropHandle } from "./image-edit";
 import {
 NovelVoiceControls,
@@ -45,6 +49,7 @@ type NovelVoiceState,
 
 type NovelList = ApiResponse<typeof api, "listNovels">;
 export type NovelItem = NovelList["novels"][number];
+type LastReadNovel = ApiResponse<typeof api, "getLastReadNovel">;
 type NovelDetail = ApiResponse<typeof api, "getNovel">;
 // 作品ページの段階表示: 上部（getNovelHeader）を先に表示し、
 // 残り（getNovelDetail）は読み込み次第その下へ表示する。目次・本文ページは
@@ -57,7 +62,8 @@ const THEMES = ["王道", "ファンタジー", "SF", "現代ドラマ", "学園
 const STYLE_KEYS = ["objective", "emotional", "subjective", "minimal"] as const;
 type StyleKey = (typeof STYLE_KEYS)[number];
 
-function stylePreset(k: StyleKey): { label: string; desc: string } {
+function stylePreset(k: StyleKey, viewpoint: string): { label: string; desc: string } {
+  if (viewpoint && k === "objective") return { label: "観察的", desc: "視点キャラの目に映る行動や状況を中心に描きます。" };
   return T.novel.stylePresets[k] ?? { label: k, desc: "" };
 }
 
@@ -339,11 +345,23 @@ export function LastReadNovelFooter({ go }: { go: (v: View) => void }) {
     queryFn: () => api.getLastReadNovel({ device_key: readerDeviceKey() }),
     staleTime: 60000,
     refetchOnWindowFocus: false,
+    // 一覧へ戻った時に前回のセルを即表示し、裏で取り直す。
+    ...listSnapshotInitialData<LastReadNovel>(
+      "last-read-novel",
+      (v) =>
+        !!v &&
+        typeof v === "object" &&
+        ((v as LastReadNovel).novel === null ||
+          (typeof (v as LastReadNovel).novel?.id === "number" &&
+            typeof (v as LastReadNovel).novel?.title === "string")),
+    ),
   });
+  usePersistListSnapshot("last-read-novel", lastRead.data);
   const dismiss = useMutation({
     mutationFn: async (novelId: number) => await api.dismissLastReadNovel({ novel_id: novelId }),
     onMutate: () => {
       queryClient.setQueryData(["last-read-novel"], { novel: null });
+      writeListSnapshot("last-read-novel", { novel: null });
     },
     onError: () => {
       void queryClient.invalidateQueries({ queryKey: ["last-read-novel"] });
@@ -716,13 +734,21 @@ export function IntervalEditor({
 function useClearNovelCompletionNotice(novelId: number) {
   const queryClient = useQueryClient();
   useEffect(() => {
-    const prev = queryClient.getQueryData<NovelCompletionNoticesData>([
-      "novelCompletionNotices",
-    ]);
+    const prev =
+      queryClient.getQueryData<NovelCompletionNoticesData>([
+        "novelCompletionNotices",
+      ]) ??
+      readListSnapshot<NovelCompletionNoticesData>("novel-completion-notices") ??
+      undefined;
     if (!hasNovelCompletionNotice(prev, novelId)) return;
     queryClient.setQueryData<NovelCompletionNoticesData>(
       ["novelCompletionNotices"],
-      (data) => withoutNovelCompletionNotice(data, novelId),
+      (data) => withoutNovelCompletionNotice(data ?? prev, novelId),
+    );
+    // 控えからも消し、一覧へ戻った時に古い通知が一瞬出ないようにする。
+    writeListSnapshot(
+      "novel-completion-notices",
+      withoutNovelCompletionNotice(prev, novelId) ?? { notices: [] },
     );
     // 消去の完了後に取り直す。消去より先に一覧へ戻って取り直しが
     // 走ると古い通知が一度戻るため、完了時点で改めて無効化する。
@@ -753,7 +779,16 @@ export function NovelCompletionNotices({ go }: { go: (v: View) => void }) {
     staleTime: 0,
     refetchInterval: 10000,
     refetchOnWindowFocus: false,
+    // 一覧へ戻った時に前回の通知セルを即表示し、裏で取り直す。
+    ...listSnapshotInitialData<NovelCompletionNoticesData>(
+      "novel-completion-notices",
+      (v) =>
+        !!v &&
+        typeof v === "object" &&
+        Array.isArray((v as NovelCompletionNoticesData).notices),
+    ),
   });
+  usePersistListSnapshot("novel-completion-notices", noticesQuery.data);
   const notices = noticesQuery.data?.notices ?? [];
   const dismiss = useMutation({
     mutationFn: async (novelId: number) =>
@@ -765,6 +800,10 @@ export function NovelCompletionNotices({ go }: { go: (v: View) => void }) {
         ["novelCompletionNotices"],
         (prev) => withoutNovelCompletionNotice(prev, novelId),
       );
+      const prev = queryClient.getQueryData<NovelCompletionNoticesData>([
+        "novelCompletionNotices",
+      ]);
+      if (prev) writeListSnapshot("novel-completion-notices", prev);
     },
     onError: () => {
       void queryClient.invalidateQueries({ queryKey: ["novelCompletionNotices"] });
@@ -824,7 +863,31 @@ export function NovelCompletionNotices({ go }: { go: (v: View) => void }) {
 // 適用した後の列をこの数ごとにページ分けする。ページ位置は画面遷移で
 // 失われないようセッション内に保持する（グループ一覧と同じ扱い）。
 const NOVEL_PAGE_SIZE = 30;
-let sessionNovelPage = 0;
+let sessionNovelPage: number | null = null;
+
+// 一覧へ戻った時の即表示用の控え。並び替えは戻った時に
+// 「新しい順」へ戻るため、その条件で表示し終えたページだけを残す。
+const NOVEL_SNAPSHOT_KEY = `novel-page${NOVEL_PAGE_SIZE}`;
+type NovelSnapshot = { page: number; data: NovelList };
+
+function isNovelSnapshot(v: unknown): boolean {
+  if (!v || typeof v !== "object") return false;
+  const s = v as Partial<NovelSnapshot>;
+  return (
+    typeof s.page === "number" &&
+    !!s.data &&
+    Array.isArray(s.data.novels) &&
+    s.data.novels.length <= NOVEL_PAGE_SIZE &&
+    s.data.novels.every(
+      (n) =>
+        n != null &&
+        typeof n.id === "number" &&
+        typeof n.title === "string" &&
+        Array.isArray(n.main_character_names),
+    ) &&
+    typeof s.data.total === "number"
+  );
+}
 
 // hasCharacters はキャラが居るか（読み込み中で不明な間は null）。
 // キャラが居ない間と不明な間は、グループタブの「追加」と同様に
@@ -835,14 +898,56 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
   // 戻ると、共有のルート要素のスクロール位置がそのまま残って一覧の
   // 途中から表示されてしまうため、マウント時に先頭へ戻す。
   useScrollToTopOnMount();
+  const queryClient = useQueryClient();
   // 並び替えはこの4項目だけ（昇順／降順の向きは持たない）。
   // 既定は新しい順（従来の作成順・昇順と同じ）。
   const [sort, setSort] = useState<"newest" | "oldest" | "recently_read" | "gojuon">("newest");
   // 30作品/ページのページ位置。並び替えを変えた時は先頭ページへ戻す。
-  const [novelPage, setNovelPage] = useState(sessionNovelPage);
+  // 前回表示した一覧の控え（新しい順・同じページ）があれば、
+  // それを即表示して裏で取り直す。控えがある時は最初から
+  // ページ分（30件）をまとめて取り、届いた時点で一度に差し替える
+  // （6件だけ先に出して一覧が縮む見え方をしない）。
+  const [initialNovelList] = useState(() => {
+    const snap = readListSnapshot<NovelSnapshot>(NOVEL_SNAPSHOT_KEY, isNovelSnapshot);
+    // 再起動直後（セッション内未設定）は控えのページを引き継ぐ。
+    const snapshot =
+      snap && (sessionNovelPage === null || snap.page === sessionNovelPage) ? snap : null;
+    const initialPage = sessionNovelPage ?? snapshot?.page ?? 0;
+    // ページ分を取り終えたキャッシュが残っていれば、それも前回表示として使う。
+    const cachedState = queryClient.getQueryState<NovelList>([
+      "novels",
+      "newest",
+      initialPage,
+      NOVEL_PAGE_SIZE,
+    ]);
+    const cached = cachedState?.data;
+    return {
+      page: initialPage,
+      snapshot,
+      cached,
+      refreshing:
+        snapshot !== null ||
+        (!!cached &&
+          (!!cachedState?.isInvalidated ||
+            Date.now() - (cachedState?.dataUpdatedAt ?? 0) > 15000)),
+    };
+  });
+  const initialSnapshot = initialNovelList.snapshot;
+  const [novelPage, setNovelPage] = useState(initialNovelList.page);
+  const [showImport, setShowImport] = useState(false);
+  const [expanded, setExpanded] = useState(
+    initialSnapshot || initialNovelList.cached ? `newest/${initialNovelList.page}` : "",
+  );
+  const pageKey = `${sort}/${novelPage}`;
+  const take = expanded === pageKey ? NOVEL_PAGE_SIZE : 6;
+  // 前回の一覧の上に重ねる「読み込み中」表示。控えで開いた時、
+  // キャッシュが古くて取り直す時、並び替え・ページ送りの時に出す。
+  // 定期再取得では出さない（静かに差し替える）。
+  const [novelRefreshing, setNovelRefreshing] = useState(initialNovelList.refreshing);
   const changeNovelPage = (p: number) => {
     sessionNovelPage = p;
     setNovelPage(p);
+    setNovelRefreshing(true);
     // 1ページが長いため、移動したら先頭へ戻す。
     scrollToPageTop();
   };
@@ -850,12 +955,12 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
     sessionNovelPage = 0;
     setNovelPage(0);
   };
-  const [showImport, setShowImport] = useState(false);
   const novels = useQuery({
-    queryKey: ["novels", sort],
-    queryFn: () => api.listNovels({ sort }),
+    queryKey: ["novels", sort, novelPage, take],
+    queryFn: () => api.listNovels({ sort, page: novelPage, page_size: NOVEL_PAGE_SIZE, take }),
     // タブを開くたびの再取得を避ける: 先読み済み・直前に
     // 取得済みの一覧はそのまま表示し、15秒経ってから裏で取り直す。
+    // 控えで開いた場合は古い扱いにして必ず裏で取り直す。
     staleTime: 15000,
     // 定期再取得は、状態が変わり得る作品（生成中・執筆待ち・再試行待ち
     // など）がある間だけ行う。全作品が完成／一時停止／確認待ちで止まって
@@ -874,48 +979,66 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
     // 並び替えを変えた時も、取得が終わるまで今の一覧を表示し続ける
     // （空欄になって「開くのが遅い」と感じるのを防ぐ）。
     placeholderData: keepPreviousData,
+    initialData: () =>
+      sort === "newest" && novelPage === initialNovelList.page && take === NOVEL_PAGE_SIZE
+        ? (initialSnapshot?.data ?? initialNovelList.cached)
+        : undefined,
+    initialDataUpdatedAt: 0,
   });
   // 「新規作成」の有効判定は作品一覧の応答（has_characters）を正とし、
   // キャラ一覧の全件取得を待たない。応答前は呼び出し側の既知の値を使う。
   const createDisabled = (novels.data?.has_characters ?? hasCharacters) !== true;
   const items: NovelItem[] = novels.data?.novels ?? [];
-  const novelPageCount = Math.max(1, Math.ceil(items.length / NOVEL_PAGE_SIZE));
+  const total = novels.data?.total ?? 0;
+  const novelPageCount = Math.max(1, Math.ceil(total / NOVEL_PAGE_SIZE));
   const safeNovelPage = Math.min(novelPage, novelPageCount - 1);
-  const pageItems = items.slice(safeNovelPage * NOVEL_PAGE_SIZE, safeNovelPage * NOVEL_PAGE_SIZE + NOVEL_PAGE_SIZE);
+  const pageItems = items;
+  useEffect(() => {
+    if (!novels.data || novels.isPlaceholderData) return;
+    if (safeNovelPage !== novelPage) {
+      sessionNovelPage = safeNovelPage;
+      setNovelPage(safeNovelPage);
+      setNovelRefreshing(true);
+    } else if (take < NOVEL_PAGE_SIZE && total > novelPage * NOVEL_PAGE_SIZE + take) {
+      setExpanded(pageKey);
+    }
+  }, [novels.data, novels.isPlaceholderData, safeNovelPage, novelPage, take, total, pageKey]);
+  // 取り直しが終わったら「読み込み中」の重ね表示を消す。
+  // 6件→30件の段階取得では、ページ分がそろうまで出したままにする。
+  // 失敗した時も消し、前回の一覧とエラー表示を残す。
+  useEffect(() => {
+    if (!novelRefreshing || novels.isFetching) return;
+    if (novels.isError) {
+      setNovelRefreshing(false);
+      return;
+    }
+    if (novels.isPlaceholderData || !novels.data) return;
+    const pageComplete =
+      novels.isError ||
+      take === NOVEL_PAGE_SIZE ||
+      total <= novelPage * NOVEL_PAGE_SIZE + items.length;
+    if (pageComplete) setNovelRefreshing(false);
+  }, [novelRefreshing, novels.isFetching, novels.isPlaceholderData, novels.data, novels.isError, take, total, novelPage, items.length]);
+  // 表示し終えた一覧（新しい順・ページ分がそろったもの）を控える。
+  useEffect(() => {
+    if (!novels.data || !novels.dataUpdatedAt || novels.isPlaceholderData || sort !== "newest") return;
+    if (take < NOVEL_PAGE_SIZE && total > novelPage * NOVEL_PAGE_SIZE + items.length) return;
+    writeListSnapshot(NOVEL_SNAPSHOT_KEY, {
+      page: novelPage,
+      data: novels.data,
+    } satisfies NovelSnapshot);
+  }, [novels.data, novels.dataUpdatedAt, novels.isPlaceholderData, sort, take, total, novelPage, items.length]);
   return (
     <section aria-label={T.novel.sectionAria}>
-      <div className="mt-4 flex items-center justify-between">
-        <h2 className="font-display text-xl font-black" style={{ color: "var(--text)" }}>{T.novel.heading}</h2>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowImport(true)}
-            className="rounded-full px-4 py-2 text-sm font-bold"
-            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-          >
-            {T.novel.importButton}
-          </button>
-          {/* キャラが居ない間は、グループタブの「追加」と同様に
-              「新規作成」をグレーアウトする（メインキャラを選べないため）。 */}
-          <button
-            type="button"
-            disabled={createDisabled}
-            onClick={() => go({ kind: "novel-create" })}
-            className="rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
-            style={{ background: "var(--accent-bg)" }}
-          >
-            {T.novel.createButton}
-          </button>
-        </div>
-      </div>
-      {showImport && <NovelImportSheet onClose={() => setShowImport(false)} />}
-      <div className="mt-3 flex flex-nowrap items-center gap-2">
+      {/* 見出し文字は置かず、並び替え・取り込み・新規作成を1行に並べる。
+          取り込みはアイコンだけにし、名前は aria-label / title で示す。 */}
+      <div className="mt-4 flex flex-nowrap items-center gap-2">
         <label className="shrink-0 text-sm font-bold whitespace-nowrap" style={{ color: "var(--dim)" }} htmlFor="novel-sort">{T.novel.sortLabel}</label>
         <select
           id="novel-sort"
           value={sort}
-          onChange={(e) => { setSort(e.target.value as "newest" | "oldest" | "recently_read" | "gojuon"); resetNovelPage(); }}
-          className="min-w-0 shrink truncate rounded-full px-3 py-1.5 text-sm font-bold"
+          onChange={(e) => { setSort(e.target.value as "newest" | "oldest" | "recently_read" | "gojuon"); resetNovelPage(); setNovelRefreshing(true); }}
+          className="mr-auto min-w-0 shrink truncate rounded-full px-3 py-1.5 text-sm font-bold"
           style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
         >
           <option value="newest">{T.novel.sortNewest}</option>
@@ -923,18 +1046,47 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
           <option value="recently_read">{T.novel.sortRecentlyRead}</option>
           <option value="gojuon">{T.novel.sortGojuon}</option>
         </select>
+        <button
+          type="button"
+          onClick={() => setShowImport(true)}
+          aria-label={T.novel.importButton}
+          title={T.novel.importButton}
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+          style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+        >
+          {/* インポート: トレイへ下向き矢印で取り込む形。 */}
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M12 3v10" />
+            <path d="m7.5 8.5 4.5 4.5 4.5-4.5" />
+            <path d="M4 15v3.5A2.5 2.5 0 0 0 6.5 21h11A2.5 2.5 0 0 0 20 18.5V15" />
+          </svg>
+        </button>
+        {/* キャラが居ない間は、グループタブの「追加」と同様に
+            「新規作成」をグレーアウトする（メインキャラを選べないため）。 */}
+        <button
+          type="button"
+          disabled={createDisabled}
+          onClick={() => go({ kind: "novel-create" })}
+          className="shrink-0 rounded-full px-3 py-2 text-sm font-bold whitespace-nowrap text-white disabled:opacity-50"
+          style={{ background: "var(--accent-bg)" }}
+        >
+          {T.novel.createButton}
+        </button>
       </div>
+      {showImport && <NovelImportSheet onClose={() => setShowImport(false)} />}
       {novels.isError && (
         <p className="mt-4 text-sm font-bold" style={{ color: "var(--danger)" }}>{T.novel.listLoadFailed}</p>
       )}
+      {/* 初回読み込み中は、他の一覧と同じ読み込み表示を中央に出す。
+          ボタン・並び替えは先に操作できる。前回の一覧が
+          ある時はそれを裏に見せ、表に「読み込み中」を重ねる。 */}
+      {!novels.data && !novels.isError && <LoadingIndicator label={T.common.loadingList} />}
+      <div className="relative">
       {novels.data && items.length === 0 && (
         <p className="mt-6 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
           {(novels.data?.has_characters ?? hasCharacters) === false ? T.novel.emptyNoCharacters : T.novel.empty}
         </p>
       )}
-      {/* 初回読み込み中は、他の一覧と同じ読み込み表示を中央に出す。
-          見出し・ボタン・並び替えは先に操作できる。 */}
-      {!novels.data && !novels.isError && <LoadingIndicator label={T.common.loadingList} />}
       {/* 一覧は Kindle のライブラリのように、縦長（2:3）の表紙を
           3列グリッドで並べる。表紙が無い作品は、本の形に白字でタイトルを
           載せた表紙風プレースホルダ（PlaceholderCover）を同じ大きさで
@@ -973,10 +1125,12 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
             <span className="mt-1.5 block truncate text-sm font-bold" style={{ color: "var(--text)" }}>
               {n.title || T.novel.untitled}
             </span>
-            <span className="mt-1 flex flex-wrap items-center gap-1">
-              {statusBadge(n.status)}
-              {n.awaiting_confirmation && awaitingConfirmationBadge()}
-            </span>
+            {(n.status !== "done" || n.awaiting_confirmation) && (
+              <span className="mt-1 flex flex-wrap items-center gap-1">
+                {n.status !== "done" && statusBadge(n.status)}
+                {n.awaiting_confirmation && awaitingConfirmationBadge()}
+              </span>
+            )}
             <span className="mt-1 block truncate text-xs" style={{ color: "var(--dim)" }}>
               {tierLabel(n.length_tier, n.status, n.body_chars)}
               {n.total_scenes > 0 && (
@@ -1016,7 +1170,9 @@ export function NovelListSection({ go, hasCharacters }: { go: (v: View) => void;
           </button>
         ))}
       </div>
-      <PageNav page={safeNovelPage} pageCount={novelPageCount} total={items.length} onChange={changeNovelPage} />
+      <PageNav page={safeNovelPage} pageCount={novelPageCount} total={total} onChange={changeNovelPage} />
+      <ListRefreshOverlay show={novelRefreshing && !!novels.data} />
+      </div>
     </section>
   );
 }
@@ -1119,6 +1275,18 @@ function NovelImportSheet({ onClose }: { onClose: () => void }) {
 
 // ------------------------------------------------------------------ 新規作成
 
+function SkipPolishOption({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <label className="flex cursor-pointer items-start gap-2">
+      <input type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)} className="mt-0.5 h-5 w-5 shrink-0" />
+      <span>
+        <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>{T.novel.skipPolish}</span>
+        <span className="mt-0.5 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.skipPolishDesc}</span>
+      </span>
+    </label>
+  );
+}
+
 export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () => void }) {
   const queryClient = useQueryClient();
   // キャラ選択の一覧は全件取得（listHome）を待たず、最終表示順のまま
@@ -1141,24 +1309,12 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
     if (charactersComplete) return;
     let cancelled = false;
     void (async () => {
-      let items: Home["characters"] = [];
-      let offset = 0;
       try {
-        for (;;) {
-          const res = await api.listHomeCharacters({
-            device_key: readerDeviceKey(),
-            offset,
-            limit: offset === 0 ? 20 : 30,
-            sort: "gojuon",
-          });
-          if (cancelled) return;
-          const seen = new Set(items.map((c) => c.id));
-          items = [...items, ...res.characters.filter((c) => !seen.has(c.id))];
-          offset = items.length;
-          setCharacters(items);
-          setCategories(res.categories);
-          if (items.length >= res.total || res.characters.length === 0) break;
-        }
+        await loadNovelCharacters<Home["characters"][number], Home["categories"]>(
+          (offset, limit) => api.listHomeCharacters({ device_key: readerDeviceKey(), offset, limit, sort: "gojuon" }),
+          (items, cats) => { setCharacters(items); setCategories(cats); },
+          () => cancelled,
+        );
         if (!cancelled) {
           setCharactersFailed(false);
           setCharactersComplete(true);
@@ -1185,11 +1341,11 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
   const [styleSample, setStyleSample] = useState("");
   const [style, setStyle] = useState<StyleKey>("objective");
   const [viewpointId, setViewpointId] = useState<number | null>(null);
-  const [person, setPerson] = useState<"first" | "third">("third");
   // 生成間隔は既定で「都度生成」が選択済みのため、構想レビューを
   // スキップしてもそのまま作成できる（押し直しを要求しない）。
   const [interval, setInterval] = useState<IntervalValue>({ kind: "immediate", minutes: 60, weekdays: [], time: "" });
   const [skipReview, setSkipReview] = useState(false);
+  const [skipPolish, setSkipPolish] = useState(false);
   const [engine, setEngine] = useState("");
   const [model, setModel] = useState("");
   const [error, setError] = useState("");
@@ -1255,9 +1411,9 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
     styleSample,
     style,
     viewpointId,
-    person,
     interval,
     skipReview,
+    skipPolish,
     engine,
     model,
   };
@@ -1287,10 +1443,12 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
           if (!touched.has("seed")) setSeed(parsed.seed);
           if (!touched.has("styleSample")) setStyleSample(parsed.styleSample);
           if (!touched.has("style")) setStyle(parsed.style);
-          if (!touched.has("viewpointId")) setViewpointId(parsed.viewpointId);
-          if (!touched.has("person")) setPerson(parsed.person);
+          if (!touched.has("viewpointId")) {
+            setViewpointId(parsed.viewpointId);
+          }
           if (!touched.has("interval")) setInterval(parsed.interval);
           if (!touched.has("skipReview")) setSkipReview(parsed.skipReview);
+          if (!touched.has("skipPolish")) setSkipPolish(parsed.skipPolish);
           if (!touched.has("engine")) setEngine(parsed.engine);
           if (!touched.has("model")) setModel(parsed.model);
           setRestored(true);
@@ -1346,8 +1504,8 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
       const next = prev.filter((id) => ids.has(id));
       return next.length === prev.length ? prev : next;
     });
-    setViewpointId((prev) => (prev != null && !ids.has(prev) ? null : prev));
-  }, [charactersComplete, characters]);
+    // 視点キャラが消えていても未指定に戻さず、作成前に選び直してもらう。
+  }, [charactersComplete, characters, draftLoaded]);
 
   // 長さだけは前回作成した時に選んだ値を引き継ぐ（他の項目は初期値のまま）。
   // 入力途中の控えがある時は控えの長さを優先し、利用者が長さを
@@ -1379,9 +1537,16 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
     return sortCharactersBy(bySearch, "gojuon");
   }, [characters, categories, catFilter, search]);
 
+  const changeViewpoint = (id: number | null) => {
+    touch("viewpointId");
+    touch("style");
+    setStyle(prev => styleAfterViewpointChange(prev, viewpointId, id));
+    setViewpointId(id);
+  };
+
   const toggle = (id: number) => {
     touch("selected");
-    if (viewpointId === id && selected.includes(id)) setViewpointId(null);
+    if (viewpointId === id && selected.includes(id)) changeViewpoint(null);
     setSelected((prev) => {
       if (prev.includes(id)) return prev.filter((x) => x !== id);
       if (prev.length >= 16) return prev;
@@ -1407,18 +1572,20 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
     setStyleSample(empty.styleSample);
     setStyle(empty.style);
     setViewpointId(empty.viewpointId);
-    setPerson(empty.person);
     setInterval(empty.interval);
     setSkipReview(empty.skipReview);
+    setSkipPolish(empty.skipPolish);
     setEngine(empty.engine);
     setModel(empty.model);
     setError("");
     saveNow("");
   };
 
+  const viewpointChar = characters.find((c) => c.id === viewpointId && selected.includes(c.id));
+  const unresolvedViewpoint = viewpointId != null && !viewpointChar;
   const create = useMutation({
     mutationFn: async () => {
-      const viewpointChar = viewpointId != null ? characters.find((c) => c.id === viewpointId) : undefined;
+      if (unresolvedViewpoint) throw new Error(T.novel.charactersLoading);
       return await api.createNovel({
         character_ids: selected,
         length_tier: tier,
@@ -1428,8 +1595,8 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
         style_sample: styleSample,
         style_preset: style,
         viewpoint_name: viewpointChar ? viewpointChar.display_name : "",
-        viewpoint_person: person,
         skip_review: skipReview,
+        skip_polish: skipPolish,
         engine,
         model,
         interval_kind: tier === "scene" ? "immediate" : interval.kind,
@@ -1502,7 +1669,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
               onLeft={() => { touch("step"); setStep(1); }}
               rightLabel={create.isPending ? T.novel.creating : T.novel.createSubmit}
               onRight={submit}
-              rightDisabled={create.isPending}
+              rightDisabled={create.isPending || unresolvedViewpoint || !draftSettled}
             />
           )}
         </div>
@@ -1582,7 +1749,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
             </div>
           )}
           <p className="mt-2 text-xs font-bold" style={{ color: "var(--dim)" }}>{T.novel.selectedCount(selected.length)}</p>
-          {characters.length === 0 && !charactersComplete ? (
+          {(characters.length === 0 || charactersFailed) && !charactersComplete ? (
             charactersFailed ? (
               <div className="mt-2 flex items-center gap-2">
                 <p className="text-sm" style={{ color: "var(--danger)" }}>{T.common.loadFailed}</p>
@@ -1679,22 +1846,34 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
         </section>
 
         <section>
-          {fieldLabel(T.novel.style)}
-          <div className="mt-2 flex flex-col gap-2">
-            {STYLE_KEYS.map((k) => (
-              <label
-                key={k}
-                className="flex cursor-pointer items-start gap-2 rounded-3xl px-3 py-2.5"
-                style={{ background: style === k ? "var(--accent-soft)" : "var(--surface)", border: "1px solid var(--border)" }}
-              >
-                <input type="radio" name="novel-style" checked={style === k} onChange={() => { touch("style"); setStyle(k); }} className="mt-0.5 h-5 w-5 shrink-0" />
-                <span>
-                  <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>{stylePreset(k).label}</span>
-                  <span className="mt-0.5 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{stylePreset(k).desc}</span>
-                </span>
-              </label>
-            ))}
+          {fieldLabel(T.novel.viewpoint)}
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <select
+              aria-label={T.novel.viewpointCharacter}
+              value={viewpointId == null ? "" : String(viewpointId)}
+              onChange={(e) => changeViewpoint(e.target.value ? Number(e.target.value) : null)}
+              className="rounded-full px-3 py-2 text-sm font-bold"
+              style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+            >
+              <option value="">{T.novel.viewpointUnspecified}</option>
+              {unresolvedViewpoint && (
+                <option value={String(viewpointId)} disabled>
+                  {charactersComplete ? T.novel.viewpointMissing : charactersFailed ? T.common.loadFailed : T.novel.charactersLoading}
+                </option>
+              )}
+              {characters
+                .filter((c) => selected.includes(c.id))
+                .map((c) => (
+                  <option key={c.id} value={String(c.id)}>{c.display_name}</option>
+                ))}
+            </select>
           </div>
+        </section>
+
+        <section>
+          {fieldLabel(T.novel.style)}
+          <NovelStyles key={viewpointId ?? "none"} hasViewpoint={viewpointId != null} value={style}
+            onChange={k => { touch("style"); setStyle(k); }} />
         </section>
 
         <section>
@@ -1712,34 +1891,7 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
           />
         </section>
 
-        <section>
-          {fieldLabel(T.novel.viewpoint)}
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <select
-              aria-label={T.novel.viewpointCharacter}
-              value={viewpointId == null ? "" : String(viewpointId)}
-              onChange={(e) => { touch("viewpointId"); setViewpointId(e.target.value ? Number(e.target.value) : null); }}
-              className="rounded-full px-3 py-2 text-sm font-bold"
-              style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
-            >
-              <option value="">{T.novel.viewpointUnspecified}</option>
-              {characters
-                .filter((c) => selected.includes(c.id))
-                .map((c) => (
-                  <option key={c.id} value={String(c.id)}>{c.display_name}</option>
-                ))}
-            </select>
-            <label className="flex items-center gap-1.5 text-sm font-bold" style={{ color: "var(--text)" }}>
-              <input type="radio" name="novel-person" checked={person === "third"} onChange={() => { touch("person"); setPerson("third"); }} className="h-5 w-5" />
-              {T.novel.personThird}
-            </label>
-            <label className="flex items-center gap-1.5 text-sm font-bold" style={{ color: "var(--text)" }}>
-              <input type="radio" name="novel-person" checked={person === "first"} onChange={() => { touch("person"); setPerson("first"); }} className="h-5 w-5" />
-              {T.novel.personFirst}
-            </label>
-          </div>
-          <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>{T.novel.viewpointDefaultNote}</p>
-        </section>
+        <hr style={{ borderColor: "var(--border)" }} />
 
         <section>
           {fieldLabel(T.novel.interval)}
@@ -1756,6 +1908,10 @@ export function NovelCreateView({ go, back }: { go: (v: View) => void; back: () 
               <span className="mt-0.5 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.novel.skipReviewDesc}</span>
             </span>
           </label>
+        </section>
+
+        <section>
+          <SkipPolishOption checked={skipPolish} onChange={v => { touch("skipPolish"); setSkipPolish(v); }} />
         </section>
 
         <section>
@@ -1832,7 +1988,7 @@ function PlanSubSection({
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-label={T.novel.sectionToggleAria(title, open)}
-        className="flex w-full items-center justify-between gap-2 py-0.5 text-left"
+        className="collapsible-header flex w-full items-center justify-between gap-2 py-0.5 text-left"
       >
         <span className="font-display text-base font-black" style={{ color: "var(--text)" }}>{title}</span>
         <span
@@ -1876,7 +2032,9 @@ function PlanDisplay({ plan, subSectionsOpen }: { plan: PlanOut; subSectionsOpen
             <span className="font-bold" style={{ color: "var(--dim)" }}>{T.novel.viewpointLabel}: </span>
             {d.viewpoint.name
               ? `${d.viewpoint.name}（${d.viewpoint.person === "first" ? T.novel.personFirst : T.novel.personThird}）`
-              : T.novel.personThird}
+              : d.viewpoint.person === "first"
+                ? T.novel.personFirst
+                : T.novel.personThird}
           </p>
           <div>
             <h4 className="text-xs font-bold" style={{ color: "var(--dim)" }}>{T.novel.planCharacters}</h4>
@@ -2061,7 +2219,7 @@ function CollapsibleSection({
         }}
         aria-expanded={open}
         aria-label={T.novel.sectionToggleAria(title, open)}
-        className="flex w-full items-center justify-between gap-2 rounded-2xl px-1 py-1 text-left"
+        className="collapsible-header flex w-full items-center justify-between gap-2 rounded-2xl px-1 py-1 text-left"
       >
         <span className="font-display text-lg font-black" style={{ color: "var(--text)" }}>{title}</span>
         <span
@@ -2259,6 +2417,7 @@ function NovelWorkReviewSection({
             {submitM.isPending ? T.novel.workReviewSubmitting : T.novel.workReviewSubmit}
           </button>
         )}
+        {submitM.isPending && <SendingOverlay label={T.novel.workReviewSubmitting} />}
       </div>
       <h4 className="mt-4 text-sm font-bold" style={{ color: "var(--text)" }}>{T.novel.workReviewHistoryHeading}</h4>
       {reviews.length === 0 ? (
@@ -2376,8 +2535,6 @@ function NovelHeaderSkeleton({ back }: { back: () => void }) {
         <span className="h-6 w-2/5 animate-pulse rounded" style={{ background: "var(--surface-alt)" }} aria-hidden="true" />
       </div>
       <div role="status" aria-label={T.common.loadingNovel}>
-        <span className="mt-2 block h-4 w-3/5 animate-pulse rounded" style={{ background: "var(--surface-alt)" }} aria-hidden="true" />
-        <span className="mt-1.5 block h-4 w-2/5 animate-pulse rounded" style={{ background: "var(--surface-alt)" }} aria-hidden="true" />
         <Section title={T.novel.bodyHeading}>
           <div
             className="flex gap-3 rounded-3xl px-4 py-4 sm:gap-4"
@@ -2522,6 +2679,15 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
   const resumeM = useMutation({ mutationFn: async () => await api.resumeNovel({ novel_id: novelId }), ...mutationOpts });
   const generateNowM = useMutation({ mutationFn: async () => await api.generateNextSceneNow({ novel_id: novelId }), ...mutationOpts });
   const retryM = useMutation({ mutationFn: async () => await api.retryNovel({ novel_id: novelId }), ...mutationOpts });
+  const [confirmSkip, setConfirmSkip] = useState(false);
+  const skipM = useMutation({
+    mutationFn: async () => await api.skipNovelStage({ novel_id: novelId }),
+    onSuccess: () => {
+      setConfirmSkip(false);
+      mutationOpts.onSuccess();
+    },
+    onError: mutationOpts.onError,
+  });
   const favoriteM = useMutation({
     mutationFn: async (fav: boolean) => await api.setNovelFavorite({ novel_id: novelId, is_favorite: fav }),
     ...mutationOpts,
@@ -2603,6 +2769,10 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
   const deleteM = useMutation({
     mutationFn: async () => await api.deleteNovel({ novel_id: novelId }),
     onSuccess: () => {
+      queryClient.removeQueries({ queryKey: ["novels"], type: "inactive" });
+      clearListSnapshot(NOVEL_SNAPSHOT_KEY);
+      clearListSnapshot("last-read-novel");
+      clearListSnapshot("novel-completion-notices");
       queryClient.invalidateQueries({ queryKey: ["novels"] });
       back();
     },
@@ -2652,15 +2822,18 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
   // 中に表示する（修正: 上部だけだと押しても無反応に見えた）。
   const [rePolishError, setRePolishError] = useState("");
   const rePolishM = useMutation({
-    mutationFn: async () =>
+    mutationFn: async (automatic: boolean) =>
       await api.requestRePolish({
         novel_id: novelId,
-        instruction: rePolishText,
-        chapter_no: rePolishChapter > 0 ? rePolishChapter : null,
+        automatic,
+        instruction: automatic ? "" : rePolishText,
+        chapter_no: !automatic && rePolishChapter > 0 ? rePolishChapter : null,
       }),
-    onSuccess: () => {
-      setRePolishText("");
-      setRePolishChapter(0);
+    onSuccess: (_, automatic) => {
+      if (!automatic) {
+        setRePolishText("");
+        setRePolishChapter(0);
+      }
       setRePolishError("");
       mutationOpts.onSuccess();
     },
@@ -2718,10 +2891,8 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
   const lastReadChapterLabel = head.last_read_chapter
     ? T.novel.chapterDesign(head.last_read_chapter.chapter_no, head.last_read_chapter.title)
     : T.novel.tocWholeTitle;
-  // 本文欄の説明文は、長さ区分（完成時は文字数つき）だけにする:
-  // シーン数・登場キャラは上の段
-  // （状態行・キャラ名行）と重複するため、本文欄には残さない。本文欄に
-  // 出すのはこの文字数の記載と「最後に読んだ章」だけ。
+  // 本文欄の説明文は、長さ区分（完成時は文字数つき）だけにする。
+  // 登場キャラは下の構想に書いてあるため、上部にも本文欄にも出さない。
   const bodyDesc = tierLabel(head.length_tier, head.status, head.body_chars);
 
   return (
@@ -2780,23 +2951,6 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
           ★
         </button>
       </div>
-
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        {statusBadge(head.status)}
-        <span className="text-xs" style={{ color: "var(--dim)" }}>
-          {T.novel.metaLine(tierLabel(head.length_tier, head.status, head.body_chars), head.theme || T.novel.themeUnspecifiedShort, head.style_label)}
-        </span>
-        {head.total_scenes > 0 && (
-          <span className="text-xs font-bold" style={{ color: "var(--dim)" }}>{T.novel.progress(doneScenes, head.total_scenes)}</span>
-        )}
-        {head.next_run_at && head.status === "waiting" && (
-          <span className="text-xs" style={{ color: "var(--dim)" }}>{T.novel.nextRun(formatNextRun(head.next_run_at))}</span>
-        )}
-      </div>
-      <p className="mt-1 text-xs" style={{ color: "var(--dim)" }}>
-        {(header.data?.main_character_names ?? []).join("、")}
-        {head.skip_review ? "／構想レビュー: スキップ" : ""}
-      </p>
 
       {/* 本文と表紙は連結して1つの枠にする。
           左に表紙（タップで原寸拡大）と「表紙を設定」ボタン、右に
@@ -2925,9 +3079,16 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
             {T.novel.needsAttention}: {T.novel.failBanner(novel.fail_target || novel.fail_stage, novel.fail_detail || novel.fail_reason)}
           </p>
           {novel.fail_stage !== "character_deleted" && (
-            <button type="button" onClick={() => retryM.mutate()} disabled={retryM.isPending} className="mt-2 rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50" style={{ background: "var(--danger)" }}>
-              {T.novel.retryButton}
-            </button>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button type="button" onClick={() => retryM.mutate()} disabled={retryM.isPending} className="rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50" style={{ background: "var(--danger)" }}>
+                {T.novel.retryButton}
+              </button>
+              {novel.skip_available && (
+                <button type="button" onClick={() => setConfirmSkip(true)} disabled={skipM.isPending} className="rounded-full px-4 py-2 text-sm font-bold disabled:opacity-50" style={{ background: "var(--surface)", color: "var(--danger)", border: "1px solid var(--danger)" }}>
+                  {T.novel.skipButton}
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -3285,7 +3446,28 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
           </p>
         )}
         {data.polish_records.length === 0 ? (
-          <p className="text-sm" style={{ color: "var(--dim)" }}>{T.novel.polishEmpty}</p>
+          novel.skip_polish && novel.status === "done" ? (
+            <div>
+              <p className="text-sm" style={{ color: "var(--dim)" }}>{T.novel.polishSkipped}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setRePolishError("");
+                  rePolishM.mutate(true);
+                }}
+                disabled={rePolishM.isPending || data.work != null || novel.needs_attention}
+                className="mt-2 rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
+                style={{ background: "var(--accent-bg)" }}
+              >
+                {T.novel.autoPolish}
+              </button>
+              {rePolishError && rePolishM.variables && (
+                <p className="mt-2 text-sm font-bold" role="alert" style={{ color: "var(--danger)" }}>{rePolishError}</p>
+              )}
+            </div>
+          ) : (
+            <p className="text-sm" style={{ color: "var(--dim)" }}>{T.novel.polishEmpty}</p>
+          )
         ) : (
           <ul className="mt-1 flex flex-col gap-2">
             {data.polish_records.map((r) => (
@@ -3377,7 +3559,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
               type="button"
               onClick={() => {
                 setRePolishError("");
-                rePolishM.mutate();
+                rePolishM.mutate(false);
               }}
               disabled={(!rePolishText.trim() && rePolishChapter === 0) || rePolishM.isPending || data.work != null}
               className="mt-2 rounded-full px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
@@ -3385,7 +3567,7 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
             >
               {rePolishChapter > 0 && !rePolishText.trim() ? T.novel.rePolishSubmitChapterOnly : T.novel.rePolishSubmit}
             </button>
-            {rePolishError && (
+            {rePolishError && !rePolishM.variables && (
               <p className="mt-2 text-sm font-bold" role="alert" style={{ color: "var(--danger)" }}>{rePolishError}</p>
             )}
           </div>
@@ -3516,6 +3698,16 @@ export function NovelView({ novelId, back, go }: { novelId: number; back: () => 
           busy={duplicateM.isPending}
           onCancel={() => setConfirmDuplicate(false)}
           onConfirm={() => duplicateM.mutate()}
+        />
+      )}
+      {confirmSkip && (
+        <ConfirmSheet
+          title={T.novel.skipConfirmTitle}
+          body={T.novel.skipConfirmBody}
+          confirmLabel={T.novel.skipDo}
+          busy={skipM.isPending}
+          onCancel={() => setConfirmSkip(false)}
+          onConfirm={() => skipM.mutate()}
         />
       )}
       {confirmDelete && (
@@ -8070,10 +8262,13 @@ function NovelSettingsSheet({
   const [step, setStep] = useState<1 | 2>(structuralEditable ? 1 : 2);
   // 完成済みの作品では生成間隔・文体・生成に使うAIを変更できない。
   const completed = novel.status === "done";
+  const canSkipPolish = !completed && novel.status !== "polishing" && !novel.polish_stage;
+  const [skipPolish, setSkipPolish] = useState(novel.skip_polish);
   const save = useMutation({
     mutationFn: async () =>
       await api.updateNovelSettings({
         novel_id: novel.id,
+        ...(canSkipPolish && skipPolish !== novel.skip_polish ? { skip_polish: skipPolish } : {}),
         interval_kind: interval.kind,
         interval_minutes: interval.kind === "minutes" ? interval.minutes : null,
         weekly_weekdays: interval.kind === "weekly" ? interval.weekdays : [],
@@ -8174,11 +8369,11 @@ function NovelSettingsSheet({
               className="mt-2 rounded-full px-3 py-2 text-sm font-bold disabled:opacity-50"
               style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
             >
-              {STYLE_KEYS.map((k) => (
-                <option key={k} value={k}>{stylePreset(k).label}</option>
+              {STYLE_KEYS.filter(k => k !== "subjective" || novel.viewpoint_name || novel.style_preset === k).map((k) => (
+                <option key={k} value={k}>{stylePreset(k, novel.viewpoint_name).label}</option>
               ))}
             </select>
-            <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{stylePreset(style).desc}</p>
+            <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{stylePreset(style, novel.viewpoint_name).desc}</p>
           </section>
           <section>
             {label(T.novel.styleSample)}
@@ -8194,6 +8389,7 @@ function NovelSettingsSheet({
               style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
             />
           </section>
+          {canSkipPolish && <SkipPolishOption checked={skipPolish} onChange={setSkipPolish} />}
           <section>
             {label(T.novel.aiSetting)}
             <div className="mt-2 flex flex-wrap gap-2">
@@ -8290,7 +8486,7 @@ function NovelSettingsSheet({
 //
 // 生成間隔と生成に使うAIだけを後から変更するシート。作品画面の
 // 「本文を読む」ボタンの下の「生成設定」ボタンから開く。保存は
-// updateNovelSettings に間隔とAIの項目だけを渡す（作品設定シートの
+// updateNovelSettings に間隔・推敲・AIの項目を渡す（作品設定シートの
 // 構造変更とは混ぜない）。間隔の変更は次回予定を変更時刻から
 // 数え直し、AIの変更とあわせて次の生成から反映される。
 
@@ -8323,10 +8519,13 @@ function NovelGenSettingsSheet({
   const [error, setError] = useState("");
   // 完成済みの作品では生成間隔・生成に使うAIを変更できない。
   const completed = novel.status === "done";
+  const canSkipPolish = !completed && novel.status !== "polishing" && !novel.polish_stage;
+  const [skipPolish, setSkipPolish] = useState(novel.skip_polish);
   const save = useMutation({
     mutationFn: async () =>
       await api.updateNovelSettings({
         novel_id: novel.id,
+        ...(canSkipPolish && skipPolish !== novel.skip_polish ? { skip_polish: skipPolish } : {}),
         interval_kind: interval.kind,
         interval_minutes: interval.kind === "minutes" ? interval.minutes : null,
         weekly_weekdays: interval.kind === "weekly" ? interval.weekdays : [],
@@ -8366,6 +8565,7 @@ function NovelGenSettingsSheet({
               <IntervalEditor value={interval} onChange={setInterval} tier={novel.length_tier} disabled={completed} />
             </div>
           </section>
+          {canSkipPolish && <SkipPolishOption checked={skipPolish} onChange={setSkipPolish} />}
           <section>
             {label(T.novel.aiSetting)}
             <div className="mt-2 flex flex-wrap gap-2">
