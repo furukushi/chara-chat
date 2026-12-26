@@ -823,7 +823,7 @@ export function useMessageReveal(args: {
     baselineRef.current = true;
     setBaselineDone(true);
     oldestSeqRef.current = messages.length
-      ? messages.reduce((min, m) => (m.seq < min ? m.seq : min), messages[0].seq)
+      ? messages.reduce((min, m) => (m.seq < min ? m.seq : min), messages[0]?.seq ?? 0)
       : null;
     knownIdsRef.current = new Set(messages.map((m) => m.id));
     if (!eligible) return;

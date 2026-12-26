@@ -11,7 +11,14 @@ function database() {
   for (const f of readdirSync("drizzle").filter(f => f.endsWith(".sql")).sort()) {
     sqlite.exec(readFileSync("drizzle/" + f, "utf8"));
   }
-  return { sqlite, db: drizzle(sqlite) };
+  const db = drizzle(sqlite);
+  // 本番の ctx.db には batch があるが、テスト用の drizzle 接続には無いため補う。
+  (db as { batch?: unknown }).batch = async (statements: PromiseLike<unknown>[]) => {
+    const results: unknown[] = [];
+    for (const statement of statements) results.push(await statement);
+    return results;
+  };
+  return { sqlite, db };
 }
 
 for (const edited of [true, false]) {

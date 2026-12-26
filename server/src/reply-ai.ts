@@ -42,7 +42,9 @@ import type { Db } from "./core";
 // 呼ぶ（別の環境でも同じ手順で設定できる汎用形。環境固有のキー・
 // 個人情報は埋め込まない）。キーや代理トークンはコード・ログ・
 // プロンプトに入れない。キー未設定・無効はログイン待ち
-// （auth_wait）、レート制限・quota は制限待ち（rate_wait）。
+// （auth_wait）、一時的なレート制限は制限待ち（rate_wait）、
+// クレジット不足・クォータ枯渇は再試行せずエラー（quota_exhausted）
+// として止める。
 // Web検索オンの item では Google 検索グラウンディングを付ける
 // （直接API経路でのみ効き、ヘルパーしか無い環境では検索なし）。
 // - "antigravity": 分離した Antigravity CLI（agy）の
@@ -217,7 +219,7 @@ export function engineLabel(engine: string): string {
  */
 export function waitEngineOf(failEngine: string, failDetail: string): string {
   if (isReplyEngine(failEngine) && failEngine !== "muse") return failEngine;
-  if (/GEMINI_(?:AUTH_ERROR|RATE_LIMITED)/.test(failDetail)) return "gemini";
+  if (/GEMINI_(?:AUTH_ERROR|RATE_LIMITED|QUOTA_EXHAUSTED)/.test(failDetail)) return "gemini";
   if (/ANTIGRAVITY_(?:AUTH_ERROR|RATE_LIMITED)/.test(failDetail)) return "antigravity";
   return "";
 }

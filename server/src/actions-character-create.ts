@@ -29,7 +29,7 @@ import { insertCharacterFromParts, replaceCharacterImage } from "./import-profil
 import { buildJsonFixPrompt, countGarbleInText, countGarbleInValue, garbleDetail, garbleRepairNote, isSmallGarble, parseJsonFixState, repairGarbledText, repairGarbledValue } from "./json-fix";
 import { kickMediator } from "./mediator";
 import { buildExportProfileJson, clearRelationFields, normalizeThemeColor, parseAvatarProfile, preserveRelationFields, profileToParts, themeColorCandidateFromAppearance, uniqueDisplayName } from "./profile";
-import { rateLimitResumeAt } from "./rate-limit";
+import { rateLimitResumeAt, normalizeGeminiQuotaFailure } from "./rate-limit";
 import {
   applySettingsFormToProfile,
   characterSettingsFormFields,
@@ -1539,7 +1539,7 @@ export const characterCreateActions = {
 
   failCharacterCreate: defineAction({
     description:
-      "仲介用: キャラクター自動作成の失敗を記録します（理由: timeout / generation_error など）。detail には失敗の詳細を原文で渡してください。engine にはその item の engine を渡してください（通知・ログにエンジン名を出すため）。pending・processing の下書きにだけ受理され、入力（名前・説明・画像）と前回の生成結果は残ります。理由が auth_error の場合は失敗として確定せずログイン待ちとしてキューに残り、rate_limited の場合は制限待ちとしてキューに残ります（どちらの工程でも同じで、再開後は同じ工程から続け、自動再試行の回数には数えません）。その他の失敗（timeout / generation_error など）は、失敗として確定する前に同じ工程を1度だけ自動で再試行します（形式修正の実行中の失敗も同じで、再試行は工程そのもののやり直しです。getCharacterCreateWorkItems を取得し直して再試行の item も処理してください）。再試行でも失敗したら、生成工程（phase=create）は失敗として記録し、見直し工程（phase=review）は生成直後の設定のまま確認待ちにして理由を残します（確認画面から見直しだけ再実行できます）。",
+      "仲介用: キャラクター自動作成の失敗を記録します（理由: timeout / generation_error など）。detail には失敗の詳細を原文で渡してください。engine にはその item の engine を渡してください（通知・ログにエンジン名を出すため）。pending・processing の下書きにだけ受理され、入力（名前・説明・画像）と前回の生成結果は残ります。理由が auth_error の場合は失敗として確定せずログイン待ちとしてキューに残り、rate_limited の場合は制限待ちとしてキューに残ります（どちらの工程でも同じで、再開後は同じ工程から続け、自動再試行の回数には数えません）。理由が quota_exhausted（Gemini APIのクレジット不足・クォータ枯渇など、クレジットを増やすか上限・課金設定を見直さない限り復帰しない使用制限）の場合は制限待ちにも自動再試行にもせず、再試行せずエラーとして即座に止めます（Geminiの使用制限がこの種類と分かる detail の場合も、サーバ側で quota_exhausted へ読み替えます）。一時的なレート制限は従来通り rate_limited の制限待ちです。その他の失敗（timeout / generation_error など）は、失敗として確定する前に同じ工程を1度だけ自動で再試行します（形式修正の実行中の失敗も同じで、再試行は工程そのもののやり直しです。getCharacterCreateWorkItems を取得し直して再試行の item も処理してください）。再試行でも失敗したら、生成工程（phase=create）は失敗として記録し、見直し工程（phase=review）は生成直後の設定のまま確認待ちにして理由を残します（確認画面から見直しだけ再実行できます）。",
     request: z.object({
       attempt_id: z.string().min(1), draft_id: draftIdField,
       reason: z.string().trim().min(1).max(100),
@@ -1558,27 +1558,27 @@ export const characterCreateActions = {
       if (!draft || draft.attemptId !== args.attempt_id || (draft.status !== "pending" && draft.status !== "processing")) {
         return { ok: false };
       }
-      const detail = (args.detail ?? "").trim();
+      const { reason, detail } = normalizeGeminiQuotaFailure(args.engine, args.reason, (args.detail ?? "").trim());
       // タイムアウト・通常の生成エラー等は、確定させる前に同じ工程を
-      // 1度だけ自動で再試行する（ログイン待ち・制限待ちは対象外で、
-      // 回数にも数えない）。
+      // 1度だけ自動で再試行する（ログイン待ち・制限待ち・
+      // quota_exhausted は対象外で、回数にも数えない）。
       const ok =
-        args.reason === "auth_error"
+        reason === "auth_error"
           ? await holdCharacterCreateForAuth(db, draft, detail, args.engine)
-          : args.reason === "rate_limited"
+          : reason === "rate_limited"
             ? await holdCharacterCreateForRateLimit(db, draft, detail, args.engine)
-            : (await retryCharacterCreateDraftOnce(ctx, db, draft, args.reason, detail, {
+            : (await retryCharacterCreateDraftOnce(ctx, db, draft, reason, detail, {
                 fromStatuses: ["pending", "processing"],
                 engine: args.engine,
               }))
               ? true
               : draft.phase === "review"
-                ? await finishCharacterCreateReviewFallback(db, draft, args.reason, detail, args.engine)
-                : await failCharacterCreateDraft(db, draft, args.reason, detail, {
+                ? await finishCharacterCreateReviewFallback(db, draft, reason, detail, args.engine)
+                : await failCharacterCreateDraft(db, draft, reason, detail, {
                     fromStatuses: ["pending", "processing"],
                     engine: args.engine,
                   });
-      if (ok && args.reason === "auth_error") {
+      if (ok && reason === "auth_error") {
         await notifyAuthFailure(
           db,
           draft.phase === "review" ? `${draft.name}の設定見直し` : `${draft.name}の自動作成`,

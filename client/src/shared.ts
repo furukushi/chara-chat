@@ -224,6 +224,7 @@ export type QueueItem = QueueData["items"][number];
 const FAIL_REASONS: Record<string, string> = {
   timeout: T.failReasons.timeout,
   rate_limited: T.failReasons.rateLimited,
+  quota_exhausted: T.failReasons.quotaExhausted,
   auth_error: T.failReasons.authError,
   generation_error: T.failReasons.generationError,
   pending_timeout: T.failReasons.pendingTimeout,

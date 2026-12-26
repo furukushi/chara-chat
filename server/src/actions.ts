@@ -93,7 +93,7 @@
 // tools/gemini-generate.py を起動し、アダプタが接続ヘルパー（在る環境）
 // か環境変数キー等（無い環境）で Gemini API を呼ぶ。システムプロンプト
 // は systemInstruction で分離して渡す。キー未設定・無効はログイン待ち
-// （auth_wait）、レート制限・quota は制限待ち（rate_wait）。モデル選択
+// （auth_wait）、一時的なレート制限は制限待ち（rate_wait）、クレジット不足・クォータ枯渇は再試行せずエラー（quota_exhausted）。モデル選択
 // はエンジンごとに保持する（pref_gemini_model）。別の環境でも同じ手順
 // で設定できる汎用形にし、環境固有のキー・個人情報は埋め込まない。
 // スキーマ変更・マイグレーションは無し。詳細は reply-ai.ts と

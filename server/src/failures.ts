@@ -7,7 +7,7 @@ import { TEN_MIN_MS, PENDING_STALE_MS, PENDING_MAX_KICKS, findCharacter, invalid
 import type { Db, RequestRow, ReviewRow } from "./core";
 import { kickMediator } from "./mediator";
 import { engineLabel } from "./reply-ai";
-import { rateLimitResumeAt, formatResumeAt } from "./rate-limit";
+import { rateLimitResumeAt, formatResumeAt, isGeminiQuotaExhausted, geminiQuotaExhaustedDetail, QUOTA_EXHAUSTED_REASON } from "./rate-limit";
 import { materializeFailedDraft, closeOutAutoRequest } from "./requests";
 import { elapsedContext, formatFailureLog, redactFailureDetail } from "./failure-detail";
 
@@ -220,7 +220,7 @@ export async function failRequestRow(
   req: RequestRow,
   reason: string,
   detail: string,
-  opts: { fromStatuses?: ("pending" | "processing")[]; engine?: string; note?: string; closeOut?: boolean } = {},
+  opts: { fromStatuses?: ("pending" | "processing" | "rate_wait")[]; engine?: string; note?: string; closeOut?: boolean } = {},
 ): Promise<boolean> {
   const safeDetail = redactFailureDetail(detail.trim());
   const where = opts.fromStatuses?.length
@@ -284,7 +284,7 @@ export async function failReviewRow(
   rev: ReviewRow,
   reason: string,
   detail: string,
-  opts: { fromStatuses?: ("pending" | "processing")[]; engine?: string; note?: string } = {},
+  opts: { fromStatuses?: ("pending" | "processing" | "rate_wait")[]; engine?: string; note?: string } = {},
 ): Promise<boolean> {
   const safeDetail = redactFailureDetail(detail.trim());
   const where = opts.fromStatuses?.length
@@ -564,6 +564,11 @@ export async function holdReviewForRateLimit(db: Db, rev: ReviewRow, detail: str
  * （失敗の詳細のリセット時刻。解釈できなければ保留から60分後）を過ぎた
  * ものを pending へ戻す。runSignalAll の見張りの後に呼び、戻した件数を
  * 返す。予定前のものはそのまま残し、次の合図で改めて判定する。
+ * ただし Gemini のクレジット不足・クォータ枯渇（待っても復帰しない
+ * 使用制限）で制限待ちに入っているものは、再開予定を待たず
+ * quota_exhausted のエラーとして確定させる（推敲中は原文のまま
+ * 保存する形へ倒し、生成自体は失敗させない）。確定させた件数も
+ * 戻り値に含める（画面更新と仲介起動の判定用）。
  */
 export async function releaseRateHeldRequestsAndReviews(db: Db): Promise<number> {
   const now = Date.now();
@@ -573,6 +578,36 @@ export async function releaseRateHeldRequestsAndReviews(db: Db): Promise<number>
     .from(schema.replyRequests)
     .where(eq(schema.replyRequests.status, "rate_wait"));
   for (const req of heldReqs) {
+    if (isGeminiQuotaExhausted("", req.failReason || "rate_limited", req.failDetail)) {
+      const detail = geminiQuotaExhaustedDetail(req.failDetail);
+      if (req.polishDraft != null) {
+        // 推敲の制限待ち: 再試行せず、原文のまま保存させる
+        // （polish_skipped の確定は getWorkItems が行う）。
+        const res = await db
+          .update(schema.replyRequests)
+          .set({
+            status: "pending",
+            startedAt: null,
+            finishedAt: null,
+            kickCount: 0,
+            lastKickAt: new Date(now),
+            polishSkipped: 1,
+            polishSkipReason: `推敲が${detail}`,
+          })
+          .where(and(eq(schema.replyRequests.id, req.id), eq(schema.replyRequests.status, "rate_wait")))
+          .returning({ id: schema.replyRequests.id });
+        released += res.length;
+      } else if (
+        await failRequestRow(db, req, QUOTA_EXHAUSTED_REASON, detail, {
+          fromStatuses: ["rate_wait"],
+          engine: "gemini",
+          closeOut: true,
+        })
+      ) {
+        released += 1;
+      }
+      continue;
+    }
     const heldAt = (req.finishedAt ?? req.createdAt).getTime();
     if (now < rateLimitResumeAt(req.failDetail, heldAt)) continue;
     const res = await db
@@ -587,6 +622,17 @@ export async function releaseRateHeldRequestsAndReviews(db: Db): Promise<number>
     .from(schema.reviews)
     .where(eq(schema.reviews.status, "rate_wait"));
   for (const rev of heldRevs) {
+    if (isGeminiQuotaExhausted("", rev.failReason || "rate_limited", rev.failDetail)) {
+      if (
+        await failReviewRow(db, rev, QUOTA_EXHAUSTED_REASON, geminiQuotaExhaustedDetail(rev.failDetail), {
+          fromStatuses: ["rate_wait"],
+          engine: "gemini",
+        })
+      ) {
+        released += 1;
+      }
+      continue;
+    }
     const heldAt = (rev.finishedAt ?? rev.createdAt).getTime();
     if (now < rateLimitResumeAt(rev.failDetail, heldAt)) continue;
     const res = await db

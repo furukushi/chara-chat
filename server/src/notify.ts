@@ -108,6 +108,7 @@ export function errorReasonLabel(reason: string): string {
     generation_error: "生成エラー",
     auth_error: "ログイン切れ",
     rate_limited: "使用量上限",
+    quota_exhausted: "Gemini APIのクレジット不足・クォータ枯渇（使用制限）",
     transfer_error: "生成結果の転送エラー",
     character_deleted: "登場キャラクターの削除",
     no_source_json: "設定JSONが無いため実行不可",

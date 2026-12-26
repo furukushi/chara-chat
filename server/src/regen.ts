@@ -8,7 +8,7 @@ import { sha256Hex } from "./images-fetch";
 import { splitGroupOutput } from "./output-split";
 import { ANTIGRAVITY_MODEL_LABELS, CLAUDE_MODEL_LABELS, COPILOT_MODEL_LABELS, CODEX_MODEL_LABELS, GEMINI_MODEL_LABELS, normalizeReplyAi, readReplyAiSettings, replyAiLabel } from "./reply-ai";
 import { groupMemberRows } from "./state-builders";
-import { rateLimitResumeAt } from "./rate-limit";
+import { rateLimitResumeAt, isGeminiQuotaExhausted, geminiQuotaExhaustedDetail, QUOTA_EXHAUSTED_REASON } from "./rate-limit";
 import { elapsedContext, formatFailureLog } from "./failure-detail";
 import { RELATION_APPLICATION_LINES, RELATION_BLOCK_HEADING, RELATION_BLOCK_OLD_HEADING } from "./profile";
 import { settingsTextWithRelations } from "./character-relations";
@@ -1006,6 +1006,34 @@ export async function releaseRateHeldRegenerations(db: Db): Promise<number> {
     .where(eq(schema.regenerations.status, "rate_wait"));
   let released = 0;
   for (const r of held) {
+    // Gemini のクレジット不足・クォータ枯渇で制限待ちに入っている
+    // 段は、再開予定を待たず quota_exhausted の失敗として確定させる。
+    if (isGeminiQuotaExhausted(r.engine, "rate_limited", r.error)) {
+      const detail = geminiQuotaExhaustedDetail(r.error.replace(/^rate_limited:\s*/, ""));
+      const res = await db
+        .update(schema.regenerations)
+        .set({ status: "failed", error: `${QUOTA_EXHAUSTED_REASON}: ${detail}`, finishedAt: new Date(now) })
+        .where(and(eq(schema.regenerations.id, r.id), eq(schema.regenerations.status, "rate_wait")))
+        .returning({ id: schema.regenerations.id });
+      if (res.length) {
+        await appendRegenerationLog(
+          db,
+          r,
+          "失敗",
+          formatFailureLog({
+            reason: QUOTA_EXHAUSTED_REASON,
+            engine: r.engine,
+            engineNote: r.modelLabel,
+            detail,
+            context: regenFailureContext(r),
+            note: "制限待ちにしていた使用制限が、クレジットを増やすか上限・課金設定を見直さない限り復帰しない種類のため、再試行せずエラーとして止めました。",
+          }),
+        );
+        await notifyRegenerationFailed(db, r, QUOTA_EXHAUSTED_REASON, detail);
+        released += 1;
+      }
+      continue;
+    }
     const heldAt = (r.finishedAt ?? r.createdAt).getTime();
     if (now < rateLimitResumeAt(r.error, heldAt)) continue;
     const res = await db

@@ -68,7 +68,7 @@ import {
 import type { JsonFixState } from "./json-fix";
 import { kickMediator } from "./mediator";
 import { notifyAuthFailure } from "./notify";
-import { rateLimitResumeAt, formatResumeAt } from "./rate-limit";
+import { rateLimitResumeAt, formatResumeAt, normalizeGeminiQuotaFailure } from "./rate-limit";
 import { REPLY_ENGINES, engineLabel, normalizeReplyAi, clearEngineAuthError } from "./reply-ai";
 import { formatFailureLog, redactFailureDetail } from "./failure-detail";
 import { validImageMime } from "./images-fetch";
@@ -1124,7 +1124,7 @@ export const novelMediatorActions = {
 
   failNovelWork: defineAction({
     description:
-      "小説の仲介用: 生成の失敗を書き戻します。ファイル転送が再送を含め3回失敗したら transfer_error で報告し、出力を保持して停止します。engine にはその item の engine を渡してください（通知・ログと、ログイン待ち・制限待ちの理由表示にエンジン名を出すため）。reason が auth_error の場合は失敗として確定せず、ログイン待ちとしてキューに残し、再ログイン後に自動で再開します。reason が rate_limited（生成AIの使用量上限。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）の場合も失敗として確定せず、制限待ちとしてキューに残し、detail に含まれるリセット時刻（解釈できなければ1時間後、クレジット枯渇らしい場合は24時間後）に自動で再開します（自動再生成の回数には数えません）。それ以外は工程ごとの失敗規則で処理し、停止せずに最大5回まで自動で再生成します（JSON形式の工程では再生成ごとに形式だけを直す修正指示も改めて1回入ります。間隔指定のシーン生成は従来通り次回予定での再試行です）。上限まで再生成しても失敗したら要対応として止まります。全工程（構想・構想レビュー・リサーチ・執筆用資料・シーン・要約・推敲・紹介文・表紙）共通です。detail に入力切り詰め・本文欠落の申告が含まれる失敗は入力不備として扱い、2回連続したら入力サイズ超過（input_too_large）として要対応で止まります。",
+      "小説の仲介用: 生成の失敗を書き戻します。ファイル転送が再送を含め3回失敗したら transfer_error で報告し、出力を保持して停止します。engine にはその item の engine を渡してください（通知・ログと、ログイン待ち・制限待ちの理由表示にエンジン名を出すため）。reason が auth_error の場合は失敗として確定せず、ログイン待ちとしてキューに残し、再ログイン後に自動で再開します。reason が rate_limited（生成AIの使用量上限。Copilot のAIクレジット枯渇・Codex の使用量上限を含む）の場合も失敗として確定せず、制限待ちとしてキューに残し、detail に含まれるリセット時刻（解釈できなければ1時間後、クレジット枯渇らしい場合は24時間後）に自動で再開します（自動再生成の回数には数えません）。reason が quota_exhausted（Gemini APIのクレジット不足・クォータ枯渇など、クレジットを増やすか上限・課金設定を見直さない限り復帰しない使用制限）の場合は制限待ちにも自動再生成にもせず、再試行せず要対応のエラーとして即座に止めます（Geminiの使用制限がこの種類と分かる detail の場合も、サーバ側で quota_exhausted へ読み替えます）。一時的なレート制限は従来通り rate_limited の制限待ちです。それ以外は工程ごとの失敗規則で処理し、停止せずに最大5回まで自動で再生成します（JSON形式の工程では再生成ごとに形式だけを直す修正指示も改めて1回入ります。間隔指定のシーン生成は従来通り次回予定での再試行です）。上限まで再生成しても失敗したら要対応として止まります。全工程（構想・構想レビュー・リサーチ・執筆用資料・シーン・要約・推敲・紹介文・表紙）共通です。detail に入力切り詰め・本文欠落の申告が含まれる失敗は入力不備として扱い、2回連続したら入力サイズ超過（input_too_large）として要対応で止まります。",
     request: z.object({
       work_id: z.number().int().positive(),
       attempt_id: z.number().int().positive(),
@@ -1141,14 +1141,19 @@ export const novelMediatorActions = {
       const work = rows[0];
       if (!work || work.startedAt?.getTime() !== args.attempt_id || work.status !== "processing") return { ok: true };
       const novel = await getPlanNovel(db, work.novelId);
-      const detail = redactFailureDetail((args.detail ?? "").trim());
-      const status = args.reason === "auth_error" ? "auth_wait" : args.reason === "rate_limited" ? "rate_wait" : "failed";
+      const { reason, detail: normalizedDetail } = normalizeGeminiQuotaFailure(
+        args.engine,
+        args.reason,
+        (args.detail ?? "").trim(),
+      );
+      const detail = redactFailureDetail(normalizedDetail);
+      const status = reason === "auth_error" ? "auth_wait" : reason === "rate_limited" ? "rate_wait" : "failed";
       // 保留（auth_wait / rate_wait）の理由表示用に、失敗したエンジンも
       // 一緒に残す（画面で「GeminiのAPIキー認証待ち」「Geminiの使用量
       // 上限で制限待ち」のように出せるようにするため）。
-      if (!await finishAttempt(db, work, status, args.reason, detail, args.engine ?? "")) return { ok: true };
-      await recordResponse(db, work, JSON.stringify({ failure: args.reason, detail }));
-      if (args.reason === "auth_error") {
+      if (!await finishAttempt(db, work, status, reason, detail, args.engine ?? "")) return { ok: true };
+      await recordResponse(db, work, JSON.stringify({ failure: reason, detail }));
+      if (reason === "auth_error") {
         await recordAttemptResult(db, work, "auth_wait", detail);
         await appendNovelWorkLog(
           db,
@@ -1166,7 +1171,7 @@ export const novelMediatorActions = {
         invalidateScopedQueries(ctx, [["home"], ["novels"], ["novel"], ["novel-header"], ["novel-detail"], ["novel-plan"], ["novelCompletionNotices"], ["last-read-novel"], ["queue"]]);
         return { ok: true };
       }
-      if (args.reason === "rate_limited") {
+      if (reason === "rate_limited") {
         // 使用量上限の制限待ち: auth_error と同様に失敗と
         // して確定せず rate_wait で残す。工程ごとの失敗処理
         // （handleWorkFailure: 自動再試行の回数・要対応化）は通らない。
@@ -1190,13 +1195,13 @@ export const novelMediatorActions = {
         invalidateScopedQueries(ctx, [["home"], ["novels"], ["novel"], ["novel-header"], ["novel-detail"], ["novel-plan"], ["novelCompletionNotices"], ["last-read-novel"], ["queue"]]);
         return { ok: true };
       }
-      await recordAttemptResult(db, work, "failed", `${args.reason}${detail ? `: ${detail}` : ""}`);
+      await recordAttemptResult(db, work, "failed", `${reason}${detail ? `: ${detail}` : ""}`);
       await appendNovelWorkLog(
         db,
         work,
         "失敗",
         formatFailureLog({
-          reason: args.reason,
+          reason,
           engine: args.engine,
           detail,
           context: novelFailureContext(work),
@@ -1204,8 +1209,9 @@ export const novelMediatorActions = {
       );
       let autoRetry: number | null = null;
       if (novel) {
-        // 失敗しても停止せず、最大5回まで自動で再生成する。
-        autoRetry = await handleWorkFailure(db, novel, work, args.reason, detail);
+        // 失敗しても停止せず、最大5回まで自動で再生成する
+        // （quota_exhausted は handleWorkFailure が即座に止める）。
+        autoRetry = await handleWorkFailure(db, novel, work, reason, detail);
       }
       invalidateScopedQueries(ctx, [["home"], ["novels"], ["novel"], ["novel-header"], ["novel-detail"], ["novel-plan"], ["novelCompletionNotices"], ["last-read-novel"], ["queue"]]);
       if (autoRetry != null) {

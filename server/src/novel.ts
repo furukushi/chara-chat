@@ -8,9 +8,10 @@ import type { Db } from "./core";
 import { notifyErrorStopped, notifyNovelCompleted, notifyNovelPlanReady } from "./notify";
 import { isReplyEngine, isValidModelName, normalizeReplyAi, readReplyAiSettings, replyAiLabel } from "./reply-ai";
 import type { ReplyAiChoice, ReplyAiSettings } from "./reply-ai";
-import { rateLimitResumeAt } from "./rate-limit";
-import { elapsedContext } from "./failure-detail";
+import { rateLimitResumeAt, isGeminiQuotaExhausted, geminiQuotaExhaustedDetail, QUOTA_EXHAUSTED_REASON } from "./rate-limit";
+import { elapsedContext, formatFailureLog } from "./failure-detail";
 import { JsonFormatError } from "./json-fix";
+import { recordAttemptResult } from "./novel-generation";
 import { isInputIncompleteText } from "./novel-prompt-budget";
 
 
@@ -643,7 +644,10 @@ return rows[0]?? null;
  * （sweepNovels）と仲介の仕事取得（getNovelWorkItems）の両方から呼び、
  * 戻した件数を返す。全工程（構想・リサーチ・資料・シーン・要約・推敲・
  * 紹介文・表紙）共通で、制限待ちは工程ごとの失敗規則（自動再試行の
- * 回数）には数えない。
+ * 回数）には数えない。ただし Gemini のクレジット不足・クォータ枯渇
+ * （待っても復帰しない使用制限）で制限待ちに入っている仕事は、
+ * 再開予定を待たず quota_exhausted のエラーとして要対応で止める
+ * （確定させた件数も戻り値に含める。画面更新の判定用）。
  */
 export async function releaseDueRateHeldNovelWork(db: Db): Promise<number> {
 const now = Date.now();
@@ -653,6 +657,32 @@ const held = await db
 .where(eq(schema.novelWorkItems.status, "rate_wait"));
 let released = 0;
 for (const w of held) {
+if (isGeminiQuotaExhausted(w.failEngine, w.failReason || "rate_limited", w.failDetail)) {
+const detail = geminiQuotaExhaustedDetail(w.failDetail);
+const claimed = await db
+.update(schema.novelWorkItems)
+.set({ status: "failed", failReason: QUOTA_EXHAUSTED_REASON, failDetail: detail, failEngine: "gemini", finishedAt: new Date(now) })
+.where(and(eq(schema.novelWorkItems.id, w.id), eq(schema.novelWorkItems.status, "rate_wait")))
+.returning({ id: schema.novelWorkItems.id});
+if (!claimed.length) continue;
+await recordAttemptResult(db, w, "failed", `${QUOTA_EXHAUSTED_REASON}: ${detail}`);
+await appendNovelWorkLog(
+db,
+w,
+"失敗",
+formatFailureLog({
+reason: QUOTA_EXHAUSTED_REASON,
+engine: "gemini",
+detail,
+context: novelFailureContext(w),
+note: "制限待ちにしていた使用制限が、クレジットを増やすか上限・課金設定を見直さない限り復帰しない種類のため、再試行せずエラーとして止めました。",
+}),
+);
+const novelRows = await db.select().from(schema.novels).where(eq(schema.novels.id, w.novelId));
+if (novelRows[0]) await handleWorkFailure(db, novelRows[0], w, QUOTA_EXHAUSTED_REASON, detail);
+released += 1;
+continue;
+}
 const heldAt = (w.finishedAt ?? w.createdAt).getTime();
 if (now < rateLimitResumeAt(w.failDetail, heldAt)) continue;
 const res = await db
@@ -1874,7 +1904,9 @@ return retryCount;
 /**
 * 仕事の失敗を工程ごとの規則で処理する（auth_error / rate_limited は
 * 呼び出し側で保留にする）。失敗してもすぐには停止せず、最大
-* NOVEL_AUTO_RETRY_MAX 回まで自動で再生成する。
+* NOVEL_AUTO_RETRY_MAX 回まで自動で再生成する。例外は
+* quota_exhausted（Gemini のクレジット不足・クォータ枯渇）で、
+* 自動再生成せず要対応として即座に止める。
 * 戻り値は、即時の自動再生成を投入した時のその回数（呼び出し側が
 * 仲介を即時に蹴るための合図）。間隔指定の遅延再試行・リサーチの
 * 先行・上限到達による要対応では null。
@@ -1888,6 +1920,14 @@ detail: string,
 ): Promise<number | null> {
 const payload = parseJsonObjectSafe(work.payloadJson);
 const stageLabel = WORK_KIND_LABELS[work.kind]?? work.kind;
+// Gemini のクレジット不足・クォータ枯渇は、クレジットを増やすか
+// 上限・課金設定を見直さない限り復帰しないため、自動再生成も
+// リサーチの先行もせず、要対応のエラーとして即座に止める
+// （シーンの試行回数も消費しない）。
+if (reason === QUOTA_EXHAUSTED_REASON) {
+await setNovelFail(db, novel.id, work.kind, stageLabel, reason, detail, true);
+return null;
+}
 // 転送だけの障害では、シーンの試行回数も再生成の予算も消費しない。
 if (reason === "transfer_error") {
 await setNovelFail(db, novel.id, work.kind, stageLabel, reason, detail, true);
